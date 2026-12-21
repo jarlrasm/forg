@@ -1,0 +1,55 @@
+"abc": length 3, code points [97, 98, 99], back True
+  chars ["a", "b", "c"], slice 1 3 "bc", slice -5 100 "abc"
+  contains "ø" False, starts "ab" True, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "[a]bc", repeat 2 "abcabc", toFloat Nothing
+  digits 0, alpha 3, alnum 3, space 0, upper 0, lower 3
+"Hello, Wørld!": length 13, code points [72, 101, 108, 108, 111, 44, 32, 87, 248, 114, 108, 100, 33], back True
+  chars ["H", "e", "l", "l", "o", ",", " ", "W", "ø", "r", "l", "d", "!"], slice 1 3 "el", slice -5 100 "Hello, Wørld!"
+  contains "ø" True, starts "ab" False, ends "!" True, indexOf "ø" Just 8
+  replace "a" "[a]" "Hello, Wørld!", repeat 2 "Hello, Wørld!Hello, Wørld!", toFloat Nothing
+  digits 0, alpha 9, alnum 9, space 1, upper 2, lower 7
+"æøå 😀 done": length 10, code points [230, 248, 229, 32, 128512, 32, 100, 111, 110, 101], back True
+  chars ["æ", "ø", "å", " ", "😀", " ", "d", "o", "n", "e"], slice 1 3 "øå", slice -5 100 "æøå 😀 done"
+  contains "ø" True, starts "ab" False, ends "!" False, indexOf "ø" Just 1
+  replace "a" "[a]" "æøå 😀 done", repeat 2 "æøå 😀 doneæøå 😀 done", toFloat Nothing
+  digits 0, alpha 4, alnum 4, space 2, upper 0, lower 4
+"  3.25e2  ": length 10, code points [32, 32, 51, 46, 50, 53, 101, 50, 32, 32], back True
+  chars [" ", " ", "3", ".", "2", "5", "e", "2", " ", " "], slice 1 3 " 3", slice -5 100 "  3.25e2  "
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "  3.25e2  ", repeat 2 "  3.25e2    3.25e2  ", toFloat Just 325.0
+  digits 4, alpha 1, alnum 5, space 4, upper 0, lower 1
+"-0.1": length 4, code points [45, 48, 46, 49], back True
+  chars ["-", "0", ".", "1"], slice 1 3 "0.", slice -5 100 "-0.1"
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "-0.1", repeat 2 "-0.1-0.1", toFloat Just (-0.1)
+  digits 2, alpha 0, alnum 2, space 0, upper 0, lower 0
+"1e400": length 5, code points [49, 101, 52, 48, 48], back True
+  chars ["1", "e", "4", "0", "0"], slice 1 3 "e4", slice -5 100 "1e400"
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "1e400", repeat 2 "1e4001e400", toFloat Just Infinity
+  digits 4, alpha 1, alnum 5, space 0, upper 0, lower 1
+"12x": length 3, code points [49, 50, 120], back True
+  chars ["1", "2", "x"], slice 1 3 "2x", slice -5 100 "12x"
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "12x", repeat 2 "12x12x", toFloat Nothing
+  digits 2, alpha 1, alnum 3, space 0, upper 0, lower 1
+"": length 0, code points [], back True
+  chars [], slice 1 3 "", slice -5 100 ""
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "", repeat 2 "", toFloat Nothing
+  digits 0, alpha 0, alnum 0, space 0, upper 0, lower 0
+"0.30000000000000004": length 19, code points [48, 46, 51, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 52], back True
+  chars ["0", ".", "3", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "4"], slice 1 3 ".3", slice -5 100 "0.30000000000000004"
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "0.30000000000000004", repeat 2 "0.300000000000000040.30000000000000004", toFloat Just 0.30000000000000004
+  digits 18, alpha 0, alnum 18, space 0, upper 0, lower 0
+"4.9e-324": length 8, code points [52, 46, 57, 101, 45, 51, 50, 52], back True
+  chars ["4", ".", "9", "e", "-", "3", "2", "4"], slice 1 3 ".9", slice -5 100 "4.9e-324"
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "4.9e-324", repeat 2 "4.9e-3244.9e-324", toFloat Just 5E-324
+  digits 5, alpha 1, alnum 6, space 0, upper 0, lower 1
+"123456789012345678901234567890.5": length 32, code points [49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 46, 53], back True
+  chars ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ".", "5"], slice 1 3 "23", slice -5 100 "123456789012345678901234567890.5"
+  contains "ø" False, starts "ab" False, ends "!" False, indexOf "ø" Nothing
+  replace "a" "[a]" "123456789012345678901234567890.5", repeat 2 "123456789012345678901234567890.5123456789012345678901234567890.5", toFloat Just 1.2345678901234568E+29
+  digits 31, alpha 0, alnum 31, space 0, upper 0, lower 0

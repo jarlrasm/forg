@@ -58,7 +58,7 @@ public static class Builtins
 
         // --- strings ---
         ["show"] = Fn.Of(v => Prims.Show(v)),
-        ["String.length"] = Fn.Of(s => new BigInteger(System.Globalization.StringInfo.ParseCombiningCharacters(Str(s)).Length)),
+        ["String.length"] = Fn.Of(s => new BigInteger(CodePoints(Str(s)).Length)),
         ["String.trim"] = Fn.Of(s => Str(s).Trim()),
         ["String.toUpper"] = Fn.Of(s => Str(s).ToUpperInvariant()),
         ["String.toLower"] = Fn.Of(s => Str(s).ToLowerInvariant()),
@@ -67,6 +67,44 @@ public static class Builtins
         ["String.toInt"] = Fn.Of(s => BigInteger.TryParse(Str(s).Trim(), System.Globalization.NumberStyles.AllowLeadingSign,
             System.Globalization.CultureInfo.InvariantCulture, out var i) ? Data.Just(i) : Data.Nothing),
         ["String.fromInt"] = Fn.Of(i => Int(i).ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        ["String.codePoints"] = Fn.Of(s => Data.FromEnumerable(CodePoints(Str(s)).Select(c => (object)new BigInteger(c)))),
+        ["String.fromCodePoints"] = Fn.Of(xs => FromCodePoints(Data.Enumerate(xs).Select(Int))),
+        ["String.chars"] = Fn.Of(s => Data.FromEnumerable(Str(s).EnumerateRunes().Select(r => (object)r.ToString()))),
+        ["String.slice"] = Fn.Of((start, end, s) =>
+        {
+            var cps = CodePoints(Str(s));
+            var from = Clamp(Int(start), cps.Length);
+            var to = Math.Max(from, Clamp(Int(end), cps.Length));
+            return FromCodePoints(cps[from..to].Select(c => new BigInteger(c)));
+        }),
+        ["String.contains"] = Fn.Of((needle, s) => Str(s).Contains(Str(needle), StringComparison.Ordinal)),
+        ["String.startsWith"] = Fn.Of((prefix, s) => Str(s).StartsWith(Str(prefix), StringComparison.Ordinal)),
+        ["String.endsWith"] = Fn.Of((suffix, s) => Str(s).EndsWith(Str(suffix), StringComparison.Ordinal)),
+        ["String.indexOf"] = Fn.Of((needle, s) =>
+        {
+            var text = Str(s);
+            var i = text.IndexOf(Str(needle), StringComparison.Ordinal);
+            return i < 0 ? Data.Nothing : Data.Just(new BigInteger(CodePoints(text[..i]).Length));
+        }),
+        ["String.replace"] = Fn.Of((old, replacement, s) =>
+            Str(old).Length == 0 ? Str(s) : Str(s).Replace(Str(old), Str(replacement), StringComparison.Ordinal)),
+        ["String.repeat"] = Fn.Of((n, s) => Int(n) <= 0 ? "" : string.Concat(Enumerable.Repeat(Str(s), (int)Int(n)))),
+        ["String.toFloat"] = Fn.Of(s =>
+        {
+            // Digits, an optional fraction and an optional exponent; the same syntax as on wasm.
+            var text = Str(s).Trim();
+            return System.Text.RegularExpressions.Regex.IsMatch(text, @"^[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
+                ? Data.Just(double.Parse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture))
+                : Data.Nothing;
+        }),
+
+        // --- characters (ASCII classes, on code points) ---
+        ["Char.isDigit"] = Fn.Of(c => IsAscii(c, ch => ch is >= '0' and <= '9')),
+        ["Char.isAlpha"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z')),
+        ["Char.isAlphaNum"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')),
+        ["Char.isSpace"] = Fn.Of(c => IsAscii(c, ch => ch is ' ' or '\t' or '\n' or '\r' or '\v' or '\f')),
+        ["Char.isUpper"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'A' and <= 'Z')),
+        ["Char.isLower"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z')),
 
         // --- numbers ---
         // Correctly rounded (the explicit BigInteger -> double conversion truncates large values).
@@ -159,6 +197,25 @@ public static class Builtins
                 sim => Simulation.DotNet("Http.respond"), req);
         }),
     };
+
+    private static int[] CodePoints(string s) => s.EnumerateRunes().Select(r => r.Value).ToArray();
+
+    /// Code points that are not valid Unicode scalar values become U+FFFD.
+    private static string FromCodePoints(IEnumerable<BigInteger> cps)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in cps)
+            sb.Append(c >= 0 && c <= 0x10FFFF && System.Text.Rune.IsValid((int)c) ? new System.Text.Rune((int)c).ToString() : "\uFFFD");
+        return sb.ToString();
+    }
+
+    private static int Clamp(BigInteger i, int length) => i < 0 ? 0 : i > length ? length : (int)i;
+
+    private static object IsAscii(object c, Func<char, bool> test)
+    {
+        var i = Int(c);
+        return i >= 0 && i < 128 && test((char)(int)i);
+    }
 
     private static object Map(object f, object xs)
     {

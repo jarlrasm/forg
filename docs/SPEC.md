@@ -690,7 +690,7 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 
 ### Midlertidige avvik fra designet
 - **Operatorer (løst i 3b):** Operatorene brukte innebygde typebegrensninger i stedet for implicit-moduler.
-- **Strenger:** De bruker .NETs UTF-16-strenger internt. `String.length` teller grafemer.
+- **Strenger:** De bruker .NETs UTF-16-strenger internt. `String.length` teller kodepunkter.
 - **Feiltyper:** `/` og `%` gir `Result<a, String>`, og `File.readText` gir `Result<String, String>`.
   Egne feiltyper kommer senere.
 - **EOF:** `Console.readLine` gir `""` ved slutten av input, ikke `Maybe`.
@@ -821,8 +821,7 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - Programmet `tests/programs/numbers.forg` sammenligner grensetilfellene på alle tre vertene.
 
 ### Avvik på wasm
-- **Strenger:** `String.toUpper` og `String.toLower` endrer bare ASCII, `String.trim` fjerner bare ASCII-mellomrom,
-  og `String.length` teller kodepunkter, ikke grafemer.
+- **Strenger:** `String.toUpper` og `String.toLower` endrer bare ASCII, og `String.trim` fjerner bare ASCII-mellomrom.
 - **Ingen overlapp:** Effekter overlapper ikke ennå, heller ikke asynkron I/O.
 - **Ikke tilgjengelig på wasm:** `import dotnet`, `Http.*` og `simulate` når programmet kjører. Compile-time-tester
   med `simulate` virker, fordi de kjøres av kompilatoren. Kompilatoren peker på stedet i koden.
@@ -837,6 +836,21 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   `exposing`, og navn som finnes i en importert modul men brukes ukvalifisert.
 - **Rettet feil:** Typesjekkerens tellere var globale, så to kompileringer samtidig kunne ødelegge for hverandre.
   De er nå trådlokale.
+
+### Forberedelse til self-hosting: strengbiblioteket
+- **Strenger er sekvenser av Unicode-kodepunkter.** Lengder og indekser teller kodepunkter, likt på alle mål.
+  `String.length` teller derfor kodepunkter også på .NET, der den før talte grafemer.
+- **Nye funksjoner,** alle med dataene sist for `|>`:
+  - `String.codePoints`, `String.fromCodePoints` og `String.chars`. Ugyldige kodepunkter blir U+FFFD.
+  - `String.slice start end` begrenser indeksene til strengen.
+  - `String.contains`, `String.startsWith`, `String.endsWith`, `String.indexOf` (gir `Maybe<Int>`),
+    `String.replace` og `String.repeat`.
+  - `String.toFloat` godtar `[+-]sifre[.sifre][e[+-]sifre]` og er korrekt avrundet. På wasm brukes eksakt
+    bignum-aritmetikk; subnormale resultater kan der avvike med én enhet i siste plass.
+  - `Char.isDigit`, `isAlpha`, `isAlphaNum`, `isSpace`, `isUpper` og `isLower` tar et kodepunkt og bruker
+    ASCII-klasser, så svaret er likt på alle mål.
+- **Strenglitteraler** har fått escapen `\u{hex}`.
+- `tests/programs/strings.forg` sammenligner .NET, wasmtime og Node.
 
 Milepælene:
 

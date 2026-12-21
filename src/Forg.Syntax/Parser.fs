@@ -131,14 +131,26 @@ let private intLiteral: P<BigInteger * Span> =
         (if neg.IsSome then -v else v), sp
 
 let private stringPiece: P<string> =
+    let unicode =
+        pchar 'u' >>. pchar '{' >>. many1Satisfy isHex .>> pchar '}'
+        >>= fun hex ->
+            let cp = if hex.Length <= 6 then Convert.ToInt32(hex, 16) else -1
+
+            if Text.Rune.IsValid cp then
+                preturn (Text.Rune(cp).ToString())
+            else
+                fail (sprintf "`\\u{%s}` is not a Unicode code point" hex)
+
     let escape =
         pchar '\\'
-        >>. (anyOf "\\\"nrt{}"
-             |>> function
-                 | 'n' -> "\n"
-                 | 'r' -> "\r"
-                 | 't' -> "\t"
-                 | c -> string c)
+        >>. ((unicode
+              <|> (anyOf "\\\"nrt{}"
+                   |>> function
+                       | 'n' -> "\n"
+                       | 'r' -> "\r"
+                       | 't' -> "\t"
+                       | c -> string c))
+             <?> "an escape: \\n, \\r, \\t, \\\", \\\\, \\{, \\} or \\u{hex}")
 
     many1Satisfy (fun c -> c <> '"' && c <> '\\' && c <> '{' && c <> '\n') <|> escape
 

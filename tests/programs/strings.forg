@@ -1,0 +1,23 @@
+# The string library: code points, slicing, searching, replacing, parsing floats, character classes.
+# Lengths and indices count Unicode code points, the same on every target.
+Strings = module where [
+  main world::World = Console.lines (lines -> each lines) world;
+
+  each lines =
+    match lines [
+      [] -> (w -> w);
+      [line, ...rest] -> Console.print (describe line) ! each rest
+    ];
+
+  describe s =
+    let cps = String.codePoints s in
+    "{show s}: length {String.length s}, code points {cps}, back {String.fromCodePoints cps == s}"
+      ++ "\n  chars {String.chars s}, slice 1 3 {show (String.slice 1 3 s)}, slice -5 100 {show (String.slice (-5) 100 s)}"
+      ++ "\n  contains \"ø\" {String.contains "ø" s}, starts \"ab\" {String.startsWith "ab" s}, ends \"!\" {String.endsWith "!" s}, indexOf \"ø\" {String.indexOf "ø" s}"
+      ++ "\n  replace \"a\" \"[a]\" {show (String.replace "a" "[a]" s)}, repeat 2 {show (String.repeat 2 s)}, toFloat {String.toFloat s}"
+      ++ "\n  digits {List.length (List.filter Char.isDigit cps)}, alpha {List.length (List.filter Char.isAlpha cps)}, alnum {List.length (List.filter Char.isAlphaNum cps)}, space {List.length (List.filter Char.isSpace cps)}, upper {List.length (List.filter Char.isUpper cps)}, lower {List.length (List.filter Char.isLower cps)}";
+
+  test "slice" = String.slice 1 3 "hello" == "el" && String.slice 3 1 "hello" == "";
+  test "fromCodePoints replaces invalid" = String.fromCodePoints [104, 55296, 105] == "h\u{FFFD}i";
+  test "toFloat" = String.toFloat "1.5e3" == Just 1500.0 && String.toFloat "1." == Nothing
+]

@@ -59,7 +59,24 @@ let builtinArity =
       "Ref.read", 3
       "Ref.write", 3
       "Ref.modify", 4
-      "Console.lines", 2 ]
+      "Console.lines", 2
+      "String.codePoints", 1
+      "String.fromCodePoints", 1
+      "String.chars", 1
+      "String.slice", 3
+      "String.contains", 2
+      "String.startsWith", 2
+      "String.endsWith", 2
+      "String.indexOf", 2
+      "String.replace", 3
+      "String.repeat", 2
+      "String.toFloat", 1
+      "Char.isDigit", 1
+      "Char.isAlpha", 1
+      "Char.isAlphaNum", 1
+      "Char.isSpace", 1
+      "Char.isUpper", 1
+      "Char.isLower", 1 ]
     |> Map.ofList
 
 type Runtime(b: Builder) =
@@ -152,6 +169,16 @@ type Runtime(b: Builder) =
     let takeList = fn "takeList" [ a; a ] [ a ]
     let takeT = b.DeclareWithType("takeT", T.ThunkCode)
     let linesT = b.DeclareWithType("linesT", T.ThunkCode)
+
+    // UTF-8 helpers: the byte length of the code point starting with this byte; decode one; count; find.
+    let utf8Len = fn "utf8.len" [ I32 ] [ I32 ]
+    let utf8Decode = fn "utf8.decode" [ str; I32 ] [ I32 ]
+    let utf8EncodedLen = fn "utf8.encodedLen" [ I32 ] [ I32 ]
+    let utf8Encode = fn "utf8.encode" [ str; I32; I32 ] [ I32 ]
+    let cpCount = fn "str.cpCount" [ str ] [ I32 ]
+    let cpToByte = fn "str.cpToByte" [ str; I32 ] [ I32 ]
+    let find = fn "str.find" [ str; str; I32 ] [ I32 ]
+    let clampIndex = fn "str.clamp" [ anyref; I32 ] [ I32 ]
 
     let big = Bignum.Bignum(b, mkInt, concat2, showInt)
     do big.SubstrFn <- substr
@@ -747,6 +774,88 @@ type Runtime(b: Builder) =
               L 3; Call fdClose; Drop ]
         )
 
+        // ---- UTF-8 ----
+        def utf8Len [] [
+            L 0; I32Const 0x80; I32LtU; If(NoResult, [ I32Const 1; Return ], [])
+            L 0; I32Const 0xE0; I32LtU; If(NoResult, [ I32Const 2; Return ], [])
+            L 0; I32Const 0xF0; I32LtU; If(NoResult, [ I32Const 3; Return ], [])
+            I32Const 4 ]
+
+        // decode(s, i): the code point whose first byte is at i. locals: 2 n, 3 cp, 4 k
+        def utf8Decode [ I32; I32; I32 ] [
+            L 0; L 1; ArrayGetU T.Str; Call utf8Len; S 2
+            L 2; I32Const 1; I32Eq; If(NoResult, [ L 0; L 1; ArrayGetU T.Str; Return ], [])
+            L 0; L 1; ArrayGetU T.Str; I32Const 0xFF; L 2; I32Const 1; I32Add; I32ShrU; I32And; S 3
+            I32Const 1; S 4
+            whileLoop [ L 4; L 2; I32LtS; L 1; L 4; I32Add; L 0; ArrayLen; I32LtS; I32And ] [
+                L 3; I32Const 6; I32Shl; L 0; L 1; L 4; I32Add; ArrayGetU T.Str; I32Const 0x3F; I32And; I32Or; S 3
+                L 4; I32Const 1; I32Add; S 4 ]
+            L 3 ]
+
+        def utf8EncodedLen [] [
+            L 0; I32Const 0x80; I32LtU; If(NoResult, [ I32Const 1; Return ], [])
+            L 0; I32Const 0x800; I32LtU; If(NoResult, [ I32Const 2; Return ], [])
+            L 0; I32Const 0x10000; I32LtU; If(NoResult, [ I32Const 3; Return ], [])
+            I32Const 4 ]
+
+        // encode(s, i, cp): write cp at i, return the next position.
+        def utf8Encode [] [
+            L 2; I32Const 0x80; I32LtU; If(NoResult, [ L 0; L 1; L 2; ArraySet T.Str; L 1; I32Const 1; I32Add; Return ], [])
+            L 2; I32Const 0x800; I32LtU
+            If(
+                NoResult,
+                [ L 0; L 1; L 2; I32Const 6; I32ShrU; I32Const 0xC0; I32Or; ArraySet T.Str
+                  L 0; L 1; I32Const 1; I32Add; L 2; I32Const 0x3F; I32And; I32Const 0x80; I32Or; ArraySet T.Str
+                  L 1; I32Const 2; I32Add; Return ],
+                []
+            )
+            L 2; I32Const 0x10000; I32LtU
+            If(
+                NoResult,
+                [ L 0; L 1; L 2; I32Const 12; I32ShrU; I32Const 0xE0; I32Or; ArraySet T.Str
+                  L 0; L 1; I32Const 1; I32Add; L 2; I32Const 6; I32ShrU; I32Const 0x3F; I32And; I32Const 0x80; I32Or; ArraySet T.Str
+                  L 0; L 1; I32Const 2; I32Add; L 2; I32Const 0x3F; I32And; I32Const 0x80; I32Or; ArraySet T.Str
+                  L 1; I32Const 3; I32Add; Return ],
+                []
+            )
+            L 0; L 1; L 2; I32Const 18; I32ShrU; I32Const 0xF0; I32Or; ArraySet T.Str
+            L 0; L 1; I32Const 1; I32Add; L 2; I32Const 12; I32ShrU; I32Const 0x3F; I32And; I32Const 0x80; I32Or; ArraySet T.Str
+            L 0; L 1; I32Const 2; I32Add; L 2; I32Const 6; I32ShrU; I32Const 0x3F; I32And; I32Const 0x80; I32Or; ArraySet T.Str
+            L 0; L 1; I32Const 3; I32Add; L 2; I32Const 0x3F; I32And; I32Const 0x80; I32Or; ArraySet T.Str
+            L 1; I32Const 4; I32Add ]
+
+        // cpCount(s) locals: 1 i, 2 n
+        def cpCount [ I32; I32 ] [
+            whileLoop [ L 1; L 0; ArrayLen; I32LtS ] [ L 1; L 0; L 1; ArrayGetU T.Str; Call utf8Len; I32Add; S 1; L 2; I32Const 1; I32Add; S 2 ]
+            L 2 ]
+
+        // cpToByte(s, k): the byte offset of code point k (the length if past the end). locals: 2 i, 3 c
+        def cpToByte [ I32; I32 ] [
+            whileLoop [ L 2; L 0; ArrayLen; I32LtS; L 3; L 1; I32LtS; I32And ] [
+                L 2; L 0; L 2; ArrayGetU T.Str; Call utf8Len; I32Add; S 2; L 3; I32Const 1; I32Add; S 3 ]
+            L 2; L 0; ArrayLen; I32GtS; If(Result I32, [ L 0; ArrayLen ], [ L 2 ]) ]
+
+        // find(hay, needle, from): the byte offset of the first match at or after from, or -1. locals: 3 j, 4 ok
+        def find [ I32; I32 ] [
+            whileLoop [ L 2; L 1; ArrayLen; I32Add; L 0; ArrayLen; I32LeS ] [
+                I32Const 1; S 4; I32Const 0; S 3
+                whileLoop [ L 3; L 1; ArrayLen; I32LtS; L 4; I32And ] [
+                    L 0; L 2; L 3; I32Add; ArrayGetU T.Str; L 1; L 3; ArrayGetU T.Str; I32Ne; If(NoResult, [ I32Const 0; S 4 ], [])
+                    L 3; I32Const 1; I32Add; S 3 ]
+                L 4; If(NoResult, [ L 2; Return ], [])
+                L 2; I32Const 1; I32Add; S 2 ]
+            I32Const -1 ]
+
+        // clamp(index, n): an Int index clamped to 0..n (big numbers too).
+        def clampIndex [ I64 ] [
+            L 0; forceI; S 0
+            L 0; RefTest(Idx T.Big)
+            If(NoResult, [ L 0; RefCast(Idx T.Big); StructGet(T.Big, 0); If(Result I32, [ I32Const 0 ], [ L 1 ]); Return ], [])
+            L 0; RefCast(Idx T.Int); StructGet(T.Int, 0); S 2
+            L 2; I64Const 0L; I64LtS; If(NoResult, [ I32Const 0; Return ], [])
+            L 2; L 1; I64ExtendI32S; I64GtS; If(NoResult, [ L 1; Return ], [])
+            L 2; I32WrapI64 ]
+
         // ---- lazy lists ----
         def applyT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call apply ]
 
@@ -1029,3 +1138,183 @@ type Runtime(b: Builder) =
         )
 
         def "Console.lines" [] (worldArg 1 @ continueWith 0 (thunk linesT [ RefNull(Idx T.Env) ]))
+
+        let revList = [ Call env1; Call(impls["List.reverse"]) ]
+
+        // locals: 1 s, 2 i, 3 acc
+        def "String.codePoints" [ refNull T.Str; I32; anyref ] (
+            [ Seq(arg 0); Call strOf; S 1; Call nil; S 3
+              whileLoop [ L 2; L 1; ArrayLen; I32LtS ] [
+                  L 1; L 2; Call utf8Decode; I64ExtendI32U; Call mkInt; L 3; Call cons; S 3
+                  L 2; L 1; L 2; ArrayGetU T.Str; Call utf8Len; I32Add; S 2 ]
+              L 3 ] @ revList
+        )
+
+        def "String.chars" [ refNull T.Str; I32; anyref ] (
+            [ Seq(arg 0); Call strOf; S 1; Call nil; S 3
+              whileLoop [ L 2; L 1; ArrayLen; I32LtS ] [
+                  L 1; L 2; L 1; L 2; ArrayGetU T.Str; Call utf8Len; Call substr; L 3; Call cons; S 3
+                  L 2; L 1; L 2; ArrayGetU T.Str; Call utf8Len; I32Add; S 2 ]
+              L 3 ] @ revList
+        )
+
+        // A code point, or U+FFFD if it is not a Unicode scalar value. Uses local 4 (i64).
+        let validCp (v: Instr list) =
+            v @ [ RefTest(Idx T.Int)
+                  If(
+                      Result I32,
+                      v @ [ RefCast(Idx T.Int); StructGet(T.Int, 0); S 4
+                            L 4; I64Const 0L; I64GeS; L 4; I64Const 0x10FFFFL; I64LeS; I32And
+                            L 4; I64Const 0xD800L; I64LtS; L 4; I64Const 0xDFFFL; I64GtS; I32Or; I32And
+                            If(Result I32, [ L 4; I32WrapI64 ], [ I32Const 0xFFFD ]) ],
+                      [ I32Const 0xFFFD ]
+                  ) ]
+
+        // Two passes: the length in bytes, then the bytes. locals: 1 cur, 2 n, 3 out, 4 v, 5 head
+        def "String.fromCodePoints" [ anyref; I32; refNull T.Str; I64; anyref ] (
+            [ Seq(arg 0); S 1
+              whileLoop [ L 1; forceI; Tee 1; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] (
+                  [ L 1; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; forceI; S 5 ]
+                  @ validCp [ L 5 ]
+                  @ [ Call utf8EncodedLen; L 2; I32Add; S 2; L 1; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; S 1 ])
+              L 2; ArrayNewDefault T.Str; S 3; I32Const 0; S 2; Seq(arg 0); S 1
+              whileLoop [ L 1; forceI; Tee 1; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] (
+                  [ L 1; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; forceI; S 5; L 3; L 2 ]
+                  @ validCp [ L 5 ]
+                  @ [ Call utf8Encode; S 2; L 1; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; S 1 ])
+              L 3 ]
+        )
+
+        // slice(start, end, s) locals: 1 s, 2 n, 3 from, 4 to
+        def "String.slice" [ refNull T.Str; I32; I32; I32 ] (
+            [ Seq(arg 2); Call strOf; S 1; L 1; Call cpCount; S 2
+              Seq(arg 0); L 2; Call clampIndex; S 3
+              Seq(arg 1); L 2; Call clampIndex; S 4
+              L 4; L 3; I32LtS; If(NoResult, [ L 3; S 4 ], [])
+              L 1; L 3; Call cpToByte; S 3; L 1; L 4; Call cpToByte; S 4
+              L 1; L 3; L 4; L 3; I32Sub; Call substr ]
+        )
+
+        def "String.contains" [] ([ Seq(arg 1); Call strOf; Seq(arg 0); Call strOf; I32Const 0; Call find; I32Const 0; I32GeS; RefI31 ])
+
+        // locals: 1 s, 2 p
+        def "String.startsWith" [ refNull T.Str; refNull T.Str ] (
+            [ Seq(arg 1); Call strOf; S 1; Seq(arg 0); Call strOf; S 2
+              L 2; ArrayLen; L 1; ArrayLen; I32GtS; If(NoResult, [ I32Const 0; RefI31; Return ], [])
+              L 1; I32Const 0; L 2; ArrayLen; Call substr; L 2; Call strEq; RefI31 ]
+        )
+
+        def "String.endsWith" [ refNull T.Str; refNull T.Str ] (
+            [ Seq(arg 1); Call strOf; S 1; Seq(arg 0); Call strOf; S 2
+              L 2; ArrayLen; L 1; ArrayLen; I32GtS; If(NoResult, [ I32Const 0; RefI31; Return ], [])
+              L 1; L 1; ArrayLen; L 2; ArrayLen; I32Sub; L 2; ArrayLen; Call substr; L 2; Call strEq; RefI31 ]
+        )
+
+        // locals: 1 s, 2 i
+        def "String.indexOf" [ refNull T.Str; I32 ] (
+            [ Seq(arg 1); Call strOf; S 1
+              L 1; Seq(arg 0); Call strOf; I32Const 0; Call find; S 2
+              L 2; I32Const 0; I32LtS; If(NoResult, [ Call nothing; Return ], [])
+              L 1; I32Const 0; L 2; Call substr; Call cpCount; I64ExtendI32U; Call mkInt; Call just ]
+        )
+
+        // replace(old, new, s) locals: 1 s, 2 old, 3 out, 4 from, 5 at
+        def "String.replace" [ refNull T.Str; refNull T.Str; refNull T.Str; I32; I32 ] (
+            [ Seq(arg 2); Call strOf; S 1; Seq(arg 0); Call strOf; S 2
+              L 2; ArrayLen; I32Eqz; If(NoResult, [ L 1; Return ], [])
+              Seq(b.Str ""); S 3
+              Block(
+                  NoResult,
+                  [ Loop(
+                        NoResult,
+                        [ L 1; L 2; L 4; Call find; Tee 5; I32Const 0; I32LtS; BrIf 1
+                          L 3; L 1; L 4; L 5; L 4; I32Sub; Call substr; Call concat2; Seq(arg 1); Call strOf; Call concat2; S 3
+                          L 5; L 2; ArrayLen; I32Add; S 4
+                          Br 0 ]
+                    ) ]
+              )
+              L 3; L 1; L 4; L 1; ArrayLen; L 4; I32Sub; Call substr; Call concat2 ]
+        )
+
+        // repeat(n, s) locals: 1 s, 2 n, 3 out, 4 i
+        def "String.repeat" [ refNull T.Str; I32; refNull T.Str; I32 ] (
+            [ Seq(arg 1); Call strOf; S 1
+              Seq(arg 0); Call intOf; I64Const 0L; I64LeS; If(NoResult, [ Seq(b.Str ""); Return ], [])
+              Seq(arg 0); Call intOf; I32WrapI64; S 2
+              L 1; ArrayLen; L 2; I32Mul; ArrayNewDefault T.Str; S 3
+              whileLoop [ L 4; L 2; I32LtS ] [
+                  L 3; L 4; L 1; ArrayLen; I32Mul; L 1; I32Const 0; L 1; ArrayLen; ArrayCopy(T.Str, T.Str)
+                  L 4; I32Const 1; I32Add; S 4 ]
+              L 3 ]
+        )
+
+        // toFloat: [+-]digits[.digits][(e|E)[+-]digits], with surrounding whitespace.
+        // locals: 1 s, 2 i, 3 neg, 4 mag, 5 e, 6 digits, 7 esign, 8 ev
+        let at = [ L 1; L 2; ArrayGetU T.Str ]
+        let more = [ L 2; L 1; ArrayLen; I32LtS ]
+        let isDigitAt = Bignum.andThen more (at @ [ I32Const 48; I32Sub; I32Const 10; I32LtU ])
+        let isByteAt (c: int) = Bignum.andThen more (at @ [ I32Const c; I32Eq ])
+        let next = [ L 2; I32Const 1; I32Add; S 2 ]
+        let digit = at @ [ I32Const 48; I32Sub ]
+
+        def "String.toFloat" [ refNull T.Str; I32; I32; refNull T.Limbs; I32; I32; I32; I32 ] (
+            [ Seq(arg 0); Call env1; Call(impls["String.trim"]); RefCast(Idx T.Str); S 1
+              I32Const 0; ArrayNewDefault T.Limbs; S 4
+              Seq(isByteAt 45); If(NoResult, [ I32Const 1; S 3; Seq next ], [ Seq(isByteAt 43); If(NoResult, next, []) ])
+              whileLoop isDigitAt ([ L 4; I64Const 10L ] @ digit @ [ I64ExtendI32U; Call big.MulSmall; S 4; L 6; I32Const 1; I32Add; S 6 ] @ next)
+              L 6; I32Eqz; If(NoResult, [ Call nothing; Return ], [])
+              Seq(isByteAt 46)
+              If(
+                  NoResult,
+                  next
+                  @ [ I32Const 0; S 6
+                      whileLoop isDigitAt ([ L 4; I64Const 10L ] @ digit @ [ I64ExtendI32U; Call big.MulSmall; S 4; L 5; I32Const 1; I32Sub; S 5; L 6; I32Const 1; I32Add; S 6 ] @ next)
+                      L 6; I32Eqz; If(NoResult, [ Call nothing; Return ], []) ],
+                  []
+              )
+              Seq(isByteAt 101); Seq(isByteAt 69); I32Or
+              If(
+                  NoResult,
+                  next
+                  @ [ I32Const 1; S 7; I32Const 0; S 6
+                      Seq(isByteAt 45); If(NoResult, [ I32Const -1; S 7; Seq next ], [ Seq(isByteAt 43); If(NoResult, next, []) ])
+                      whileLoop
+                          isDigitAt
+                          ([ L 8; I32Const 10; I32Mul ]
+                           @ digit
+                           @ [ I32Add
+                               S 8
+                               L 8
+                               I32Const 100000
+                               I32GtS
+                               If(NoResult, [ I32Const 100000; S 8 ], [])
+                               L 6
+                               I32Const 1
+                               I32Add
+                               S 6 ]
+                           @ next)
+                      L 6; I32Eqz; If(NoResult, [ Call nothing; Return ], [])
+                      L 5; L 7; L 8; I32Mul; I32Add; S 5 ],
+                  []
+              )
+              L 2; L 1; ArrayLen; I32Ne; If(NoResult, [ Call nothing; Return ], [])
+              L 4; L 5; L 3; Call big.ParseFloat; Call mkFloat; Call just ]
+        )
+
+        // ASCII classes on a code point (a big number is never one). locals: 1 v, 2 i
+        let charClass name (test: Instr list) =
+            def name [ anyref; I64 ] (
+                [ Seq(arg 0); forceI; S 1
+                  L 1; RefTest(Idx T.Int); I32Eqz; If(NoResult, [ I32Const 0; RefI31; Return ], [])
+                  L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); S 2 ]
+                @ test
+                @ [ RefI31 ]
+            )
+
+        let range lo hi = [ L 2; I64Const(int64 lo); I64GeS; L 2; I64Const(int64 hi); I64LeS; I32And ]
+        charClass "Char.isDigit" (range 48 57)
+        charClass "Char.isUpper" (range 65 90)
+        charClass "Char.isLower" (range 97 122)
+        charClass "Char.isAlpha" (range 65 90 @ range 97 122 @ [ I32Or ])
+        charClass "Char.isAlphaNum" (range 65 90 @ range 97 122 @ [ I32Or ] @ range 48 57 @ [ I32Or ])
+        charClass "Char.isSpace" ([ L 2; I64Const 32L; I64Eq ] @ range 9 13 @ [ I32Or ])

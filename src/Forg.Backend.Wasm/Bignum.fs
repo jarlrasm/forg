@@ -55,6 +55,8 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
     let bigToFloat = fn "big.toFloat" [ anyref ] [ F64 ]
     let floatToInt = fn "big.ofFloat" [ F64 ] [ anyref ]
     let showFloat = fn "float.show" [ F64 ] [ refOf T.Str ]
+    let bitLen = fn "mag.bitLen" [ mag ] [ I32 ]
+    let parseFloat = fn "float.parse" [ mag; I32; I32 ] [ F64 ]
 
     /// The remainder of the last divSmall (i64) and divMod (magnitude).
     let remSmall = b.Global(I64, [ I64Const 0L ])
@@ -74,6 +76,7 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
     member _.ShowFloat = showFloat
     member _.MulSmall = mulSmall
     member _.MagCmp = cmp
+    member _.ParseFloat = parseFloat
 
     member this.Define() =
         let def index locals body = b.Define(index, locals, body)
@@ -333,6 +336,44 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             L 1; I64Const 63L; I64ShrU; I32WrapI64
             L 3; Call fromU64; L 2; Call shl
             Call normalize ]
+
+        def bitLen [] [
+            L 0; ArrayLen; I32Eqz; If(NoResult, [ I32Const 0; Return ], [])
+            L 0; ArrayLen; I32Const 32; I32Mul; L 0; L 0; ArrayLen; I32Const 1; I32Sub; ArrayGet T.Limbs; I32Clz; I32Sub ]
+
+        // float.parse(M, E, negative): M * 10^E, correctly rounded (exact bignum arithmetic, one rounding).
+        // locals: 3 d, 4 k, 5 q, 6 v, 7 i
+        let pow2 (k: Instr list) = k @ [ I32Const 1023; I32Add; I64ExtendI32U; I64Const 52L; I64Shl; F64ReinterpretI64 ]
+
+        def parseFloat [ mag; I32; mag; F64; I32 ] [
+            L 0; ArrayLen; I32Eqz
+            If(NoResult, [ L 2; If(Result F64, [ F64Const -0.0 ], [ F64Const 0.0 ]); Return ], [])
+            L 1; I32Const 0; I32GeS
+            If(
+                NoResult,
+                [ L 1; I32Const 400; I32GtS
+                  If(NoResult, [ L 2; If(Result F64, [ F64Const System.Double.NegativeInfinity ], [ F64Const System.Double.PositiveInfinity ]); Return ], [])
+                  forRange 7 [ I32Const 0 ] [ L 1 ] [ L 0; I64Const 10L; I64Const 0L; Call mulSmall; S 0 ]
+                  I32Const 0; L 0; RefAsNonNull; StructNew T.Big; Call bigToFloat; S 6 ],
+                [ I32Const 0; L 1; I32Sub; I32Const 400; I32GtS
+                  If(NoResult, [ L 2; If(Result F64, [ F64Const -0.0 ], [ F64Const 0.0 ]); Return ], [])
+                  Call one; S 3
+                  forRange 7 [ I32Const 0 ] [ I32Const 0; L 1; I32Sub ] [ L 3; I64Const 10L; I64Const 0L; Call mulSmall; S 3 ]
+                  // Enough quotient bits (66) that rounding once at the end is exact.
+                  I32Const 66; L 3; Call bitLen; I32Add; L 0; Call bitLen; I32Sub; S 4
+                  L 4; I32Const 0; I32LtS; If(NoResult, [ I32Const 0; S 4 ], [])
+                  L 0; L 4; Call shl; L 3; Call divMod; S 5
+                  // A sticky bit for a remainder, so the conversion rounds the right way.
+                  GlobalGet remMag; ArrayLen; I32Const 0; I32GtS
+                  L 5; ArrayLen; I32Eqz
+                  If(Result I32, [ I32Const 1 ], [ L 5; I32Const 0; ArrayGet T.Limbs; I32Const 1; I32And; I32Eqz ])
+                  I32And
+                  If(NoResult, [ L 5; Call one; Call add; S 5 ], [])
+                  I32Const 0; L 5; RefAsNonNull; StructNew T.Big; Call bigToFloat; S 6
+                  whileLoop [ L 4; I32Const 1000; I32GtS ] ([ L 6 ] @ pow2 [ I32Const -1000 ] @ [ F64Mul; S 6; L 4; I32Const 1000; I32Sub; S 4 ])
+                  L 6 ] @ pow2 [ I32Const 0; L 4; I32Sub ] @ [ F64Mul; S 6 ]
+            )
+            L 2; If(Result F64, [ L 6; F64Neg ], [ L 6 ]) ]
 
         // ---- exact shortest float formatting (Burger & Dybvig), formatted like .NET's "R" ----
         // locals: 1 bits, 2 expBits, 3 mant, 4 f, 5 e, 6 even, 7 closer, 8 r, 9 s, 10 mp, 11 mm, 12 k,

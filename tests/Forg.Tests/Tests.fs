@@ -175,11 +175,19 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
             let input = Path.Combine(dir "programs", name + ".in")
             let stdin = if File.Exists input then Some(File.ReadAllText input) else None
 
+            let goldenFile = Path.Combine(dir "programs", name + ".out")
+
+            // The expected output comes from .NET; make it if this test runs before the .NET one.
+            if not (File.Exists goldenFile) then
+                let dll, dotnetWork = build name
+                let out, _, _, _ = run dll dotnetWork stdin false
+                golden goldenFile out
+
             match runWasm host wasm stdin with
             | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
             | Some(out, err, code) ->
                 Assert.True((code = 0), sprintf "%s on %s exited with %d:\n%s" name host code err)
-                Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
+                Assert.Equal(normalize (File.ReadAllText goldenFile), normalize out)
 
     static member ErrorNames = sources "errors-wasm"
 
