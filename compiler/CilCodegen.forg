@@ -49,6 +49,7 @@ CilCodegen = module where [
     usSize::Int,
     localSigs::Map<Int, Int>,
     localSigOrder::List<Int>,
+    matched::Map<String, Int>,
     front::List<Job>,
     back::List<Job>,
     owner::String;
@@ -453,10 +454,10 @@ CilCodegen = module where [
       Core.CLet binds body -> letBinds binds |> next (expr body);
       Core.CCon tag n names [] -> nullaryField tag n names |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CCon tag n names args ->
-        let arity = List.length args in
-        shapeField tag n names |> andThen (shape -> emit (Cil.ldsfld (fieldToken shape)))
-          |> next (if arity > inlineSlots "Data" then newArray arity "Object" |> next (storeEach lazy args) else each lazy args)
-          |> next (emit (newobj (sized "Data" arity ++ ".new") (0 - ctorArgs "Data" arity)));
+        matchedValue n args |> andThen (found -> match found [
+          Just value -> emit (Cil.Ldloc value);
+          Nothing -> construct tag n names args
+        ]);
       Core.CPrim op args -> each (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args) |> next (emit (call (primName op) (1 - List.length args)));
       Core.CIf c t f ->
         newLabel |> andThen (elseLabel -> newLabel |> andThen (endLabel ->
@@ -567,8 +568,7 @@ CilCodegen = module where [
     let n = Util.min (List.length lam.first) (List.length args) in
     let body = List.foldl (p b -> Core.CLam p b) lam.second (List.reverse (Util.drop n lam.first)) in
     let rest = List.foldl (a acc -> Core.CApp acc a) body (Util.drop n args) in
-    each (pa::Util.Pair<Int, CExpr> -> newLocal |> andThen (l -> lazy pa.second |> next (emit (Cil.Stloc l)) |> next (setVar pa.first (Local l))))
-        (Util.zip (List.take n lam.first) (List.take n args))
+    each bindParam (Util.zip (List.take n lam.first) (List.take n args))
       |> next (if inTail then tail rest else expr rest);
 
   private constructed e::CExpr =
@@ -614,6 +614,68 @@ CilCodegen = module where [
       Core.CPBool b -> match sa.second [ Core.CBool c -> b == c; _ -> False ];
       _ -> False
     ];
+
+  private bindParam pa::Util.Pair<Int, CExpr> =
+    get |> andThen (s::Cg ->
+      match pa.second [
+        Core.CLocal v -> match Map.get v s.vars [
+          Just location -> setVar pa.first location;
+          Nothing -> bindLocal pa
+        ];
+        _ -> bindLocal pa
+      ]);
+
+  private bindLocal pa::Util.Pair<Int, CExpr> = newLocal |> andThen (l -> lazy pa.second |> next (emit (Cil.Stloc l)) |> next (setVar pa.first (Local l)));
+
+  private construct tag::Int n::String names::Maybe<List<String>> args::List<CExpr> =
+    let arity = List.length args in
+    shapeField tag n names |> andThen (shape -> emit (Cil.ldsfld (fieldToken shape)))
+      |> next (if arity > inlineSlots "Data" then newArray arity "Object" |> next (storeEach lazy args) else each lazy args)
+      |> next (emit (newobj (sized "Data" arity ++ ".new") (0 - ctorArgs "Data" arity)));
+
+  private rebuildKey vars::Map<Int, Location> n::String args::List<CExpr> =
+    match args [
+      [] -> Nothing;
+      _ -> keyParts vars args [n]
+    ];
+
+  private keyParts vars::Map<Int, Location> args::List<CExpr> acc::List<String> =
+    match args [
+      [] -> Just (String.join " " (List.reverse acc));
+      [a, ...rest] -> match a [
+        Core.CLocal v -> match Map.get v vars [
+          Just (Local l) -> keyParts vars rest (List.cons "L{l}" acc);
+          _ -> Nothing
+        ];
+        Core.CBool b -> keyParts vars rest (List.cons (if b then "Btrue" else "Bfalse") acc);
+        _ -> Nothing
+      ]
+    ];
+
+  private rebuiltBy ps::List<CPat> acc::List<CExpr> =
+    match ps [
+      [] -> Just (List.reverse acc);
+      [p, ...rest] -> match p [
+        Core.CPBind v -> rebuiltBy rest (List.cons (Core.CLocal v) acc);
+        Core.CPBool b -> rebuiltBy rest (List.cons (Core.CBool b) acc);
+        _ -> Nothing
+      ]
+    ];
+
+  private rememberMatch n::String args::List<CPat> value::Int =
+    match (rebuiltBy args []) [
+      Just es -> modify (s::Cg -> match rebuildKey s.vars n es [
+        Just key -> { s | matched = Map.insert key value s.matched };
+        Nothing -> s
+      ]);
+      Nothing -> ret True
+    ];
+
+  private matchedValue n::String args::List<CExpr> =
+    get |> map (s::Cg -> match rebuildKey s.vars n args [
+      Just key -> Map.get key s.matched;
+      Nothing -> Nothing
+    ]);
 
   private scrutinee s::CExpr = newLocal |> andThen (value -> expr s |> next (emitAll [force, Cil.Stloc value]) |> next (ret value));
 
@@ -696,7 +758,7 @@ CilCodegen = module where [
       Core.CPBool v -> emitAll [Cil.Ldloc value, Cil.unboxAny (typeToken "Boolean"), if v then Cil.brfalse fail else Cil.brtrue fail];
       Core.CPInt i -> emit (Cil.Ldloc value) |> next (expr (Core.CInt i)) |> next (emitAll [call "IntEquals" (-1), Cil.brfalse fail]);
       Core.CPString s -> emit (Cil.Ldloc value) |> next (ldstr s) |> next (emitAll [call "Equal" (-1), Cil.brfalse fail]);
-      Core.CPCon tag _ args ->
+      Core.CPCon tag n args ->
         let data = typeToken "Data" in
         let loadField = i::Int -> List.cons (Cil.Ldloc value) (loadSlot "Data" (List.length args) i) in
         emitAll [Cil.Ldloc value, Cil.castclass data, Cil.ldfld (member "Data.Shape"), Cil.ldfld (member "Shape.Tag"), Cil.LdcI4 tag, Cil.bneUn fail]
@@ -706,12 +768,13 @@ CilCodegen = module where [
                 Core.CPBind v -> newLocal |> andThen (l -> emitAll (loadField ip.first ++ [Cil.Stloc l]) |> next (setVar v (Local l)));
                 sub -> newLocal |> andThen (l -> emitAll (loadField ip.first ++ [force, Cil.Stloc l]) |> next (testPattern l sub fail))
               ]) (Util.indexed args))
+          |> next (rememberMatch n args value)
     ];
 
   private thunkSig = staticSig [object] [thunkType];
   private lambdaSig = staticSig [object] [objects, [object]];
 
-  private startMethod vars::Map<Int, Location> = modify (s::Cg -> { s | vars = vars, code = [], labelCount = 0, localCount = 0 });
+  private startMethod vars::Map<Int, Location> = modify (s::Cg -> { s | vars = vars, code = [], labelCount = 0, localCount = 0, matched = Map.empty });
 
   private localsToken count::Int =
     if count == 0 then ret 0
@@ -867,7 +930,7 @@ CilCodegen = module where [
     methods = Map.empty, methodCount = 2,
     globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], directs = Map.empty, nullaryFields = Map.empty, shapeFields = Map.empty, delegateFields = Map.empty, fieldDefs = [], fieldCount = 0,
     userStrings = Map.empty, usChunks = [[0]], usSize = 1,
-    localSigs = Map.empty, localSigOrder = [],
+    localSigs = Map.empty, localSigOrder = [], matched = Map.empty,
     front = [], back = [], owner = ""
   } :: Cg);
 

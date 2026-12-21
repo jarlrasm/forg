@@ -87,6 +87,16 @@ let rec private lambdas (e: CExpr) : VarId list * CExpr =
         v :: ps, b
     | _ -> [], e
 
+let private rebuiltBy (args: CPat list) : CExpr list option =
+    let field p =
+        match p with
+        | CPBind v -> Some(CLocal v)
+        | CPBool b -> Some(CBool b)
+        | _ -> None
+
+    let fields = List.map field args
+    if not args.IsEmpty && List.forall Option.isSome fields then Some(List.map Option.get fields) else None
+
 let rec private spine (e: CExpr) (args: CExpr list) =
     match e with
     | CApp(f, a) -> spine f (a :: args)
@@ -195,6 +205,7 @@ type private Compiler(name: string) =
         il.MarkLabel ready
 
     let nullaries = Dictionary<int * string * string list option, FieldBuilder>()
+    let matched = Dictionary<ILGenerator * string, LocalBuilder>(HashIdentity.Structural)
     let shapes = Dictionary<int * string * string list option, FieldBuilder>()
 
     let shapeField (key: int * string * string list option) =
@@ -323,6 +334,7 @@ type private Compiler(name: string) =
             this.EmitBinds(ctx, binds)
             this.Emit(ctx, body)
         | CCon(tag, n, fieldNames, []) -> il.Emit(OpCodes.Ldsfld, nullaryField (tag, n, fieldNames))
+        | CCon(_, n, _, args) when this.Matched(ctx, n, args).IsSome -> il.Emit(OpCodes.Ldloc, (this.Matched(ctx, n, args)).Value)
         | CCon(tag, n, fieldNames, args) ->
             il.Emit(OpCodes.Ldsfld, shapeField (tag, n, fieldNames))
 
@@ -614,10 +626,13 @@ type private Compiler(name: string) =
             let given, extra = List.splitAt n args
 
             for p, a in List.zip bound given do
-                let l = ctx.IL.DeclareLocal(typeof<obj>)
-                this.EmitLazy(ctx, a)
-                ctx.IL.Emit(OpCodes.Stloc, l)
-                ctx.Vars[p] <- IlLocal l
+                match a with
+                | CLocal v -> ctx.Vars[p] <- ctx.Vars[v]
+                | _ ->
+                    let l = ctx.IL.DeclareLocal(typeof<obj>)
+                    this.EmitLazy(ctx, a)
+                    ctx.IL.Emit(OpCodes.Stloc, l)
+                    ctx.Vars[p] <- IlLocal l
 
             let rest = List.foldBack (fun p b -> CLam(p, b)) unbound body
             let applied = List.fold (fun acc a -> CApp(acc, a)) rest extra
@@ -721,7 +736,7 @@ type private Compiler(name: string) =
             il.Emit(OpCodes.Ldstr, s)
             il.Emit(OpCodes.Call, prim "Equal")
             il.Emit(OpCodes.Brfalse, fail)
-        | CPCon(tag, _, args) ->
+        | CPCon(tag, n, args) ->
             il.Emit(OpCodes.Ldloc, value)
             il.Emit(OpCodes.Castclass, typeof<Data>)
             il.Emit(OpCodes.Ldfld, dataShape)
@@ -748,6 +763,34 @@ type private Compiler(name: string) =
                     il.Emit(OpCodes.Call, force)
                     il.Emit(OpCodes.Stloc, l)
                     this.Test(ctx, l, sub, fail))
+
+            match this.RebuildKey(ctx, n, rebuiltBy args) with
+            | Some key -> matched[(il, key)] <- value
+            | None -> ()
+
+    member _.RebuildKey(ctx: MethodCtx, n: string, args: CExpr list option) : string option =
+        let part a =
+            match a with
+            | CLocal v ->
+                match ctx.Vars.TryGetValue v with
+                | true, IlLocal l -> Some(sprintf "L%d" l.LocalIndex)
+                | _ -> None
+            | CBool b -> Some(sprintf "B%b" b)
+            | _ -> None
+
+        match args with
+        | Some(_ :: _ as args) ->
+            let parts = List.map part args
+            if List.forall Option.isSome parts then Some(String.Join(" ", n :: List.map Option.get parts)) else None
+        | _ -> None
+
+    member this.Matched(ctx: MethodCtx, n: string, args: CExpr list) : LocalBuilder option =
+        match this.RebuildKey(ctx, n, Some args) with
+        | Some key ->
+            match matched.TryGetValue((ctx.IL, key)) with
+            | true, value -> Some value
+            | _ -> None
+        | None -> None
 
     member this.Lambda(free: VarId list, param: VarId, body: CExpr) : MethodInfo =
         let m = newMethod "lambda" [| typeof<obj[]>; typeof<obj> |]
