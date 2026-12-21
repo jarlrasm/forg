@@ -1,0 +1,8 @@
+# A module in a subfolder: imported as `import Lib.Geometry.Vector;`.
+Vector = module where [
+  Vector = type x::Float, y::Float;
+
+  add a::Vector b::Vector = { x = a.x + b.x, y = a.y + b.y };
+  scale k::Float v::Vector = { x = k * v.x, y = k * v.y };
+  origin = { x = 0.0, y = 0.0 } :: Vector
+]

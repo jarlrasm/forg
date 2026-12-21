@@ -1,0 +1,4 @@
+ImportMissing = module where [
+  import Lib.Secrets;
+  main world::World = Console.print "hi" world
+]

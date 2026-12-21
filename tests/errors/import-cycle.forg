@@ -1,0 +1,4 @@
+ImportCycle = module where [
+  import Lib.CycleA;
+  main world::World = Console.print "{CycleA.a}" world
+]

@@ -150,6 +150,16 @@ and ImportEntry =
       Type: TypeExpr option
       Span: Span }
 
+/// `import Compiler.Lexer exposing [ tokenize; Token ]`
+and ModuleImport =
+    { /// The path, like ["Compiler"; "Lexer"]; the module is known by the last part.
+      Path: Name list
+      /// Names that can be used without the module name.
+      Exposing: Name list
+      Span: Span }
+
+    member i.ModuleName = (List.last i.Path).Text
+
 and ImportDecl =
     { Kind: string
       Namespace: string
@@ -164,6 +174,8 @@ and Decl =
     | DSigDecl of SigDecl
     /// `import dotnet "System" where [ pure Math.Sqrt; ... ]`
     | DImport of ImportDecl
+    /// `import Shapes;` another forg module, from Shapes.forg
+    | DModuleImport of ModuleImport
     /// `test "name" = expr`, run at compile time
     | DTest of name: string * nameSpan: Span * body: Expr * span: Span
 

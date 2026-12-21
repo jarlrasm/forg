@@ -215,6 +215,24 @@ Shapes = module where [
 
 Alt er offentlig med mindre det merkes `private`.
 
+### 4.1b Programmer over flere filer
+Hver fil inneholder én modul. `import` leser en annen fil relativt til filen som importerer:
+
+```
+import Shapes;                                  # Shapes.forg
+import Compiler.Lexer;                          # Compiler/Lexer.forg, modulen heter Lexer
+import Geometry.Vector exposing [ Vector; add ];
+```
+
+- **Kvalifiserte navn:** Toppnivånavnene brukes med modulnavnet foran: `Shapes.area`, `Shapes.Shape` og
+  `Shapes.Circle r`, også i mønstre.
+- **`exposing`:** Navnene som står der, kan i tillegg brukes uten modulnavn. En type tar med seg konstruktørene sine.
+- **Navn på filer og moduler:** Modulen i filen må hete det samme som filen. To filer i samme program kan ikke ha
+  moduler med samme navn.
+- **`private`:** Navn merket `private` kan bare brukes i sin egen modul.
+- **Hele programmet kompileres samlet.** Compile-time-tester i importerte moduler kjøres også.
+- **Ingen sykler:** Moduler kan ikke importere hverandre i en sirkel.
+
 ### 4.2 Signaturer og abstrakte typer
 En signatur (modultype) beskriver hva en modul har. Typer i en signatur kan være abstrakte.
 
@@ -809,6 +827,16 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Ikke tilgjengelig på wasm:** `import dotnet`, `Http.*` og `simulate` når programmet kjører. Compile-time-tester
   med `simulate` virker, fordi de kjøres av kompilatoren. Kompilatoren peker på stedet i koden.
 - **Ikke implementert ennå:** WIT-import, `export`, DOM og JSPI.
+
+### Forberedelse til self-hosting: programmer over flere filer
+- **Imports:** `import X;`, `import A.B.X;` og `exposing`, som beskrevet i §4.1b.
+- **Omdøping som kjenner skop:** Hver importert moduls toppnivånavn får modulnavnet som prefiks, men lokale variabler
+  med samme navn får være i fred (`src/Forg.Syntax/Modules.fs`).
+- **Navn i utskrift:** `show` viser konstruktører og records uten modulnavn, som i kildekoden.
+- **Feilmeldinger:** for manglende moduler (med forslag), feil modulnavn, import-sykler, private navn, ukjente navn i
+  `exposing`, og navn som finnes i en importert modul men brukes ukvalifisert.
+- **Rettet feil:** Typesjekkerens tellere var globale, så to kompileringer samtidig kunne ødelegge for hverandre.
+  De er nå trådlokale.
 
 Milepælene:
 

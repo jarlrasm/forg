@@ -1,0 +1,24 @@
+# A module that imports another module, has private helpers and its own compile-time tests.
+Shapes = module where [
+  import Geometry.Vector exposing [ Vector; add ];
+
+  Shape = type | Circle center::Vector radius::Float | Rect corner::Vector w::Float h::Float;
+
+  area s::Shape =
+    match s [
+      Circle _ r -> pi * square r;
+      Rect _ w h -> w * h
+    ];
+
+  # Moving a shape uses the exposed `add`; `scale` is used qualified.
+  move by::Vector s::Shape =
+    match s [
+      Circle c r -> Circle (add c by) r;
+      Rect c w h -> Rect (add c (Vector.scale 1.0 by)) w h
+    ];
+
+  private pi = 3.0;
+  private square x::Float = x * x;
+
+  test "area of a circle" = area (Circle Vector.origin 2.0) == 12.0
+]

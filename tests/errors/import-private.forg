@@ -1,0 +1,4 @@
+ImportPrivate = module where [
+  import Lib.Secret;
+  main world::World = Console.print "{Secret.visible + Secret.hidden}" world
+]

@@ -256,7 +256,15 @@ let private unknownName (kind: string) (name: Name) (candidates: string seq) : D
         | [] -> []
         | xs -> [ Text "These names seem close though:"; Block(String.concat "\n" xs) ]
 
+    let inModule =
+        candidates |> Seq.tryFind (fun c -> c.EndsWith("." + name.Text) && System.Char.IsUpper c[0] && c.Split('.').Length = 2)
+
     let hint =
+        match close, inModule with
+        | _, Some q when not (name.Text.Contains ".") ->
+            let m = q.Substring(0, q.IndexOf '.')
+            Some(sprintf "%s is defined in the %s module. Write %s, or add it to the import: `import ... exposing [ %s ]`." (code name.Text) (code m) (code q) name.Text)
+        | _ ->
         match close with
         | [] when System.Char.IsUpper name.Text[0] && not (name.Text.Contains ".") ->
             Some "Constructors must be declared in a type, like `Shape = type | Circle r::Float | Square s::Float`."
@@ -306,7 +314,7 @@ let rec private couldMatch (a: Type) (b: Type) =
 /// Does the type contain a type variable that has been generalised (is polymorphic)?
 let rec private hasGenericVar (t: Type) =
     match prune t with
-    | TVar v -> v.Level > currentLevel
+    | TVar v -> v.Level > TypeState.Level
     | TCon(_, args) -> List.exists hasGenericVar args
     | TFn(a, b) -> hasGenericVar a || hasGenericVar b
     | _ -> false
@@ -415,10 +423,10 @@ type Checker(m: Module, target: Prelude.Target) =
                   Hidden = hidden }
 
         // Built-in sum types.
-        currentLevel <- 1
+        TypeState.Level <- 1
         let a = freshVar ()
         let e = freshVar ()
-        currentLevel <- 0
+        TypeState.Level <- 0
 
         let idOf t =
             match t with
@@ -480,7 +488,7 @@ type Checker(m: Module, target: Prelude.Target) =
 
         for s in sigDecls do
             try
-                currentLevel <- 1
+                TypeState.Level <- 1
                 let vars = Dictionary<string, Type>()
                 let paramVars = s.TParams |> List.map (fun p -> let v = freshVar () in vars[p.Text] <- v; v)
                 let abstractVars = s.Abstract |> List.map (fun a -> let v = freshVar () in vars[a.Text] <- v; v)
@@ -504,13 +512,13 @@ type Checker(m: Module, target: Prelude.Target) =
 
                 if not s.Abstract.IsEmpty then
                     sigAbstract[s.Name.Text] <- s.Abstract |> List.map (fun a -> a.Text)
-                    visibleArity[s.Name.Text] <- s.TParams.Length
+                    TypeState.VisibleArity[s.Name.Text] <- s.TParams.Length
             with TypeErr d ->
                 diagnostics.Add d
 
         for t in typeDecls do
             try
-                currentLevel <- 1
+                TypeState.Level <- 1
                 let vars = Dictionary<string, Type>()
                 let paramVars = t.TParams |> List.map (fun p -> let v = freshVar () in vars[p.Text] <- v; v)
                 let ids = paramVars |> List.map idOf
@@ -550,12 +558,19 @@ type Checker(m: Module, target: Prelude.Target) =
             with TypeErr d ->
                 diagnostics.Add d
 
-        currentLevel <- 0
+        TypeState.Level <- 0
 
     // ---- names ------------------------------------------------------------
 
+    /// Every top-level name in the program (including imported modules), known before checking.
+    let topLevelNames =
+        m.Decls
+        |> List.choose (function
+            | DValue v -> Some v.Name.Text
+            | _ -> None)
+
     let allNames (env: Env) =
-        Seq.concat [ env.Locals |> Map.toSeq |> Seq.map fst; globals.Keys :> seq<_>; builtins.Keys :> seq<_> ]
+        Seq.concat [ env.Locals |> Map.toSeq |> Seq.map fst; topLevelNames :> seq<_>; globals.Keys :> seq<_>; builtins.Keys :> seq<_> ]
 
     let tryValue (env: Env) (name: string) : Scheme option =
         match env.Locals.TryFind name with
@@ -722,6 +737,7 @@ type Checker(m: Module, target: Prelude.Target) =
 
     let rec infer (env: Env) (e: Expr) : Type =
         match e with
+        | EVar n when ctors.ContainsKey n.Text && not ctors[n.Text].Hidden -> instantiate ctors[n.Text].Scheme
         | EVar n -> withImplicits env e n.Text (lookupVar env e n) []
         | ECon n when not (ctors.ContainsKey n.Text) && (tryValue env n.Text).IsSome ->
             withImplicits env e n.Text (lookupVar env e n) []
@@ -1423,7 +1439,7 @@ type Checker(m: Module, target: Prelude.Target) =
 
         for comp in sccs do
             let group = comp |> List.map (fun n -> byName[n])
-            currentLevel <- currentLevel + 1
+            TypeState.Level <- TypeState.Level + 1
 
             // Signatures: a rigid version to check the body against, and a scheme for everyone else.
             let sigTypes =
@@ -1451,9 +1467,9 @@ type Checker(m: Module, target: Prelude.Target) =
                     (fun acc d ->
                         match sigTypes.TryFind d.Name.Text with
                         | Some(_, _, flex) ->
-                            currentLevel <- currentLevel - 1
+                            TypeState.Level <- TypeState.Level - 1
                             let s = generalize flex
-                            currentLevel <- currentLevel + 1
+                            TypeState.Level <- TypeState.Level + 1
                             Map.add d.Name.Text s acc
                         | None -> Map.add d.Name.Text (mono placeholders[d.Name.Text]) acc)
                     env.Locals
@@ -1482,7 +1498,7 @@ type Checker(m: Module, target: Prelude.Target) =
                     failed.Add d.Name.Text |> ignore
 
             settleOperators operatorsStart
-            currentLevel <- currentLevel - 1
+            TypeState.Level <- TypeState.Level - 1
 
             for d in group do
                 let scheme =
@@ -1651,15 +1667,15 @@ type Checker(m: Module, target: Prelude.Target) =
             | _ -> ()
 
     member this.Run() : Result<Checked, Diagnostic list> =
-        currentLevel <- 0
+        TypeState.Level <- 0
         declareTypes ()
         this.DeclareImports()
 
         let declareBuiltin name sigText =
             let te = Parser.parseType sigText
-            currentLevel <- 1
+            TypeState.Level <- 1
             let t = flexible (Dictionary()) te
-            currentLevel <- 0
+            TypeState.Level <- 0
             builtins[name] <- generalize t
 
         for name, sigText in Prelude.core do
@@ -1682,11 +1698,11 @@ type Checker(m: Module, target: Prelude.Target) =
             match d with
             | DTest(name, _, body, _) ->
                 try
-                    currentLevel <- 1
+                    TypeState.Level <- 1
                     unify (TestReason(name, body.Span)) tBool (infer testEnv body)
-                    currentLevel <- 0
+                    TypeState.Level <- 0
                 with TypeErr diag ->
-                    currentLevel <- 0
+                    TypeState.Level <- 0
                     if diag.Title <> "" then diagnostics.Add diag
             | _ -> ()
 

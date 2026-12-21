@@ -1,0 +1,13 @@
+-- UNKNOWN NAME ---------------------------- tests/errors/import-unqualified.forg
+
+I cannot find a `visible` variable:
+
+3│   main world::World = Console.print "{visible}" world
+                                         ^^^^^^^
+
+These names seem close though:
+
+    Secret.visible
+
+Hint: `visible` is defined in the `Secret` module. Write `Secret.visible`, or
+add it to the import: `import ... exposing [ visible ]`.

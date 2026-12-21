@@ -1,0 +1,13 @@
+-- IMPORT CYCLE ------------------------------------ tests/errors/Lib/CycleB.forg
+
+These modules import each other in a circle:
+
+1│ CycleB = module where [ import CycleA; b = 1 ]
+                           ^^^^^^^^^^^^^
+
+    tests/errors/Lib/CycleA.forg
+      -> tests/errors/Lib/CycleB.forg
+      -> tests/errors/Lib/CycleA.forg
+
+Hint: Modules cannot import each other. Move what they share into a module that
+both import.

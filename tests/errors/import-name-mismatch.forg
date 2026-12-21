@@ -1,0 +1,4 @@
+ImportNameMismatch = module where [
+  import Lib.Wrong;
+  main world::World = Console.print "hi" world
+]

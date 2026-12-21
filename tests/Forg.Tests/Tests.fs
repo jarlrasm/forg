@@ -17,6 +17,9 @@ let private repoRoot =
 
     up (DirectoryInfo AppContext.BaseDirectory)
 
+// Source paths in messages are relative to the repository root, and imports are read relative to them.
+do Directory.SetCurrentDirectory repoRoot
+
 let private dir name = Path.Combine(repoRoot, "tests", name)
 
 let private sources name =

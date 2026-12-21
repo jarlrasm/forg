@@ -1,0 +1,4 @@
+ImportUnknownExposed = module where [
+  import Lib.Secret exposing [ visibel ];
+  main world::World = Console.print "{visibel}" world
+]

@@ -1,0 +1,10 @@
+-- MODULE NAME MISMATCH ----------------------------- tests/errors/Lib/Wrong.forg
+
+This file is imported as `Wrong`, but the module in it is called `Right`:
+
+1│ Right = module where [ x = 1 ]
+   ^^^^^
+
+The name of the module has to match the name of its file.
+
+Hint: Rename the module to Wrong, or the file to Right.forg.

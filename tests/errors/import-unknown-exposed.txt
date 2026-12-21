@@ -1,0 +1,10 @@
+-- UNKNOWN EXPOSED NAME ---------------- tests/errors/import-unknown-exposed.forg
+
+The `Secret` module does not have anything called `visibel`:
+
+2│   import Lib.Secret exposing [ visibel ];
+                                  ^^^^^^^
+
+These names seem close though:
+
+    visible

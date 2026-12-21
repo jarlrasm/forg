@@ -40,7 +40,7 @@ let private withSpan (p: P<'a>) : P<'a * Span> =
 
 let keywords =
     set
-        [ "module"; "where"; "type"; "sig"; "let"; "in"; "if"; "then"; "else"; "match"; "import"; "pure"
+        [ "module"; "where"; "type"; "sig"; "let"; "in"; "if"; "then"; "else"; "match"; "import"; "exposing"; "pure"
           "private"; "implicit"; "test"; "try"; "catch"; "export" ]
 
 let private identChar c = isAsciiLetter c || isDigit c || c = '_' || c = '\''
@@ -144,6 +144,12 @@ let private stringPiece: P<string> =
 
 let private stringChars: P<string> = manyStrings stringPiece
 
+/// `Circle` or `Shapes.Circle`
+let private qualifiedUpper: P<Name> =
+    (withSpan (lexeme (attempt (upperRaw .>>. (pchar '.' >>. upperRaw))))
+     |>> fun ((m, n), sp) -> { Text = m + "." + n; Span = sp })
+    <|> upperIdent
+
 let private patAtom: P<Pattern> =
     let listPattern =
         getPosition
@@ -166,7 +172,7 @@ let private patAtom: P<Pattern> =
         [ intLiteral |>> PInt
           withSpan (lexeme (pchar '"' >>. stringChars .>> pchar '"')) |>> PString
           lowerIdent |>> (fun n -> if n.Text = "_" then PWild n.Span else PVar n)
-          upperIdent |>> (fun n -> PCon(n, [], n.Span))
+          qualifiedUpper |>> (fun n -> PCon(n, [], n.Span))
           listPattern
           sym "(" >>. pattern .>> sym ")" ]
     <?> "a pattern"
@@ -175,7 +181,7 @@ do
     patternRef.Value <-
         (getPosition
          >>= fun start ->
-             attempt (upperIdent .>>. many1 patAtom) >>= fun (n, args) ->
+             attempt (qualifiedUpper .>>. many1 patAtom) >>= fun (n, args) ->
                  spanFrom start |>> fun sp -> PCon(n, args, sp))
         <|> patAtom
 
@@ -533,17 +539,32 @@ let private importDecl: P<Decl> =
                           Span = esp }
             <?> "an imported member like `Math.Sqrt` or `pure Math.Sqrt :: Float -> Float`"
 
-        keyword "import" >>. (lexeme (pstring "dotnet") <?> "`dotnet`")
-        >>. (lexeme (pchar '"' >>. stringChars .>> pchar '"') <?> "a namespace in quotes, like \"System\"")
-        >>= fun ns ->
-            (keyword "where" >>. bracketBlock entry <??> sprintf "the import of \"%s\"" ns) >>= fun entries ->
+        let dotnetImport =
+            attempt (lexeme (pstring "dotnet") .>> notFollowedBy (pchar '.'))
+            >>. (lexeme (pchar '"' >>. stringChars .>> pchar '"') <?> "a namespace in quotes, like \"System\"")
+            >>= fun ns ->
+                (keyword "where" >>. bracketBlock entry <??> sprintf "the import of \"%s\"" ns) >>= fun entries ->
+                    spanFrom start
+                    |>> fun sp ->
+                        DImport
+                            { Kind = "dotnet"
+                              Namespace = ns
+                              Entries = entries
+                              Span = sp }
+
+        let exposed = (lowerIdent <|> upperIdent) <?> "a name to expose"
+
+        let moduleImport =
+            sepBy1 upperIdent (pchar '.') .>>. opt (keyword "exposing" >>. bracketBlock exposed)
+            >>= fun (path, exposing) ->
                 spanFrom start
                 |>> fun sp ->
-                    DImport
-                        { Kind = "dotnet"
-                          Namespace = ns
-                          Entries = entries
+                    DModuleImport
+                        { Path = path
+                          Exposing = defaultArg exposing []
                           Span = sp }
+
+        keyword "import" >>. (dotnetImport <|> moduleImport <?> "a module name like `Shapes`, or `dotnet`")
 
 do
     declRef.Value <-

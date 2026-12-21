@@ -1,0 +1,11 @@
+-- PRIVATE NAME -------------------------------- tests/errors/import-private.forg
+
+`hidden` is private to the `Secret` module:
+
+3│   main world::World = Console.print "{Secret.visible + Secret.hidden}" world
+                                                          ^^^^^^^^^^^^^
+
+Only code in tests/errors/Lib/Secret.forg can use it.
+
+Hint: Remove `private` from its definition in tests/errors/Lib/Secret.forg if
+other modules should use it.

@@ -1,0 +1,4 @@
+ImportUnqualified = module where [
+  import Lib.Secret;
+  main world::World = Console.print "{visible}" world
+]

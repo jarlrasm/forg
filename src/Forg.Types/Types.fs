@@ -47,16 +47,37 @@ let tMaybe a = TCon("Maybe", [ a ])
 let tResult a e = TCon("Result", [ a; e ])
 let tEffect = TFn(tWorld, tWorld)
 
-let mutable private nextId = 0
-let mutable currentLevel = 0
+/// The checker's state, per thread, so several programs can be checked at the same time (the tests do).
+type TypeState =
+    [<System.ThreadStatic; DefaultValue>]
+    static val mutable private nextId: int
+
+    [<System.ThreadStatic; DefaultValue>]
+    static val mutable private level: int
+
+    [<System.ThreadStatic; DefaultValue>]
+    static val mutable private arity: Dictionary<string, int>
+
+    static member NextId() =
+        TypeState.nextId <- TypeState.nextId + 1
+        TypeState.nextId
+
+    /// The current let-nesting level, for generalisation.
+    static member Level
+        with get () = TypeState.level
+        and set v = TypeState.level <- v
+
+    /// Signatures with abstract type members carry them as extra, hidden type arguments.
+    /// This records how many arguments the user sees, so they are printed the way they were written.
+    static member VisibleArity =
+        if isNull TypeState.arity then TypeState.arity <- Dictionary<string, int>()
+        TypeState.arity
 
 let freshVar () =
-    nextId <- nextId + 1
-
     TVar
-        { Id = nextId
+        { Id = TypeState.NextId()
           Link = None
-          Level = currentLevel
+          Level = TypeState.Level
           Constraints = [] }
 
 let freshConstrained c =
@@ -84,10 +105,6 @@ let rec resolve t =
 // ---------------------------------------------------------------------------
 // Printing
 
-/// Signatures with abstract type members carry them as extra, hidden type arguments.
-/// This records how many arguments the user sees, so they are printed the way they were written.
-let visibleArity = Dictionary<string, int>()
-
 /// Prints types with stable names for type variables (a, b, c ...) within one message.
 type Printer() =
     let names = Dictionary<int, string>()
@@ -108,7 +125,7 @@ type Printer() =
         | TCon(n, []) -> n
         | TCon(n, args) ->
             let shown =
-                match visibleArity.TryGetValue n with
+                match TypeState.VisibleArity.TryGetValue n with
                 | true, k -> List.truncate k args
                 | _ -> args
 
@@ -228,7 +245,7 @@ let generalize (t: Type) : Scheme =
 
     let rec go t =
         match prune t with
-        | TVar v when v.Level > currentLevel -> vars.Add v.Id |> ignore
+        | TVar v when v.Level > TypeState.Level -> vars.Add v.Id |> ignore
         | TCon(_, args) -> List.iter go args
         | TFn(a, b) ->
             go a

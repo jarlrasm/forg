@@ -12,9 +12,11 @@ type Compiled =
 /// Parse, type check for `target`, lower, evaluate at compile time and run the tests.
 /// On failure the diagnostics include errors and any warnings.
 let compileFor (target: Prelude.Target) (file: string) (source: string) : Result<Compiled, Diagnostic list> =
-    match Parser.parseModule file source with
-    | Result.Error d -> Result.Error [ d ]
-    | Result.Ok m ->
+    match Modules.load file source Parser.parseModule with
+    | Result.Error ds -> Result.Error ds
+    | Result.Ok loaded ->
+        let m = loaded.Program
+
         match Check.check target m with
         | Result.Error ds -> Result.Error ds
         | Result.Ok checkedModule ->
@@ -139,8 +141,14 @@ let runWasm (host: string) (wasm: string) =
 
 /// Render diagnostics for a source file.
 let renderDiagnostics (useColor: bool) (file: string) (source: string) (ds: Diagnostic list) =
-    let lines = source.Replace("\r\n", "\n").Split('\n')
-    render useColor (fun f -> if f = file then lines else [||]) ds
+    let split (s: string) = s.Replace("\r\n", "\n").Split('\n')
+    let lines = split source
+
+    // Diagnostics in imported modules show lines from their files.
+    render useColor (fun f ->
+        if f = file then lines
+        elif System.IO.File.Exists f then split (System.IO.File.ReadAllText f)
+        else [||]) ds
 
 /// Run a compiled program with `dotnet`, passing stdio through. Returns its exit code.
 let runDll (dll: string) (dumpGraph: bool) (args: string list) =

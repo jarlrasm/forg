@@ -71,6 +71,12 @@ type Program =
 // ---------------------------------------------------------------------------
 // Lowering
 
+/// The name a constructor or record has at run time (shown by `show`): without the module prefix.
+let private unqualified (name: string) =
+    match name.LastIndexOf '.' with
+    | -1 -> name
+    | i -> name.Substring(i + 1)
+
 type private Lowerer(c: Checked) =
     let mutable next = 0
     let globalNames = c.Globals.Keys |> HashSet
@@ -117,6 +123,7 @@ type private Lowerer(c: Checked) =
         let go = lowerExpr scope
 
         match e with
+        | EVar n when c.Ctors.ContainsKey n.Text && not (scope.ContainsKey n.Text) -> constructor n.Text
         | EVar n -> reference scope e n.Text
         | ECon n when n.Text = "True" || n.Text = "False" || c.Ctors.ContainsKey n.Text -> constructor n.Text
         | ECon n -> reference scope e n.Text
@@ -124,7 +131,7 @@ type private Lowerer(c: Checked) =
         | EModule(decls, _) ->
             let info = c.ModuleOf[e]
             let scope', binds = group scope decls
-            let value = CCon(0, info.Name, Some info.FieldNames, info.FieldNames |> List.map (fun f -> CLocal scope'[f]))
+            let value = CCon(0, unqualified info.Name, Some info.FieldNames, info.FieldNames |> List.map (fun f -> CLocal scope'[f]))
             if binds.IsEmpty then value else CLet(binds, value)
         | EInt(i, _) -> CInt i
         | EFloat(f, _) -> CFloat f
@@ -196,7 +203,7 @@ type private Lowerer(c: Checked) =
         | ERecord(fields, _) ->
             let info = c.RecordOf[e]
             let byName = fields |> List.map (fun (n, v) -> n.Text, v) |> Map.ofList
-            CCon(0, info.Name, Some info.FieldNames, info.FieldNames |> List.map (fun f -> go byName[f]))
+            CCon(0, unqualified info.Name, Some info.FieldNames, info.FieldNames |> List.map (fun f -> go byName[f]))
         | EUpdate(r, fields, _) ->
             let info = c.RecordOf[e]
             CUpdate(go r, fields |> List.map (fun (n, v) -> info.Index n.Text, go v))
@@ -258,7 +265,7 @@ type private Lowerer(c: Checked) =
         | _ ->
             let info = c.Ctors[name]
             let vars = List.init info.Arity (fun _ -> fresh ())
-            let body = CCon(info.Tag, name, None, vars |> List.map CLocal)
+            let body = CCon(info.Tag, unqualified name, None, vars |> List.map CLocal)
             List.foldBack (fun v acc -> CLam(v, acc)) vars body
 
     and lowerPattern (scope: Map<string, VarId>) (p: Pattern) : CPat * Map<string, VarId> =
@@ -282,7 +289,7 @@ type private Lowerer(c: Checked) =
                         p' :: acc, sc')
                     ([], scope)
 
-            CPCon(info.Tag, n.Text, List.rev args'), scope'
+            CPCon(info.Tag, unqualified n.Text, List.rev args'), scope'
         | PList(items, rest, _) ->
             let items', scope' =
                 items
