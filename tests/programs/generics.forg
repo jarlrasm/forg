@@ -24,7 +24,7 @@ Generics = module where [
 
   main world::World =
     Console.print "{swap { first = 1, second = "one" }}" world
-      ! Console.print "{toList (List.foldl insert Leaf [5, 3, 8, 1, 4])}"
-      ! Console.print "{List.take 5 naturals} {len [1, 2, 3]} {firstOr 0 []}"
-      ! Console.print "{List.map (x -> x * x) (List.range 1 5) |> List.sum}"
+      before Console.print "{toList (List.foldl insert Leaf [5, 3, 8, 1, 4])}"
+      before Console.print "{List.take 5 naturals} {len [1, 2, 3]} {firstOr 0 []}"
+      before Console.print "{List.map (x -> x * x) (List.range 1 5) |> List.sum}"
 ]

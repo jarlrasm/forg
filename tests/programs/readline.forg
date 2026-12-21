@@ -1,8 +1,8 @@
 ReadLine = module where [
   main world::World =
-    Console.print "Who is there?" world ! greetAll;
+    Console.print "Who is there?" world before greetAll;
 
   greetAll world::World =
     Console.readLine (name ->
-      if name == "" then (w -> w) else Console.print "Hello, {name}!" ! greetAll) world
+      if name == "" then (w -> w) else Console.print "Hello, {name}!" before greetAll) world
 ]

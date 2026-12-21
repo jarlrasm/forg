@@ -29,15 +29,15 @@ dependencies allow. The language has two backends, .NET and WebAssembly, and the
 
 ## 1. Core principles
 
-- **Lazy.** Everything is evaluated lazily. Strictness is the compiler's job (strictness analysis and partial
-  evaluation), and has no syntax.
+- **Lazy.** Everything is evaluated lazily. Strictness is mostly the compiler's job (strictness analysis and partial
+  evaluation). Where it matters, postfix `!` says that a value is evaluated at once (§2.8).
 - **Pure.** Functions have no side effects. The only thing that "does something" is a `World` returned from an
   entrypoint.
 - **Partial evaluation at compile time.** The compiler tries to evaluate everything that does not depend on World
   or runtime input. The evaluation has a budget, in steps or time. If the compiler does not finish, the expression
   becomes ordinary runtime code, and the compiler gives a warning.
-- **Parallelism from dependencies.** Effects run in parallel unless data or an explicit barrier (`!`) says
-  otherwise.
+- **Parallelism from dependencies.** Effects run in parallel unless data or an explicit barrier (`before`)
+  says otherwise.
 - **Good error messages.** The compiler's error messages are part of the language. Elm is the model.
 - **Self-hosting.** The bootstrap compiler is written in F#, but forg will in time compile itself.
 
@@ -137,7 +137,8 @@ The set is fixed. Users cannot define their own operators, but the operators are
 | `\|>` | pipeline: `x \|> f` = `f x` | – |
 | `>>` | composition: `f >> g` = `x -> g (f x)` | – |
 | `&` | merge World values or effects | – |
-| `!` | barrier (postfix and infix, see §5.4) | – |
+| `before` | order: `a before b` = "a done, then b" (§5.4) | – |
+| `!` | postfix: evaluate now (§2.8); on a World or an effect, a barrier (§5.4) | – |
 
 `::` is a type annotation. So there is no cons operator; the list pattern `[x, ...rest]` and `List.cons` are used
 instead.
@@ -154,6 +155,25 @@ person = Json.deserialize::<Person> text;
 ```
 
 `::<` is unambiguous, so `a < b` always works as a comparison.
+
+### 2.8 Evaluating now: `!`
+Postfix `x!` evaluates `x` as soon as the expression around it is evaluated, instead of when `x` is first needed.
+It evaluates as far as the outermost constructor, so `(f x)!` builds the node that `f x` gives, but not the parts
+inside it. The value is the same as `x`; only the time it is computed changes.
+
+```
+map f p = Parser (s -> match run p s [
+  Done x rest consumed e -> Done (f x)! rest consumed e;      # build the value now, not when it is printed
+  failed -> failed
+]);
+```
+
+This is useful when a lazy value would otherwise keep a lot of memory alive: a pending `f x` holds on to `f`, `x`
+and everything they refer to until someone asks for the result. If computing `x` fails, the failure then shows
+up earlier.
+
+On a `World` or an effect, `!` is a barrier instead (§5.4). The compiler decides from the type. A value whose
+type is still open, as in `id x = x!`, is evaluated.
 
 ---
 
@@ -356,23 +376,23 @@ Where control flow depends on a result, the graph becomes **dynamic** and grows 
 ```
 echoAll world::World =
   Console.readLine (line ->
-    if line == "" then (w -> w) else Console.print line ! echoAll) world;
+    if line == "" then (w -> w) else Console.print line before echoAll) world;
 ```
 
 ### 5.4 Order and barriers
-- Order is decided **only** by data dependencies and `!`.
+- Order is decided **only** by data dependencies, `before` and `!`.
 - Two effects without a dependency can run in any order, even if they use the same resource
   (two `Console.print`). The exception is mutable foreign objects (§9.3).
-- `!` is a **full barrier**: Everything put on World up to and including the marked effect must be done before
-  effects on derived World values start.
-
-`!` comes in three forms:
+- `before` and postfix `!` on a World or an effect are **full barriers**: Everything put on World up to and
+  including the marked effect must be done before effects on derived World values start.
 
 ```
+Console.print "a" before Console.print "b"    # "a done, then b" (an effect)
 (Console.print "a" world)!                    # postfix on a World
 (Console.print "a")!                          # postfix on an effect: an effect with a barrier after it
-Console.print "a" ! Console.print "b"         # infix: "a done, then b" (an effect)
 ```
+
+On any other value, postfix `!` evaluates the value at once (§2.8).
 
 ### 5.5 Branching and `&`
 The same World can be passed to several effects. The branches are merged with `&`, which works both on World
@@ -450,7 +470,7 @@ main world::World = Console.lines (lines -> echo 1 lines) world;
 echo n::Int lines::List<String> =
   match lines [
     []              -> (w -> w);
-    [line, ...rest] -> Console.print "{n}: {line}" ! echo (n + 1) rest
+    [line, ...rest] -> Console.print "{n}: {line}" before echo (n + 1) rest
   ];
 ```
 
@@ -562,7 +582,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
 `Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
-a `!`. Browser-specific effects
+a `before`. Browser-specific effects
 (`Dom.*`, `Html.*`, `fetch`) go in the second group when they come.
 
 `forg check --target <target>` checks for a target (the default is `dotnet`). `wasm` is the same target as `wasi`,
@@ -647,7 +667,7 @@ because foreign objects are not thread-safe.
 
 - Effects that are ready at the same time (their barriers are done) run in the order they were put on World.
 - An effect never waits for an effect that was put on World earlier but is not ready yet. Otherwise an
-  effect after a `!` could wait for an effect that the `!` itself waits for.
+  effect after a `before` could wait for an effect that the `before` itself waits for.
 
 ### 9.4 DOM and UI
 The standard library follows the Elm architecture:
@@ -794,8 +814,8 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 
 ## 10. Runtime
 
-- **Graph:** A World points to a "frontier" of nodes. An effect becomes a node with dependencies. `!` makes a
-  barrier node, and `&` merges the frontier sets.
+- **Graph:** A World points to a "frontier" of nodes. An effect becomes a node with dependencies. `before` (and
+  postfix `!` on a World) makes a barrier node, and `&` merges the frontier sets.
 - **Scheduler:** Starts a node as soon as its dependencies are done. The program exits when all nodes and all
   deferred graph extensions are done.
 - **.NET:** Runs on the thread pool.
@@ -838,7 +858,7 @@ the text might not be a number.
 The compiler:
 - remembers *why* two types must be equal (which argument, which branch, which annotation), and shows only
   the parts of the types that differ
-- has its own messages for forg-specific errors: World that is not passed on, `!` on something that is not World,
+- has its own messages for forg-specific errors: World that is not passed on, `before` on something that is not World,
   and a continuation that does not return World
 - reports several independent errors, but never follow-on errors
 - writes the messages in English
@@ -1012,7 +1032,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 - Records, sum types, generics, `match` with exhaustiveness check, `if`, `let`/`where`, lambdas, currying and
   string interpolation.
 - HM inference with signatures and let polymorphism.
-- World with `!` (postfix and infix), `&`, continuations called at once with lazy promises, and a parallel
+- World with `before`, postfix `!`, `&`, continuations called at once with lazy promises, and a parallel
   scheduler on the thread pool.
 - Built-in functions: `Console.print`, `Console.readLine`, `File.readText`, `File.writeText` and `Time.sleep`,
   plus a small selection from `String`, `List`, `Int` and `Float` (see `src/Forg.Types/Prelude.fs`).
@@ -1230,6 +1250,9 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 ### Parser combinators in forg (`lib/Parsec.forg`)
 - **A library in FParsec style, written in forg.** It is meant for writing the compiler in forg.
 - **Input** is a `List<Int>` of code points. Backtracking is then just keeping the old state.
+- **Values are built as the parser goes:** `map` gives `Done (f x)!`, so the result of a parse is a tree of finished
+  nodes and not of pending `f x` applications. `manyCodes`, `many1Codes` and `skipWhile` read a run of characters
+  in one loop and are what `manySatisfy`, `many1Satisfy` and `spaces` are built on.
 - **Semantics as in FParsec:**
   - `orElse` tries the next alternative only when the first parser failed without consuming input.
   - `attempt` turns a failure after consuming into a failure without consuming.
@@ -1238,7 +1261,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 - **Pipelines instead of custom operators:** `succeed f |> keep p |> skip q`. There are also `map`, `map2`,
   `map3`, `andThen`, `next` (FParsec's `>>.`), `between`, `choice`, `optional`, `many`, `many1`, `skipMany`, `sepBy`,
   `sepBy1`, `sepEndBy`, `chainl1`, `lookahead`, `notFollowedBy`, `position`, `eof`, `satisfy`, `char`, `string`,
-  `manySatisfy`, `many1Satisfy`, `spaces`, `spaces1`, `int` and `float`.
+  `manyCodes`, `many1Codes`, `skipWhile`, `manySatisfy`, `many1Satisfy`, `spaces`, `spaces1`, `int` and `float`.
 - **Recursive grammars** can refer to themselves directly, because the definitions are lazy. No
   `createParserForwardedToRef` is needed.
 - `Parsec.parse p text` gives `Result<a, Problem>`, and `Parsec.describe` gives the text
@@ -1572,6 +1595,18 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 - **500 on a crash** has the text "Internal Server Error" on Node and an empty body on .NET.
 - **A callback that fails** where JS does not look at the promise (such as `setTimeout`) is only noted as `forg: …` on
   stderr.
+
+### `before` and evaluating with `!`
+- **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the
+  lowest precedence and right-associative, as `!` was. Earlier entries in this section use the old spelling.
+- **Postfix `!` evaluates any value now (§2.8).** On a World or an effect it is still a barrier. The type checker
+  records which one each `!` is, and the lowering to the core language gives `CForce` for a value and a barrier for
+  a World or an effect. Before, `!` on a value that was not World was a type error; the test for it is now
+  `tests/errors/before-on-value`.
+- **Parsec builds values as it goes:** forgc parsing itself (`compiler/Forgc.forg` and its imports) on .NET went
+  from 4.0 s and 450 MB peak to 3.1 s and 273 MB with workstation GC, and from 3.1 s and 1.06 GB to 2.7 s and
+  0.77 GB with server GC (4 heaps). Before, most of the live heap during a parse was pending `f x` applications
+  from `Parsec.map`.
 
 The milestones:
 

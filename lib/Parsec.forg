@@ -77,7 +77,7 @@ Parsec = module where [
   map f p::Parser<a> =
     Parser (s::State ->
       match run p s [
-        Done x rest consumed e -> Done (f x) rest consumed e;
+        Done x rest consumed e -> Done (f x)! rest consumed e;
         Failed consumed e -> Failed consumed e
       ]);
 
@@ -167,7 +167,7 @@ Parsec = module where [
 
   private manyFrom p::Parser<a> s::State acc::List<a> consumed::Bool problem::Problem =
     match run p s [
-      Done x rest True e -> manyFrom p rest (List.cons x acc) True e;
+      Done x rest True e -> manyFrom p rest (List.cons x acc)! True e;
       Done _ _ False _ -> Failed consumed (failing s.pos "`many` was given a parser that succeeds without reading anything");
       Failed True e -> Failed True e;
       Failed False e -> Done (List.reverse acc) s consumed (merge problem e)
@@ -271,7 +271,7 @@ Parsec = module where [
       [c, ...rest] ->
         if pred c then
           let next = advance pos c in
-          if next.offset + next.line + next.column > 0 then scan name pred s rest next (List.cons c acc) True
+          if next.offset + next.line + next.column > 0 then scan name pred s rest next (List.cons c acc)! True
           else stopScan name s input pos acc consumed
         else stopScan name s input pos acc consumed;
       [] -> stopScan name s input pos acc consumed
@@ -287,7 +287,7 @@ Parsec = module where [
       [c, ...rest] ->
         if pred c then
           let next = advance pos c in
-          if next.offset + next.line + next.column > 0 then skipFrom name pred s rest next (count + 1)
+          if next.offset + next.line + next.column > 0 then skipFrom name pred s rest next (count + 1)!
           else stopSkip name s input pos count
         else stopSkip name s input pos count;
       [] -> stopSkip name s input pos count

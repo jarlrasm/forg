@@ -1,0 +1,20 @@
+Evaluate = module where [
+  Box<a> = type | Box a;
+
+  boxed f x = Box (f x)!;
+
+  open b::Box<a> = match b [ Box v -> v ];
+
+  sumTo n::Int acc::Int = if n == 0 then acc else sumTo (n - 1) (acc + n)!;
+
+  same x = x!;
+
+  test "a value is the same after !" = open (boxed (x -> x * 2) 21) == 42;
+  test "! in an accumulator" = sumTo 10000 0 == 50005000;
+  test "! on an open type" = same "forg" == "forg";
+
+  main world::World =
+    Console.print "{open (boxed String.toUpper "lazy")} {sumTo 1000 0} {same 7}" world
+      before (Console.print "barrier")!
+      before Console.print "done"
+]

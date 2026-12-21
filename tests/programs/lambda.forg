@@ -5,8 +5,8 @@ Lambda = module where [
 
   main world::World =
     Console.print "{List.map (f -> f 10) adders}" world
-      ! Console.print "{twice (add 5) 1} {(twice >> twice) (x -> x * 2) 1}"
-      ! Console.print (greet "lambda")
+      before Console.print "{twice (add 5) 1} {(twice >> twice) (x -> x * 2) 1}"
+      before Console.print (greet "lambda")
     where [
       adders = List.map add [1, 2, 3];
       greet name = let excl = s -> s ++ "!" in excl "Hello {name}"

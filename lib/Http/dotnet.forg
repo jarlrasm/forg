@@ -50,18 +50,18 @@ Http = module where [
       LoggingBuilderExtensions.ClearProviders (WebApplicationBuilder.Logging builder) (orFail (_ ->
         WebApplicationBuilder.Build builder (orFail (app ->
           RunExtensions.Run app (ctx -> onRequest handler ctx)
-            ! WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))) world;
+            before WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))) world;
 
   private orFail next r =
     match r [
       Ok x -> next x;
-      Err e -> Console.printError "Http.serve: {e}" ! Process.exit 1
+      Err e -> Console.printError "Http.serve: {e}" before Process.exit 1
     ];
 
   private onRequest handler::Handler ctx world::World =
     Ref.new 0 (answers -> w ->
       handler (toRequest ctx) (resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse ctx resp else (x -> x))) w
-        ! Ref.read answers (n -> if n == 0 then writeResponse ctx (text 500 "The handler did not respond.") else (x -> x))) world;
+        before Ref.read answers (n -> if n == 0 then writeResponse ctx (text 500 "The handler did not respond.") else (x -> x))) world;
 
   private toRequest ctx =
     let req = HttpContext.Request ctx in
@@ -91,14 +91,14 @@ Http = module where [
     if length < 0 then world
     else
       HttpResponse.set_StatusCode response resp.status world
-        ! writeHeaders (HttpResponse.Headers response) resp.headers
-        ! HttpResponse.set_ContentLength response length
-        ! HttpResponseWritingExtensions.WriteAsync response body CancellationToken.None
-        ! HttpResponse.CompleteAsync response;
+        before writeHeaders (HttpResponse.Headers response) resp.headers
+        before HttpResponse.set_ContentLength response length
+        before HttpResponseWritingExtensions.WriteAsync response body CancellationToken.None
+        before HttpResponse.CompleteAsync response;
 
   private writeHeaders target hs::List<Header> world::World =
     match hs [
       [] -> world;
-      [h, ...rest] -> HeaderDictionaryExtensions.Append target h.name (StringValues.new h.value) world ! writeHeaders target rest
+      [h, ...rest] -> HeaderDictionaryExtensions.Append target h.name (StringValues.new h.value) world before writeHeaders target rest
     ]
 ]

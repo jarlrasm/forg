@@ -33,7 +33,7 @@ Modules = module where [
 
   main world::World =
     Console.print (listAll people) world
-      ! Console.print (listAll {Shouting} people)
-      ! Console.print (twice 7)
-      ! Console.print (DescribePerson.describe { name = "Grace", age = 85 })
+      before Console.print (listAll {Shouting} people)
+      before Console.print (twice 7)
+      before Console.print (DescribePerson.describe { name = "Grace", age = 85 })
 ]

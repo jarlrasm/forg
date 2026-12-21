@@ -34,7 +34,7 @@ let private withSpan (p: P<'a>) : P<'a * Span> =
 let keywords =
     set
         [ "module"; "where"; "type"; "sig"; "let"; "in"; "if"; "then"; "else"; "match"; "import"; "exposing"; "pure"
-          "private"; "implicit"; "test"; "try"; "catch"; "export" ]
+          "private"; "implicit"; "test"; "try"; "catch"; "export"; "before" ]
 
 let private identChar c = isAsciiLetter c || isDigit c || c = '_' || c = '\''
 
@@ -265,22 +265,13 @@ let private atom (allowList: bool) : P<Expr> =
           (if allowList then listLiteral else pzero) ]
     <?> "an expression"
 
-let private atomStart: P<unit> =
-    followedBy (
-        choice
-            [ lowerRaw >>= notKeyword >>% ()
-              upperRaw >>% ()
-              satisfy isDigit >>% ()
-              anyOf "\"([{" >>% () ]
-    )
-
 let private postfixed (allowList: bool) : P<Expr> =
     let field =
         lexeme (pchar '.') >>. lowerIdent
         |>> fun f -> fun (acc: Expr) -> EField(acc, f, Span.Union(acc.Span, f.Span))
 
     let bang =
-        withSpan (attempt (pchar '!' >>. notFollowedBy (pchar '=') >>. markEnd >>. ws >>. notFollowedBy atomStart))
+        withSpan (attempt (pchar '!' >>. notFollowedBy (pchar '=') >>. markEnd >>. ws))
         |>> fun (_, s) -> fun (acc: Expr) -> EBarrier(acc, Span.Union(acc.Span, s))
 
     let question =
@@ -295,7 +286,7 @@ let private application (allowList: bool) : P<Expr> =
     |>> fun (f, args) -> args |> List.fold (fun acc a -> EApp(acc, a, Span.Union(acc.Span, a.Span))) f
 
 let private operatorTable =
-    [ "!", 0, true
+    [ "before", 0, true
       "&", 1, false
       "|>", 2, false
       ">>", 3, false
@@ -325,7 +316,7 @@ let private operator: P<Name> =
     let single =
         [ attempt (pstring "-" .>> notFollowedBy (pchar '>'))
           attempt (pstring "&" .>> notFollowedBy (pchar '&'))
-          attempt (pstring "!" .>> notFollowedBy (pchar '='))
+          attempt (pstring "before" .>> notFollowedBy (satisfy identChar))
           pstring "<"
           pstring ">"
           pstring "+"

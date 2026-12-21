@@ -10,4 +10,4 @@ After 2 arguments, the result has type:
     World
 
 Hint: The result is already a `World`. Maybe some arguments ended up in the
-wrong place, or you need `&` or `!` to combine effects?
+wrong place, or you need `&` or `before` to combine effects?

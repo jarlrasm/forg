@@ -22,15 +22,15 @@ DotNet = module where [
 
   main world::World =
     Console.print "{hypotenuse} {Math.Max 3 7} {Math.PI > 3.14} {Int32.Parse "nope" |> isErr}" world
-      ! Environment.GetEnvironmentVariable "FORG_TEST_VALUE" (v -> Console.print "env: {v}")
-      ! Guid.NewGuid (g -> Console.print "guid length: {String.length (orEmpty (resultMap Guid.ToString g))}")
-      ! StringBuilder.new (r -> match r [
+      before Environment.GetEnvironmentVariable "FORG_TEST_VALUE" (v -> Console.print "env: {v}")
+      before Guid.NewGuid (g -> Console.print "guid length: {String.length (orEmpty (resultMap Guid.ToString g))}")
+      before StringBuilder.new (r -> match r [
           Err e -> Console.print e;
           Ok sb ->
             StringBuilder.Append sb "a" (_ -> w -> w)
               & StringBuilder.Append sb "b" (_ -> w -> w)
               & StringBuilder.Append sb "c" (_ -> w -> w)
-              ! Console.print (String.Join "-" ["built", StringBuilder.ToString sb])
+              before Console.print (String.Join "-" ["built", StringBuilder.ToString sb])
         ])
     where [
       isErr r = match r [ Ok _ -> False; Err _ -> True ];

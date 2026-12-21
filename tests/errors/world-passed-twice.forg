@@ -1,4 +1,4 @@
 WorldPassedTwice = module where [
   main world::World =
-    Console.print "a" world ! Console.print "b" world
+    Console.print "a" world before Console.print "b" world
 ]

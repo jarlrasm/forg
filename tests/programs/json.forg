@@ -48,7 +48,7 @@ Json = module where [
 
   each lines = match lines [
     [] -> (w -> w);
-    [line, ...rest] -> Console.print (roundTrip line) ! each rest
+    [line, ...rest] -> Console.print (roundTrip line) before each rest
   ];
 
   roundTrip line = match Parsec.parse document line [

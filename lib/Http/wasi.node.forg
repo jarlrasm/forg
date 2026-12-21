@@ -20,21 +20,21 @@ Http = module where [
 
   serveWith cfg::Config handler::Handler world::World =
     NodeEvents.set_captureRejections True world
-      ! NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
-        Server.on server "error" (e -> Console.printError "Http.serve: {e}" ! Process.exit 1)
-          ! Server.listen server cfg.port cfg.address
-          ! NodeEvents.once server "close"));
+      before NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
+        Server.on server "error" (e -> Console.printError "Http.serve: {e}" before Process.exit 1)
+          before Server.listen server cfg.port cfg.address
+          before NodeEvents.once server "close"));
 
   private orFail next r =
     match r [
       Ok x -> next x;
-      Err e -> Console.printError "Http.serve: {e}" ! Process.exit 1
+      Err e -> Console.printError "Http.serve: {e}" before Process.exit 1
     ];
 
   private onRequest handler::Handler req res world::World =
     Ref.new 0 (answers -> w ->
       handler (toRequest req) (resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse res resp else (x -> x))) w
-        ! Ref.read answers (n -> if n == 0 then writeResponse res (text 500 "The handler did not respond.") else (x -> x))) world;
+        before Ref.read answers (n -> if n == 0 then writeResponse res (text 500 "The handler did not respond.") else (x -> x))) world;
 
   private toRequest req =
     let target = IncomingMessage.get_url req in
@@ -65,12 +65,12 @@ Http = module where [
   private writeResponse res resp::Response world::World =
     let body = match resp.body [ Empty -> ""; Text s -> s ] in
     ServerResponse.set_statusCode res resp.status world
-      ! writeHeaders res resp.headers
-      ! ServerResponse.end res body;
+      before writeHeaders res resp.headers
+      before ServerResponse.end res body;
 
   private writeHeaders res hs::List<Header> world::World =
     match hs [
       [] -> world;
-      [h, ...rest] -> ServerResponse.appendHeader res h.name h.value world ! writeHeaders res rest
+      [h, ...rest] -> ServerResponse.appendHeader res h.name h.value world before writeHeaders res rest
     ]
 ]

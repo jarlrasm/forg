@@ -1,0 +1,15 @@
+-- TYPE MISMATCH ------------------------------ tests/errors/before-on-value.forg
+
+The `before` operator does not work on this value:
+
+2│   greeting = "Hello" before Console.print "x";
+                ^^^^^^^
+
+It is:
+
+    String
+
+But this needs a `World` or an effect (`World -> World`).
+
+Hint: `before` and `&` work on a `World`, or on an effect, which is a function
+from `World` to `World`. Make sure the world has been passed in.

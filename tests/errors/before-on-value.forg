@@ -1,0 +1,4 @@
+BeforeOnValue = module where [
+  greeting = "Hello" before Console.print "x";
+  main world::World = Console.print greeting world
+]

@@ -19,10 +19,10 @@ Diagnostics = module where [
 
   noSpan = span "<builtin>" (pos 0 0) (pos 0 0);
 
-  private before a::Pos b::Pos = a.line < b.line || (a.line == b.line && a.col <= b.col);
+  private precedes a::Pos b::Pos = a.line < b.line || (a.line == b.line && a.col <= b.col);
 
   union a::Span b::Span =
-    span a.file (if before a.start b.start then a.start else b.start) (if before b.end a.end then a.end else b.end);
+    span a.file (if precedes a.start b.start then a.start else b.start) (if precedes b.end a.end then a.end else b.end);
 
   error title::String s::Span intro::String details::List<Para> hint::Maybe<String> =
     ({ severity = Error, title = title, span = s, intro = intro, details = details, hint = hint } :: Diagnostic);

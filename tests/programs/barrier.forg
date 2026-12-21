@@ -1,7 +1,7 @@
 Barrier = module where [
   main world::World =
-    Console.print "one" world ! Console.print "two" ! Console.print "three" ! countdown 3;
+    Console.print "one" world before Console.print "two" before Console.print "three" before countdown 3;
 
   countdown n::Int =
-    if n == 0 then Console.print "liftoff" else Console.print "{n}" ! countdown (n - 1)
+    if n == 0 then Console.print "liftoff" else Console.print "{n}" before countdown (n - 1)
 ]

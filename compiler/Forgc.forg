@@ -52,7 +52,7 @@ Forgc = module where [
               Ok loaded -> withUniverse o loaded (u -> if o.command == "core" then coreOf o u loaded else if o.command == "build" then buildOf o u loaded else if o.command == "check" then checkOf o u loaded else typesOf u loaded);
               Err p -> report p.second p.first
             ]);
-          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w ! Process.exit 1
+          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w before Process.exit 1
         ]) world
     else if o.command == "resolve" && o.file != "" then
       File.readText o.file (r ->
@@ -62,15 +62,15 @@ Forgc = module where [
               Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)));
               Err p -> report p.second p.first
             ]);
-          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w ! Process.exit 1
+          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w before Process.exit 1
         ]) world
     else if o.command == "parse" && o.file != "" then
       readFirst [o.file] (found ->
         match found [
           Just source -> load o.libraries [source] Map.empty Map.empty finish;
-          Nothing -> w -> Console.printError "forgc: I cannot find the file {o.file}" w ! Process.exit 1
+          Nothing -> w -> Console.printError "forgc: I cannot find the file {o.file}" w before Process.exit 1
         ]) world
-    else Console.print usage world ! Process.exit (if o.command == "" then 0 else 1);
+    else Console.print usage world before Process.exit (if o.command == "" then 0 else 1);
 
   private programOf loaded::Modules.Loaded = loaded.program;
 
@@ -86,7 +86,7 @@ Forgc = module where [
             let u = DotNet.universe assemblies in
             if Util.all (t::Util.Pair<String, String> -> Util.isJust (DotNet.findType u t.first t.second)) (importedTypes loaded.program) then k u
             else readFrameworks [Util.pair dir netCore, Util.pair (String.replace netCore aspNetCore dir) aspNetCore] (Map.keys u.loaded) [] (more -> k (DotNet.add u more)));
-          Nothing -> w -> Console.printError "forgc: I cannot find the .NET runtime that `import dotnet` reads types from. Pass its folder with `--dotnet <folder>`, like `--dotnet /usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.0`." w ! Process.exit 1
+          Nothing -> w -> Console.printError "forgc: I cannot find the .NET runtime that `import dotnet` reads types from. Pass its folder with `--dotnet <folder>`, like `--dotnet /usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.0`." w before Process.exit 1
         ])
     ];
 
@@ -200,14 +200,14 @@ Forgc = module where [
         let notRun = List.length (List.filter (d::Diagnostic -> d.title == "TEST NOT RUN") warnings) in
         let tests = List.length program.tests - notRun in
         let passed = (if tests > 0 then " {plural tests "test"} passed." else "") ++ (if notRun > 0 then " {plural notRun "test"} not run." else "") in
-        printWarnings loaded.sources warnings w ! Console.print "No errors in {o.file}.{passed}";
+        printWarnings loaded.sources warnings w before Console.print "No errors in {o.file}.{passed}";
       Failed ds -> report loaded.sources ds
     ];
 
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
-    if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w ! Process.exit 1
+    if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w before Process.exit 1
     else match compileProgram o u loaded [
-      Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w ! emitProgram o loaded program frameworks;
+      Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w before emitProgram o loaded program frameworks;
       Failed ds -> report loaded.sources ds
     ];
 
@@ -225,10 +225,10 @@ Forgc = module where [
         Ok runtime ->
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
           File.writeBytes dll (CilCodegen.compile program)
-            ! File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") (CilCodegen.runtimeConfig frameworks)
-            ! File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
-            ! Console.print "Built {dll}";
-        Err _ -> w -> Console.printError "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`." w ! Process.exit 1
+            before File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") (CilCodegen.runtimeConfig frameworks)
+            before File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
+            before Console.print "Built {dll}";
+        Err _ -> w -> Console.printError "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`." w before Process.exit 1
       ]);
 
   private emitWasm o::Options loaded::Modules.Loaded program::Core.Program =
@@ -236,8 +236,8 @@ Forgc = module where [
           WasmCodegen.Compiled bytes ->
             let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
             File.writeBytes wasm bytes
-              ! File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (WasmCodegen.nodeRunner (program.programName ++ ".wasm"))
-              ! Console.print "Built {wasm}";
+              before File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (WasmCodegen.nodeRunner (program.programName ++ ".wasm"))
+              before Console.print "Built {wasm}";
           WasmCodegen.NotOnWasm message name -> report loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
             (Just "Build it for .NET instead (without `--target wasm`).")]
@@ -269,8 +269,8 @@ Forgc = module where [
     let warnings = List.length ds - errors in
     let ws = if warnings > 0 then " and " ++ plural warnings "warning" else "" in
     Console.printError (dropNewline (Diagnostics.render False (linesOf sources) ds)) world
-      ! Console.printError "Found {plural errors "error"}{ws}."
-      ! Process.exit 1;
+      before Console.printError "Found {plural errors "error"}{ws}."
+      before Process.exit 1;
 
   private plural n::Int word::String = if n == 1 then "1 {word}" else "{n} {word}s";
 

@@ -15,9 +15,9 @@ TryCatch = module where [
 
   main world::World =
     File.writeText "port.txt" "8080" world
-      ! File.readText "port.txt" (a ->
+      before File.readText "port.txt" (a ->
         File.readText "missing.txt" (b ->
           Console.print (try "both: {a?} {b?}" catch (e -> "failed: {String.length e > 0}"))
-            ! Console.print (try "port: {(parsePort a?)?}" catch (e -> e))
-            ! Console.print "{safeDiv 7 2} / {safeDiv 1 0}"))
+            before Console.print (try "port: {(parsePort a?)?}" catch (e -> e))
+            before Console.print "{safeDiv 7 2} / {safeDiv 1 0}"))
 ]

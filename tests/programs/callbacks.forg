@@ -5,8 +5,8 @@ Callbacks = module where [
 
   main world::World =
     Console.print "before" world
-      ! Task.Run (w -> Time.sleep 100 w ! Console.print "inside the callback, after a sleep")
-      ! Console.print "after the callback finished"
-      ! Task.Run (w -> Ref.new 1 (r -> Ref.modify r (n -> n + 41) (n -> Console.print "answer {n}")) w)
-      ! Console.print "done"
+      before Task.Run (w -> Time.sleep 100 w before Console.print "inside the callback, after a sleep")
+      before Console.print "after the callback finished"
+      before Task.Run (w -> Ref.new 1 (r -> Ref.modify r (n -> n + 41) (n -> Console.print "answer {n}")) w)
+      before Console.print "done"
 ]

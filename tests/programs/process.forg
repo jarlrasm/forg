@@ -2,19 +2,19 @@ Process = module where [
   main world::World =
     Process.args (args -> w ->
       Console.print "arguments: {args}" w
-        ! Console.printError "this goes to stderr"
-        ! Console.print "bytes of 1.5: {Float.toBytes 1.5}"
-        ! File.writeBytes "bytes.txt" [104, 105, 33]
-        ! File.readText "bytes.txt" (r -> Console.print "read back: {r}")
-        ! File.writeBytes "high.bin" [0, 128, 200, 255]
-        ! File.readBytes "high.bin" (r -> Console.print "bytes back: {r}")
-        ! File.readBytes "no-such-file.bin" (r -> Console.print "missing file: {isErr r}")
-        ! File.writeText "two.lst" "2"
-        ! File.writeText "one.lst" "1"
-        ! File.list "." (r -> Console.print "listed: {sorted r}")
-        ! File.list "no-such-folder" (r -> Console.print "missing folder: {isErr r}")
-        ! Process.exit 0
-        ! Console.print "never printed") world;
+        before Console.printError "this goes to stderr"
+        before Console.print "bytes of 1.5: {Float.toBytes 1.5}"
+        before File.writeBytes "bytes.txt" [104, 105, 33]
+        before File.readText "bytes.txt" (r -> Console.print "read back: {r}")
+        before File.writeBytes "high.bin" [0, 128, 200, 255]
+        before File.readBytes "high.bin" (r -> Console.print "bytes back: {r}")
+        before File.readBytes "no-such-file.bin" (r -> Console.print "missing file: {isErr r}")
+        before File.writeText "two.lst" "2"
+        before File.writeText "one.lst" "1"
+        before File.list "." (r -> Console.print "listed: {sorted r}")
+        before File.list "no-such-folder" (r -> Console.print "missing folder: {isErr r}")
+        before Process.exit 0
+        before Console.print "never printed") world;
 
   sorted r = match r [ Ok names -> Set.toList (Set.fromList (List.filter (String.endsWith ".lst") names)); Err e -> [e] ];
 
@@ -24,5 +24,5 @@ Process = module where [
 
   test "float bytes" = Float.toBytes 0.0 == [0, 0, 0, 0, 0, 0, 0, 0] && Float.toBytes (-2.0) == [0, 0, 0, 0, 0, 0, 0, 192];
 
-  test "exit is an event" = simulate [] (w -> Console.printError "e" w ! Process.exit 2) == [PrintError "e", Barrier, Exit 2]
+  test "exit is an event" = simulate [] (w -> Console.printError "e" w before Process.exit 2) == [PrintError "e", Barrier, Exit 2]
 ]

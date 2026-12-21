@@ -118,7 +118,7 @@ Http = module where [
 - `ctx -> onRequest handler ctx` is passed where ASP.NET expects a `RequestDelegate`. The callback rule (SPEC §9.2)
   turns it into a `Func<HttpContext, Task>`.
 - Effects on the same `ctx` run in order, because `ctx` is a mutable foreign object (SPEC §9.3). Status, headers
-  and body are therefore written in the right order without `!`.
+  and body are therefore written in the right order without `before`.
 - `Microsoft.AspNetCore.App` only goes into `runtimeconfig.json` when the module is imported.
 
 ### `wasi.node.forg`
@@ -138,10 +138,10 @@ Http = module where [
 
   serveWith cfg handler world =
     NodeEvents.set_captureRejections True world
-      ! NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
-        Server.on server "error" (e -> Console.printError "Http.serve: {e}" ! Process.exit 1)
-          ! Server.listen server cfg.port cfg.address
-          ! NodeEvents.once server "close"));
+      before NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
+        Server.on server "error" (e -> Console.printError "Http.serve: {e}" before Process.exit 1)
+          before Server.listen server cfg.port cfg.address
+          before NodeEvents.once server "close"));
   …
 ]
 ```

@@ -4,7 +4,7 @@ Nums = module where [
 
   run lines = match lines [
     [] -> (w -> w);
-    [line, ...rest] -> Console.print (describe line) ! run rest
+    [line, ...rest] -> Console.print (describe line) before run rest
   ];
 
   describe line = match String.toInt line [

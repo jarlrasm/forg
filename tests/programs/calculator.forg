@@ -35,7 +35,7 @@ Calculator = module where [
 
   each lines = match lines [
     [] -> (w -> w);
-    [line, ...rest] -> Console.print (evaluate line) ! each rest
+    [line, ...rest] -> Console.print (evaluate line) before each rest
   ];
 
   test "precedence" = Parsec.parse whole "1 + 2 * 3" == Ok 7.0;

@@ -24,7 +24,7 @@ Parse = module where [
 
   keywords = Set.fromList [
     "module", "where", "type", "sig", "let", "in", "if", "then", "else", "match", "import", "exposing", "pure",
-    "private", "implicit", "test", "try", "catch", "export"
+    "private", "implicit", "test", "try", "catch", "export", "before"
   ];
 
   private elem c::Int xs::List<Int> =
@@ -231,20 +231,12 @@ Parse = module where [
       braces
     ] ++ (if allowList then [listLiteral] else [])) |> label "an expression";
 
-  private atomStart =
-    choice [
-      lowerRaw |> andThen notKeyword,
-      upperRaw,
-      map (c -> "") (satisfy "" isDigit),
-      map (c -> "") (oneOf "\"([\{")
-    ];
-
   Suffix = type | SField Ast.Name | SBang Span | SQuestion Span;
 
   private suffix =
     choice [
       lexeme (char ".") |> next lowerIdent |> map SField,
-      located (attempt (char "!" |> skip (notFollowedBy "" (char "=")) |> skip markEnd |> skip ws |> skip (notFollowedBy "" atomStart)) |> map (_ -> SBang)),
+      located (attempt (char "!" |> skip (notFollowedBy "" (char "=")) |> skip markEnd |> skip ws) |> map (_ -> SBang)),
       located (lexeme (char "?") |> map (_ -> SQuestion))
     ];
 
@@ -284,7 +276,7 @@ Parse = module where [
       attempt (string ">="),
       attempt (string "-" |> skip (notFollowedBy "" (char ">"))),
       attempt (string "&" |> skip (notFollowedBy "" (char "&"))),
-      attempt (string "!" |> skip (notFollowedBy "" (char "="))),
+      attempt (string "before" |> skip (notFollowedBy "" (satisfy "" isIdent))),
       string "<",
       string ">",
       string "+",
@@ -295,7 +287,7 @@ Parse = module where [
 
   private precedence op::String =
     match op [
-      "!" -> 0;
+      "before" -> 0;
       "&" -> 1;
       "|>" -> 2;
       ">>" -> 3;
@@ -310,7 +302,7 @@ Parse = module where [
       _ -> 6
     ];
 
-  private rightAssoc op::String = op == "!" || op == "||" || op == "&&" || op == "++";
+  private rightAssoc op::String = op == "before" || op == "||" || op == "&&" || op == "++";
 
   Operation = type | Operation Ast.Name Ast.Expr;
 

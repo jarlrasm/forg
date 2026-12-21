@@ -11,7 +11,7 @@ CompileTime = module where [
     Console.readLine (name -> Console.print "Hello, {name}!") (Console.print "Name?" world)!;
 
   copy world::World =
-    File.writeText "a.txt" "data" world ! File.readText "a.txt" (r ->
+    File.writeText "a.txt" "data" world before File.readText "a.txt" (r ->
       match r [ Ok text -> Console.print text; Err e -> Console.print e ]);
 
   test "fib" = fib 20 == 6765;

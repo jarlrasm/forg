@@ -13,5 +13,5 @@ MultiModule = module where [
 
   main world::World =
     Console.print (String.join ", " (List.map describe shapes)) world
-      ! Console.print "{Shapes.move { x = 1.0, y = 1.0 } (Shapes.Circle Vec2.origin 1.0)}"
+      before Console.print "{Shapes.move { x = 1.0, y = 1.0 } (Shapes.Circle Vec2.origin 1.0)}"
 ]

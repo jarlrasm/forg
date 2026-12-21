@@ -189,10 +189,10 @@ let private constraintFailed (reason: Reason) (c: Constraint) (t: Type) : Diagno
         | _, _ when fnName.IsSome ->
             let f, i = fnName.Value
             sprintf "The %s argument to %s is not what I expect:" (ordinal i) (code f)
-        | Some "!", _ -> "The `!` operator does not work on this value:"
+        | Some "before", _ -> "The `before` operator does not work on this value:"
         | Some "&", _ -> "The `&` operator does not work on this value:"
         | Some op, _ -> sprintf "I cannot use (%s) on this value:" op
-        | None, WorldLike -> "The `!` operator does not work on this value:"
+        | None, WorldLike -> "The `before` operator does not work on this value:"
         | None, _ -> "This value cannot be used here:"
 
     let sigOf c =
@@ -213,7 +213,7 @@ let private constraintFailed (reason: Reason) (c: Constraint) (t: Type) : Diagno
         | Num, TFn _ when opName = Some "-" ->
             Some "If you meant a negative number, put it in parentheses, like `f (-3)`. Without them, `f -3` means `f` minus 3."
         | WorldLike, _ ->
-            Some "`!` and `&` work on a `World`, or on an effect, which is a function from `World` to `World`. Make sure the world has been passed in."
+            Some "`before` and `&` work on a `World`, or on an effect, which is a function from `World` to `World`. Make sure the world has been passed in."
         | Eq, TFn _ -> Some "Functions cannot be compared with `==`, because there is no way to tell if two functions always give the same answer."
         | _ -> None
 
@@ -305,6 +305,16 @@ let rec private hasGenericVar (t: Type) =
     | TFn(a, b) -> hasGenericVar a || hasGenericVar b
     | _ -> false
 
+let private isWorldLike (t: Type) =
+    match prune t with
+    | TCon("World", []) -> true
+    | TFn(a, b) ->
+        match prune a, prune b with
+        | TCon("World", []), TCon("World", []) -> true
+        | _ -> false
+    | TVar v -> List.contains WorldLike v.Constraints
+    | _ -> false
+
 type Checker(m: Module, target: Prelude.Target) =
     let diagnostics = List<Diagnostic>()
     let ctors = Dictionary<string, CtorInfo>()
@@ -312,6 +322,7 @@ type Checker(m: Module, target: Prelude.Target) =
     let typeArity = Dictionary<string, int>()
     let fieldIndex = refDict<Expr, int> ()
     let recordOf = refDict<Expr, RecordInfo> ()
+    let bangs = List<Expr * Type>()
     let globals = Dictionary<string, Scheme>()
     let builtins = Dictionary<string, Scheme>()
     let notOnTarget = Dictionary<string, Prelude.Target list>()
@@ -778,9 +789,9 @@ type Checker(m: Module, target: Prelude.Target) =
             let env' = inferGroup env [ DValue d ]
             infer env' body
         | EBinOp(op, l, r, _) -> inferOp env e op l r
-        | EBarrier(x, sp) ->
-            let t = freshConstrained WorldLike
-            unify (OperatorLeft("!", x.Span)) t (infer env x)
+        | EBarrier(x, _) ->
+            let t = infer env x
+            bangs.Add(e, t)
             t
         | ENeg(x, _) ->
             let tx = infer env x
@@ -1081,7 +1092,7 @@ type Checker(m: Module, target: Prelude.Target) =
 
                 let hint =
                     match other with
-                    | TCon("World", []) -> Some "The result is already a `World`. Maybe some arguments ended up in the wrong place, or you need `&` or `!` to combine effects?"
+                    | TCon("World", []) -> Some "The result is already a `World`. Maybe some arguments ended up in the wrong place, or you need `&` or `before` to combine effects?"
                     | _ -> Some "Are there any missing commas or parentheses?"
 
                 fail (
@@ -1243,10 +1254,10 @@ type Checker(m: Module, target: Prelude.Target) =
             unify (OperatorLeft(op.Text, l.Span)) (TFn(a, b)) (infer env l)
             unify (OperatorRight(op.Text, r.Span)) (TFn(b, c)) (infer env r)
             TFn(a, c)
-        | "!" ->
+        | "before" ->
             let t = freshConstrained WorldLike
-            unify (OperatorLeft("!", l.Span)) t (infer env l)
-            unify (OperatorRight("!", r.Span)) tEffect (infer env r)
+            unify (OperatorLeft("before", l.Span)) t (infer env l)
+            unify (OperatorRight("before", r.Span)) tEffect (infer env r)
             t
         | other -> failwithf "unknown operator %s" other
 
@@ -1804,6 +1815,14 @@ type Checker(m: Module, target: Prelude.Target) =
                         builtins[entry.Name.Text] <- mono TError
             | _ -> ()
 
+    member private _.EvaluatedBangs() =
+        let evaluated = refDict<Expr, bool> ()
+
+        for e, t in bangs do
+            evaluated[e] <- not (isWorldLike t)
+
+        evaluated
+
     member this.Run() : Result<Checked, Diagnostic list> =
         TypeState.Level <- 0
         declareTypes ()
@@ -1984,6 +2003,7 @@ type Checker(m: Module, target: Prelude.Target) =
                   ModuleOf = moduleOf
                   ImplicitArgs = implicitArgs
                   OperatorImplicits = operatorImplicits
+                  Evaluated = this.EvaluatedBangs()
                   Imports = imports }
 
 let check (target: Prelude.Target) (m: Module) =

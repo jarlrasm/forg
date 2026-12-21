@@ -18,9 +18,9 @@ Records = module where [
 
   main world::World =
     Console.print "{ola.name} is {(older ola).age}" world
-      ! Console.print "areas: {area (Circle 2.0)} and {area (Rect 2.0 3.5)}"
-      ! Console.print "{describe 0}, {describe 7}, {describe (-3)}"
-      ! Console.print "show: {older ola} {Just [1, 2, 3]}"
+      before Console.print "areas: {area (Circle 2.0)} and {area (Rect 2.0 3.5)}"
+      before Console.print "{describe 0}, {describe 7}, {describe (-3)}"
+      before Console.print "show: {older ola} {Just [1, 2, 3]}"
     where [
       ola = { name = "Ola", age = 40 }
     ]

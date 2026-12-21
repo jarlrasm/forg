@@ -4,7 +4,7 @@ Strings = module where [
   each lines =
     match lines [
       [] -> (w -> w);
-      [line, ...rest] -> Console.print (describe line) ! each rest
+      [line, ...rest] -> Console.print (describe line) before each rest
     ];
 
   describe s =
