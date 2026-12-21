@@ -1,0 +1,4 @@
+UnknownFunction = module where [
+  import wit "forg:geometry/geometry-api" from "../Geometry.wit" where [ pure aera ];
+  main world = Console.print "hello" world
+]

@@ -1,0 +1,15 @@
+-- UNEXPORTABLE TYPE -------------------- tests/wit/errors/unexportable-type.forg
+
+I cannot export `twice`, because its type cannot cross the boundary:
+
+4│ ] :: Api
+        ^^^
+
+    (Int -> Int) -> Int -> Int
+
+The problem is `Int -> Int`: it is a function, and functions cannot be passed
+between components.
+
+Hint: Exported members can use Int, Float, String, Bool, List, Maybe, Result,
+and records and sum types made of those. A member can also be an effect, ending
+in `World -> World`, or give its result to a continuation.

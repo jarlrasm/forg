@@ -1,0 +1,12 @@
+-- NOT ON THIS TARGET -------------------- tests/wit/errors/import-on-dotnet.forg
+
+WIT interfaces like `forg:geometry/geometry-api` cannot be imported on the
+`dotnet` target:
+
+2│   import wit "forg:geometry/geometry-api" from "../Geometry.wit" where [ pure area ];
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+WIT describes WebAssembly components, so `import wit` only works when compiling
+for wasm.
+
+Hint: Build with `--target wasm`, or use `import dotnet` for .NET libraries.

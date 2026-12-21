@@ -44,6 +44,7 @@ type Checked =
       ImplicitArgs: Dictionary<Expr, ImplicitArg list>
       OperatorImplicits: Dictionary<Expr, ImplicitArg * int>
       Evaluated: Dictionary<Expr, bool>
-      Imports: Dictionary<string, string> }
+      Imports: Dictionary<string, string>
+      Wit: Wit.Usage }
 
 let refDict<'k, 'v when 'k: not struct> () = Dictionary<'k, 'v>(HashIdentity.Reference)

@@ -1,0 +1,10 @@
+-- MISSING MEMBERS ------------------------- tests/wit/errors/missing-member.forg
+
+This module does not define everything `Api` says it exports:
+
+4│ ] :: Api
+        ^^^
+
+These are missing:
+
+    shout

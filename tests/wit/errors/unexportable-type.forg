@@ -1,0 +1,4 @@
+UnexportableType = export module where [
+  Api = sig where [ twice :: (Int -> Int) -> Int -> Int ];
+  twice f x = f (f x)
+] :: Api

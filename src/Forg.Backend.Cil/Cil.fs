@@ -809,6 +809,66 @@ type private Compiler(name: string) =
 
     member _.Builtins = builtins.Keys |> List.ofSeq
 
+    member _.ExportClass(p: Program) : TypeBuilder =
+        let exports =
+            modul.DefineType("Forg.Exports." + p.Name, TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed ||| TypeAttributes.Class)
+
+        let helper name = typeof<Forg.Runtime.Exports>.GetMethod(name: string)
+
+        let clrType (t: Forg.Wit.WType) =
+            match t with
+            | Forg.Wit.WS64 -> typeof<BigInteger>
+            | Forg.Wit.WF64 -> typeof<float>
+            | Forg.Wit.WBool -> typeof<bool>
+            | Forg.Wit.WString -> typeof<string>
+            | _ -> typeof<obj>
+
+        let toForg (il: ILGenerator) (t: Forg.Wit.WType) =
+            match t with
+            | Forg.Wit.WS64 -> il.Emit(OpCodes.Call, helper "Int")
+            | Forg.Wit.WF64 -> il.Emit(OpCodes.Box, typeof<float>)
+            | Forg.Wit.WBool -> il.Emit(OpCodes.Box, typeof<bool>)
+            | _ -> ()
+
+        let fromForg (il: ILGenerator) (t: Forg.Wit.WType) =
+            match t with
+            | Forg.Wit.WS64 -> il.Emit(OpCodes.Call, helper "Big")
+            | Forg.Wit.WF64 -> il.Emit(OpCodes.Unbox_Any, typeof<float>)
+            | Forg.Wit.WBool -> il.Emit(OpCodes.Unbox_Any, typeof<bool>)
+            | Forg.Wit.WString -> il.Emit(OpCodes.Castclass, typeof<string>)
+            | _ -> ()
+
+        for e in p.Wit.Exports do
+            let f = e.Func
+            let name = string (Char.ToUpperInvariant e.ForgName[0]) + e.ForgName.Substring 1
+            let result = f.Result |> Option.map clrType |> Option.defaultValue typeof<Void>
+            let m = exports.DefineMethod(name, MethodAttributes.Public ||| MethodAttributes.Static, result, f.Params |> List.map (snd >> clrType) |> Array.ofList)
+
+            f.Params |> List.iteri (fun i (n, _) -> m.DefineParameter(i + 1, ParameterAttributes.None, Forg.Wit.camel n) |> ignore)
+
+            let il = m.GetILGenerator()
+            il.Emit(OpCodes.Ldsfld, globals[e.ForgName])
+
+            f.Params
+            |> List.iteri (fun i (_, t) ->
+                il.Emit(OpCodes.Ldarg, i)
+                toForg il t
+                il.Emit(OpCodes.Call, fnCall))
+
+            match e.Effect, f.Result with
+            | true, None -> il.Emit(OpCodes.Call, helper "Run")
+            | true, Some r ->
+                il.Emit(OpCodes.Call, helper "RunFor")
+                fromForg il r
+            | false, None -> il.Emit(OpCodes.Pop)
+            | false, Some r ->
+                il.Emit(OpCodes.Call, helper "Value")
+                fromForg il r
+
+            il.Emit(OpCodes.Ret)
+
+        exports
+
     member this.Compile(p: Program, outputPath: string) =
         for n, _ in p.Globals do
             globals[n] <- program.DefineField("G_" + n, typeof<obj>, FieldAttributes.Public ||| FieldAttributes.Static)
@@ -919,18 +979,28 @@ type private Compiler(name: string) =
         il.Emit(OpCodes.Ret)
 
         let main =
-            program.DefineMethod("Main", MethodAttributes.Public ||| MethodAttributes.Static, typeof<int>, [| typeof<string[]> |])
+            if globals.ContainsKey "main" then
+                let main =
+                    program.DefineMethod("Main", MethodAttributes.Public ||| MethodAttributes.Static, typeof<int>, [| typeof<string[]> |])
 
-        let mil = main.GetILGenerator()
-        mil.Emit(OpCodes.Ldsfld, globals["main"])
-        mil.Emit(OpCodes.Ldarg_0)
-        mil.Emit(OpCodes.Call, effect "RunMain")
-        mil.Emit(OpCodes.Ret)
+                let mil = main.GetILGenerator()
+                mil.Emit(OpCodes.Ldsfld, globals["main"])
+                mil.Emit(OpCodes.Ldarg_0)
+                mil.Emit(OpCodes.Call, effect "RunMain")
+                mil.Emit(OpCodes.Ret)
+                Some main
+            else
+                None
 
         program.CreateType() |> ignore
 
+        if not p.Wit.Exports.IsEmpty then
+            this.ExportClass(p).CreateType() |> ignore
+
         let metadata, ilStream, fieldData = assembly.GenerateMetadata()
-        let header = PEHeaderBuilder(imageCharacteristics = Characteristics.ExecutableImage)
+
+        let header =
+            PEHeaderBuilder(imageCharacteristics = (if main.IsSome then Characteristics.ExecutableImage else Characteristics.ExecutableImage ||| Characteristics.Dll))
 
         let pe =
             ManagedPEBuilder(
@@ -938,7 +1008,10 @@ type private Compiler(name: string) =
                 metadataRootBuilder = MetadataRootBuilder(metadata),
                 ilStream = ilStream,
                 mappedFieldData = fieldData,
-                entryPoint = MetadataTokens.MethodDefinitionHandle(main.MetadataToken)
+                entryPoint =
+                    match main with
+                    | Some m -> MetadataTokens.MethodDefinitionHandle(m.MetadataToken)
+                    | None -> MethodDefinitionHandle()
             )
 
         let blob = BlobBuilder()

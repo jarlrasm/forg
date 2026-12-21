@@ -1,0 +1,4 @@
+MissingMember = export module where [
+  Api = sig where [ greet :: String -> String; shout :: String -> String ];
+  greet name = "Hello, {name}"
+] :: Api

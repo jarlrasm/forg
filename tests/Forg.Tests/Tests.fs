@@ -1385,3 +1385,135 @@ type GeneratedForg() =
         // assert
         if updateGolden || not (File.Exists path) then File.WriteAllText(path, expected)
         Assert.Equal(expected, File.ReadAllText path)
+
+let private witFile name = Path.Combine("tests", "wit", name)
+
+let private buildComponent (name: string) (outDir: string) (providers: string list) =
+    let file = witFile (name + ".forg")
+    let source = File.ReadAllText file
+
+    match Driver.buildComponent file source outDir providers with
+    | Ok(wasm, _) -> wasm
+    | Error ds -> failwithf "%s did not build as a component:\n%s" name (Driver.renderDiagnostics false file source ds)
+
+let private wasmtimeInvoke (wasm: string) (call: string) =
+    findExe "wasmtime"
+    |> Option.map (fun exe ->
+        let psi = ProcessStartInfo(exe)
+
+        for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--invoke"; call; wasm ] do
+            psi.ArgumentList.Add a
+
+        let out, err, code, _ = execute psi None
+        Assert.True((code = 0), sprintf "wasmtime --invoke %s exited with %d:\n%s" call code err)
+        out.Trim())
+
+let private validate (output: Xunit.Abstractions.ITestOutputHelper) (wasm: string) =
+    match findExe "wasm-tools" with
+    | None -> output.WriteLine "wasm-tools is not installed; validation skipped."
+    | Some exe ->
+        let psi = ProcessStartInfo(exe)
+
+        for a in [ "validate"; "--features"; "all"; wasm ] do
+            psi.ArgumentList.Add a
+
+        let _, err, code, _ = execute psi None
+        Assert.True((code = 0), sprintf "wasm-tools validate %s failed:\n%s" wasm err)
+
+type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
+    [<Fact>]
+    member _.``an exported module becomes a component with a WIT file``() =
+        // arrange
+        let out = workDir "wit-geometry"
+
+        // act
+        let wasm = buildComponent "Geometry" out []
+
+        // assert
+        golden (witFile "Geometry.wit") (File.ReadAllText(Path.Combine(out, "Geometry.wit")))
+        validate output wasm
+
+        match wasmtimeInvoke wasm "describe(\"a square\", 4)" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some result ->
+            Assert.Equal("\"a square has 4 sides\"", result)
+            Assert.Equal(Some "9", wasmtimeInvoke wasm "area(circle({x: 2.0, y: 1.5}))")
+            Assert.Equal(Some "[small, large]", wasmtimeInvoke wasm "sizes([1.0, 20.0])")
+            Assert.Equal(Some "err(\"not a number: x\")", wasmtimeInvoke wasm "parse(\"x\")")
+            Assert.Equal(Some "some(1)", wasmtimeInvoke wasm "find([\"a\", \"b\"], \"b\")")
+            Assert.Equal(Some "measuring 2.5\n5", wasmtimeInvoke wasm "measure(2.5)")
+
+    [<Fact>]
+    member _.``a component imports another one through WIT``() =
+        // arrange
+        let out = workDir "wit-app"
+        let geometry = buildComponent "Geometry" (Path.Combine(out, "geometry")) []
+
+        // act
+        let app = buildComponent "App" out [ geometry ]
+
+        // assert
+        validate output app
+
+        match runWasm "wasmtime" app None with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code) ->
+            Assert.True((code = 0), sprintf "App exited with %d:\n%s" code err)
+            golden (witFile "App.out") stdout
+
+    [<Fact>]
+    member _.``a component imports a WASI interface from the host through WIT``() =
+        // arrange
+        let out = workDir "wit-arguments"
+
+        // act
+        let wasm = buildComponent "Arguments" out []
+
+        // assert
+        validate output wasm
+
+        match runWasm "wasmtime" wasm None with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code) ->
+            Assert.True((code = 0), sprintf "Arguments exited with %d:\n%s" code err)
+            Assert.Equal("1 argument: [\"Arguments.wasm\"]\n", normalize stdout)
+
+    [<Fact>]
+    member _.``an exported module is a static class for .NET code``() =
+        // arrange
+        let file = witFile "Geometry.forg"
+        let out = workDir "wit-dotnet"
+
+        let dll =
+            match Driver.build file (File.ReadAllText file) out with
+            | Ok(dll, _) -> dll
+            | Error ds -> failwithf "Geometry did not build for .NET:\n%s" (Driver.renderDiagnostics false file (File.ReadAllText file) ds)
+
+        // act
+        let geometry = Reflection.Assembly.LoadFrom(dll).GetType("Forg.Exports.Geometry")
+        let call name (args: obj[]) = geometry.GetMethod(name: string).Invoke(null, args)
+
+        // assert
+        Assert.Equal(box "a square has 4 sides", call "Describe" [| "a square"; Numerics.BigInteger 4 |])
+        Assert.Equal(box 5.0, call "Measure" [| 2.5 |])
+        Assert.Equal("Ok 42", Forg.Runtime.Prims.Show(call "Parse" [| "42" |]))
+
+    static member Errors =
+        Directory.GetFiles(Path.Combine("tests", "wit", "errors"), "*.forg")
+        |> Array.sort
+        |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("Errors")>]
+    member _.``a WIT error matches its golden file``(file: string) =
+        // arrange
+        let source = File.ReadAllText file
+        let target = if file.Contains "dotnet" then Prelude.DotNet else Prelude.Wasi
+
+        // act
+        let result = Driver.compileFor target file source
+
+        // assert
+        match result with
+        | Ok _ -> failwithf "%s was expected to fail" file
+        | Error ds -> golden (Path.ChangeExtension(file, ".txt")) (Driver.renderDiagnostics false file source ds)

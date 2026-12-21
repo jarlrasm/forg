@@ -75,16 +75,32 @@ let builtinArity =
       "Char.isLower", 1 ]
     |> Map.ofList
 
-type Runtime(b: Builder, jsMode: bool) =
-    let fdWrite = b.Import("wasi_snapshot_preview1", "fd_write", [ I32; I32; I32; I32 ], [ I32 ])
-    let fdRead = b.Import("wasi_snapshot_preview1", "fd_read", [ I32; I32; I32; I32 ], [ I32 ])
-    let pathOpen = b.Import("wasi_snapshot_preview1", "path_open", [ I32; I32; I32; I32; I32; I64; I64; I32; I32 ], [ I32 ])
-    let fdClose = b.Import("wasi_snapshot_preview1", "fd_close", [ I32 ], [ I32 ])
-    let pollOneoff = b.Import("wasi_snapshot_preview1", "poll_oneoff", [ I32; I32; I32; I32 ], [ I32 ])
-    let procExit = b.Import("wasi_snapshot_preview1", "proc_exit", [ I32 ], [])
-    let argsSizesGet = b.Import("wasi_snapshot_preview1", "args_sizes_get", [ I32; I32 ], [ I32 ])
-    let fdReaddir = b.Import("wasi_snapshot_preview1", "fd_readdir", [ I32; I32; I32; I64; I32 ], [ I32 ])
-    let argsGet = b.Import("wasi_snapshot_preview1", "args_get", [ I32; I32 ], [ I32 ])
+let wasiPreview1 =
+    [ "fd_write", [ I32; I32; I32; I32 ], [ I32 ]
+      "fd_read", [ I32; I32; I32; I32 ], [ I32 ]
+      "path_open", [ I32; I32; I32; I32; I32; I64; I64; I32; I32 ], [ I32 ]
+      "fd_close", [ I32 ], [ I32 ]
+      "poll_oneoff", [ I32; I32; I32; I32 ], [ I32 ]
+      "proc_exit", [ I32 ], []
+      "args_sizes_get", [ I32; I32 ], [ I32 ]
+      "fd_readdir", [ I32; I32; I32; I64; I32 ], [ I32 ]
+      "args_get", [ I32; I32 ], [ I32 ] ]
+
+type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
+    let wasiFns =
+        match wasi with
+        | Some fs -> fs
+        | None -> wasiPreview1 |> List.map (fun (n, ps, rs) -> b.Import("wasi_snapshot_preview1", n, ps, rs))
+
+    let fdWrite = wasiFns[0]
+    let fdRead = wasiFns[1]
+    let pathOpen = wasiFns[2]
+    let fdClose = wasiFns[3]
+    let pollOneoff = wasiFns[4]
+    let procExit = wasiFns[5]
+    let argsSizesGet = wasiFns[6]
+    let fdReaddir = wasiFns[7]
+    let argsGet = wasiFns[8]
     let jsPanic = if jsMode then b.Import("forg", "panic", [ I32 ], []) else -1
     let jsYield = if jsMode then b.Import("forg", "yield", [], []) else -1
     let jsSleep = if jsMode then b.Import("forg", "sleep", [ F64 ], []) else -1
@@ -274,6 +290,20 @@ type Runtime(b: Builder, jsMode: bool) =
               "forg_apply", apply
               "forg_run", jsRun
               "forg_run_eff", jsRunEff ]
+
+    member _.IntOf = intOf
+    member _.MkInt = mkInt
+    member _.FloatOf = floatOf
+    member _.MkFloat = mkFloat
+    member _.StrOf = strOf
+    member _.Nil = nil
+    member _.Cons = cons
+    member _.Just = just
+    member _.Nothing = nothing
+    member _.Ok = ok
+    member _.Err = err
+    member _.MkData = mkData
+    member _.Env1 = env1
 
     member _.Prim(name: string) =
         match name with

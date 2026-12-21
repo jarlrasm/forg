@@ -1049,8 +1049,8 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 ```
 
 - Without JSPI the effects run synchronously, and the promise completes at once.
-- Later the same signature becomes a WIT world (`forg build --wit`). Then the module can be used from wasmtime, Rust
-  or via `jco` without its own `.mjs` glue.
+- The same signature also becomes a WIT interface: `forg build --target wasm --component` gives a component that
+  wasmtime, Rust or `jco` can use without `.mjs` glue (see "WIT import, `export` and components").
 
 ---
 
@@ -1408,7 +1408,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 ### Deviations in milestone 4
 - **Only listed members:** Only the members listed in `where [ … ]` are imported, not whole namespaces.
 - **Interfaces:** They become opaque types, not signatures.
-- **Not implemented yet:** WIT import and `export`. They come with the wasm backend.
+- **`export` and WIT import** came with the wasm backend; see "WIT import, `export` and components".
 - **Error type:** Errors from .NET are `String`, not a separate `DotNetError` type.
 - **Exceptions in pure calls:** An exception in a `pure` call without a `Result` annotation is a runtime error.
 - **Performance:** Each imported member gets a compiled delegate (expression trees) and preselected conversions,
@@ -1463,7 +1463,55 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   and Http on Node".
 - **Not available on wasm:** `import dotnet`, `simulate` and `simulateValue` when the program runs. Compile-time
   tests with `simulate` work, because the compiler runs them. The compiler points to the place in the code.
-- **Not implemented yet:** WIT import, `export` and DOM.
+- **Not implemented yet:** DOM.
+
+### WIT import, `export` and components
+- **Exporting:** `Geometry = export module where [ … ] :: GeometryApi` exports the members of the signature, as in
+  §9.7. The signature is declared in the module itself. The checker gives `EXPORT WITHOUT SIGNATURE`,
+  `MISSING MEMBERS` and `UNEXPORTABLE TYPE` (functions as values, type variables, generic or recursive types,
+  `World` on its own).
+- **Types at the boundary (WIT):** `Int` is `s64`, `Float` is `f64`, `String`, `Bool`, `List`, `Maybe` (`option`) and
+  `Result` map directly, records become `record`, sum types become `enum` when no constructor has fields and
+  `variant` otherwise (each constructor has at most one field). An effect `… -> World -> World` becomes a function
+  without a result, and an effect that gives its result to a continuation, `… -> (a -> World -> World) -> World ->
+  World`, becomes a function that returns `a`.
+- **Components:** `forg build file.forg --target wasm --component` gives a wasm component, `Module.wasm`, and the WIT
+  file for its exports, `Module.wit` (package `forg:<module>`, interface `<signature>`). The compiler writes the
+  component binary format itself: a small allocator module (memory and `cabi_realloc`), the program as a core module,
+  the Canonical ABI conversions (`Canon.fs`) and the component around them (`Component.fs`, `ComponentBuild.fs`).
+  A component with `main` exports `wasi:cli/run` and runs with `wasmtime run`. Its exports can be called with
+  `wasmtime run --invoke 'describe("a square", 4)' Geometry.wasm`.
+- **WASI 0.2 inside components:** The runtime still calls WASI preview 1 functions. In a component they are small
+  functions that call WASI 0.2 instead (`wasi:cli/stdout`, `stderr`, `stdin`, `exit`, `wasi:io/streams`,
+  `wasi:clocks/monotonic-clock`, `wasi:io/poll`).
+- **Importing:** `import wit "forg:geometry/geometry-api" from "Geometry.wit" where [ pure area; report ]`. `from`
+  gives a .wit file or a folder of them, relative to the source file. The records, variants and enums the imported
+  functions use become forg types, so `Square 3.0` builds a WIT `shape`. A function is called as `<Interface>.<name>`
+  (`GeometryApi.area`), and resource functions as `Counter.new` and `Counter.get`. Without `pure` a function is an
+  effect, and its result goes to a continuation, as for .NET imports. Integers are checked when they cross the
+  boundary. A WIT import is never run at compile time.
+- **Composing:** `forg build App.forg --target wasm --component --with Geometry.wasm` puts the components together:
+  the result instantiates `Geometry.wasm` and gives its exports to the imports of `App`. Interfaces the host has,
+  like `wasi:cli/environment`, need no `--with`.
+- **.NET:** On `dotnet` an exported module also becomes the static class `Forg.Exports.<Module>`, with one method per
+  member (`Geometry.Describe(string, BigInteger)`). A module with exports and no `main` builds as a library.
+  `import wit` is `NOT ON THIS TARGET` on `dotnet`.
+- **Tests:** `tests/wit` has the exporting module (`Geometry.forg`), its golden `Geometry.wit`, a program that imports
+  it (`App.forg`), a program that imports a WASI interface from the host (`Arguments.forg`) and the error messages
+  (`tests/wit/errors`). The components are checked with `wasm-tools validate` when it is installed.
+
+Still different from §9.7 and §9.2:
+- **The typed layers:** The C# layer has only methods with `BigInteger`, `double`, `bool` and `string`; records, sum
+  types, `Maybe`, `Result` and `List` are forg values (`object`), effects run synchronously and return `void` or the
+  result instead of a `Task`. The JavaScript layer (`.mjs` and `.d.ts`) and `forg build --lib` do not exist yet.
+- **Lists are eager at the WIT boundary,** so an infinite list cannot be exported to a component.
+- **Not yet in WIT:** `char`, `tuple`, `flags`, `result` without both types, and exporting resources. Resource
+  handles from imports are never dropped.
+- **Files in components:** `File.*` and `Process.args` do not work in a component yet (the WASI 0.2 functions for
+  them are not wired up).
+- **Wrapper projects (§13.3)** do not exist yet, so `import wit` is allowed in any program, like `import dotnet` and
+  `import js`.
+- **Only in the F# compiler:** forgc does not parse `export module` or `import wit` yet.
 
 ### Preparing for self-hosting: multi-file programs
 - **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.
@@ -1973,6 +2021,7 @@ The milestones:
 4. .NET import from metadata, `export`, `Ref` and event lists, callbacks (§9.2), libraries with target files (§9.6),
    `lib/Json` and `lib/Http` for `dotnet`.
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
-   floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node and `lib/Http` on Node. Remaining:
-   overlap within a branch and on wasmtime (WASI 0.3), WIT import, `export` and DOM.
+   floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
+   `lib/Http` on Node, WIT import, `export` and wasm components. Remaining: overlap within a branch and on wasmtime
+   (WASI 0.3) and DOM.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.

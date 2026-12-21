@@ -225,6 +225,7 @@ type private Renamer(own: Exports, prefix: string, imported: Map<string, Exports
                 Some(DSigDecl { s with Name = top s.Name; Members = s.Members |> List.map (fun (n, t) -> n, this.Type types t) })
             | DTest(name, nsp, body, sp) -> Some(DTest(name, nsp, this.Expr locals types body, sp))
             | DImport _ -> Some d
+            | DExport _ -> if topLevel && prefix = "" then Some d else None
             | DModuleImport _ -> None)
 
 let preludePrefix = "<prelude>/"

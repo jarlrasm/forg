@@ -112,10 +112,12 @@ and decl (d: Decl) : string =
             i.Span
             (quote i.Namespace
              :: (i.Alias |> Option.map (fun a -> a.Text + at a.Span) |> Option.toList)
+             @ (i.From |> Option.map (fun f -> "from " + quote f) |> Option.toList)
              @ (i.Entries |> List.map (fun e -> spanned "entry" e.Span (flag "pure" e.Pure @ [ e.Name.Text + at e.Name.Span ] @ (e.Type |> Option.map typeExpr |> Option.toList)))))
     | DModuleImport i ->
         spanned "import" i.Span [ list "path" (i.Path |> List.map (fun n -> n.Text + at n.Span)); list "exposing" (i.Exposing |> List.map (fun n -> n.Text + at n.Span)) ]
     | DTest(name, nameSpan, body, s) -> spanned "test" s [ quote name + at nameSpan; expr body ]
+    | DExport(signature, s) -> spanned "export" s (signature |> Option.map (fun n -> n.Text + at n.Span) |> Option.toList)
 
 let moduleText (file: string) (m: Module) =
     let sb = StringBuilder()
