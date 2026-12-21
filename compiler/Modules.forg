@@ -84,54 +84,74 @@ Modules = module where [
 
   Import = type importFrom::String, importDecl::Ast.ModuleImport;
 
-  private importsOfFile file::String k world::World =
-    File.readText file (r ->
-      k (match r [
-        Ok text -> match Parse.parseModule file text [
-          Ok m -> Util.concatMap (d -> match d [ Ast.DModuleImport i -> [({ importFrom = file, importDecl = i } :: Import)]; _ -> [] ]) m.decls;
-          Err _ -> []
-        ];
-        Err _ -> []
-      ])) world;
+  # What is already known while checking which platforms a library works on: the files parsed so far and their
+  # imports, and the answer for each location and platform. Without it, a file imported along many paths is parsed
+  # again on each. Loading reuses the parsed files too.
+  Support = type parsedFiles::Map<String, Ast.Module>, importsByFile::Map<String, List<Import>>, known::Map<String, Bool>;
 
-  private importsOfFiles files::List<String> found::List<Import> k world::World =
+  emptySupport = ({ parsedFiles = Map.empty, importsByFile = Map.empty, known = Map.empty } :: Support);
+
+  private importsOfFile file::String s::Support k world::World =
+    match Map.get file s.importsByFile [
+      Just xs -> k xs s world;
+      Nothing -> File.readText file (r ->
+        let parsed = match r [
+          Ok text -> match Parse.parseModule file text [ Ok m -> Just m; Err _ -> Nothing ];
+          Err _ -> Nothing
+        ] in
+        let s1 = match parsed [ Just m -> { s | parsedFiles = Map.insert file m s.parsedFiles }; Nothing -> s ] in
+        let xs = match parsed [
+          Just m -> Util.concatMap (d -> match d [ Ast.DModuleImport i -> [({ importFrom = file, importDecl = i } :: Import)]; _ -> [] ]) m.decls;
+          Nothing -> []
+        ] in
+        k xs { s1 | importsByFile = Map.insert file xs s1.importsByFile }) world
+    ];
+
+  private importsOfFiles files::List<String> found::List<Import> s::Support k world::World =
     match files [
-      [] -> k found world;
-      [f, ...rest] -> importsOfFile f (xs -> importsOfFiles rest (found ++ xs) k) world
+      [] -> k found s world;
+      [f, ...rest] -> importsOfFile f s (xs s2::Support -> importsOfFiles rest (found ++ xs) s2 k) world
     ];
 
-  works libraries::List<String> l::Location p::Platform visiting::List<String> k world::World =
-    let check = files -> importsOfFiles files [] (imports -> allWork libraries imports p visiting k) in
-    match l [
-      SingleFile f -> check [f] world;
-      Folder d -> chooseTargetFile d p (choice ->
-        match choice [
-          Missing -> k False;
-          Common -> check [locationKey l];
-          Specific tf -> check [locationKey l, tf]
-        ]) world
+  private knownKey l::Location p::Platform = locationKey l ++ " for " ++ describePlatform p;
+
+  # A location that is being checked counts as working, so import cycles end.
+  works libraries::List<String> l::Location p::Platform s::Support k world::World =
+    let key = knownKey l p in
+    match Map.get key s.known [
+      Just ok -> k ok s world;
+      Nothing ->
+        let s1 = { s | known = Map.insert key True s.known } in
+        let done = ok s2::Support -> k ok { s2 | known = Map.insert key ok s2.known } in
+        let check = files -> importsOfFiles files [] s1 (imports s2::Support -> allWork libraries imports p s2 done) in
+        match l [
+          SingleFile f -> check [f] world;
+          Folder d -> chooseTargetFile d p (choice ->
+            match choice [
+              Missing -> done False s1;
+              Common -> check [locationKey l];
+              Specific tf -> check [locationKey l, tf]
+            ]) world
+        ]
     ];
 
-  private allWork libraries::List<String> imports::List<Import> p::Platform visiting::List<String> k world::World =
+  private allWork libraries::List<String> imports::List<Import> p::Platform s::Support k world::World =
     match imports [
-      [] -> k True world;
+      [] -> k True s world;
       [i, ...rest] ->
-        let continue = allWork libraries rest p visiting k in
         locateOnDisk (candidateBases libraries i.importFrom i.importDecl) (found ->
           match found [
-            Nothing -> continue;
-            Just l ->
-              if Util.contains (locationKey l) visiting then continue
-              else works libraries l p (List.cons (locationKey l) visiting) (ok -> if ok then continue else k False)
+            Nothing -> allWork libraries rest p s k;
+            Just l -> works libraries l p s (ok s2::Support -> if ok then allWork libraries rest p s2 k else k False s2)
           ]) world
     ];
 
-  supported libraries::List<String> l::Location k world::World = supportedFrom libraries l concretePlatforms [] k world;
+  supported libraries::List<String> l::Location s::Support k world::World = supportedFrom libraries l concretePlatforms [] s k world;
 
-  private supportedFrom libraries::List<String> l::Location ps::List<Platform> found::List<Platform> k world::World =
+  private supportedFrom libraries::List<String> l::Location ps::List<Platform> found::List<Platform> s::Support k world::World =
     match ps [
-      [] -> k found world;
-      [p, ...rest] -> works libraries l p [locationKey l] (ok -> supportedFrom libraries l rest (if ok then found ++ [p] else found) k) world
+      [] -> k found s world;
+      [p, ...rest] -> works libraries l p s (ok s2::Support -> supportedFrom libraries l rest (if ok then found ++ [p] else found) s2 k) world
     ];
 
   typeText t::Ast.TypeExpr =
@@ -452,7 +472,8 @@ Modules = module where [
     order::List<String>,
     byName::Map<String, String>,
     problems::List<Diagnostic>,
-    sources::Map<String, String>;
+    sources::Map<String, String>,
+    support::Support;
 
   private problem st::LoadState d::Diagnostic = { st | problems = st.problems ++ [d] };
 
@@ -460,7 +481,7 @@ Modules = module where [
 
   load prelude::List<ModuleText> libraries::List<String> platform::Platform rootFile::String rootSource::String k world::World =
     let virtualFiles = List.foldl (p::ModuleText acc -> Map.insert (preludePrefix ++ p.textName ++ ".forg") p.textSource acc) Map.empty prelude in
-    let empty = ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFiles } :: LoadState) in
+    let empty = ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFiles, support = emptySupport } :: LoadState) in
     let preludeState = List.foldl (p::ModuleText st -> loadPrelude p st) empty prelude in
     let withRoot = { preludeState | sources = Map.insert rootFile rootSource preludeState.sources } in
     match Parse.parseModule rootFile rootSource [
@@ -506,16 +527,17 @@ Modules = module where [
           else if Map.member path st1.modules then continue st1
           else match found [
             Nothing -> notFound imp candidates path st1 continue;
-            Just f -> works e.libraries f.location e.platform [path] (ok ->
-              if ok then imported e imp f.location path f.foundText stack st1 continue
-              else notOnTarget e imp f.location st1 continue)
+            Just f -> works e.libraries f.location e.platform st1.support (ok s2::Support ->
+              let st2 = { st1 | support = s2 } in
+              if ok then imported e imp f.location path f.foundText stack st2 continue
+              else notOnTarget e imp f.location st2 continue)
           ]) world
     ];
 
   private notOnTarget e::Env imp::Ast.ModuleImport l::Location st::LoadState k world::World =
-    supported e.libraries l (ps ->
+    supported e.libraries l st.support (ps s2::Support ->
       let hostless = e.platform.host == Nothing && Util.any (p::Platform -> p.target == e.platform.target) ps in
-      k (problem st (Diagnostics.error "NOT ON THIS TARGET" imp.moduleImportSpan
+      k (problem { st | support = s2 } (Diagnostics.error "NOT ON THIS TARGET" imp.moduleImportSpan
         "The library {code (Ast.moduleName imp)} has no implementation for {describePlatform e.platform}:"
         [Diagnostics.Text "It supports: {describePlatforms ps}."]
         (Just (if hostless then "It only works on some {e.platform.target} hosts, so say which one with `--host`."
@@ -570,7 +592,7 @@ Modules = module where [
   private dropExtension name::String = String.slice 0 (String.length name - 5) name;
 
   private parseNamed name::String path::String text::String st::LoadState k world::World =
-    match Parse.parseModule path text [
+    match (match Map.get path st.support.parsedFiles [ Just m -> Ok m; Nothing -> Parse.parseModule path text ]) [
       Err d -> k (problem st d) Nothing world;
       Ok m ->
         if m.moduleName.text != name then
