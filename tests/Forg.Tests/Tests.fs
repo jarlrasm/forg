@@ -147,39 +147,48 @@ let private runWasm (host: string) (wasm: string) (stdin: string option) =
         p.WaitForExit()
         Some(out.Result, err.Result, p.ExitCode)
 
-type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
-    static member Names =
-        sources "programs"
-        |> Array.collect (fun n -> [| [| n[0]; box "wasmtime" |]; [| n[0]; box "node" |] |])
+/// Every program gives the same output on wasm as on .NET (the same golden files).
+let private wasmMatchesGolden (output: Xunit.Abstractions.ITestOutputHelper) (host: string) (name: string) =
+    let file = Path.Combine(dir "programs", name + ".forg")
+    let source = File.ReadAllText file
+    let work = workDir (name + "-wasm-" + host)
+
+    match Driver.buildWasm (relative file) source (Path.Combine(work, "bin")) with
+    | Error ds when ds |> List.exists (fun d -> d.Title = "NOT AVAILABLE ON WASM" || d.Title = "NOT ON THIS TARGET") ->
+        output.WriteLine(sprintf "%s uses things that are not available on wasm; skipped." name)
+    | Error ds -> failwithf "%s did not compile for wasm:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
+    | Ok(wasm, _) ->
+        let input = Path.Combine(dir "programs", name + ".in")
+        let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+
+        let wasiGolden = Path.Combine(dir "programs", name + ".wasi.out")
+        let goldenFile = if File.Exists wasiGolden then wasiGolden else Path.Combine(dir "programs", name + ".out")
+
+        if not (File.Exists goldenFile) then
+            let dll, dotnetWork = build name
+            let out, _, _, _ = run dll dotnetWork stdin false
+            golden goldenFile out
+
+        match runWasm host wasm stdin with
+        | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+        | Some(out, err, code) ->
+            Assert.True((code = 0), sprintf "%s on %s exited with %d:\n%s" name host code err)
+            Assert.Equal(normalize (File.ReadAllText goldenFile), normalize out)
+
+// One class per host, so xUnit runs the two hosts in parallel.
+type WasmOnWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Names = sources "programs"
 
     [<Theory>]
     [<MemberData("Names")>]
-    member _.``program output on wasm matches golden file``(name: string, host: string) =
-        let file = Path.Combine(dir "programs", name + ".forg")
-        let source = File.ReadAllText file
-        let work = workDir (name + "-wasm-" + host)
+    member _.``program output on wasmtime matches golden file``(name: string) = wasmMatchesGolden output "wasmtime" name
 
-        match Driver.buildWasm (relative file) source (Path.Combine(work, "bin")) with
-        | Error ds when ds |> List.exists (fun d -> d.Title = "NOT AVAILABLE ON WASM" || d.Title = "NOT ON THIS TARGET") ->
-            output.WriteLine(sprintf "%s uses things that are not available on wasm; skipped." name)
-        | Error ds -> failwithf "%s did not compile for wasm:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
-        | Ok(wasm, _) ->
-            let input = Path.Combine(dir "programs", name + ".in")
-            let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+type WasmOnNode(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Names = sources "programs"
 
-            let wasiGolden = Path.Combine(dir "programs", name + ".wasi.out")
-            let goldenFile = if File.Exists wasiGolden then wasiGolden else Path.Combine(dir "programs", name + ".out")
-
-            if not (File.Exists goldenFile) then
-                let dll, dotnetWork = build name
-                let out, _, _, _ = run dll dotnetWork stdin false
-                golden goldenFile out
-
-            match runWasm host wasm stdin with
-            | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
-            | Some(out, err, code) ->
-                Assert.True((code = 0), sprintf "%s on %s exited with %d:\n%s" name host code err)
-                Assert.Equal(normalize (File.ReadAllText goldenFile), normalize out)
+    [<Theory>]
+    [<MemberData("Names")>]
+    member _.``program output on node matches golden file``(name: string) = wasmMatchesGolden output "node" name
 
     static member NodeNames = sources "node"
 
@@ -203,6 +212,7 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
             golden (Path.Combine(dir "node", name + ".out")) out
 
+type WasmErrors() =
     static member ErrorNames = sources "errors-wasm"
 
     [<Theory>]
@@ -480,6 +490,10 @@ let private runIn (cwd: string) (exe: string) (args: string list) (stdin: string
     psi.RedirectStandardOutput <- true
     psi.RedirectStandardError <- true
     psi.RedirectStandardInput <- true
+    // forgc keeps a large heap and recurses deeply, so a GC with a few parallel heaps makes it about a third faster.
+    // Only a few heaps, since many of these processes run at the same time.
+    psi.Environment["DOTNET_gcServer"] <- "1"
+    psi.Environment["DOTNET_GCHeapCount"] <- "4"
     let sw = Stopwatch.StartNew()
     use p = Process.Start psi
     p.StandardInput.Write stdin
@@ -536,17 +550,42 @@ let private fsharpParse (file: string) =
     | Ok modules -> modules |> List.map (fun (path, m) -> Sexp.moduleText path m) |> String.concat "" |> normalize
     | Error ds -> failwithf "%s does not parse:\n%s" file (Driver.renderDiagnostics false file (File.ReadAllText file) ds)
 
-let private parseCases =
-    [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib" ]
+let private filesIn (dirs: string list) =
+    dirs
     |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
     |> List.map (fun f -> f.Replace('\\', '/'))
+
+let private parseCases = filesIn [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib" ]
 
 let private importsHostModules (file: string) =
     let text = File.ReadAllText file
     text.Contains "import dotnet" || text.Contains "import js" || text.Contains "import Http;"
 
+let private isCompilerFile (f: string) = f.StartsWith "compiler/"
+
+let private theoryData (files: string list) = files |> List.map (fun f -> [| box f |])
+
+/// forgc and the F# compiler give the same output, errors and exit code for a command.
+let private sameAsFSharp (args: string list) =
+    // arrange
+    let expectedOut, expectedErr, expectedCode, _ = fsharpCli args
+
+    // act
+    let out, err, code, _ = (runForgcWith "dotnet" args).Value
+
+    // assert
+    Assert.Equal(expectedErr, err)
+    Assert.Equal(normalize expectedOut, normalize out)
+    Assert.Equal(expectedCode, code)
+
+let private resolveCases = filesIn [ "tests/programs"; "tests/servers"; "tests/errors"; "compiler" ]
+
+// xUnit runs the cases of one class one after another, and each case starts forgc, which takes seconds on the
+// larger files. So the self-hosted compiler's tests are spread over several classes, which xUnit runs in parallel,
+// and the files in compiler/ (the slowest) have classes of their own.
+
 type SelfHostedParser() =
-    static member Files = parseCases |> List.map (fun f -> [| box f |])
+    static member Files = parseCases |> List.filter (isCompilerFile >> not) |> theoryData
 
     [<Theory>]
     [<MemberData("Files")>]
@@ -559,80 +598,6 @@ type SelfHostedParser() =
 
         // assert
         Assert.Equal(expected, actual)
-
-    [<Theory>]
-    [<InlineData("wasmtime")>]
-    [<InlineData("node")>]
-    member _.``forgc on wasm parses itself to the same tree as the F# parser``(host: string) =
-        // arrange
-        let expected = fsharpParse forgcSource
-
-        // act
-        match runForgc host forgcSource with
-        | None -> ()
-        | Some(actual, _) ->
-            // assert
-            Assert.Equal(expected, actual)
-
-    static member ResolveFiles =
-        [ "tests/programs"; "tests/servers"; "tests/errors"; "compiler" ]
-        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
-        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
-
-    [<Theory>]
-    [<MemberData("ResolveFiles")>]
-    member _.``forgc resolves imports and names like the F# compiler``(file: string) =
-        // arrange
-        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "resolve"; file; "-I"; "lib" ]
-
-        // act
-        let out, err, code, _ = (runForgcWith "dotnet" [ "resolve"; file; "-I"; "lib" ]).Value
-
-        // assert
-        Assert.Equal(expectedErr, err)
-        Assert.Equal(normalize expectedOut, normalize out)
-        Assert.Equal(expectedCode, code)
-
-    static member TypeFiles =
-        [ "tests/programs"; "tests/servers"; "tests/errors" ]
-        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
-        |> List.filter (not << importsHostModules)
-        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
-
-    [<Theory>]
-    [<MemberData("TypeFiles")>]
-    member _.``forgc infers the same types and reports the same type errors as the F# compiler``(file: string) =
-        // arrange
-        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "types"; file; "-I"; "lib" ]
-
-        // act
-        let out, err, code, _ = (runForgcWith "dotnet" [ "types"; file; "-I"; "lib" ]).Value
-
-        // assert
-        Assert.Equal(expectedErr, err)
-        Assert.Equal(normalize expectedOut, normalize out)
-        Assert.Equal(expectedCode, code)
-
-    static member CoreFiles =
-        ([ "tests/programs"; "tests/servers" ]
-         |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
-         |> List.filter (not << importsHostModules))
-        @ [ forgcSource ]
-        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
-
-    [<Theory>]
-    [<MemberData("CoreFiles")>]
-    member _.``forgc lowers to the same core program with the same strictness as the F# compiler``(file: string) =
-        // arrange
-        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "core"; file; "-I"; "lib"; "--strict" ]
-
-        // act
-        let out, err, code, _ = (runForgcWith "dotnet" [ "core"; file; "-I"; "lib"; "--strict" ]).Value
-
-        // assert
-        Assert.Equal(expectedErr, err)
-        Assert.Equal(normalize expectedOut, normalize out)
-        Assert.Equal(expectedCode, code)
 
     static member ParseErrors =
         Directory.GetFiles("tests/errors", "*.txt")
@@ -652,6 +617,68 @@ type SelfHostedParser() =
         Assert.Equal(expectedErr, err)
         Assert.Equal(expectedOut, out)
         Assert.Equal(expectedCode, code)
+
+type SelfHostedParserOnCompiler() =
+    static member Files = parseCases |> List.filter isCompilerFile |> theoryData
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc parses a compiler file to the same tree as the F# parser``(file: string) =
+        // arrange
+        let expected = fsharpParse file
+
+        // act
+        let actual, _ = (runForgc "dotnet" file).Value
+
+        // assert
+        Assert.Equal(expected, actual)
+
+type SelfHostedParserOnWasm() =
+    [<Theory>]
+    [<InlineData("wasmtime")>]
+    [<InlineData("node")>]
+    member _.``forgc on wasm parses itself to the same tree as the F# parser``(host: string) =
+        // arrange
+        let expected = fsharpParse forgcSource
+
+        // act
+        match runForgc host forgcSource with
+        | None -> ()
+        | Some(actual, _) ->
+            // assert
+            Assert.Equal(expected, actual)
+
+type SelfHostedResolve() =
+    static member Files = resolveCases |> List.filter (isCompilerFile >> not) |> theoryData
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc resolves imports and names like the F# compiler``(file: string) =
+        sameAsFSharp [ "resolve"; file; "-I"; "lib" ]
+
+type SelfHostedResolveOnCompiler() =
+    static member Files = resolveCases |> List.filter isCompilerFile |> theoryData
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc resolves a compiler file like the F# compiler``(file: string) =
+        sameAsFSharp [ "resolve"; file; "-I"; "lib" ]
+
+type SelfHostedTypes() =
+    static member Files = filesIn [ "tests/programs"; "tests/servers"; "tests/errors" ] |> List.filter (not << importsHostModules) |> theoryData
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc infers the same types and reports the same type errors as the F# compiler``(file: string) =
+        sameAsFSharp [ "types"; file; "-I"; "lib" ]
+
+type SelfHostedCore() =
+    static member Files = (filesIn [ "tests/programs"; "tests/servers" ] |> List.filter (not << importsHostModules)) @ [ forgcSource ] |> theoryData
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc lowers to the same core program with the same strictness as the F# compiler``(file: string) =
+        sameAsFSharp [ "core"; file; "-I"; "lib"; "--strict" ]
 
 type Bootstrap() =
     [<Fact>]

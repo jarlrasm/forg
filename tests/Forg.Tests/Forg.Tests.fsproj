@@ -3,6 +3,9 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
+    <!-- The compile-time evaluator recurses up to 100,000 calls deep, and every GC walks that stack.
+         With tests running in parallel, workstation GC collects so often that this dominates the run. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
