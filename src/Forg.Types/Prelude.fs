@@ -26,6 +26,7 @@ let core =
       "Ref.write", "Ref<a> -> a -> World -> World"
       "Ref.modify", "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World"
       "simulate", "List<String> -> (World -> World) -> List<Event>"
+      "simulateValue", "List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>"
       "show", "a -> String"
       "compare", "a -> a -> Int"
       "String.length", "String -> Int"

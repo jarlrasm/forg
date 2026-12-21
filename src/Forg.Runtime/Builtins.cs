@@ -20,6 +20,7 @@ public static class Builtins
             () => Thread.Sleep((int)Int(ms)),
             sim => Simulation.Sleep(Int(ms)))),
         ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
+        ["simulateValue"] = Fn.Of((input, effect) => Simulation.RunValue(input, effect)),
 
         ["Ref.new"] = Fn.Of((value, k, w) => Effects.WithResult(w, "Ref.new",
             () => new Ref(value),

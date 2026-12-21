@@ -1,0 +1,104 @@
+Http = module where [
+  import dotnet "Microsoft.AspNetCore.Builder" where [
+    WebApplication.CreateSlimBuilder :: WebApplicationBuilder;
+    pure WebApplicationBuilder.Logging;
+    WebApplicationBuilder.Build :: WebApplicationBuilder -> WebApplication;
+    RunExtensions.Run :: WebApplication -> (HttpContext -> World -> World) -> World;
+    WebApplication.RunAsync :: WebApplication -> String -> World
+  ];
+  import dotnet "Microsoft.Extensions.Logging" where [
+    LoggingBuilderExtensions.ClearProviders
+  ];
+  import dotnet "Microsoft.AspNetCore.Http" where [
+    pure HttpContext.Request;
+    pure HttpContext.Response;
+    pure HttpRequest.Method;
+    pure HttpRequest.Path;
+    pure HttpRequest.Query;
+    pure HttpRequest.Headers;
+    pure HttpRequest.Body;
+    pure PathString.ToUriComponent :: PathString -> String;
+    pure IQueryCollection.Keys;
+    pure IQueryCollection.get_Item;
+    pure IHeaderDictionary.Keys;
+    pure IHeaderDictionary.get_Item;
+    pure HttpResponse.Headers;
+    HttpResponse.set_StatusCode;
+    HttpResponse.set_ContentLength;
+    HeaderDictionaryExtensions.Append;
+    HttpResponseWritingExtensions.WriteAsync :: HttpResponse -> String -> CancellationToken -> World;
+    HttpResponse.CompleteAsync
+  ];
+  import dotnet "Microsoft.Extensions.Primitives" where [
+    pure StringValues.ToString :: StringValues -> String;
+    pure StringValues.new :: String -> StringValues
+  ];
+  import dotnet "System.Threading" where [
+    pure CancellationToken.None
+  ];
+  import dotnet "System.IO" where [
+    StreamReader.new :: Stream -> StreamReader;
+    StreamReader.ReadToEndAsync :: StreamReader -> String
+  ];
+  import dotnet "System.Text" where [
+    pure Encoding.UTF8;
+    pure Encoding.GetByteCount :: Encoding -> String -> Int
+  ];
+
+  serveWith cfg::Config handler::Handler world::World =
+    WebApplication.CreateSlimBuilder (orFail (builder ->
+      LoggingBuilderExtensions.ClearProviders (WebApplicationBuilder.Logging builder) (orFail (_ ->
+        WebApplicationBuilder.Build builder (orFail (app ->
+          RunExtensions.Run app (ctx -> onRequest handler ctx)
+            ! WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))) world;
+
+  private orFail next r =
+    match r [
+      Ok x -> next x;
+      Err e -> Console.printError "Http.serve: {e}"
+    ];
+
+  private onRequest handler::Handler ctx world::World =
+    Ref.new 0 (answers -> w ->
+      handler (toRequest ctx) (resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse ctx resp else (x -> x))) w
+        ! Ref.read answers (n -> if n == 0 then writeResponse ctx (text 500 "The handler did not respond.") else (x -> x))) world;
+
+  private toRequest ctx =
+    let req = HttpContext.Request ctx in
+    ({
+      method = HttpRequest.Method req,
+      path = splitPath (PathString.ToUriComponent (HttpRequest.Path req)),
+      query = List.map (k -> entry k (StringValues.ToString (IQueryCollection.get_Item (HttpRequest.Query req) k))) (IQueryCollection.Keys (HttpRequest.Query req)),
+      headers = List.map (k -> entry k (StringValues.ToString (IHeaderDictionary.get_Item (HttpRequest.Headers req) k))) (IHeaderDictionary.Keys (HttpRequest.Headers req)),
+      readBody = k -> readBody req k
+    } :: Request);
+
+  private readBody req k world::World =
+    StreamReader.new (HttpRequest.Body req) (r ->
+      match r [
+        Err e -> k (Err (ReadError e));
+        Ok reader -> StreamReader.ReadToEndAsync reader (t ->
+          match t [
+            Ok s -> k (Ok s);
+            Err e -> k (Err (ReadError e))
+          ])
+      ]) world;
+
+  private writeResponse ctx resp::Response world::World =
+    let response = HttpContext.Response ctx in
+    let body = match resp.body [ Empty -> ""; Text s -> s ] in
+    let length = Encoding.GetByteCount Encoding.UTF8 body in
+    if length < 0 then world
+    else
+      HttpResponse.set_StatusCode response resp.status world
+        ! writeHeaders (HttpResponse.Headers response) resp.headers
+        ! HttpResponse.set_ContentLength response length
+        ! HttpResponseWritingExtensions.WriteAsync response body CancellationToken.None
+        ! HttpResponse.CompleteAsync response;
+
+  private writeHeaders target hs::List<Header> world::World =
+    match hs [
+      [] -> world;
+      [h, ...rest] -> HeaderDictionaryExtensions.Append target h.name (StringValues.new h.value) world ! writeHeaders target rest
+    ]
+]

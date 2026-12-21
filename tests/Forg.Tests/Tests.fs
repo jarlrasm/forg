@@ -261,6 +261,94 @@ type CallbackRule() =
         // assert
         Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
 
+type HttpLibrary() =
+    [<Fact>]
+    member _.``lib/Http serves real requests on ASP.NET Core``() =
+        // arrange
+        let file = Path.Combine(dir "servers", "http.forg")
+        let work = workDir "http-server"
+
+        let dll =
+            match Driver.build (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
+            | Ok(dll, _) -> dll
+            | Error ds -> failwithf "http.forg did not compile:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
+
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add dll
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        use server = Process.Start psi
+
+        try
+            use client = new System.Net.Http.HttpClient()
+            let url (path: string) = "http://localhost:18766" + path
+
+            let send (request: System.Net.Http.HttpRequestMessage) =
+                let response = client.Send request
+                int response.StatusCode, response.Content.ReadAsStringAsync().Result, response
+
+            let get (path: string) = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path))
+
+            let rec first attempts =
+                try
+                    get "/"
+                with _ when attempts > 0 ->
+                    Threading.Thread.Sleep 200
+                    first (attempts - 1)
+
+            // act
+            let root = first 50
+            let visits = [ get "/visits"; get "/visits" ]
+            let user = get "/users/42"
+            let query = get "/query?a=1&b=x%20y"
+
+            let header =
+                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
+                r.Headers.Add("X-Name", "Ada")
+                send r
+
+            let echo =
+                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/echo")
+                r.Content <- new System.Net.Http.StringContent("hæ 😀")
+                send r
+
+            let json (text: string) =
+                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/double")
+                r.Content <- new System.Net.Http.StringContent(text)
+                send r
+
+            let doubled = json "[1, 2, 3]"
+            let notJson = json "[1, "
+            let missing = get "/no/such/page"
+            let silent = get "/silent"
+            let crash = get "/crash"
+            let afterCrash = get "/"
+
+            // assert
+            let status (s, _, _) = s
+            let body (_, b, _) = b
+            Assert.Equal((200, "Hei fra forg"), (status root, body root))
+            Assert.Equal<string list>([ "visitor 1"; "visitor 2" ], visits |> List.map body)
+            Assert.Equal("user 42", body user)
+            let _, _, userResponse = user
+            Assert.Equal("application/json", userResponse.Content.Headers.ContentType.MediaType)
+            Assert.Equal<string seq>([ "yes" ], userResponse.Headers.GetValues "X-Forg")
+            Assert.Equal("a=1,b=x y", body query)
+            Assert.Equal("Ada", body header)
+            Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
+            Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
+            let _, _, doubledResponse = doubled
+            Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
+            Assert.Equal(400, status notJson)
+            Assert.StartsWith("InvalidBody", body notJson)
+            Assert.Equal(404, status missing)
+            Assert.Equal((500, "The handler did not respond."), (status silent, body silent))
+            Assert.Equal(500, status crash)
+            Assert.Equal(200, status afterCrash)
+        finally
+            server.Kill()
+
 type CompileTime() =
     let compile name =
         let file = Path.Combine(dir "programs", name + ".forg")

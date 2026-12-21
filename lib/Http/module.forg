@@ -1,0 +1,155 @@
+Http = module where [
+  Header = type name::String, value::String;
+
+  Body = type | Empty | Text String;
+
+  HttpError = type | ReadError String | InvalidBody String;
+
+  Request = type
+    method::String,
+    path::List<String>,
+    query::List<Header>,
+    headers::List<Header>,
+    readBody::((Result<String, HttpError> -> World -> World) -> World -> World);
+
+  Response = type status::Int, headers::List<Header>, body::Body;
+
+  Handler = type Request -> (Response -> World -> World) -> World -> World;
+
+  Middleware = type Handler -> Handler;
+
+  Config = type port::Int, address::String;
+
+  HttpSig = sig where [
+    serve :: Int -> Handler -> World -> World;
+    serveWith :: Config -> Handler -> World -> World;
+    defaults :: Config;
+    readText :: Request -> (Result<String, HttpError> -> World -> World) -> World -> World;
+    text :: Int -> String -> Response;
+    withContentType :: String -> Response -> Response;
+    withHeader :: String -> String -> Response -> Response;
+    notFound :: Response;
+    header :: String -> Request -> Maybe<String>;
+    pureHandler :: (Request -> Response) -> Handler;
+    simulate :: List<String> -> Handler -> Request -> Response;
+    get :: String -> Request;
+    post :: String -> String -> Request
+  ];
+
+  defaults = ({ port = 8080, address = "0.0.0.0" } :: Config);
+
+  serve port::Int handler::Handler world::World = serveWith { defaults | port = port } handler world;
+
+  readText req::Request k world::World = req.readBody k world;
+
+  text status::Int body::String =
+    ({ status = status, headers = [entry "Content-Type" "text/plain; charset=utf-8"], body = Text body } :: Response);
+
+  withHeader name::String v::String resp::Response = { resp | headers = resp.headers ++ [entry name v] };
+
+  withContentType contentType::String resp::Response =
+    { resp | headers = List.filter (h::Header -> sameName "Content-Type" h.name == False) resp.headers ++ [entry "Content-Type" contentType] };
+
+  notFound = text 404 "Not Found";
+
+  header name::String req::Request = lookup name req.headers;
+
+  pureHandler f req::Request respond world::World = respond (f req) world;
+
+  simulate input::List<String> handler::Handler req::Request =
+    match simulateValue input (respond -> handler req respond) [
+      Just resp -> resp;
+      Nothing -> text 500 "The handler did not respond."
+    ];
+
+  get target::String = request "GET" target "";
+
+  post target::String body::String = request "POST" target body;
+
+  request method::String target::String body::String =
+    let question = String.indexOf "?" target in
+    let pathPart = match question [ Just i -> String.slice 0 i target; Nothing -> target ] in
+    let queryPart = match question [ Just i -> String.slice (i + 1) (String.length target) target; Nothing -> "" ] in
+    ({
+      method = method,
+      path = splitPath pathPart,
+      query = parseQuery queryPart,
+      headers = [],
+      readBody = k -> k (Ok body)
+    } :: Request);
+
+  splitPath path::String = List.map decode (List.filter (s -> s != "") (String.split "/" path));
+
+  parseQuery query::String =
+    List.map (part ->
+      match String.split "=" part [
+        [] -> entry "" "";
+        [n] -> entry (decode n) "";
+        [n, ...vs] -> entry (decode n) (decode (String.join "=" vs))
+      ]) (List.filter (s -> s != "") (String.split "&" query));
+
+  decode text::String = String.fromCodePoints (fromUtf8 (percent (String.codePoints text)));
+
+  private percent cs::List<Int> =
+    match cs [
+      [37, a, b, ...rest] ->
+        if isHex a && isHex b then List.cons (hexValue a * 16 + hexValue b) (percent rest)
+        else List.cons 37 (percent (List.cons a (List.cons b rest)));
+      [c, ...rest] -> toUtf8 c ++ percent rest;
+      [] -> []
+    ];
+
+  private isHex c::Int = Char.isDigit c || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+
+  private hexValue c::Int = if c <= 57 then c - 48 else if c >= 97 then c - 87 else c - 55;
+
+  private quot a::Int b::Int = match a / b [ Ok q -> q; Err _ -> 0 ];
+
+  private low6 c::Int = c - quot c 64 * 64;
+
+  private toUtf8 c::Int =
+    if c < 128 then [c]
+    else if c < 2048 then [192 + quot c 64, 128 + low6 c]
+    else if c < 65536 then [224 + quot c 4096, 128 + low6 (quot c 64), 128 + low6 c]
+    else [240 + quot c 262144, 128 + low6 (quot c 4096), 128 + low6 (quot c 64), 128 + low6 c];
+
+  private continuation b::Int = b >= 128 && b < 192;
+
+  private fromUtf8 bs::List<Int> =
+    match bs [
+      [] -> [];
+      [a, ...rest] ->
+        if a < 128 then List.cons a (fromUtf8 rest)
+        else if a >= 192 && a < 224 then multi (a - 192) 1 rest
+        else if a >= 224 && a < 240 then multi (a - 224) 2 rest
+        else if a >= 240 && a < 248 then multi (a - 240) 3 rest
+        else List.cons 65533 (fromUtf8 rest)
+    ];
+
+  private multi start::Int count::Int bs::List<Int> =
+    if count == 0 then List.cons start (fromUtf8 bs)
+    else match bs [
+      [b, ...rest] -> if continuation b then multi (start * 64 + (b - 128)) (count - 1) rest else List.cons 65533 (fromUtf8 bs);
+      [] -> [65533]
+    ];
+
+  entry name::String v::String = ({ name = name, value = v } :: Header);
+
+  test "paths are split and decoded" = (get "/users/%C3%A6%20b/x?q=1&r=a%2Fb").path == ["users", "\u{e6} b", "x"];
+
+  test "query strings are parsed" = List.map (h::Header -> h.value) (get "/a?q=1&r=a%2Fb&s").query == ["1", "a/b", ""];
+
+  test "simulate gives the response" = (simulate [] (pureHandler (r::Request -> text 200 (String.join "," r.path))) (get "/a/b")).body == Text "a,b";
+
+  test "content type is replaced" =
+    header "content-type" ({ method = "GET", path = [], query = [], headers = (withContentType "application/json" (text 200 "")).headers, readBody = k -> k (Ok "") } :: Request)
+      == Just "application/json";
+
+  private sameName a::String b::String = String.toLower a == String.toLower b;
+
+  private lookup name::String hs::List<Header> =
+    match hs [
+      [] -> Nothing;
+      [h, ...rest] -> if sameName name h.name then Just h.value else lookup name rest
+    ]
+]

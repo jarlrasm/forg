@@ -1,0 +1,39 @@
+HttpServer = module where [
+  import Http;
+  import HttpJson;
+  import dotnet "System" where [
+    pure Int32.Parse :: String -> Int
+  ];
+
+  handle visits req::Http.Request respond =
+    match List.cons req.method req.path [
+      ["GET"] -> respond (Http.text 200 "Hei fra forg");
+      ["GET", "visits"] -> Ref.modify visits (n -> n + 1) (n -> respond (Http.text 200 "visitor {n}"));
+      ["GET", "users", id] -> respond (Http.text 200 "user {id}" |> Http.withContentType "application/json" |> Http.withHeader "X-Forg" "yes");
+      ["GET", "query"] -> respond (Http.text 200 (String.join "," (List.map (h::Http.Header -> "{h.name}={h.value}") req.query)));
+      ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
+      ["POST", "echo"] -> Http.readText req (r ->
+        try respond (Http.text 200 "echo: {r?}")
+        catch (e -> respond (Http.text 400 "{e}")));
+      ["POST", "double"] -> HttpJson.read req (r::Result<List<Int>, Http.HttpError> ->
+        match r [
+          Ok xs -> respond (HttpJson.ok 200 (List.map (n::Int -> n * 2) xs));
+          Err e -> respond (Http.text 400 "{e}")
+        ]);
+      ["GET", "silent"] -> (w -> w);
+      ["GET", "crash"] -> respond (Http.text 200 "{Int32.Parse "not a number"}");
+      _ -> respond Http.notFound
+    ];
+
+  withVisits req respond = Ref.new 0 (visits -> handle visits req respond);
+
+  test "root answers" = (Http.simulate [] withVisits (Http.get "/")).status == 200;
+
+  test "unknown paths give 404" = (Http.simulate [] withVisits (Http.get "/nothing/here")).status == 404;
+
+  test "visits are counted" = (Http.simulate [] withVisits (Http.get "/visits")).body == Http.Text "visitor 1";
+
+  test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
+
+  main world::World = Ref.new 0 (visits -> Http.serve 18766 (handle visits)) world
+]

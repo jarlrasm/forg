@@ -42,4 +42,23 @@ public static class Simulation
         Thunk.Force(Fn.Call(effect, World.Simulated(state)));
         return Data.FromEnumerable(state.Events);
     }
+
+    public static object RunValue(object input, object effect)
+    {
+        var state = new SimulationState(Data.Enumerate(input).Select(x => (string)Thunk.Force(x)));
+        object? value = null;
+        var given = false;
+        var continuation = Fn.Of((v, w) =>
+        {
+            if (!given)
+            {
+                given = true;
+                value = v;
+            }
+
+            return w;
+        });
+        Thunk.Force(Fn.Call(Fn.Call(effect, continuation), World.Simulated(state)));
+        return given ? Data.Just(value!) : Data.Nothing;
+    }
 }
