@@ -51,7 +51,7 @@ let rec private eval (ctx: Ctx) (env: Map<VarId, obj>) (e: CExpr) : obj =
         | CGlobal n -> ctx.Globals[n]
         | CBuiltin n when n.StartsWith "interop:js:" -> raise (OutOfBudget NeedsHost)
         | CBuiltin n -> Builtins.Get n
-        | CInt i -> box i
+        | CInt i -> Prims.Int i
         | CFloat f -> box f
         | CString s -> box s
         | CBool b -> box b
@@ -132,7 +132,7 @@ and private matchPattern (value: obj) (pat: CPat) (env: Map<VarId, obj>) : Map<V
     | CPAny -> Some env
     | CPBind v -> Some(Map.add v value env)
     | CPBool b -> if unbox<bool> value = b then Some env else None
-    | CPInt i -> if Prims.Equal(value, box i) then Some env else None
+    | CPInt i -> if Prims.Equal(value, Prims.Int i) then Some env else None
     | CPString s -> if Prims.Equal(value, box s) then Some env else None
     | CPCon(tag, _, args) ->
         let d = value :?> Data
@@ -160,6 +160,7 @@ let rec private reify (nodes: int ref) (value: obj) : CExpr option =
         None
     else
         match Thunk.Force value with
+        | :? int64 as i -> Some(CInt(BigInteger i))
         | :? BigInteger as i -> Some(CInt i)
         | :? float as f -> Some(CFloat f)
         | :? string as s -> Some(CString s)

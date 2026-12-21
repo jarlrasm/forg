@@ -192,38 +192,36 @@ public static class Prims
 {
     private static object F(object o) => Thunk.Force(o);
 
-    private static bool Small(BigInteger x, out long v)
-    {
-        var i = int.CreateSaturating(x);
-        v = i;
-        return i != int.MinValue && i != int.MaxValue;
-    }
-
     public static object Add(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => Small(x, out var i) && Small(y, out var j) ? IntOf(i + j) : Int(x + y),
+        (long x, long y) => long.IsNegative((x + y ^ x) & (x + y ^ y)) ? Int((BigInteger)x + y) : IntOf(x + y),
+        (BigInteger or long, BigInteger or long) => Int(Big(a) + Big(b)),
         (double x, double y) => x + y,
         var (x, y) => throw Bad("+", x, y)
     };
 
     public static object Sub(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => Small(x, out var i) && Small(y, out var j) ? IntOf(i - j) : Int(x - y),
+        (long x, long y) => long.IsNegative((x ^ y) & (x - y ^ x)) ? Int((BigInteger)x - y) : IntOf(x - y),
+        (BigInteger or long, BigInteger or long) => Int(Big(a) - Big(b)),
         (double x, double y) => x - y,
         var (x, y) => throw Bad("-", x, y)
     };
 
     public static object Mul(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => Small(x, out var i) && Small(y, out var j) ? IntOf(i * j) : Int(x * y),
+        (long x, long y) => MulLong(x, y),
+        (BigInteger or long, BigInteger or long) => Int(Big(a) * Big(b)),
         (double x, double y) => x * y,
         var (x, y) => throw Bad("*", x, y)
     };
 
     public static object Div(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger _, BigInteger y) when y.IsZero => Data.Err("division by zero"),
-        (BigInteger x, BigInteger y) => Data.Ok(BigInteger.Divide(x, y)),
+        (long _, 0L) => Data.Err("division by zero"),
+        (long x, long y) when y != -1 => Data.Ok(IntOf(x / y)),
+        (BigInteger or long, BigInteger or long) when Big(b).IsZero => Data.Err("division by zero"),
+        (BigInteger or long, BigInteger or long) => Data.Ok(Int(BigInteger.Divide(Big(a), Big(b)))),
         (double _, double y) when y == 0.0 => Data.Err("division by zero"),
         (double x, double y) => Data.Ok(x / y),
         var (x, y) => throw Bad("/", x, y)
@@ -231,8 +229,10 @@ public static class Prims
 
     public static object Mod(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger _, BigInteger y) when y.IsZero => Data.Err("division by zero"),
-        (BigInteger x, BigInteger y) => Data.Ok(BigInteger.Remainder(x, y)),
+        (long _, 0L) => Data.Err("division by zero"),
+        (long x, long y) when y != -1 => Data.Ok(IntOf(x % y)),
+        (BigInteger or long, BigInteger or long) when Big(b).IsZero => Data.Err("division by zero"),
+        (BigInteger or long, BigInteger or long) => Data.Ok(Int(BigInteger.Remainder(Big(a), Big(b)))),
         (double _, double y) when y == 0.0 => Data.Err("division by zero"),
         (double x, double y) => Data.Ok(x % y),
         var (x, y) => throw Bad("%", x, y)
@@ -296,21 +296,29 @@ public static class Prims
     private const int SmallMax = 262143;
     private static readonly object?[] SmallInts = new object?[SmallMax - SmallMin + 1];
 
-    public static object Int(BigInteger v)
+    public static object Int(BigInteger v) => v >= long.MinValue && v <= long.MaxValue ? IntOf((long)v) : v;
+
+    public static object IntOf(long v)
     {
         var i = int.CreateSaturating(v);
         if (i < SmallMin || i > SmallMax) return v;
         return SmallInts[i - SmallMin] ??= v;
     }
 
-    public static object IntOf(long v)
+    public static BigInteger Big(object o) => Thunk.Force(o) switch
     {
-        if (v < SmallMin || v > SmallMax) return new BigInteger(v);
-        return SmallInts[v - SmallMin] ??= new BigInteger(v);
+        long l => l,
+        var x => (BigInteger)x
+    };
+
+    private static object MulLong(long x, long y)
+    {
+        var high = Math.BigMul(x, y, out long low);
+        return high == low >> 63 ? IntOf(low) : Int((BigInteger)x * y);
     }
 
     public static bool IntEquals(object value, object constant) =>
-        ReferenceEquals(value, constant) || value is BigInteger x && constant is BigInteger y && x.Equals(y);
+        ReferenceEquals(value, constant) || (value is long x && constant is long y ? x == y : value is BigInteger b && constant is BigInteger c && b.Equals(c));
 
     public static readonly object True = true;
     public static readonly object False = false;
@@ -324,7 +332,7 @@ public static class Prims
     {
         var x = F(a);
         var y = F(b);
-        if (x is BigInteger p && y is BigInteger q) return p.Equals(q);
+        if (x is long p && y is long q) return p == q;
         if (x is string s && y is string t) return string.Equals(s, t);
         if (TreeKind(x) != Tree.None) return Equal(TreeItems(x), TreeItems(y));
         switch (x)
@@ -347,7 +355,8 @@ public static class Prims
         var y = F(b);
         switch (x, y)
         {
-            case (BigInteger i, BigInteger j): return i.CompareTo(j);
+            case (long i, long j): return i.CompareTo(j);
+            case (BigInteger or long, BigInteger or long): return Big(x).CompareTo(Big(y));
             case (double d, double e): return Math.Sign(d.CompareTo(e));
             case (string s, string t): return CompareCodePoints(s, t);
             case (bool p, bool q): return p.CompareTo(q);
@@ -424,6 +433,8 @@ public static class Prims
         {
             case string s:
                 return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            case long l:
+                return l.ToString(System.Globalization.CultureInfo.InvariantCulture);
             case BigInteger i:
                 return i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             case double d:
@@ -447,7 +458,7 @@ public static class Prims
                     var fx = F(f);
                     var needsParens = TreeKind(fx) != Tree.None || fx is Bytes
                                       || fx is Data { Fields.Length: > 0, FieldNames: null } fd && fd.Name is not ("Nil" or "Cons")
-                                      || (fx is BigInteger bi && bi.Sign < 0) || (fx is double dd && dd < 0);
+                                      || (fx is long fl && fl < 0) || (fx is BigInteger bi && bi.Sign < 0) || (fx is double dd && dd < 0);
                     return needsParens ? "(" + s + ")" : s;
                 }));
             case Fn:

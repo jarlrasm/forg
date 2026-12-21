@@ -28,12 +28,12 @@ public static class Simulation
     public static readonly object ReadLine = new Data(1, "ReadLine", []);
     public static object ReadFile(string path) => new Data(2, "ReadFile", [path]);
     public static object WriteFile(string path, string text) => new Data(3, "WriteFile", [path, text]);
-    public static object Sleep(System.Numerics.BigInteger ms) => new Data(4, "Sleep", [ms]);
+    public static object Sleep(System.Numerics.BigInteger ms) => new Data(4, "Sleep", [Prims.Int(ms)]);
     public static readonly object BarrierEvent = new Data(5, "Barrier", []);
     public static object DotNet(string member) => new Data(6, "DotNet", [member]);
     public static object PrintError(string s) => new Data(7, "PrintError", [s]);
-    public static object WriteBytes(string path, int count) => new Data(8, "WriteBytes", [path, new System.Numerics.BigInteger(count)]);
-    public static object Exit(System.Numerics.BigInteger code) => new Data(9, "Exit", [code]);
+    public static object WriteBytes(string path, int count) => new Data(8, "WriteBytes", [path, Prims.IntOf(count)]);
+    public static object Exit(System.Numerics.BigInteger code) => new Data(9, "Exit", [Prims.Int(code)]);
     public static object ListFiles(string path) => new Data(10, "ListFiles", [path]);
 
     public static object Run(object input, object effect)

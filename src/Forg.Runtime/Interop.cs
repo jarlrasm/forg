@@ -167,15 +167,16 @@ public static class Interop
     private static Func<object, object?> ToNetConverter(Type t)
     {
         var u = Nullable.GetUnderlyingType(t) ?? t;
-        if (u == typeof(string) || u == typeof(bool) || u == typeof(BigInteger) || u == typeof(double))
+        if (u == typeof(string) || u == typeof(bool) || u == typeof(double))
             return v => v;
+        if (u == typeof(BigInteger)) return v => Prims.Big(v);
         if (u == typeof(char)) return v => ((string)v)[0];
-        if (u == typeof(long)) return v => (long)(BigInteger)v;
-        if (u == typeof(int)) return v => (int)(BigInteger)v;
-        if (u == typeof(short)) return v => (short)(BigInteger)v;
-        if (u == typeof(byte)) return v => (byte)(BigInteger)v;
-        if (u == typeof(uint)) return v => (uint)(BigInteger)v;
-        if (u == typeof(ulong)) return v => (ulong)(BigInteger)v;
+        if (u == typeof(long)) return v => (long)Prims.Big(v);
+        if (u == typeof(int)) return v => (int)Prims.Big(v);
+        if (u == typeof(short)) return v => (short)Prims.Big(v);
+        if (u == typeof(byte)) return v => (byte)Prims.Big(v);
+        if (u == typeof(uint)) return v => (uint)Prims.Big(v);
+        if (u == typeof(ulong)) return v => (ulong)Prims.Big(v);
         if (u == typeof(float)) return v => (float)(double)v;
         if (u == typeof(decimal)) return v => (decimal)(double)v;
         if (Callbacks.IsCallback(u)) return v => Callbacks.Create(u, v);
@@ -186,10 +187,11 @@ public static class Interop
     {
         var u = Nullable.GetUnderlyingType(t) ?? t;
         Func<object, object> plain;
-        if (u == typeof(string) || u == typeof(bool) || u == typeof(BigInteger) || u == typeof(double))
+        if (u == typeof(string) || u == typeof(bool) || u == typeof(double))
             plain = v => v;
-        else if (u == typeof(long)) plain = v => new BigInteger((long)v);
-        else if (u == typeof(int)) plain = v => new BigInteger((int)v);
+        else if (u == typeof(BigInteger)) plain = v => Prims.Int((BigInteger)v);
+        else if (u == typeof(long)) plain = v => Prims.IntOf((long)v);
+        else if (u == typeof(int)) plain = v => Prims.IntOf((int)v);
         else if (u == typeof(char)) plain = v => ((char)v).ToString();
         else plain = v => FromNet(v, t, false, label);
 
@@ -203,13 +205,13 @@ public static class Interop
         if (t == typeof(string)) return (string)v;
         if (t == typeof(bool)) return (bool)v;
         if (t == typeof(char)) return ((string)v)[0];
-        if (t == typeof(BigInteger)) return (BigInteger)v;
-        if (t == typeof(int)) return (int)(BigInteger)v;
-        if (t == typeof(long)) return (long)(BigInteger)v;
-        if (t == typeof(short)) return (short)(BigInteger)v;
-        if (t == typeof(byte)) return (byte)(BigInteger)v;
-        if (t == typeof(uint)) return (uint)(BigInteger)v;
-        if (t == typeof(ulong)) return (ulong)(BigInteger)v;
+        if (t == typeof(BigInteger)) return Prims.Big(v);
+        if (t == typeof(int)) return (int)Prims.Big(v);
+        if (t == typeof(long)) return (long)Prims.Big(v);
+        if (t == typeof(short)) return (short)Prims.Big(v);
+        if (t == typeof(byte)) return (byte)Prims.Big(v);
+        if (t == typeof(uint)) return (uint)Prims.Big(v);
+        if (t == typeof(ulong)) return (ulong)Prims.Big(v);
         if (t == typeof(double)) return (double)v;
         if (t == typeof(float)) return (float)(double)v;
         if (t == typeof(decimal)) return (decimal)(double)v;
@@ -244,10 +246,10 @@ public static class Interop
             case string s: return s;
             case bool b: return b;
             case char c: return c.ToString();
-            case BigInteger i: return i;
+            case BigInteger i: return Prims.Int(i);
             case int or long or short or byte or sbyte or uint or ushort:
-                return new BigInteger(Convert.ToInt64(v));
-            case ulong u: return new BigInteger(u);
+                return Prims.IntOf(Convert.ToInt64(v));
+            case ulong u: return Prims.Int(new BigInteger(u));
             case double or float or decimal: return Convert.ToDouble(v);
         }
 

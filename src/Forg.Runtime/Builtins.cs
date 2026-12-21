@@ -6,7 +6,7 @@ public static class Builtins
 {
     private static object F(object o) => Thunk.Force(o);
     private static string Str(object o) => (string)F(o);
-    private static BigInteger Int(object o) => (BigInteger)F(o);
+    private static BigInteger Int(object o) => Prims.Big(o);
 
     private static readonly Dictionary<string, object> Core = new()
     {
@@ -61,7 +61,7 @@ public static class Builtins
         ["String.join"] = Fn.Of((sep, xs) => string.Join(Str(sep), Data.Enumerate(xs).Select(Str))),
         ["String.split"] = Fn.Of((sep, s) => Data.FromEnumerable(Str(s).Split(Str(sep)))),
         ["String.toInt"] = Fn.Of(s => BigInteger.TryParse(Str(s).Trim(), System.Globalization.NumberStyles.AllowLeadingSign,
-            System.Globalization.CultureInfo.InvariantCulture, out var i) ? Data.Just(i) : Data.Nothing),
+            System.Globalization.CultureInfo.InvariantCulture, out var i) ? Data.Just(Prims.Int(i)) : Data.Nothing),
         ["String.fromInt"] = Fn.Of(i => Int(i).ToString(System.Globalization.CultureInfo.InvariantCulture)),
         ["String.codePoints"] = Fn.Of(s => CodePointList(Str(s))),
         ["String.fromCodePoints"] = Fn.Of(xs => FromCodePoints(Data.Enumerate(xs).Select(Int))),
@@ -80,7 +80,7 @@ public static class Builtins
         {
             var text = Str(s);
             var i = text.IndexOf(Str(needle), StringComparison.Ordinal);
-            return i < 0 ? Data.Nothing : Data.Just(new BigInteger(CodePoints(text[..i]).Length));
+            return i < 0 ? Data.Nothing : Data.Just(Prims.IntOf(CodePoints(text[..i]).Length));
         }),
         ["String.replace"] = Fn.Of((old, replacement, s) =>
             Str(old).Length == 0 ? Str(s) : Str(s).Replace(Str(old), Str(replacement), StringComparison.Ordinal)),
@@ -93,18 +93,18 @@ public static class Builtins
                 : Data.Nothing;
         }),
 
-        ["Bytes.length"] = Fn.Of(b => new BigInteger(((Bytes)F(b)).Data.Length)),
+        ["Bytes.length"] = Fn.Of(b => Prims.IntOf(((Bytes)F(b)).Data.Length)),
         ["Bytes.get"] = Fn.Of((i, b) =>
         {
             var data = ((Bytes)F(b)).Data;
             var index = Int(i);
             if (index < 0 || index >= data.Length)
                 throw new ForgRuntimeException($"Bytes.get: the index {index} is outside the {data.Length} bytes.");
-            return new BigInteger(data[(int)index]);
+            return Prims.IntOf(data[(int)index]);
         }),
-        ["Bytes.toList"] = Fn.Of(b => Data.FromEnumerable(((Bytes)F(b)).Data.Select(x => (object)new BigInteger(x)))),
+        ["Bytes.toList"] = Fn.Of(b => Data.FromEnumerable(((Bytes)F(b)).Data.Select(x => Prims.IntOf(x)))),
         ["Bytes.fromList"] = Fn.Of(xs => new Bytes(ByteArray(xs))),
-        ["Float.toBytes"] = Fn.Of(f => Data.FromEnumerable(BitConverter.GetBytes((double)F(f)).Select(b => (object)new BigInteger(b)))),
+        ["Float.toBytes"] = Fn.Of(f => Data.FromEnumerable(BitConverter.GetBytes((double)F(f)).Select(b => Prims.IntOf(b)))),
         ["Char.isDigit"] = Fn.Of(c => IsAscii(c, ch => ch is >= '0' and <= '9')),
         ["Char.isAlpha"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z')),
         ["Char.isAlphaNum"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')),
@@ -119,15 +119,17 @@ public static class Builtins
                 ? (double)(long)b
                 : double.Parse(b.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
         }),
-        ["Float.round"] = Fn.Of(d => new BigInteger(Math.Round((double)F(d)))),
+        ["Float.round"] = Fn.Of(d => Prims.Int(new BigInteger(Math.Round((double)F(d))))),
         ["negate"] = Fn.Of(x => F(x) switch
         {
-            BigInteger i => -i,
+            long l when l != long.MinValue => Prims.IntOf(-l),
+            long l => Prims.Int(-(BigInteger)l),
+            BigInteger i => Prims.Int(-i),
             double d => -d,
             var o => throw new ForgRuntimeException($"Internal error: cannot negate {o.GetType().Name}")
         }),
 
-        ["List.length"] = Fn.Of(xs => new BigInteger(Data.Enumerate(xs).Count())),
+        ["List.length"] = Fn.Of(xs => Prims.IntOf(Data.Enumerate(xs).Count())),
         ["List.head"] = Fn.Of(xs => F(xs) is Data { Tag: 1 } d ? Data.Just(d.Fields[0]) : Data.Nothing),
         ["List.map"] = Fn.Of((f, xs) => Map(f, xs)),
         ["List.filter"] = Fn.Of((p, xs) => Filter(p, xs)),
@@ -142,7 +144,7 @@ public static class Builtins
         ["List.reverse"] = Fn.Of(xs => Data.FromEnumerable(Data.Enumerate(xs).Reverse())),
         ["List.take"] = Fn.Of((n, xs) => Take(Int(n), xs)),
         ["List.cons"] = Fn.Of((x, xs) => Data.Cons(x, xs)),
-        ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate((object)BigInteger.Zero, Prims.Add)),
+        ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate(Prims.IntOf(0), Prims.Add)),
     };
 
     private static readonly Dictionary<string, object> TargetOnly = new()
@@ -299,7 +301,7 @@ public static class Builtins
     }
 
     private static object Range(BigInteger from, BigInteger to) =>
-        from > to ? Data.Nil : Data.Cons(from, new Thunk(_ => Range(from + 1, to), null));
+        from > to ? Data.Nil : Data.Cons(Prims.Int(from), new Thunk(_ => Range(from + 1, to), null));
 
     private static object Take(BigInteger n, object xs)
     {
@@ -322,5 +324,5 @@ public static class Builtins
 
     public static IEnumerable<string> Names => Core.Keys.Concat(TargetOnly.Keys);
 
-    public static object ParseInt(string digits) => BigInteger.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
+    public static object ParseInt(string digits) => Prims.Int(BigInteger.Parse(digits, System.Globalization.CultureInfo.InvariantCulture));
 }
