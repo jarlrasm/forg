@@ -1,0 +1,5 @@
+Store = module where [
+  empty = 0;
+
+  size n::Int = n
+]

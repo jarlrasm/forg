@@ -155,7 +155,11 @@ Modules = module where [
       [signature, ..._] ->
         let defined = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) m.decls in
         let annotated = Util.concatMap (d -> match d [ Ast.DSig n _ _ -> [n.text]; _ -> [] ]) m.decls in
-        let missing = List.filter (x::Ast.Member -> Util.contains x.memberName.text defined == False) signature.members in
+        let types = Util.concatMap (d -> match d [ Ast.DType t -> [t.typeName.text]; _ -> [] ]) m.decls in
+        let missingTypes = List.map (n::Ast.Name -> n.text ++ " :: type") (List.filter (n::Ast.Name -> Util.contains n.text types == False) signature.abstractTypes) in
+        let missingMembers = List.map (x::Ast.Member -> x.memberName.text ++ " :: " ++ typeText x.memberType)
+          (List.filter (x::Ast.Member -> Util.contains x.memberName.text defined == False) signature.members) in
+        let missing = missingTypes ++ missingMembers in
         let injected = Util.concatMap (x::Ast.Member ->
             if Util.contains x.memberName.text defined && Util.contains x.memberName.text annotated == False
             then [Ast.DSig x.memberName x.memberType x.memberName.span] else []) signature.members in
@@ -164,7 +168,7 @@ Modules = module where [
           checkProblems = match missing [
             [] -> [];
             _ -> [Diagnostics.error "MISSING MEMBERS" s "The {code m.moduleName.text} module does not have everything the {code sigName} signature needs:"
-              [Diagnostics.Text "These members are missing:", Diagnostics.Block (String.join "\n" (List.map (x::Ast.Member -> x.memberName.text ++ " :: " ++ typeText x.memberType) missing))]
+              [Diagnostics.Text "These members are missing:", Diagnostics.Block (String.join "\n" missing)]
               (Just "Add a definition for each of them in {memberFile}.")]
           ]
         } :: Checked)

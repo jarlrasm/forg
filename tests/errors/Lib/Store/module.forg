@@ -1,0 +1,7 @@
+Store = module where [
+  StoreSig = sig where [
+    T :: type;
+    empty :: T;
+    size :: T -> Int
+  ]
+]

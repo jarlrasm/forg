@@ -1,0 +1,5 @@
+LibraryMissingType = module where [
+  import Lib.Store;
+
+  main world::World = Console.print "{Store.size Store.empty}" world
+]

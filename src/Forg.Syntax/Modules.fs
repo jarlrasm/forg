@@ -330,7 +330,18 @@ let checkSignature (m: Module) (span: Span) (memberFile: string) : Decl list * D
                 | _ -> None)
             |> Set.ofList
 
-        let missing = s.Members |> List.filter (fun (n, _) -> not (defined.Contains n.Text))
+        let types =
+            m.Decls
+            |> List.choose (function
+                | DType t -> Some t.Name.Text
+                | _ -> None)
+            |> Set.ofList
+
+        let missingTypes = s.Abstract |> List.filter (fun n -> not (types.Contains n.Text)) |> List.map (fun n -> n.Text + " :: type")
+
+        let missing =
+            missingTypes
+            @ (s.Members |> List.filter (fun (n, _) -> not (defined.Contains n.Text)) |> List.map (fun (n, t) -> n.Text + " :: " + typeText t))
 
         let problems =
             match missing with
@@ -339,7 +350,7 @@ let checkSignature (m: Module) (span: Span) (memberFile: string) : Decl list * D
                 [ error "MISSING MEMBERS" span
                       (sprintf "The %s module does not have everything the %s signature needs:" (code m.Name.Text) (code sigName))
                       [ Text "These members are missing:"
-                        Block(String.Join("\n", missing |> List.map (fun (n, t) -> n.Text + " :: " + typeText t))) ]
+                        Block(String.Join("\n", missing)) ]
                       (Some(sprintf "Add a definition for each of them in %s." memberFile)) ]
 
         let injected =
