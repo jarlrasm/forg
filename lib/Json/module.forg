@@ -163,9 +163,20 @@ Json = module where [
   ] |> Parsec.label "an escape like \\n";
 
   private unicode = hex4 |> Parsec.andThen (c ->
-    if c >= 55296 && c < 56320 then
-      Parsec.string "\\u" |> Parsec.next hex4 |> Parsec.map (low -> String.fromCodePoints [65536 + (c - 55296) * 1024 + (low - 56320)])
+    if isHigh c then lowAfter c |> Parsec.attempt |> Parsec.orElse (Parsec.succeed replacement)
+    else if isLow c then Parsec.succeed replacement
     else Parsec.succeed (String.fromCodePoints [c]));
+
+  private lowAfter high::Int =
+    Parsec.string "\\u" |> Parsec.next hex4 |> Parsec.andThen (low ->
+      if isLow low then Parsec.succeed (String.fromCodePoints [65536 + (high - 55296) * 1024 + (low - 56320)])
+      else Parsec.problem "a low surrogate");
+
+  private isHigh c::Int = c >= 55296 && c < 56320;
+
+  private isLow c::Int = c >= 56320 && c < 57344;
+
+  private replacement = String.fromCodePoints [65533];
 
   private hex4 = Parsec.map2 (a b -> a * 256 + b) hex2 hex2;
 
@@ -185,6 +196,10 @@ Json = module where [
   test "strings are escaped" = render (JString "a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"";
 
   test "unicode escapes" = parse "\"\\u00e6\\ud83d\\ude00\"" == Ok (JString "\u{e6}\u{1F600}");
+
+  test "a surrogate without its pair becomes U+FFFD" =
+    List.map parse ["\"\\ud83d\\u0041\"", "\"\\ud83dx\"", "\"\\ude00\""]
+      == [Ok (JString "\u{FFFD}A"), Ok (JString "\u{FFFD}x"), Ok (JString "\u{FFFD}")];
 
   test "syntax errors say where" = parse "[1 2]" == Err (SyntaxError "line 1, column 4: expected `,` or `]`");
 
