@@ -33,6 +33,8 @@ let private thunkSlot (size: int) (i: int) =
 let private force = typeof<Thunk>.GetMethod("Force")
 let private closureCtor = typeof<Closure>.GetConstructor([| typeof<obj[]>; typeof<Func<obj[], obj, obj>> |])
 let private fnCall = typeof<Fn>.GetMethod("Call")
+let private fnCall2 = typeof<Fn>.GetMethod("Call2")
+let private fnCall3 = typeof<Fn>.GetMethod("Call3")
 let private closureCode = typeof<Closure>.GetField("Code")
 let private closureEnv = typeof<Closure>.GetField("Env")
 let private func2Invoke = typeof<Func<obj[], obj, obj>>.GetMethod("Invoke")
@@ -111,6 +113,15 @@ let private rebuildsScrutinee (pat: CPat) (body: CExpr) =
             subs
             args
     | _ -> false
+
+let private testName (op: PrimOp) =
+    match op with
+    | Eq -> "Equal"
+    | Neq -> "NotEqual"
+    | Lt -> "Less"
+    | Le -> "LessOrEqual"
+    | Gt -> "Greater"
+    | _ -> "GreaterOrEqual"
 
 let private lazyField = typeof<Prims>.GetMethod("LazyField")
 let private runtimeError = typeof<ForgRuntimeException>.GetConstructor([| typeof<string> |])
@@ -295,6 +306,7 @@ type private Compiler(name: string) =
         | CBool b -> il.Emit(OpCodes.Ldsfld, (if b then primTrue else primFalse))
         | CApp _ when this.EmitDirect(ctx, e, false) -> ()
         | CApp _ when this.EmitApplied(ctx, e, false) -> ()
+        | CApp _ when this.EmitBuiltinCall(ctx, e, false) -> ()
         | CApp(f, a) ->
             this.Emit(ctx, f)
             this.EmitLazy(ctx, a)
@@ -371,9 +383,7 @@ type private Compiler(name: string) =
         | CIf(c, t, f) ->
             let elseLabel = il.DefineLabel()
             let endLabel = il.DefineLabel()
-            this.Emit(ctx, c)
-            il.Emit(OpCodes.Call, prim "IsTrue")
-            il.Emit(OpCodes.Brfalse, elseLabel)
+            this.EmitCondition(ctx, c, elseLabel)
             this.Emit(ctx, t)
             il.Emit(OpCodes.Br, endLabel)
             il.MarkLabel elseLabel
@@ -462,12 +472,38 @@ type private Compiler(name: string) =
             il.Emit(OpCodes.Stloc, l)
             ctx.Vars[v] <- IlLocal l
 
+    member this.EmitCondition(ctx: MethodCtx, e: CExpr, fail: Label) : unit =
+        let il = ctx.IL
+
+        match e with
+        | CBool true -> ()
+        | CBool false -> il.Emit(OpCodes.Br, fail)
+        | CPrim((Eq | Neq | Lt | Le | Gt | Ge) as op, [ a; b ]) ->
+            this.EmitStrict(ctx, a)
+            this.EmitStrict(ctx, b)
+            il.Emit(OpCodes.Call, prim (testName op))
+            il.Emit(OpCodes.Brfalse, fail)
+        | CIf(c, t, f) ->
+            let elseLabel = il.DefineLabel()
+            let endLabel = il.DefineLabel()
+            this.EmitCondition(ctx, c, elseLabel)
+            this.EmitCondition(ctx, t, fail)
+            il.Emit(OpCodes.Br, endLabel)
+            il.MarkLabel elseLabel
+            this.EmitCondition(ctx, f, fail)
+            il.MarkLabel endLabel
+        | _ ->
+            this.Emit(ctx, e)
+            il.Emit(OpCodes.Call, prim "IsTrue")
+            il.Emit(OpCodes.Brfalse, fail)
+
     member this.EmitTail(ctx: MethodCtx, e: CExpr) : unit =
         let il = ctx.IL
 
         match e with
         | CApp _ when this.EmitDirect(ctx, e, true) -> ()
         | CApp _ when this.EmitApplied(ctx, e, true) -> ()
+        | CApp _ when this.EmitBuiltinCall(ctx, e, true) -> ()
         | CApp(f, a) ->
             let native = il.DefineLabel()
             let fn = il.DeclareLocal(typeof<obj>)
@@ -494,9 +530,7 @@ type private Compiler(name: string) =
             il.Emit(OpCodes.Ret)
         | CIf(c, t, f) ->
             let elseLabel = il.DefineLabel()
-            this.Emit(ctx, c)
-            il.Emit(OpCodes.Call, prim "IsTrue")
-            il.Emit(OpCodes.Brfalse, elseLabel)
+            this.EmitCondition(ctx, c, elseLabel)
             this.EmitTail(ctx, t)
             il.MarkLabel elseLabel
             this.EmitTail(ctx, f)
@@ -551,6 +585,26 @@ type private Compiler(name: string) =
 
                 if tail then il.Emit(OpCodes.Ret)
 
+            true
+        | _ -> false
+
+    member this.EmitBuiltinCall(ctx: MethodCtx, e: CExpr, tail: bool) : bool =
+        match spine e [] with
+        | (CBuiltin _ as f), args when args.Length >= 2 ->
+            let il = ctx.IL
+            let now, rest = List.splitAt (min 3 args.Length) args
+            this.Emit(ctx, f)
+
+            for a in now do
+                this.EmitLazy(ctx, a)
+
+            il.Emit(OpCodes.Call, (if now.Length = 2 then fnCall2 else fnCall3))
+
+            for a in rest do
+                this.EmitLazy(ctx, a)
+                il.Emit(OpCodes.Call, fnCall)
+
+            if tail then il.Emit(OpCodes.Ret)
             true
         | _ -> false
 

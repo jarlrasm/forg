@@ -226,8 +226,8 @@ Parsec = module where [
     ]);
 
   private advance pos::Pos c::Int =
-    if c == 10 then ({ offset = pos.offset + 1, line = pos.line + 1, column = 1 } :: Pos)
-    else ({ offset = pos.offset + 1, line = pos.line, column = pos.column + 1 } :: Pos);
+    if c == 10 then ({ offset = (pos.offset + 1)!, line = (pos.line + 1)!, column = 1 } :: Pos)
+    else ({ offset = (pos.offset + 1)!, line = pos.line, column = (pos.column + 1)! } :: Pos);
 
   satisfy name::String pred =
     Parser (s::State ->

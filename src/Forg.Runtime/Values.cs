@@ -142,22 +142,45 @@ public abstract class Fn
 {
     public abstract object Apply(object arg);
 
+    public virtual object Apply2(object a, object b) => Call(Apply(a), b);
+
+    public virtual object Apply3(object a, object b, object c) => Call(Apply2(a, b), c);
+
     public static object Call(object f, object arg) => ((Fn)Thunk.Force(f)).Apply(arg);
+
+    public static object Call2(object f, object a, object b) => ((Fn)Thunk.Force(f)).Apply2(a, b);
+
+    public static object Call3(object f, object a, object b, object c) => ((Fn)Thunk.Force(f)).Apply3(a, b, c);
 
     public static Fn Of(Func<object, object> f) => new Native(f);
 
-    public static Fn Of(Func<object, object, object> f) => new Native(a => new Native(b => f(a, b)));
+    public static Fn Of(Func<object, object, object> f) => new Native2(f);
 
-    public static Fn Of(Func<object, object, object, object> f) =>
-        new Native(a => new Native(b => new Native(c => f(a, b, c))));
+    public static Fn Of(Func<object, object, object, object> f) => new Native3(f);
 
     public static Fn Of(Func<object, object, object, object, object> f) =>
-        new Native(a => new Native(b => new Native(c => new Native(d => f(a, b, c, d)))));
+        new Native3((a, b, c) => new Native(d => f(a, b, c, d)));
 }
 
 public sealed class Native(Func<object, object> f) : Fn
 {
     public override object Apply(object arg) => f(arg);
+}
+
+public sealed class Native2(Func<object, object, object> f) : Fn
+{
+    public override object Apply(object a) => new Native(b => f(a, b));
+
+    public override object Apply2(object a, object b) => f(a, b);
+}
+
+public sealed class Native3(Func<object, object, object, object> f) : Fn
+{
+    public override object Apply(object a) => new Native2((b, c) => f(a, b, c));
+
+    public override object Apply2(object a, object b) => new Native(c => f(a, b, c));
+
+    public override object Apply3(object a, object b, object c) => f(a, b, c);
 }
 
 public sealed class Closure(object[] env, Func<object[], object, object> code) : Fn
@@ -529,6 +552,7 @@ public static class Prims
 
     public static bool Equal(object a, object b)
     {
+        if (a is long l && b is long r) return l == r;
         var x = F(a);
         var y = F(b);
         if (x is long p && y is long q) return p == q;
@@ -591,12 +615,18 @@ public static class Prims
         return i < s.Length ? 1 : j < t.Length ? -1 : 0;
     }
 
-    public static object Lt(object a, object b) => Bool(Compare(a, b) < 0);
-    public static object Le(object a, object b) => Bool(Compare(a, b) <= 0);
-    public static object Gt(object a, object b) => Bool(Compare(a, b) > 0);
-    public static object Ge(object a, object b) => Bool(Compare(a, b) >= 0);
+    public static object Lt(object a, object b) => Bool(Less(a, b));
+    public static object Le(object a, object b) => Bool(LessOrEqual(a, b));
+    public static object Gt(object a, object b) => Bool(Greater(a, b));
+    public static object Ge(object a, object b) => Bool(GreaterOrEqual(a, b));
 
-    public static bool IsTrue(object b) => (bool)F(b);
+    public static bool Less(object a, object b) => a is long x && b is long y ? x < y : Compare(a, b) < 0;
+    public static bool LessOrEqual(object a, object b) => a is long x && b is long y ? x <= y : Compare(a, b) <= 0;
+    public static bool Greater(object a, object b) => a is long x && b is long y ? x > y : Compare(a, b) > 0;
+    public static bool GreaterOrEqual(object a, object b) => a is long x && b is long y ? x >= y : Compare(a, b) >= 0;
+    public static bool NotEqual(object a, object b) => !Equal(a, b);
+
+    public static bool IsTrue(object b) => ReferenceEquals(b, True) || (!ReferenceEquals(b, False) && (bool)F(b));
 
     public static object Field(object record, int index) => ((Data)F(record))[index];
 
