@@ -28,7 +28,16 @@ public static class Effects
 
     private sealed class Chain
     {
-        public Task Last = Task.CompletedTask;
+        public readonly SemaphoreSlim Running = new(1, 1);
+        public readonly List<Entry> Waiting = [];
+        public long Next;
+    }
+
+    private sealed class Entry(long order, Task barrier)
+    {
+        public readonly long Order = order;
+        public readonly Task Barrier = barrier;
+        public readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Chain> Chains = new();
@@ -37,13 +46,32 @@ public static class Effects
     {
         if (serializeOn is null) return After(barrier, action);
         var chain = Chains.GetValue(serializeOn, _ => new Chain());
+        Entry entry;
         lock (chain)
         {
-            var task = Task.WhenAll(barrier.Task, chain.Last).ContinueWith(_ => action(), CancellationToken.None,
-                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
-            chain.Last = task;
-            return task;
+            entry = new Entry(chain.Next++, barrier.Task);
+            chain.Waiting.Add(entry);
         }
+
+        return barrier.Task.ContinueWith(_ =>
+        {
+            Task[] earlier;
+            lock (chain)
+                earlier = chain.Waiting.Where(e => e.Order < entry.Order && e.Barrier.IsCompleted)
+                    .Select(e => (Task)e.Done.Task).ToArray();
+            Task.WaitAll(earlier);
+            chain.Running.Wait();
+            try
+            {
+                return action();
+            }
+            finally
+            {
+                chain.Running.Release();
+                lock (chain) chain.Waiting.Remove(entry);
+                entry.Done.SetResult();
+            }
+        }, CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
     }
 
     public static World Do(object world, string label, Action action, Func<SimulationState, object?> simulate,

@@ -230,6 +230,37 @@ type Servers() =
         finally
             server.Kill()
 
+type CallbackRule() =
+    let shout =
+        Forg.Runtime.Fn.Of(
+            Func<obj, obj, obj>(fun text k ->
+                box (Forg.Runtime.Fn.Of(Func<obj, obj>(fun w -> Forg.Runtime.Fn.Call(Forg.Runtime.Fn.Call(k, box ((text :?> string) + "!")), w)))))
+        )
+
+    let silent = Forg.Runtime.Fn.Of(Func<obj, obj, obj>(fun _ _ -> box (Forg.Runtime.Fn.Of(Func<obj, obj>(fun w -> w)))))
+
+    [<Fact>]
+    member _.``an Eff<B> passed as Func<A, Task<B>> completes the task with the value given to the continuation``() =
+        // arrange
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<string, Threading.Tasks.Task<string>>>, shout) :?> Func<string, Threading.Tasks.Task<string>>
+
+        // act
+        let result = callback.Invoke("hei").Result
+
+        // assert
+        Assert.Equal("hei!", result)
+
+    [<Fact>]
+    member _.``an Eff<B> that never calls its continuation fails the task``() =
+        // arrange
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<string, Threading.Tasks.Task<string>>>, silent) :?> Func<string, Threading.Tasks.Task<string>>
+
+        // act
+        let task = callback.Invoke("hei")
+
+        // assert
+        Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
+
 type CompileTime() =
     let compile name =
         let file = Path.Combine(dir "programs", name + ".forg")

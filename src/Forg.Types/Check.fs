@@ -1607,7 +1607,26 @@ type Checker(m: Module, target: Prelude.Target) =
                                         true, List.foldBack (fun a acc -> TFn(a, acc)) ps r
                                     | _ -> false, wanted
 
-                                match all |> List.filter (fun c -> resolve c.Plain = resolve plainWanted) with
+                                let narrowed (c: DotNet.Candidate) =
+                                    let cps, cr = arrows c.Plain
+                                    let wps, wr = arrows plainWanted
+
+                                    let fits (have: Type) (want: Type) =
+                                        resolve have = resolve want
+                                        || (match resolve have, resolve want with
+                                            | TCon(h, []), TCon(w, []) ->
+                                                match dotnetTypes.TryGetValue h, dotnetTypes.TryGetValue w with
+                                                | (true, ht), (true, wt) -> ht.IsAssignableFrom wt
+                                                | _ -> false
+                                            | _ -> false)
+
+                                    if cps.Length = wps.Length && resolve cr = resolve wr && List.forall2 fits cps wps then
+                                        let self = if c.Instance then 1 else 0
+                                        Some { c with ParamTypes = wps |> List.take (c.ParamTypes.Length) |> List.mapi (fun i w -> if i < self then c.ParamTypes[i] else w) }
+                                    else
+                                        None
+
+                                match all |> List.choose narrowed with
                                 | c :: _ -> c, wrapped
                                 | [] ->
                                     fail (

@@ -430,6 +430,8 @@ type private Compiler(name: string) =
         ctx.IL.Emit(OpCodes.Ret)
         m
 
+    member _.Builtins = builtins.Keys |> List.ofSeq
+
     member this.Compile(p: Program, outputPath: string) =
         for n, _ in p.Globals do
             globals[n] <- program.DefineField("G_" + n, typeof<obj>, FieldAttributes.Public ||| FieldAttributes.Static)
@@ -482,19 +484,41 @@ type private Compiler(name: string) =
         use fs = File.Create(outputPath)
         blob.WriteContentTo(fs)
 
-let private runtimeConfig =
-    """{
-  "runtimeOptions": {
-    "tfm": "net10.0",
-    "framework": { "name": "Microsoft.NETCore.App", "version": "10.0.0" }
-  }
-}"""
+let private runtimeConfig (frameworks: string list) =
+    let entries =
+        frameworks
+        |> List.map (fun f -> sprintf "      { \"name\": \"%s\", \"version\": \"10.0.0\" }" f)
+        |> String.concat ",\n"
+
+    sprintf "{\n  \"runtimeOptions\": {\n    \"tfm\": \"net10.0\",\n    \"frameworks\": [\n%s\n    ]\n  }\n}" entries
+
+let private frameworkOf (assemblyQualifiedName: string) =
+    match Type.GetType(assemblyQualifiedName, false) with
+    | null -> None
+    | t ->
+        let dir = Path.GetDirectoryName t.Assembly.Location
+        let framework = Path.GetFileName(Path.GetDirectoryName dir)
+        if framework.StartsWith "Microsoft." && framework.EndsWith ".App" then Some framework else None
+
+let frameworksFor (builtins: string seq) =
+    let used =
+        builtins
+        |> Seq.filter (fun n -> n.StartsWith "interop:")
+        |> Seq.collect (fun n ->
+            let parts = n.Substring("interop:".Length).Split(';')
+            Seq.append [ parts[1] ] (parts[3].Split('|', StringSplitOptions.RemoveEmptyEntries)))
+        |> Seq.choose frameworkOf
+        |> Set.ofSeq
+        |> Set.remove "Microsoft.NETCore.App"
+
+    "Microsoft.NETCore.App" :: Set.toList used
 
 let compile (p: Program) (outDir: string) : string =
     Directory.CreateDirectory(outDir) |> ignore
     let dll = Path.Combine(outDir, p.Name + ".dll")
-    Compiler(p.Name).Compile(p, dll)
-    File.WriteAllText(Path.Combine(outDir, p.Name + ".runtimeconfig.json"), runtimeConfig)
+    let compiler = Compiler(p.Name)
+    compiler.Compile(p, dll)
+    File.WriteAllText(Path.Combine(outDir, p.Name + ".runtimeconfig.json"), runtimeConfig (frameworksFor compiler.Builtins))
     let runtimeDll = typeof<Thunk>.Assembly.Location
     File.Copy(runtimeDll, Path.Combine(outDir, Path.GetFileName runtimeDll), true)
     dll

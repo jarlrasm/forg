@@ -1,0 +1,5 @@
+before
+inside the callback, after a sleep
+after the callback finished
+answer 42
+done
