@@ -1283,16 +1283,30 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   - The first test compares `forgc` parsing itself (`compiler/` and `lib/Parsec.forg`, 36 kB) with
     `forg parse` on the same files, both as separate processes.
   - The limit is in `Budget` in the tests. It was 12 times the F# time, was raised to 30 while the compiler was being
-    finished, and is now 20 on .NET and 25 on wasm. In December 2026 (`compiler/` and `lib/Parsec.forg`, about 400 kB)
-    the ratio was 12.6 on .NET, 17.3 on wasmtime and 5.8 on Node, with other work on the machine.
-  - What made it faster on .NET, found with `dotnet-trace`:
+    finished, then lowered to 20 on .NET and 25 on wasm, and is now 10 on .NET. In December 2026 (`compiler/` and
+    `lib/Parsec.forg`, about 400 kB) the ratio was 5.8 on .NET, 19.4 on wasmtime and 6.8 on Node, with other work on
+    the machine. Before the second round of .NET work it was 11.0 on .NET.
+  - What made it faster on .NET, found with `dotnet-trace` and by counting the objects each kind of code allocates:
     - Thunks no longer take a lock.
-    - `True`/`False` and small integers are shared boxes, and integer constants are static fields.
+    - `True`/`False`, small integers and constructors without fields are shared values, and integer constants are
+      static fields. `+`, `-` and `*` on small integers skip `BigInteger` arithmetic.
     - A record update copies once.
     - Programs run with server GC.
     - `Parsec` no longer keeps old errors alive, and turns keyword text into code points once.
-  - `forgc` is still twice as fast on Node as on .NET. The .NET representation (a thunk per lazy argument, `BigInteger`
-    for every `Int`, delegates for every function) is the next place to look.
+    - A global function of n parameters is a static method with n parameters. A call with enough arguments calls it
+      directly instead of applying a closure one argument at a time, which made a closure for every step.
+    - A lambda applied where it is written (constructors are lambdas in core) binds its parameters to locals instead
+      of making closures.
+    - Arithmetic and comparison evaluate their arguments in place, and so do `let` bindings that the strictness pass
+      marks with `force` because the body is certain to use them.
+    - A field of a local passed as an argument is read at once when the record is already evaluated, instead of
+      becoming a thunk.
+    - The type initializer is split into small methods and each delegate is made when first used, because one large
+      initializer took 400 ms to compile at start.
+  - Both .NET backends (`src/Forg.Backend.Cil` and `compiler/CilCodegen.forg`) do all of this. `forgc` builds itself
+    on .NET in about 11 s, down from 37 s on the same machine.
+  - The rest of the time on .NET is mostly allocation: a thunk and an environment array for each lazy argument, and a
+    `Data` object with a separate field array for each constructor.
   - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
   - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
 - **Numbers at introduction:**
