@@ -1,0 +1,631 @@
+# Forg – språkdesign
+
+> Status: utkast. Dokumentet beskriver språket slik det er bestemt, ikke hva kompilatoren kan i dag.
+> Se «Implementasjonsstatus» nederst.
+
+Forg er et lazy, rent funksjonelt språk der alle sideeffekter beskrives som en graf som bygges opp i en
+verdi av typen `World`. Når et entrypoint returnerer en `World`, kjøres grafen med så mye parallellisme
+som avhengighetene tillater. Språket har to mål: .NET og WebAssembly.
+
+## Innhold
+1. [Grunnprinsipper](#1-grunnprinsipper)
+2. [Syntaks](#2-syntaks)
+3. [Typer](#3-typer)
+4. [Moduler, signaturer og implicits](#4-moduler-signaturer-og-implicits)
+5. [World og effekter](#5-world-og-effekter)
+6. [Feil](#6-feil)
+7. [Tilstand i programmer som kjører lenge](#7-tilstand-i-programmer-som-kjører-lenge)
+8. [Compile time: partiell evaluering og tester](#8-compile-time-partiell-evaluering-og-tester)
+9. [Interop med .NET, wasm og DOM](#9-interop-med-net-wasm-og-dom)
+10. [Runtime](#10-runtime)
+11. [Feilmeldinger](#11-feilmeldinger)
+12. [Verktøy](#12-verktøy)
+13. [Utsatt og åpne spørsmål](#13-utsatt-og-åpne-spørsmål)
+14. [Implementasjonsstatus](#14-implementasjonsstatus)
+
+---
+
+## 1. Grunnprinsipper
+
+- **Lazy.** Alt evalueres lazy. Strictness er kompilatorens ansvar (strictness-analyse og partiell evaluering),
+  og har ingen syntaks.
+- **Rent.** Funksjoner har ingen sideeffekter. Det eneste som «gjør noe», er en `World` som returneres fra et
+  entrypoint.
+- **Partiell evaluering ved kompilering.** Alt som ikke avhenger av World eller runtime-input, forsøkes evaluert
+  av kompilatoren. Evalueringen har et budsjett, i steg eller tid. Kommer kompilatoren ikke i mål, blir uttrykket
+  vanlig runtime-kode, og kompilatoren gir en advarsel.
+- **Parallellisme fra avhengigheter.** Effekter kjører parallelt med mindre data eller en eksplisitt barriere (`!`)
+  sier noe annet.
+- **Gode feilmeldinger.** Kompilatorens feilmeldinger er en del av språket. Elm er forbildet.
+- **Self-hosting.** Bootstrap-kompilatoren er skrevet i F#, men forg skal etter hvert kompilere seg selv.
+
+---
+
+## 2. Syntaks
+
+### 2.1 Deklarasjoner
+Hver deklarasjon binder et navn til **ett uttrykk**. Lokale hjelpere står i en `where`-blokk.
+Blokker skrives i eksplisitte `[ ]`, og elementer skilles med `;`. Innrykk og linjeskift betyr ingenting.
+
+```
+area w::Float h::Float = w * h;
+
+greeting name::String =
+  "{salute}, {name}!"
+  where [
+    salute = "Hei"
+  ];
+```
+
+En egen typesignatur kan stå foran deklarasjonen:
+
+```
+area :: Float -> Float -> Float;
+area w h = w * h;
+```
+
+`let … in` brukes for bindinger midt i et uttrykk, for eksempel inne i en lambda:
+
+```
+File.readText "a.txt" (r -> let n = String.length r in Console.print "{n} tegn") world
+```
+
+### 2.2 Kall, currying og lambdaer
+- Kall skrives med juxtaposisjon: `f x y`.
+- Alle parametre curryes. `f x` er en funksjon som venter på `y`.
+- Lambdaer: `x -> e`, `x y -> e` og `x::String -> e`.
+
+```
+add a::Int b::Int = a + b;
+inc = add 1;
+twice f x = f (f x);
+four = twice inc 2;
+```
+
+### 2.3 Kommentarer
+```
+# en kommentar går ut linjen
+```
+
+### 2.4 Betingelser og mønstermatching
+```
+sign n::Int =
+  match n [
+    0 -> "null";
+    x -> if x > 0 then "pluss" else "minus"
+  ];
+
+describe xs::List<Int> =
+  match xs [
+    []             -> "tom";
+    [x]            -> "én: {x}";
+    [x, ...rest]   -> "starter med {x}, og {List.length rest} til"
+  ];
+```
+
+Mønstre kan være:
+- literaler
+- variabler og `_`
+- konstruktører: `Circle r`, `Just x`
+- records: `{ name, age }` og `{ name = n }`
+- lister: `[]`, `[a, b]` og `[x, ...rest]`
+
+`match` må dekke alle tilfeller. Kompilatoren lister opp mønstrene som mangler.
+
+### 2.5 Strenger og interpolasjon
+Strenger er UTF-8. `{uttrykk}` inne i en streng interpoleres via `Show`:
+
+```
+"Port {cfg.port}, {List.length users} brukere"
+```
+
+`\{` gir en bokstavelig `{`.
+
+### 2.6 Operatorer
+Settet er fast. Brukere kan ikke definere egne operatorer, men operatorene overlastes via implicit-moduler (se §4).
+
+| Operator | Betydning | Via |
+|---|---|---|
+| `+ - * / %` | aritmetikk | `Num<a>` |
+| `== !=` | likhet | `Eq<a>` |
+| `< <= > >=` | ordning | `Ord<a>` |
+| `&& \|\|` | logikk (lazy) | – |
+| `++` | konkatenering | `Append<a>` |
+| `\|>` | pipeline: `x \|> f` = `f x` | – |
+| `>>` | komposisjon: `f >> g` = `x -> g (f x)` | – |
+| `&` | slå sammen World-verdier eller effekter | – |
+| `!` | barriere (postfix og infiks, se §5.4) | – |
+
+`::` er typeannotasjon. Det finnes derfor ingen cons-operator; listemønsteret `[x, ...rest]` og `List.cons` brukes i stedet.
+
+### 2.7 Generics og typeargumenter
+Typeparametre skrives med vinkelparenteser: `Maybe<a>`, `List<Maybe<Int>>` og `Map<String, Int>`.
+
+Typeargumenter i uttrykk gis på én av to måter:
+
+```
+port   = (parse "8080" :: Int);          # annotasjon: virker alltid
+port   = parse::<Int> "8080";            # turbofish: typeargument direkte på funksjonen
+person = Json.deserialize::<Person> text;
+```
+
+`::<` er entydig, så `a < b` fungerer alltid som sammenligning.
+
+---
+
+## 3. Typer
+
+Typesystemet er Hindley-Milner med inferens. Annotasjoner er valgfrie, unntatt ved førsteklasses modulgrenser (§4).
+
+### 3.1 Records
+```
+Person = type name::String, age::Int;
+
+ola   = { name = "Ola", age = 40 } :: Person;
+older p::Person = { p | age = p.age + 1 };
+navn  = ola.name;
+```
+
+### 3.2 Sumtyper
+Konstruktører har stor forbokstav. Feltene kan være navngitte eller posisjonelle.
+
+```
+Shape    = type | Circle radius::Float | Rect w::Float h::Float;
+Maybe<a> = type | Just a | Nothing;
+Result<a, e> = type | Ok a | Err e;
+
+area s::Shape =
+  match s [
+    Circle r -> 3.14159 * r * r;
+    Rect w h -> w * h
+  ];
+```
+
+### 3.3 Innebygde typer
+- **Heltall:** `Int` er vilkårlig stor, med en rask vei for små tall. `Int32` og `Int64` finnes for interop og ytelse.
+  Aritmetikken gir nøyaktig samme svar ved kompilering, på .NET og på wasm.
+- **Andre:** `Float`, `Bool` og `String` (UTF-8 på begge mål, konvertert ved .NET-grensen).
+- **Samlinger:** `List<a>` er lazy og kan være uendelig; den er hovedverktøyet for strømmer. `Vector<a>`, `Map<k, v>`
+  og `Set<a>` er strikte og persistente (HAMT/RRB) og brukes for data.
+
+### 3.4 Totale funksjoner
+Standardbiblioteket har ingen funksjoner som kan krasje:
+
+```
+List.head :: List<a> -> Maybe<a>;
+(/)       :: Int -> Int -> Result<Int, DivideByZero>;
+```
+
+Ikke-terminering er fortsatt mulig.
+
+---
+
+## 4. Moduler, signaturer og implicits
+
+### 4.1 Moduler
+En modul er en førsteklasses verdi. Den kan inneholde verdier og typer, og den kan sendes rundt.
+
+```
+Shapes = module where [
+  Shape = type | Circle radius::Float | Rect w::Float h::Float;
+  area s::Shape = …;
+  private helper x = …          # ikke synlig utenfor modulen
+];
+```
+
+Alt er offentlig med mindre det merkes `private`.
+
+### 4.2 Signaturer og abstrakte typer
+En signatur (modultype) beskriver hva en modul har. Typer i en signatur kan være abstrakte.
+
+```
+Set<a> = sig where [
+  T :: type;
+  empty  :: T;
+  add    :: a -> T -> T;
+  member :: a -> T -> Bool
+];
+```
+
+En funktor er en funksjon fra modul til modul:
+
+```
+MakeSet {O::Ord<a>} = module where [
+  T = Tree<a>;             # skjult: utenfor modulen er T abstrakt
+  empty = Leaf;
+  add x s = …;
+  member x s = …
+] :: Set<a>;
+
+IntSet = MakeSet::<Int>;
+s = IntSet.add 3 IntSet.empty;   # s :: IntSet.T
+```
+
+Signaturer må annoteres der moduler brukes som verdier, som i OCaml. Kjernen er fortsatt HM.
+Når argumentet til en funktor er kjent ved kompilering, anvender den partielle evaluatoren funktoren der,
+og de abstrakte typene blir konkrete i den genererte koden.
+
+### 4.3 Traits er signaturer, og implementasjoner er implicit-moduler
+Det finnes ingen egen trait-mekanisme. En trait er en signatur, og en implementasjon er en modul:
+
+```
+Show<a> = sig where [ show :: a -> String ];
+
+implicit ShowPerson = module where [
+  show p = "{p.name} ({p.age})"
+] :: Show<Person>;
+
+describe {S::Show<a>} x::a = "Dette er {S.show x}";   # {…} er en implisitt parameter
+
+describe ola                       # ShowPerson fylles inn av kompilatoren
+sort {OrdByName} people            # eksplisitt overstyring
+```
+
+- Det kan finnes flere implementasjoner for samme type. Bare de som er merket `implicit` og er i skop, brukes
+  automatisk, og en tvetydighet er en kompileringsfeil.
+- Den partielle evaluatoren fjerner implisitte parametre der det er mulig.
+- Modellen er «modular implicits», som i OCaml-forslaget og Scalas `given`/`using`.
+
+---
+
+## 5. World og effekter
+
+### 5.1 World
+`World` er en immutabel verdi som beskriver en **graf av effekter**. Funksjoner som returnerer World, tar også
+World inn, og World er alltid **siste parameter**. Den skrives eksplisitt i signaturer og kall.
+
+```
+main :: World -> World;
+main world = Console.print "Hello world!" world;
+```
+
+Når entrypointet returnerer World, kjører runtime grafen.
+
+### 5.2 To former for effekter
+```
+Effect  = World -> World;                          # gjør noe
+Eff<a>  = (a -> World -> World) -> World -> World;   # gjør noe og gir en a til en fortsettelse
+
+Console.print    :: String -> World -> World;
+Console.readLine :: (String -> World -> World) -> World -> World;
+File.readText    :: Path -> (Result<String, IoError> -> World -> World) -> World -> World;
+File.writeText   :: Path -> String -> World -> World;
+```
+
+Effekter returnerer **bare** World. En verdi fra en effekt kommer inn i en fortsettelse. Fordi World er sist og
+alt curryes, kan fortsettelsen ofte skrives uten å nevne World:
+
+```
+greet world::World =
+  Console.readLine (name -> Console.print "Hei {name}") world;
+```
+
+### 5.3 Fortsettelser kalles med en gang
+Fortsettelsen kalles **mens grafen bygges**, ikke når effekten er ferdig. Verdien den får, er et lazy løfte.
+Grafbyggingen stopper bare der kontrollflyten tvinger verdien, for eksempel i `match`, `if` eller `?`.
+Nøsting viser derfor skop, ikke rekkefølge:
+
+```
+copyBoth world::World =
+  File.readText "a.txt" (a ->
+  File.readText "b.txt" (b ->
+  try File.writeText "ab.txt" (a? ++ b?)
+  catch (e -> Console.print "Feil: {e}"))) world;
+```
+
+(`try`/`?` er beskrevet i §6.3. Den tvinger `a` og `b`, men først inne i den innerste fortsettelsen, etter at
+begge lesingene allerede ligger i grafen.)
+
+Grafen:
+
+```
+readText a.txt ─┐
+readText b.txt ─┴─► writeText ab.txt
+```
+
+Begge lesingene starter samtidig. Skrivingen venter på begge fordi den bruker begge verdiene.
+
+Der kontrollflyten avhenger av et resultat, blir grafen **dynamisk** og utvides mens programmet kjører:
+
+```
+echoAll world::World =
+  Console.readLine (line ->
+    if line == "" then (w -> w) else Console.print line ! echoAll) world;
+```
+
+### 5.4 Rekkefølge og barrierer
+- Rekkefølge bestemmes **bare** av dataavhengigheter og `!`.
+- To effekter uten avhengighet kan kjøre i hvilken som helst rekkefølge, også om de bruker samme ressurs
+  (to `Console.print`). Unntaket er muterbare fremmede objekter (§9.3).
+- `!` er en **full barriere**: Alt som er lagt på World til og med den markerte effekten, må være ferdig før
+  effekter på avledede World-verdier starter.
+
+`!` finnes i tre former:
+
+```
+(Console.print "a" world)!                    # postfix på en World
+(Console.print "a")!                          # postfix på en effekt: en effekt med barriere etter seg
+Console.print "a" ! Console.print "b"         # infiks: «a ferdig, så b» (en effekt)
+```
+
+### 5.5 Forgreining og `&`
+Samme World kan sendes til flere effekter. Grenene slås sammen med `&`, som virker både på World-verdier
+og på effekter:
+
+```
+main world::World =
+  Console.print "a" world & Log.write "b" world;
+
+both = Console.print "a" & Log.write "b";    # en effekt
+```
+
+### 5.6 Alle effekter kjøres
+En effekt som er lagt på World, kjøres alltid, også når resultatet ikke brukes.
+
+### 5.7 Egne effekter som gir verdier
+```
+askName :: (String -> World -> World) -> World -> World;
+askName k world =
+  Console.readLine (raw -> k (String.trim raw)) (Console.print "Navn?" world)!;
+
+main world::World =
+  askName (name -> Console.print "Hei {name}") world;
+```
+
+---
+
+## 6. Feil
+
+### 6.1 Effekter gir `Result`
+Effekter som kan feile, gir fortsettelsen en `Result`:
+
+```
+printFile path::Path world::World =
+  File.readText path (r ->
+    match r [
+      Ok text -> Console.print text;
+      Err e   -> Console.print "Feil: {e}"
+    ]) world;
+```
+
+### 6.2 Bibliotek: `either`, `andThen`, `mapErr`
+```
+either  :: (e -> c) -> (a -> c) -> Result<a, e> -> c;
+andThen :: (a -> Result<b, e>) -> Result<a, e> -> Result<b, e>;
+mapErr  :: (e -> f) -> Result<a, e> -> Result<a, f>;
+```
+
+### 6.3 Sukker: `try … catch` med `?`
+`x?` pakker ut en `Ok`. Hvis verdien er en `Err`, blir hele `try`-uttrykket i stedet `catch`-grenen:
+
+```
+main world::World =
+  File.readText "config.json" (r ->
+    try start (parseConfig r?)?
+    catch (e -> Console.print "Feil: {e}")) world;
+```
+
+- `try … catch` er et vanlig uttrykk og virker også i ren kode. Det oversettes til `either` og `andThen`.
+- Alle feiltyper i samme `try` må oppfylle et felles krav (`Show<e>`), og `catch` får en verdi med bare det.
+- `try` må tvinge alle `?`-verdiene sine for å velge gren. Grafen blir dynamisk på det punktet.
+
+---
+
+## 7. Tilstand i programmer som kjører lenge
+
+### 7.1 Hendelser er lazy lister
+Hovedmodellen er at hendelser kommer som en uendelig lazy liste som foldes. Når koden matcher på listen, venter
+den på neste hendelse:
+
+```
+main world::World = Http.requests 8080 (reqs -> handle 0 reqs) world;
+
+handle n::Int reqs::List<Request> =
+  match reqs [
+    []           -> (w -> w);
+    [r, ...rest] -> Http.respond r "Besøk nr {n}" & handle (n + 1) rest
+  ];
+```
+
+Flere kilder kan flettes med `List.merge`.
+
+### 7.2 Referanser for delt tilstand
+For tilstand som deles mellom parallelle håndterere finnes `Ref`, med atomiske oppdateringer:
+
+```
+main world::World =
+  Ref.new 0 (counter ->
+    Http.serve 8080 (req ->
+      Ref.modify counter (n -> n + 1) (n ->
+        Http.respond req "Besøk nr {n}"))) world;
+```
+
+---
+
+## 8. Compile time: partiell evaluering og tester
+
+### 8.1 Partiell evaluering
+Kompilatoren evaluerer alt den kan:
+- rene uttrykk
+- funktorer med kjente argumenter
+- implicits
+- den statiske delen av effektgrafen
+
+```
+banner = List.repeat 3 "ho" |> String.join " ";   # blir "ho ho ho" ved kompilering
+```
+
+Hvis grafen er helt statisk, kan schedulen beregnes ved kompilering. Evalueringen har et budsjett, og overskrides
+det, blir koden runtime-kode med en advarsel.
+
+### 8.2 Tester kjøres ved kompilering
+```
+test "teller besøk" =
+  (record { total = 0, byPath = Map.empty } "/a").total == 1;
+
+test "hilser med navn" =
+  simulate askAndGreet { Console.input = ["Ola"] }
+    == [Print "Navn?", Barrier, ReadLine, Print "Hei Ola"];
+```
+
+- En test som feiler, er en kompileringsfeil.
+- `simulate` kjører en effekt mot en falsk World med forhåndsgitte svar og returnerer listen av effekter.
+  Det er mulig fordi World bare er en beskrivelse.
+
+---
+
+## 9. Interop med .NET, wasm og DOM
+
+### 9.1 Standardbibliotek
+Et felles standardbibliotek (`Console`, `File`, `Http`, `Time`, `Random` …) med implementasjon per mål.
+Effekter som ikke finnes på et mål, gir en kompileringsfeil for det målet.
+
+### 9.2 Import fra .NET og WIT
+.NET-assemblies og wasm-komponenter (WIT) importeres automatisk fra metadata.
+
+**Alt som importeres, går gjennom World, med mindre det erklæres `pure`:**
+
+```
+import dotnet "System" where [
+  pure Math.Sqrt;
+  pure Math.Max
+];
+import dotnet "System.Net.Http";      # alt herfra blir effekter
+
+Math.Sqrt :: Float -> Float;          # ren: kan evalueres ved kompilering
+
+HttpClient.GetStringAsync :: HttpClient -> String
+  -> (Result<String, DotNetError> -> World -> World) -> World -> World;
+```
+
+- `pure` betyr rent **og deterministisk på tvers av maskiner**, fordi kallet kan kjøres ved kompilering.
+  Kulturavhengige metoder (`ToUpper`, `ToString`) er derfor ikke rene.
+- Kompilatoren har en innebygd liste over kjente rene metoder. `[Pure]`-attributtet i .NET kan foreslå renhet,
+  men bestemmer den aldri alene.
+- `Task<T>` blir et løfte i grafen.
+- Unntak blir `Result<…, DotNetError>`, også for rene funksjoner som kan kaste.
+- `null` blir `Maybe`.
+- .NET-interfaces og WIT-interfaces blir signaturer. WIT-`resource` og .NET-klasser blir moduler med abstrakte typer.
+- Forg-moduler kan eksporteres med `export`.
+
+### 9.3 Muterbare fremmede objekter
+Effekter på **samme** muterbare fremmede objekt (for eksempel en `StringBuilder`, en `HttpClient` eller en DOM-node)
+kjøres én om gangen og i rekkefølge. Ulike objekter kjører fortsatt parallelt. Dette er et bevisst unntak fra §5.4,
+fordi fremmede objekter ikke er trådsikre.
+
+### 9.4 DOM og UI
+Standardbiblioteket følger Elm-arkitekturen:
+
+```
+Msg   = type | Inc;
+State = type clicks::Int;
+
+view state::State =
+  Html.div [] [
+    Html.text "Klikk: {state.clicks}";
+    Html.button [Html.onClick Inc] [Html.text "+"]
+  ];
+
+update msg::Msg state::State =
+  match msg [ Inc -> { state | clicks = state.clicks + 1 } ];
+
+main world::World =
+  Dom.app "#root" (msgs -> Dom.render (List.scan update { clicks = 0 } msgs |> List.map view)) world;
+```
+
+- `view` og `update` er rene og kan testes ved kompilering.
+- Hendelser er en lazy liste.
+- `Dom.render` er effekten og kjører på hovedtråden.
+- Direkte DOM-effekter (`Dom.query`, `Node.setAttribute` …) finnes for spesialtilfeller. De serialiseres som
+  muterbare fremmede objekter.
+
+### 9.5 Entrypoints
+- `main :: World -> World` er entrypoint for kjørbare programmer, både som .NET-exe og som WASI command.
+- `export` brukes for biblioteker og wasm-komponenter.
+
+---
+
+## 10. Runtime
+
+- **Graf:** En World peker til en «frontier» av noder. En effekt blir en node med avhengigheter. `!` lager en
+  barrierenode, og `&` slår sammen frontier-settene.
+- **Scheduler:** Starter en node så snart avhengighetene er ferdige. Programmet avslutter når alle noder og alle
+  utsatte grafutvidelser er ferdige.
+- **.NET:** Kjører på trådpoolen.
+- **Wasm:** Async først (asynkrone WASI- og JS-kall via JSPI og WASI 0.3), og wasm threads for CPU-parallellisme
+  når hosten støtter det.
+- **Lazy verdier:** Thunks er memoiserte og trådsikre.
+
+---
+
+## 11. Feilmeldinger
+
+Elm er forbildet. Hver feilmelding har:
+- en kategori i versaler (`TYPE MISMATCH`, `UNKNOWN NAME`, `MISSING PATTERNS`, `PARSE ERROR` …)
+- fil og posisjon
+- et kildeutdrag med linjenumre og understreking
+- en forklaring i hele setninger, skrevet som kompilatorens egen stemme
+- et konkret hint, og et «did you mean»-forslag der det passer
+
+Eksempel:
+
+```
+-- TYPE MISMATCH ------------------------------------------------ src/Main.forg
+
+The 2nd argument to `add` is not what I expect:
+
+ 7│   total = add 1 "2";
+                    ^^^
+This argument is a string of type:
+
+    String
+
+But `add` needs the 2nd argument to be:
+
+    Int
+
+Hint: Use `parse::<Int>` to turn a String into an Int. It gives a Result, since
+the text might not be a number.
+```
+
+Kompilatoren:
+- husker *hvorfor* to typer må være like (hvilket argument, hvilken gren, hvilken annotasjon), og viser bare
+  delene av typene som er forskjellige
+- har egne meldinger for forg-spesifikke feil: World som ikke sendes videre, `!` på noe som ikke er World,
+  og en fortsettelse som ikke returnerer World
+- rapporterer flere uavhengige feil, men aldri følgefeil
+- skriver meldingene på engelsk
+
+Feilmeldingene har egne golden-tester (`tests/errors/`) og endres bare bevisst.
+
+---
+
+## 12. Verktøy
+Prioritert tidlig:
+- **LSP:** typer ved hover og feilmeldinger i editoren.
+- **Visualisering av effektgrafen:** både statisk og under kjøring, med parallellitet og barrierer.
+- **REPL:** med simulert World.
+- **Formatter.**
+
+---
+
+## 13. Utsatt og åpne spørsmål
+- **Pakker og distribusjon:** utsatt til språket fungerer.
+- **Strictness-analyse:** detaljene er utsatt.
+- **Nøyaktig semantikk for `&`** når grener forgreines fra ulike World-forfedre.
+- **Representasjon av dynamiske modulverdier** i runtime.
+- **Feilgjenoppretting i parseren:** tas når LSP-en lages.
+
+---
+
+## 14. Implementasjonsstatus
+
+Bootstrap-kompilatoren er skrevet i F# (.NET 10) med FParsec. Milepælene:
+
+1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med
+   parallell scheduler og Elm-aktige feilmeldinger.
+2. Partiell evaluator med budsjett, compile-time-tester og `simulate`.
+3. Moduler som verdier, signaturer, abstrakte typer, implicits og `try`/`?`.
+4. .NET-import fra metadata, `export`, `Ref` og hendelseslister.
+5. Wasm-backend (WasmGC + WASI 0.3/JSPI).
+6. Verktøy (LSP, grafvisualisering, REPL, formatter) og self-hosting.
