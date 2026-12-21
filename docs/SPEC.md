@@ -1308,11 +1308,13 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   - The limit is in `Budget` in the tests. It was 12 times the F# time, was raised to 30 while the compiler was being
     finished, then lowered to 20 on .NET and 25 on wasm, then to 7 and 22, and is now 4.5 on .NET and 7 on wasm.
     In December 2026 (`compiler/` and `lib/Parsec.forg`, about 580 kB) the ratio was 2.9 on .NET, 4.5 on wasmtime and
-    2.4 on Node, with other work on the machine. Before the third round of work it was 4.2 on .NET, 14.7 on wasmtime
-    and 5.1 on Node, and before the second 11.0, 19.6 and 6.1. Parsec scanning runs of characters in one loop and
-    evaluating its accumulators with postfix `!` helped every target, and so did `keep` and `skip` running both
-    parsers directly instead of building a `map` parser at every step, and `advance` evaluating the new position at
-    once.
+    2.4 on Node, with other work on the machine. With the memory work on top it was 3.1 on .NET, 3.5 on wasmtime and
+    1.4 on Node in one run; the F# time varies from run to run, and `forgc` alone went from 2.35 s to 2.14 s on .NET
+    parsing the same sources (the wasm times are in the memory table below). Before the third round of work it was
+    4.2 on .NET, 14.7 on wasmtime and 5.1 on Node, and before the second 11.0, 19.6 and 6.1. Parsec scanning runs
+    of characters in one loop and evaluating its accumulators with postfix `!` helped every target, and so did `keep`
+    and `skip` running both parsers directly instead of building a `map` parser at every step, and `advance`
+    evaluating the new position at once.
   - What made it faster on .NET, found with `dotnet-trace` and by counting the objects each kind of code allocates:
     - Thunks no longer take a lock.
     - `True`/`False`, small integers and constructors without fields are shared values, and integer constants are
@@ -1339,9 +1341,13 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
       to 3.9 GB allocated and from 1.1 GB to 0.9 GB peak memory.
     - Constructors with four and five fields are inline too (`Data4`, `Data5`), so Parsec's `State`, `Done` and
       `Problem` need no array, and each `Data` class copies itself without `MemberwiseClone`.
+    - A value points to a `Shape` (tag, constructor name, field names) that the program creates once in a static
+      field, instead of carrying the name and the field names itself; a record no longer allocates an array of field
+      names each time it is built. Matching reads the tag through the shape.
     - A match arm that builds the same constructor from the fields it just matched (`Failed c e -> Failed c e`)
-      gives back the matched value. About 8 of the 18 million `Done` and `Failed` values were such copies.
-    - The field-name array of a record type is a static field, made once, not one per record value.
+      gives back the matched value. About 8 of the 18 million `Done` and `Failed` values were such copies. The same
+      holds anywhere inside the arm and for a value matched in a nested pattern, as long as every field is the same
+      variable or the same literal `Bool`.
     - The condition of an `if` is compiled to branches: a comparison calls a `Prims` method that gives a `bool`
       (`Less`, `Equal`, ...), and `&&` and `||` jump without making a boxed `Bool`.
     - A builtin applied to two or three arguments is called through `Fn.Call2`/`Call3`; builtins of two and three
@@ -1358,8 +1364,9 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
       `builtinStep`, which made a `Partial`, an array and a closure for every argument.
     - A lambda applied where it is written binds its parameters to locals; arithmetic, comparison and `let`
       bindings marked with `force` are evaluated in place; `if` conditions that compare are i32 tests.
-    - Integer constants, constructors without fields and field-name arrays are globals made at start, and `mkInt`
-      shares the boxed integers from -1024 to 262143, as on .NET.
+    - Integer constants and constructors without fields are globals made at start, and `mkInt` shares the boxed
+      integers from -1024 to 262143, as on .NET. Constructor names and field-name arrays are immutable globals with
+      constant initializers; before, every constructed value copied its name out of a data segment into a new array.
     - A field of a local passed lazily is read at once when the record is already evaluated, and a match arm that
       rebuilds the matched constructor gives back the matched value.
     - `String.join` and string interpolation measure the pieces and copy once; they concatenated pair by pair.
@@ -1368,6 +1375,38 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   - Profiles: `dotnet-trace` samples at safepoints and blames allocation sites, so it was used only for inclusive
     times. Counting objects per kind, timing A/B builds interleaved, and `node --cpu-prof` for the wasm build
     showed more.
+  - Memory, measured in December 2026 with `forgc` parsing `compiler/` and `lib/Parsec.forg` as they were before the
+    third round of speed work (560 kB), output the same byte for byte. "Speed" is after that round alone, "Both"
+    after it and the memory work together:
+
+    | Measurement | Before | Speed | Both |
+    |---|---|---|---|
+    | Allocated on .NET | 3486 MB | 2382 MB | 1669 MB |
+    | Peak working set, workstation GC | 235 MB | 197 MB | 128 MB |
+    | Peak working set, server GC with 4 heaps (median of 3) | 622 MB | 489 MB | 378 MB |
+    | Smallest `DOTNET_GCHeapHardLimit` that works | 159 MB | 124 MB | 50 MB |
+    | Peak RSS on wasmtime (compiled module cached) | 1544 MB | 600 MB | 609 MB |
+    | Peak RSS on Node | 667 MB | 429 MB | 368 MB |
+    | Time on wasmtime | 12.5 s | 3.8 s | 2.9 s |
+    | Time on Node | 4.0 s | 1.7 s | 1.1 s |
+
+    What did it, found with a walk of the heap from the parse result and by counting allocations per constructor:
+    - `forgc parse` prints each module on its own (`Console.print` chained with `before`), so a syntax tree can be
+      freed once its text is out. Before, all trees stayed alive until the text of the last one was joined. This
+      halved the smallest heap.
+    - A span evaluates its two positions, and `Parsec.advance` evaluates the offset, line and column it computes.
+      Before, each span held two pending thunks and a `Parsec.Pos` through them, and each position field was a
+      forced thunk left as an indirection to a boxed integer. The live heap after parsing went from 51 MB to 30 MB.
+    - `Parsec.region f p` gives `f` the input name, the start position and the end mark around `p` in one step,
+      and `Parsec.ending f` the name and end mark, with the same errors as `position`, `inputName` and `lastEnd`
+      chained with `andThen`. `Parse.located` used to build about ten parser closures and replies per node.
+      `region` reads the name and start after `p` has run, so the state and input at the start are not kept alive
+      meanwhile.
+    - The shapes, `Data4`/`Data5` and the reuse of matched values above.
+    - The constructor names on wasm above.
+    - The s-expression printer builds each node with one string interpolation instead of a chain of `++`.
+  - wasmtime keeps compiled modules in a cache. The first run of a new `.wasm` file also compiles it and peaks much
+    higher, so memory is measured on a later run.
   - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
   - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
 - **Numbers at introduction:**
