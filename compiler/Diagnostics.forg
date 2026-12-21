@@ -1,0 +1,166 @@
+Diagnostics = module where [
+  import Util;
+
+  Pos = type line::Int, col::Int;
+
+  Span = type file::String, start::Pos, end::Pos;
+
+  Para = type | Text String | Block String;
+
+  Severity = type | Error | Warning;
+
+  Diagnostic = type severity::Severity, title::String, span::Span, intro::String, details::List<Para>, hint::Maybe<String>;
+
+  pos line::Int col::Int = ({ line = line, col = col } :: Pos);
+
+  span file::String start::Pos end::Pos = ({ file = file, start = start, end = end } :: Span);
+
+  point file::String p::Pos = span file p (pos p.line (p.col + 1));
+
+  noSpan = span "<builtin>" (pos 0 0) (pos 0 0);
+
+  private before a::Pos b::Pos = a.line < b.line || (a.line == b.line && a.col <= b.col);
+
+  union a::Span b::Span =
+    span a.file (if before a.start b.start then a.start else b.start) (if before b.end a.end then a.end else b.end);
+
+  error title::String s::Span intro::String details::List<Para> hint::Maybe<String> =
+    ({ severity = Error, title = title, span = s, intro = intro, details = details, hint = hint } :: Diagnostic);
+
+  warning title::String s::Span intro::String details::List<Para> hint::Maybe<String> =
+    ({ severity = Warning, title = title, span = s, intro = intro, details = details, hint = hint } :: Diagnostic);
+
+  isError d::Diagnostic = match d.severity [ Error -> True; Warning -> False ];
+
+  private width = 80;
+
+  wrap indent::String text::String =
+    let words = List.filter (w -> w != "") (String.split " " text) in
+    wrapWords indent words indent "";
+
+  private wrapWords indent::String words::List<String> line::String done::String =
+    match words [
+      [] -> if String.trim line != "" then done ++ Util.trimEnd line else done;
+      [w, ...rest] ->
+        if String.length line > String.length indent && String.length line + 1 + String.length w > width then
+          wrapWords indent rest (indent ++ w) (done ++ Util.trimEnd line ++ "\n")
+        else if String.length line == String.length indent then wrapWords indent rest (line ++ w) done
+        else wrapWords indent rest (line ++ " " ++ w) done
+    ];
+
+  Colors = type title::(String -> String), mark::(String -> String), hintMark::(String -> String);
+
+  private plain = ({ title = s -> s, mark = s -> s, hintMark = s -> s } :: Colors);
+
+  private ansi = ({
+    title = s -> "\u{1b}[36m" ++ s ++ "\u{1b}[0m",
+    mark = s -> "\u{1b}[31m" ++ s ++ "\u{1b}[0m",
+    hintMark = s -> "\u{1b}[4m" ++ s ++ "\u{1b}[0m"
+  } :: Colors);
+
+  private nth lines::List<String> n::Int = Util.withDefault "" (List.head (Util.drop (n - 1) lines));
+
+  private excerpt colors::Colors lines::List<String> s::Span =
+    let count = List.length lines in
+    if s.start.line >= 1 && s.start.line <= count then
+      Util.trimEnd (excerptLines colors lines s count)
+    else "";
+
+  private excerptLines colors::Colors lines::List<String> s::Span count::Int =
+    let first = s.start.line in
+    let last0 = Util.min count (Util.max first s.end.line) in
+    let last = if s.end.line > first && s.end.col == 1 then Util.max first (last0 - 1) else last0 in
+    let shown = Util.min last (first + 5) in
+    let gutter = String.length (show shown) in
+    if first == last then
+      let text = Util.trimEnd (nth lines first) in
+      let startCol = s.start.col in
+      let endCol0 = if s.end.line == first then Util.max (startCol + 1) s.end.col else String.length text + 1 in
+      let endCol = Util.min endCol0 (Util.max (startCol + 1) (String.length text + 1)) in
+      Util.padLeft gutter (show first) ++ "│ " ++ text ++ "\n"
+        ++ Util.spaces (gutter + 2 + startCol - 1) ++ colors.mark (String.repeat (endCol - startCol) "^")
+    else
+      String.join "" (List.map (l -> Util.padLeft gutter (show l) ++ "│" ++ colors.mark ">" ++ " " ++ Util.trimEnd (nth lines l) ++ "\n") (List.range first shown))
+        ++ (if shown < last then Util.spaces gutter ++ "│  ..." else "");
+
+  private renderOne colors::Colors getLines d::Diagnostic =
+    let title = match d.severity [ Warning -> d.title ++ " (warning)"; Error -> d.title ] in
+    let file = d.span.file in
+    let dashes = Util.max 3 (width - 4 - String.length title - String.length file) in
+    let ex = excerpt colors (getLines file) d.span in
+    colors.title ("-- " ++ title ++ " " ++ String.repeat dashes "-" ++ " " ++ file) ++ "\n"
+      ++ "\n"
+      ++ wrap "" d.intro ++ "\n"
+      ++ "\n"
+      ++ (if ex != "" then ex ++ "\n\n" else "")
+      ++ String.join "" (List.map paragraph d.details)
+      ++ (match d.hint [
+        Just h -> colors.hintMark "Hint" ++ String.slice 4 1000000 (wrap "" ("Hint: " ++ h)) ++ "\n\n";
+        Nothing -> ""
+      ]);
+
+  private paragraph p::Para =
+    match p [
+      Text t -> wrap "" t ++ "\n\n";
+      Block b -> String.join "" (List.map (line -> "    " ++ line ++ "\n") (String.split "\n" b)) ++ "\n"
+    ];
+
+  private earlier a::Diagnostic b::Diagnostic =
+    if a.span.file != b.span.file then compare a.span.file b.span.file < 0
+    else a.span.start.line < b.span.start.line || (a.span.start.line == b.span.start.line && a.span.start.col < b.span.start.col);
+
+  render useColor::Bool getLines ds::List<Diagnostic> =
+    String.join "" (List.map (renderOne (if useColor then ansi else plain) getLines) (Util.sortBy earlier ds));
+
+  editDistance a::String b::String =
+    let xs = String.codePoints (String.toLower a) in
+    let ys = String.codePoints (String.toLower b) in
+    Util.withDefault 0 (Util.last (List.foldl (x row -> nextRow x ys row) (List.range 0 (List.length ys)) xs));
+
+  private nextRow x::Int ys::List<Int> previous::List<Int> =
+    match previous [
+      [p0, ...prest] -> List.reverse (rowFrom x ys p0 prest [p0 + 1] (p0 + 1));
+      [] -> []
+    ];
+
+  private rowFrom x::Int ys::List<Int> diagonal::Int above::List<Int> acc::List<Int> left::Int =
+    match ys [
+      [] -> acc;
+      [y, ...yrest] -> match above [
+        [] -> acc;
+        [up, ...uprest] ->
+          let cell = Util.min (Util.min (up + 1) (left + 1)) (diagonal + (if x == y then 0 else 1)) in
+          rowFrom x yrest up uprest (List.cons cell acc) cell
+      ]
+    ];
+
+  private qualifier name::String =
+    let dot = Util.lastIndexOf 46 name in
+    if dot > 0 then Just (Util.pair (String.slice 0 dot name) (String.slice (dot + 1) 1000000 name)) else Nothing;
+
+  suggestions name::String candidates::List<String> =
+    let limit = Util.max 1 (Util.divide (String.length name) 3) in
+    let distance = c ->
+      match qualifier name [
+        Just n -> match qualifier c [
+          Just q ->
+            if n.first == q.first then
+              let d = editDistance n.second q.second in
+              if d <= Util.max 1 (Util.divide (String.length n.second) 3) then d else limit + 1
+            else editDistance name c;
+          Nothing -> editDistance name c
+        ];
+        Nothing -> editDistance name c
+      ] in
+    let scored = List.map (c -> Util.pair c (distance c)) (Util.distinct candidates) in
+    let close = List.filter (p -> p.second <= limit || String.endsWith ("." ++ name) p.first) scored in
+    List.map (p -> p.first) (List.take 4 (Util.sortBy (a b -> a.second < b.second) close));
+
+  ordinal n::Int =
+    match n [
+      1 -> "1st";
+      2 -> "2nd";
+      3 -> "3rd";
+      _ -> "{n}th"
+    ]
+]

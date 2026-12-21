@@ -2,46 +2,74 @@ Forgc = module where [
   import Ast;
   import Parse;
   import Sexp;
-  import Parsec;
+  import Util;
+  import Diagnostics exposing [ Diagnostic ];
 
   Source = type | Source String String;
 
-  main world::World = Console.lines start world;
+  Options = type command::String, file::String, libraries::List<String>;
 
-  private start lines::List<String> world::World =
-    match lines [
-      [root, ...libraries] ->
-        readFirst [root] (found ->
-          match found [
-            Just source -> load libraries [source] Map.empty finish;
-            Nothing -> Console.print "forgc: I cannot read the file {root}"
-          ]) world;
-      [] -> Console.print "forgc: give the file to parse on the first line of the input, and library folders on the next lines" world
+  main world::World = Process.args (args -> w -> start (options args) w) world;
+
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [] } :: Options);
+
+  private optionsFrom args::List<String> o::Options =
+    match args [
+      ["-I", dir, ...rest] -> optionsFrom rest { o | libraries = o.libraries ++ [dir] };
+      [a, ...rest] ->
+        if o.command == "" then optionsFrom rest { o | command = a }
+        else if o.file == "" then optionsFrom rest { o | file = a }
+        else optionsFrom rest o;
+      [] -> o
     ];
 
-  private finish modules::Map<String, Ast.Module> world::World =
-    Console.print (dropNewline (String.join "" (List.map (e::Map.Entry<String, Ast.Module> -> Sexp.moduleText e.key e.value) (Map.toList modules)))) world;
+  private usage =
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports";
+
+  private start o::Options world::World =
+    if o.command == "parse" && o.file != "" then
+      readFirst [o.file] (found ->
+        match found [
+          Just source -> load o.libraries [source] Map.empty Map.empty finish;
+          Nothing -> w -> Console.printError "forgc: I cannot find the file {o.file}" w ! Process.exit 1
+        ]) world
+    else Console.print usage world ! Process.exit (if o.command == "" then 0 else 1);
+
+  Loaded = type modules::Map<String, Ast.Module>, sources::Map<String, String>;
+
+  private finish loaded::Loaded world::World =
+    Console.print (dropNewline (String.join "" (List.map (e::Map.Entry<String, Ast.Module> -> Sexp.moduleText e.key e.value) (Map.toList loaded.modules)))) world;
 
   private dropNewline text::String =
     if String.endsWith "\n" text then String.slice 0 (String.length text - 1) text else text;
 
-  private load libraries::List<String> queue::List<Source> done::Map<String, Ast.Module> k world::World =
+  private report sources::Map<String, String> ds::List<Diagnostic> world::World =
+    let errors = List.length (List.filter Diagnostics.isError ds) in
+    let warnings = List.length ds - errors in
+    let ws = if warnings > 0 then " and " ++ plural warnings "warning" else "" in
+    Console.printError (dropNewline (Diagnostics.render False (file -> Util.lines (Util.withDefault "" (Map.get file sources))) ds)) world
+      ! Console.printError "Found {plural errors "error"}{ws}."
+      ! Process.exit 1;
+
+  private plural n::Int word::String = if n == 1 then "1 {word}" else "{n} {word}s";
+
+  private load libraries::List<String> queue::List<Source> done::Map<String, Ast.Module> sources::Map<String, String> k world::World =
     match queue [
-      [] -> k done world;
+      [] -> k ({ modules = done, sources = sources } :: Loaded) world;
       [Source path text, ...rest] ->
-        if Map.member path done then load libraries rest done k world
-        else match Parse.parseModule text [
+        if Map.member path done then load libraries rest done sources k world
+        else match Parse.parseModule path text [
           Ok m ->
             findAll (List.map (candidates libraries path) (importsOf m)) [] (found ->
-              load libraries (rest ++ found) (Map.insert path m done) k) world;
-          Err problem -> Console.print "{path}: {Parsec.describe problem}" world
+              load libraries (rest ++ found) (Map.insert path m done) (Map.insert path text sources) k) world;
+          Err d -> report (Map.insert path text sources) [d] world
         ]
     ];
 
   private importsOf m::Ast.Module =
     List.foldl (d acc ->
       match d [
-        Ast.DModuleImport i -> acc ++ [String.join "/" i.path ++ ".forg"];
+        Ast.DModuleImport i -> acc ++ [String.join "/" (List.map (n::Ast.Name -> n.text) i.path) ++ ".forg"];
         _ -> acc
       ]) [] m.decls;
 
@@ -50,14 +78,7 @@ Forgc = module where [
 
   private inFolder folder::String relative::String = if folder == "" then relative else folder ++ "/" ++ relative;
 
-  private folderOf path::String = String.join "/" (dropLast (String.split "/" path));
-
-  private dropLast xs::List<String> =
-    match xs [
-      [] -> [];
-      [_] -> [];
-      [x, ...rest] -> List.cons x (dropLast rest)
-    ];
+  private folderOf path::String = String.join "/" (Util.dropLast (String.split "/" path));
 
   private findAll pending::List<List<String>> found::List<Source> k world::World =
     match pending [

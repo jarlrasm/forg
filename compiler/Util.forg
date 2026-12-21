@@ -1,0 +1,134 @@
+Util = module where [
+  Pair<a, b> = type first::a, second::b;
+
+  pair x y = ({ first = x, second = y } :: Pair<a, b>);
+
+  withDefault fallback m =
+    match m [
+      Just x -> x;
+      Nothing -> fallback
+    ];
+
+  maybeToList m =
+    match m [
+      Just x -> [x];
+      Nothing -> []
+    ];
+
+  isJust m =
+    match m [
+      Just _ -> True;
+      Nothing -> False
+    ];
+
+  concatMap f xs = List.foldl (x acc -> acc ++ f x) [] xs;
+
+  any pred xs =
+    match xs [
+      [] -> False;
+      [x, ...rest] -> pred x || any pred rest
+    ];
+
+  all pred xs =
+    match xs [
+      [] -> True;
+      [x, ...rest] -> pred x && all pred rest
+    ];
+
+  find pred xs =
+    match xs [
+      [] -> Nothing;
+      [x, ...rest] -> if pred x then Just x else find pred rest
+    ];
+
+  contains x xs = any (y -> y == x) xs;
+
+  distinct xs = distinctFrom Set.empty xs;
+
+  private distinctFrom seen xs =
+    match xs [
+      [] -> [];
+      [x, ...rest] -> if Set.member x seen then distinctFrom seen rest else List.cons x (distinctFrom (Set.insert x seen) rest)
+    ];
+
+  last xs =
+    match xs [
+      [] -> Nothing;
+      [x] -> Just x;
+      [_, ...rest] -> last rest
+    ];
+
+  dropLast xs =
+    match xs [
+      [] -> [];
+      [_] -> [];
+      [x, ...rest] -> List.cons x (dropLast rest)
+    ];
+
+  drop n::Int xs =
+    if n <= 0 then xs
+    else match xs [
+      [] -> [];
+      [_, ...rest] -> drop (n - 1) rest
+    ];
+
+  indexed xs = zip (List.range 0 (List.length xs - 1)) xs;
+
+  zip xs ys =
+    match xs [
+      [] -> [];
+      [x, ...xr] -> match ys [
+        [] -> [];
+        [y, ...yr] -> List.cons (pair x y) (zip xr yr)
+      ]
+    ];
+
+  sortBy less xs =
+    match xs [
+      [] -> [];
+      [x] -> [x];
+      _ -> let n = half (List.length xs) in mergeSorted less (sortBy less (List.take n xs)) (sortBy less (drop n xs))
+    ];
+
+  divide a::Int b::Int =
+    match a / b [
+      Ok q -> q;
+      Err _ -> 0
+    ];
+
+  private half n::Int = divide n 2;
+
+  private mergeSorted less xs ys =
+    match xs [
+      [] -> ys;
+      [x, ...xr] -> match ys [
+        [] -> xs;
+        [y, ...yr] -> if less y x then List.cons y (mergeSorted less xs yr) else List.cons x (mergeSorted less xr ys)
+      ]
+    ];
+
+  max a::Int b::Int = if a > b then a else b;
+  min a::Int b::Int = if a < b then a else b;
+
+  spaces n::Int = String.repeat n " ";
+
+  padLeft width::Int text::String = spaces (width - String.length text) ++ text;
+
+  trimEnd text::String = String.fromCodePoints (List.reverse (dropSpaces (List.reverse (String.codePoints text))));
+
+  private dropSpaces cs::List<Int> =
+    match cs [
+      [c, ...rest] -> if Char.isSpace c then dropSpaces rest else cs;
+      [] -> []
+    ];
+
+  lastIndexOf c::Int text::String = lastIndexFrom c (String.codePoints text) 0 (-1);
+
+  private lastIndexFrom c::Int cs::List<Int> i::Int found::Int =
+    match cs [
+      [] -> found;
+      [x, ...rest] -> lastIndexFrom c rest (i + 1) (if x == c then i else found)
+    ];
+
+  lines text::String = String.split "\n" (String.replace "\r\n" "\n" text)
+]

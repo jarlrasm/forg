@@ -1,5 +1,7 @@
 Sexp = module where [
   import Ast;
+  import Util;
+  import Diagnostics exposing [ Span ];
 
   quote s::String =
     "\"" ++ (s |> String.replace "\\" "\\\\" |> String.replace "\"" "\\\"" |> String.replace "\n" "\\n" |> String.replace "\t" "\\t" |> String.replace "\r" "\\r") ++ "\"";
@@ -10,75 +12,75 @@ Sexp = module where [
       _ -> "(" ++ head ++ " " ++ String.join " " items ++ ")"
     ];
 
-  private flag name::String on::Bool = if on then [name] else [];
+  private at s::Span = "@{s.start.line}:{s.start.col}-{s.end.line}:{s.end.col}";
 
-  private maybeList m =
-    match m [
-      Just x -> [x];
-      Nothing -> []
-    ];
+  private spanned head::String s::Span items::List<String> = node head (List.cons (at s) items);
+
+  private named n::Ast.Name = n.text ++ at n.span;
+
+  private flag name::String on::Bool = if on then [name] else [];
 
   typeExpr t::Ast.TypeExpr =
     match t [
-      Ast.TName n [] -> n;
-      Ast.TName n args -> node n (List.map typeExpr args);
-      Ast.TVar n -> "'" ++ n;
-      Ast.TFun a b -> node "->" [typeExpr a, typeExpr b]
+      Ast.TName n args s -> spanned n.text s (List.map typeExpr args);
+      Ast.TVar n -> "'" ++ named n;
+      Ast.TFun a b s -> spanned "->" s [typeExpr a, typeExpr b]
     ];
 
   pattern p::Ast.Pattern =
     match p [
-      Ast.PWild -> "_";
-      Ast.PVar n -> node "pvar" [n];
-      Ast.PInt i -> node "pint" [show i];
-      Ast.PString s -> node "pstring" [quote s];
-      Ast.PCon n args -> node "pcon" (List.cons n (List.map pattern args));
-      Ast.PList items rest -> node "plist" (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (maybeList rest))
+      Ast.PWild s -> spanned "_" s [];
+      Ast.PVar n -> spanned "pvar" n.span [n.text];
+      Ast.PInt i s -> spanned "pint" s [show i];
+      Ast.PString v s -> spanned "pstring" s [quote v];
+      Ast.PCon n args s -> spanned "pcon" s (List.cons n.text (List.map pattern args));
+      Ast.PList items rest s -> spanned "plist" s (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (Util.maybeToList rest))
     ];
 
   private part p::Ast.Part =
     match p [
-      Ast.Lit s -> quote s;
+      Ast.Lit v -> quote v;
       Ast.Interp x -> node "interp" [expr x]
     ];
 
-  private fields fs::List<Ast.Field> = List.map (f::Ast.Field -> node f.fieldName [expr f.fieldValue]) fs;
+  private fields fs::List<Ast.Field> = List.map (f::Ast.Field -> node f.fieldName.text [expr f.fieldValue]) fs;
 
   expr e::Ast.Expr =
+    let s = Ast.exprSpan e in
     match e [
-      Ast.EVar n -> node "var" [n];
-      Ast.ECon n -> node "con" [n];
-      Ast.EInt i -> node "int" [show i];
-      Ast.EFloat f -> node "float" [show f];
-      Ast.EString parts -> node "string" (List.map part parts);
-      Ast.EApp f a -> node "app" [expr f, expr a];
-      Ast.ELam ps body -> node "lam" [node "params" (List.map param ps), expr body];
-      Ast.EIf c t f -> node "if" [expr c, expr t, expr f];
-      Ast.EMatch s arms -> node "match" (List.cons (expr s) (List.map (a::Ast.Arm -> node "arm" [pattern a.armPattern, expr a.armBody]) arms));
-      Ast.ELet d body -> node "let" [value d, expr body];
-      Ast.EBinOp op l r -> node "op" [op, expr l, expr r];
-      Ast.EBarrier x -> node "barrier" [expr x];
-      Ast.ENeg x -> node "neg" [expr x];
-      Ast.EField x f -> node "field" [expr x, f];
-      Ast.ERecord fs -> node "record" (fields fs);
-      Ast.EUpdate r fs -> node "update" (List.cons (expr r) (fields fs));
-      Ast.EList xs -> node "list" (List.map expr xs);
-      Ast.EAnnot x t -> node "annot" [expr x, typeExpr t];
-      Ast.ETry b h -> node "try" [expr b, expr h];
-      Ast.EQuestion x -> node "question" [expr x];
-      Ast.EModule ds -> node "module" (List.map decl ds);
-      Ast.EImplicitArg x -> node "implicit-arg" [expr x]
+      Ast.EVar n -> spanned "var" s [n.text];
+      Ast.ECon n -> spanned "con" s [n.text];
+      Ast.EInt i _ -> spanned "int" s [show i];
+      Ast.EFloat f _ -> spanned "float" s [show f];
+      Ast.EString parts _ -> spanned "string" s (List.map part parts);
+      Ast.EApp f a _ -> spanned "app" s [expr f, expr a];
+      Ast.ELam ps body _ -> spanned "lam" s [node "params" (List.map param ps), expr body];
+      Ast.EIf c t f _ -> spanned "if" s [expr c, expr t, expr f];
+      Ast.EMatch x arms _ -> spanned "match" s (List.cons (expr x) (List.map (a::Ast.Arm -> node "arm" [pattern a.armPattern, expr a.armBody]) arms));
+      Ast.ELet d body _ -> spanned "let" s [value d, expr body];
+      Ast.EBinOp op l r _ -> spanned "op" s [named op, expr l, expr r];
+      Ast.EBarrier x _ -> spanned "barrier" s [expr x];
+      Ast.ENeg x _ -> spanned "neg" s [expr x];
+      Ast.EField x f _ -> spanned "field" s [expr x, named f];
+      Ast.ERecord fs _ -> spanned "record" s (fields fs);
+      Ast.EUpdate r fs _ -> spanned "update" s (List.cons (expr r) (fields fs));
+      Ast.EList xs _ -> spanned "list" s (List.map expr xs);
+      Ast.EAnnot x t _ -> spanned "annot" s [expr x, typeExpr t];
+      Ast.ETry b h _ -> spanned "try" s [expr b, expr h];
+      Ast.EQuestion x _ -> spanned "question" s [expr x];
+      Ast.EModule ds _ -> spanned "module" s (List.map decl ds);
+      Ast.EImplicitArg x _ -> spanned "implicit-arg" s [expr x]
     ];
 
   private param p::Ast.Param =
     match p.paramType [
-      Just t -> if p.isImplicit then node "implicit" [p.paramName, typeExpr t] else node ":" [p.paramName, typeExpr t];
-      Nothing -> p.paramName
+      Just t -> if p.isImplicit then node "implicit" [named p.paramName, typeExpr t] else node ":" [named p.paramName, typeExpr t];
+      Nothing -> named p.paramName
     ];
 
   private value d::Ast.Value =
-    node "value"
-      ([d.valueName]
+    spanned "value" d.valueSpan
+      ([named d.valueName]
         ++ flag "private" d.isPrivate
         ++ flag "implicit" d.isImplicitValue
         ++ [node "params" (List.map param d.params), expr d.body]
@@ -86,35 +88,38 @@ Sexp = module where [
 
   private ctorField f::Ast.CtorField =
     match f.label [
-      Just l -> node ":" [l, typeExpr f.ctorFieldType];
+      Just l -> node ":" [l.text, typeExpr f.ctorFieldType];
       Nothing -> typeExpr f.ctorFieldType
     ];
 
   private typeBody b::Ast.TypeBody =
     match b [
-      Ast.Record fs -> node "record" (List.map (f::Ast.RecordField -> node f.recordFieldName [typeExpr f.recordFieldType]) fs);
-      Ast.Sum cs -> node "sum" (List.map (c::Ast.Ctor -> node c.ctorName (List.map ctorField c.ctorFields)) cs);
+      Ast.Record fs -> node "record" (List.map (f::Ast.RecordField -> node f.recordFieldName.text [typeExpr f.recordFieldType]) fs);
+      Ast.Sum cs -> node "sum" (List.map (c::Ast.Ctor -> node c.ctorName.text (List.map ctorField c.ctorFields)) cs);
       Ast.Alias t -> node "alias" [typeExpr t]
     ];
 
-  private entry e::Ast.Entry = node "entry" (flag "pure" e.isPure ++ [e.entryName] ++ List.map typeExpr (maybeList e.entryType));
+  private texts ns::List<Ast.Name> = List.map (n::Ast.Name -> n.text) ns;
+
+  private entry e::Ast.Entry =
+    spanned "entry" e.entrySpan (flag "pure" e.isPure ++ [named e.entryName] ++ List.map typeExpr (Util.maybeToList e.entryType));
 
   decl d::Ast.Decl =
     match d [
       Ast.DValue v -> value v;
-      Ast.DSig n t -> node "sig" [n, typeExpr t];
-      Ast.DType t -> node "type" [t.typeName, node "tparams" t.typeParams, typeBody t.typeBody];
+      Ast.DSig n t s -> spanned "sig" s [named n, typeExpr t];
+      Ast.DType t -> spanned "type" t.typeSpan [t.typeName.text, node "tparams" (texts t.typeParams), typeBody t.typeBody];
       Ast.DSigDecl s ->
-        node "signature"
-          ([s.sigName, node "tparams" s.sigParams, node "abstract" s.abstractTypes]
-            ++ List.map (m::Ast.Member -> node "member" [m.memberName, typeExpr m.memberType]) s.members);
-      Ast.DImport i -> node "import-dotnet" (List.cons (quote i.namespace) (List.map entry i.entries));
-      Ast.DModuleImport i -> node "import" [node "path" i.path, node "exposing" i.exposed];
-      Ast.DTest name body -> node "test" [quote name, expr body]
+        spanned "signature" s.sigSpan
+          ([s.sigName.text, node "tparams" (texts s.sigParams), node "abstract" (texts s.abstractTypes)]
+            ++ List.map (m::Ast.Member -> node "member" [m.memberName.text, typeExpr m.memberType]) s.members);
+      Ast.DImport i -> spanned "import-dotnet" i.importSpan (List.cons (quote i.namespace) (List.map entry i.entries));
+      Ast.DModuleImport i -> spanned "import" i.moduleImportSpan [node "path" (List.map named i.path), node "exposing" (List.map named i.exposed)];
+      Ast.DTest name nameSpan body s -> spanned "test" s [quote name ++ at nameSpan, expr body]
     ];
 
   moduleText file::String m::Ast.Module =
-    "(file " ++ quote file ++ " " ++ m.moduleName ++ "\n"
+    "(file " ++ quote file ++ " " ++ named m.moduleName ++ "\n"
       ++ String.join "" (List.map (d -> "  " ++ decl d ++ "\n") m.decls)
       ++ ")\n"
 ]

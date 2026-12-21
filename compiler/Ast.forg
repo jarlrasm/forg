@@ -1,88 +1,155 @@
 Ast = module where [
-  TypeExpr = type | TName String List<TypeExpr> | TVar String | TFun TypeExpr TypeExpr;
+  import Diagnostics exposing [ Span ];
+
+  Name = type text::String, span::Span;
+
+  TypeExpr = type | TName Name List<TypeExpr> Span | TVar Name | TFun TypeExpr TypeExpr Span;
 
   Pattern = type
-    | PWild
-    | PVar String
-    | PInt Int
-    | PString String
-    | PCon String List<Pattern>
-    | PList List<Pattern> Maybe<Pattern>;
+    | PWild Span
+    | PVar Name
+    | PInt Int Span
+    | PString String Span
+    | PCon Name List<Pattern> Span
+    | PList List<Pattern> Maybe<Pattern> Span;
 
   Expr = type
-    | EVar String
-    | ECon String
-    | EInt Int
-    | EFloat Float
-    | EString List<Part>
-    | EApp Expr Expr
-    | ELam List<Param> Expr
-    | EIf Expr Expr Expr
-    | EMatch Expr List<Arm>
-    | ELet Value Expr
-    | EBinOp String Expr Expr
-    | EBarrier Expr
-    | ENeg Expr
-    | EField Expr String
-    | ERecord List<Field>
-    | EUpdate Expr List<Field>
-    | EList List<Expr>
-    | EAnnot Expr TypeExpr
-    | ETry Expr Expr
-    | EQuestion Expr
-    | EModule List<Decl>
-    | EImplicitArg Expr;
+    | EVar Name
+    | ECon Name
+    | EInt Int Span
+    | EFloat Float Span
+    | EString List<Part> Span
+    | EApp Expr Expr Span
+    | ELam List<Param> Expr Span
+    | EIf Expr Expr Expr Span
+    | EMatch Expr List<Arm> Span
+    | ELet Value Expr Span
+    | EBinOp Name Expr Expr Span
+    | EBarrier Expr Span
+    | ENeg Expr Span
+    | EField Expr Name Span
+    | ERecord List<Field> Span
+    | EUpdate Expr List<Field> Span
+    | EList List<Expr> Span
+    | EAnnot Expr TypeExpr Span
+    | ETry Expr Expr Span
+    | EQuestion Expr Span
+    | EModule List<Decl> Span
+    | EImplicitArg Expr Span;
 
   Part = type | Lit String | Interp Expr;
 
   Arm = type armPattern::Pattern, armBody::Expr;
 
-  Field = type fieldName::String, fieldValue::Expr;
+  Field = type fieldName::Name, fieldValue::Expr;
 
-  Param = type paramName::String, paramType::Maybe<TypeExpr>, isImplicit::Bool;
+  Param = type paramName::Name, paramType::Maybe<TypeExpr>, isImplicit::Bool;
 
   Value = type
-    valueName::String,
+    valueName::Name,
     params::List<Param>,
     body::Expr,
     locals::List<Decl>,
     isPrivate::Bool,
-    isImplicitValue::Bool;
+    isImplicitValue::Bool,
+    valueSpan::Span;
 
-  RecordField = type recordFieldName::String, recordFieldType::TypeExpr;
+  RecordField = type recordFieldName::Name, recordFieldType::TypeExpr;
 
-  CtorField = type label::Maybe<String>, ctorFieldType::TypeExpr;
+  CtorField = type label::Maybe<Name>, ctorFieldType::TypeExpr;
 
-  Ctor = type ctorName::String, ctorFields::List<CtorField>;
+  Ctor = type ctorName::Name, ctorFields::List<CtorField>;
 
   TypeBody = type | Record List<RecordField> | Sum List<Ctor> | Alias TypeExpr;
 
-  TypeDecl = type typeName::String, typeParams::List<String>, typeBody::TypeBody;
+  TypeDecl = type typeName::Name, typeParams::List<Name>, typeBody::TypeBody, typeSpan::Span;
 
-  Member = type memberName::String, memberType::TypeExpr;
+  Member = type memberName::Name, memberType::TypeExpr;
 
-  SigDecl = type sigName::String, sigParams::List<String>, abstractTypes::List<String>, members::List<Member>;
+  SigDecl = type sigName::Name, sigParams::List<Name>, members::List<Member>, abstractTypes::List<Name>, sigSpan::Span;
 
-  Entry = type isPure::Bool, entryName::String, entryType::Maybe<TypeExpr>;
+  Entry = type isPure::Bool, entryName::Name, entryType::Maybe<TypeExpr>, entrySpan::Span;
 
-  DotnetImport = type namespace::String, entries::List<Entry>;
+  DotnetImport = type namespace::String, entries::List<Entry>, importSpan::Span;
 
-  ModuleImport = type path::List<String>, exposed::List<String>;
+  ModuleImport = type path::List<Name>, exposed::List<Name>, moduleImportSpan::Span;
 
   Decl = type
     | DValue Value
-    | DSig String TypeExpr
+    | DSig Name TypeExpr Span
     | DType TypeDecl
     | DSigDecl SigDecl
     | DImport DotnetImport
     | DModuleImport ModuleImport
-    | DTest String Expr;
+    | DTest String Span Expr Span;
 
-  Module = type moduleName::String, decls::List<Decl>;
+  Module = type moduleName::Name, decls::List<Decl>;
+
+  name text::String s::Span = ({ text = text, span = s } :: Name);
 
   arm p::Pattern b::Expr = ({ armPattern = p, armBody = b } :: Arm);
 
-  field n::String v::Expr = ({ fieldName = n, fieldValue = v } :: Field);
+  field n::Name v::Expr = ({ fieldName = n, fieldValue = v } :: Field);
 
-  param n::String t::Maybe<TypeExpr> implicitParam::Bool = ({ paramName = n, paramType = t, isImplicit = implicitParam } :: Param)
+  param n::Name t::Maybe<TypeExpr> implicitParam::Bool = ({ paramName = n, paramType = t, isImplicit = implicitParam } :: Param);
+
+  moduleName i::ModuleImport =
+    match List.reverse i.path [
+      [n, ..._] -> n.text;
+      [] -> ""
+    ];
+
+  typeSpan t::TypeExpr =
+    match t [
+      TName _ _ s -> s;
+      TVar n -> n.span;
+      TFun _ _ s -> s
+    ];
+
+  patternSpan p::Pattern =
+    match p [
+      PWild s -> s;
+      PVar n -> n.span;
+      PInt _ s -> s;
+      PString _ s -> s;
+      PCon _ _ s -> s;
+      PList _ _ s -> s
+    ];
+
+  exprSpan e::Expr =
+    match e [
+      EVar n -> n.span;
+      ECon n -> n.span;
+      EInt _ s -> s;
+      EFloat _ s -> s;
+      EString _ s -> s;
+      EApp _ _ s -> s;
+      ELam _ _ s -> s;
+      EIf _ _ _ s -> s;
+      EMatch _ _ s -> s;
+      ELet _ _ s -> s;
+      EBinOp _ _ _ s -> s;
+      EBarrier _ s -> s;
+      ENeg _ s -> s;
+      EField _ _ s -> s;
+      ERecord _ s -> s;
+      EUpdate _ _ s -> s;
+      EList _ s -> s;
+      EAnnot _ _ s -> s;
+      ETry _ _ s -> s;
+      EQuestion _ s -> s;
+      EModule _ s -> s;
+      EImplicitArg _ s -> s
+    ];
+
+  declSpan d::Decl =
+    match d [
+      DValue v -> v.valueSpan;
+      DSig _ _ s -> s;
+      DType t -> t.typeSpan;
+      DSigDecl s -> s.sigSpan;
+      DImport i -> i.importSpan;
+      DModuleImport i -> i.moduleImportSpan;
+      DTest _ _ _ s -> s
+    ]
 ]

@@ -932,16 +932,20 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   - `compiler/Parse.forg`: hele grammatikken, skrevet på `lib/Parsec.forg`
   - `compiler/Sexp.forg`: skriver treet som S-uttrykk
   - `compiler/Forgc.forg`: hovedprogrammet
-- **Kjøring:** `forgc` leser filnavnet fra første linje på stdin og biblioteksmappene fra de neste linjene, fordi forg
-  ennå ikke har kommandolinjeargumenter. Deretter følger den importene på samme måte som F#-kompilatoren og skriver ut
-  hver modul sortert på filsti:
-  `printf "compiler/Forgc.forg\nlib\n" | dotnet out/Forgc.dll`
-- **Felles format:** `forg parse <fil> [-I mappe]` skriver samme format fra F#-parseren
-  (`src/forg/Sexp.fs`). Formatet har ingen posisjoner ennå; de kommer når typesjekkeren skal gi feilmeldinger.
+- **Kjøring:** `forgc parse <fil> [-I mappe]` følger importene på samme måte som F#-kompilatoren og skriver ut hver
+  modul sortert på filsti: `dotnet out/Forgc.dll parse compiler/Forgc.forg -I lib`.
+- **Filer i tillegg:** `compiler/Util.forg` (lister, sortering, tekst) og `compiler/Diagnostics.forg` (posisjoner,
+  diagnoser og Elm-aktig utskrift, likt `Forg.Diagnostics`).
+- **Felles format:** `forg parse <fil> [-I mappe]` skriver samme format fra F#-parseren (`src/forg/Sexp.fs`).
+  Hver node har posisjonen sin (`@linje:kolonne-linje:kolonne`), så testene sjekker posisjonene også.
+- **Parsefeil:** `Parsec` har fått FParsec sin `<??>` (`context`), sluttposisjonen til siste token (`markEnd`,
+  `lastEnd`) og navnet på inputen (`parseNamed`, `inputName`). `forgc` gir derfor samme parsefeil som F#-kompilatoren,
+  med samme tekst og posisjon.
 - **Tester (`SelfHostedParser`):**
   - `forgc` gir byte for byte samme tre som F#-parseren for alle filer i `tests/programs`, `tests/servers`,
     `compiler` og `lib`.
   - På wasmtime og Node gjelder det samme når `forgc` parser seg selv.
+  - Parsefeilene i `tests/errors` blir de samme fra `forgc` som fra F#-kompilatoren.
 - **Ytelsestester (`SelfHostedPerformance`):**
   - Testene kjøres uten parallellitet, og hver måling er den raskeste av tre kjøringer.
   - Den første testen sammenligner `forgc` som parser seg selv (`compiler/` og `lib/Parsec.forg`, 36 kB) med

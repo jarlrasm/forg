@@ -1,26 +1,32 @@
 Parsec = module where [
   Pos = type offset::Int, line::Int, column::Int;
 
-  State = type input::List<Int>, pos::Pos;
+  State = type input::List<Int>, pos::Pos, mark::Pos, name::String;
 
-  Problem = type at::Pos, expected::List<String>, messages::List<String>;
+  Problem = type at::Pos, origin::Pos, expected::List<String>, messages::List<String>, context::List<String>;
 
   Reply<a> = type | Done a State Bool Problem | Failed Bool Problem;
 
   Parser<a> = type | Parser (State -> Reply<a>);
 
-  start text::String = ({ input = String.codePoints text, pos = ({ offset = 0, line = 1, column = 1 } :: Pos) } :: State);
+  start text::String = startNamed "" text;
+
+  startNamed name::String text::String =
+    let first = ({ offset = 0, line = 1, column = 1 } :: Pos) in
+    ({ input = String.codePoints text, pos = first, mark = first, name = name } :: State);
 
   run p::Parser<a> s::State = match p [ Parser f -> f s ];
 
-  parse p::Parser<a> text::String =
-    match run p (start text) [
+  parse p::Parser<a> text::String = parseNamed "" p text;
+
+  parseNamed name::String p::Parser<a> text::String =
+    match run p (startNamed name text) [
       Done x _ _ _ -> Ok x;
       Failed _ problem -> Err problem
     ];
 
   describe problem::Problem =
-    "line {problem.at.line}, column {problem.at.column}: " ++ explain problem;
+    "line {problem.origin.line}, column {problem.origin.column}: " ++ explain problem;
 
   private explain problem::Problem =
     match problem.messages [
@@ -41,18 +47,26 @@ Parsec = module where [
       [x, ...rest] -> "{x}, " ++ orList rest
     ];
 
-  private none pos::Pos = ({ at = pos, expected = [], messages = [] } :: Problem);
+  private none pos::Pos = ({ at = pos, origin = pos, expected = [], messages = [], context = [] } :: Problem);
 
-  private expecting pos::Pos label::String = ({ at = pos, expected = [label], messages = [] } :: Problem);
+  private expecting pos::Pos label::String = ({ at = pos, origin = pos, expected = [label], messages = [], context = [] } :: Problem);
+
+  private failing pos::Pos message::String = ({ at = pos, origin = pos, expected = [], messages = [message], context = [] } :: Problem);
 
   private merge a::Problem b::Problem =
     if a.at.offset > b.at.offset then a
     else if b.at.offset > a.at.offset then b
-    else ({ at = a.at, expected = a.expected ++ b.expected, messages = a.messages ++ b.messages } :: Problem);
+    else ({
+      at = a.at,
+      origin = if b.origin.offset != b.at.offset then b.origin else a.origin,
+      expected = a.expected ++ b.expected,
+      messages = a.messages ++ b.messages,
+      context = match b.context [ [] -> a.context; c -> c ]
+    } :: Problem);
 
   succeed x = Parser (s::State -> Done x s False (none s.pos));
 
-  problem message::String = Parser (s::State -> Failed False ({ at = s.pos, expected = [], messages = [message] } :: Problem));
+  problem message::String = Parser (s::State -> Failed False (failing s.pos message));
 
   map f p::Parser<a> =
     Parser (s::State ->
@@ -103,17 +117,32 @@ Parsec = module where [
   attempt p::Parser<a> =
     Parser (s::State ->
       match run p s [
-        Failed True e -> Failed False e;
+        Failed True e -> Failed False { e | at = s.pos };
         reply -> reply
       ]);
 
   label name::String p::Parser<a> =
     Parser (s::State ->
       match run p s [
-        Failed False e -> Failed False (merge (expecting s.pos name) ({ at = e.at, expected = [], messages = e.messages } :: Problem));
+        Failed False e -> Failed False (merge (expecting s.pos name) { e | expected = [] });
         Done x rest False e -> Done x rest False (expecting s.pos name);
         reply -> reply
       ]);
+
+  context name::String p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Failed True e -> Failed True { e | context = List.cons name e.context };
+        Failed False e -> Failed False (merge (expecting s.pos name) { e | expected = [] });
+        Done x rest False e -> Done x rest False (expecting s.pos name);
+        reply -> reply
+      ]);
+
+  markEnd = Parser (s::State -> Done True { s | mark = s.pos } False (none s.pos));
+
+  inputName = Parser (s::State -> Done s.name s False (none s.pos));
+
+  lastEnd = Parser (s::State -> Done s.mark s False (none s.pos));
 
   quiet p::Parser<a> =
     Parser (s::State ->
@@ -129,7 +158,7 @@ Parsec = module where [
   private manyFrom p::Parser<a> s::State acc::List<a> consumed::Bool problem::Problem =
     match run p s [
       Done x rest True e -> manyFrom p rest (List.cons x acc) True e;
-      Done _ _ False _ -> Failed consumed ({ at = s.pos, expected = [], messages = ["`many` was given a parser that succeeds without reading anything"] } :: Problem);
+      Done _ _ False _ -> Failed consumed (failing s.pos "`many` was given a parser that succeeds without reading anything");
       Failed True e -> Failed True e;
       Failed False e -> Done (List.reverse acc) s consumed (merge problem e)
     ];
@@ -161,7 +190,7 @@ Parsec = module where [
   notFollowedBy name::String p::Parser<a> =
     Parser (s::State ->
       match run p s [
-        Done _ _ _ _ -> Failed False ({ at = s.pos, expected = [], messages = ["unexpected " ++ name] } :: Problem);
+        Done _ _ _ _ -> Failed False (failing s.pos ("unexpected " ++ name));
         Failed _ _ -> Done True s False (none s.pos)
       ]);
 
@@ -181,7 +210,7 @@ Parsec = module where [
     Parser (s::State ->
       match s.input [
         [c, ...rest] ->
-          if pred c then Done c ({ input = rest, pos = advance s.pos c } :: State) True (none (advance s.pos c))
+          if pred c then Done c { s | input = rest, pos = advance s.pos c } True (none (advance s.pos c))
           else Failed False (expecting s.pos name);
         [] -> Failed False (expecting s.pos name)
       ]);
@@ -198,17 +227,17 @@ Parsec = module where [
 
   string text::String =
     Parser (s::State ->
-      match prefix (String.codePoints text) s.input s.pos [
+      match prefix (String.codePoints text) s.input s.pos s [
         Just state -> Done text state True (none state.pos);
         Nothing -> Failed False (expecting s.pos ("`" ++ text ++ "`"))
       ]);
 
-  private prefix wanted::List<Int> input::List<Int> pos::Pos =
+  private prefix wanted::List<Int> input::List<Int> pos::Pos s::State =
     match wanted [
-      [] -> Just ({ input = input, pos = pos } :: State);
+      [] -> Just { s | input = input, pos = pos };
       [w, ...ws] ->
         match input [
-          [c, ...cs] -> if c == w then prefix ws cs (advance pos c) else Nothing;
+          [c, ...cs] -> if c == w then prefix ws cs (advance pos c) s else Nothing;
           [] -> Nothing
         ]
     ];

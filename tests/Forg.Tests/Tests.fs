@@ -335,12 +335,19 @@ let private forgcCommand (host: string) =
         findExe host
         |> Option.map (fun exe -> exe, snd (Driver.wasmCommand host (forgcWasm.Force())) |> List.map (fun a -> if a = "." then repoRoot else a))
 
-let private runForgc (host: string) (file: string) =
+let private runForgcWith (host: string) (forgcArgs: string list) =
     forgcCommand host
-    |> Option.map (fun (exe, args) ->
-        let out, err, code, elapsed = runIn repoRoot exe args (file + "\nlib\n")
+    |> Option.map (fun (exe, args) -> runIn repoRoot exe (args @ forgcArgs) "")
+
+let private runForgc (host: string) (file: string) =
+    runForgcWith host [ "parse"; file; "-I"; "lib" ]
+    |> Option.map (fun (out, err, code, elapsed) ->
         Assert.True((code = 0), sprintf "forgc on %s exited with %d:\n%s" host code err)
         normalize out, elapsed)
+
+let private fsharpCli (args: string list) =
+    let forg = typeof<Driver.Compiled>.Assembly.Location
+    runIn repoRoot "dotnet" (forg :: args) ""
 
 let private fsharpParse (file: string) =
     match Driver.parseFiles file (File.ReadAllText file) with
@@ -381,6 +388,25 @@ type SelfHostedParser() =
             // assert
             Assert.Equal(expected, actual)
 
+    static member ParseErrors =
+        Directory.GetFiles("tests/errors", "*.txt")
+        |> Array.filter (fun f -> File.ReadAllText(f).Contains "PARSE ERROR" || File.ReadAllText(f).Contains "MISSING SEMICOLON")
+        |> Array.map (fun f -> [| box (Path.ChangeExtension(f, ".forg").Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("ParseErrors")>]
+    member _.``forgc reports a parse error like the F# compiler``(file: string) =
+        // arrange
+        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "parse"; file ]
+
+        // act
+        let out, err, code, _ = (runForgcWith "dotnet" [ "parse"; file ]).Value
+
+        // assert
+        Assert.Equal(expectedErr, err)
+        Assert.Equal(expectedOut, out)
+        Assert.Equal(expectedCode, code)
+
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end
 
@@ -402,8 +428,7 @@ let private ms (t: TimeSpan) = sprintf "%7.0f ms" t.TotalMilliseconds
 [<Collection("Performance")>]
 type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
     let fsharpCli () =
-        let forg = typeof<Driver.Compiled>.Assembly.Location
-        let _, _, code, elapsed = runIn repoRoot "dotnet" [ forg; "parse"; forgcSource; "-I"; "lib" ] ""
+        let _, _, code, elapsed = fsharpCli [ "parse"; forgcSource; "-I"; "lib" ]
         Assert.Equal(0, code)
         elapsed
 
