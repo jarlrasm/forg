@@ -634,7 +634,7 @@ main world::World =
 
 ### 9.5 Entrypoints
 - `main :: World -> World` er entrypoint for kjørbare programmer, både som .NET-exe og som WASI command.
-- `export` brukes for biblioteker og wasm-komponenter.
+- `export` brukes for biblioteker og wasm-komponenter (§9.7).
 
 ### 9.6 Biblioteker og mål
 Biblioteker utenfor kjernen ligger i [`lib/`](../lib/README.md), er skrevet i forg og importeres som andre filer
@@ -658,6 +658,84 @@ lib/Http/
 - **Feil mål** gir `NOT ON THIS TARGET`, som for innebygde funksjoner, med en liste over målene biblioteket støtter.
 - **Nødutganger:** En målfil kan ha en ekstra undermodul (som `Http.Dotnet`) med ting bare den verten har. Bruker
   et program den, låses det til det målet.
+
+### 9.7 Kalle forg fra C# og JavaScript
+En modul merket `export` får et typet lag rundt seg, generert fra signaturen. Den som kaller, ser vanlige
+C#-klasser eller JavaScript-funksjoner og merker ikke thunks, closures eller World.
+
+```
+Geometry = export module where [
+  Point = type x::Float y::Float;
+  Shape = type | Circle center::Point r::Float | Rect a::Point b::Point;
+
+  area :: Shape -> Float;
+  area s = match s [ Circle _ r -> 3.14159 * r * r; Rect a b -> (b.x - a.x) * (b.y - a.y) ];
+
+  primes :: List<Int>;                                    # uendelig og lazy
+  saveReport :: String -> Shape -> World -> World;        # effekt
+  loadShape :: String -> (Result<Shape, String> -> World -> World) -> World -> World
+] :: GeometryApi;
+```
+
+- Bare medlemmene i signaturen eksporteres.
+- Alle typer på grensen må kunne avbildes. Hvis ikke, gir kompilatoren feilen `UNEXPORTABLE TYPE`.
+- Polymorfe medlemmer kan ikke eksporteres. De må gis en konkret type i signaturen.
+
+**Typeavbildning på grensen:**
+
+| forg | C# | JavaScript/TypeScript |
+|---|---|---|
+| `Int` | `BigInteger` (`long` for `Int64`) | `bigint` |
+| `Float`, `Bool`, `String` | `double`, `bool`, `string` | `number`, `boolean`, `string` |
+| record (`Point`) | `sealed record Point(double X, double Y)` | `{ x: number, y: number }` |
+| sumtype (`Shape`) | `abstract record Shape` med `Shape.Circle` og `Shape.Rect` | `{ tag: "Circle", center, r } \| { tag: "Rect", a, b }` |
+| `Maybe<a>` | `T?` | `T \| undefined` |
+| `Result<a, e>` | gir `a`, kaster `ForgException<E>` ved `Err` (og `TryX` som gir `Result<T, E>`) | gir `a`, kaster ved `Err` |
+| `List<a>` | `IEnumerable<T>`, lazy | `Iterable<T>` (generator), lazy |
+| `a -> b` | `Func<A, B>` | `(a: A) => B` |
+| `World -> World` | `Task` | `Promise<void>` |
+| `Eff<a>` (fortsettelse) | `Task<T>` | `Promise<T>` |
+| abstrakt type | ugjennomsiktig klasse | ugjennomsiktig objekt |
+
+- **Argumenter** evalueres før de sendes inn.
+- **Resultater** evalueres helt før de gis tilbake, unntatt `List`, som tvinges element for element når den
+  som kaller, itererer.
+- **Curryede funksjoner** blir metoder og funksjoner med flere parametere.
+- **Effekter:** Et kall bygger en ny World, kjører grafen med scheduleren og gir et `Task` eller `Promise` som er
+  ferdig når alle nodene er ferdige.
+
+**Fra C#:** `forg build --lib` gir en `.dll` som refererer `Forg.Runtime`. Hver eksportert modul blir en statisk
+klasse i navnerommet `Forg.Exports`:
+
+```csharp
+using Forg.Exports;
+
+var s = new Shape.Circle(new Point(0, 0), 2.0);
+double a = Geometry.Area(s);
+
+foreach (var p in Geometry.Primes.Take(10)) Console.WriteLine(p);
+
+await Geometry.SaveReport("report.txt", s);           // kjører World-grafen parallelt
+Shape loaded = await Geometry.LoadShape("s.json");    // Err gir ForgException<string>
+```
+
+**Fra JavaScript:** `forg build --target node|browser --lib` gir `Geometry.wasm`, `Geometry.mjs` og
+`Geometry.d.ts`. Wasm-modulen eksporterer rå `anyref`-funksjoner og små hjelpere (strenger, data, tvinging), og
+`.mjs`-filen gjør konverteringen:
+
+```js
+import { Geometry } from "./Geometry.mjs";
+const g = await Geometry.load();
+
+g.area({ tag: "Circle", center: { x: 0, y: 0 }, r: 2 });   // 12.566…
+for (const p of g.primes()) { if (p > 50n) break; console.log(p); }
+await g.saveReport("report.txt", shape);
+const shape = await g.loadShape("s.json");                  // avvises ved Err
+```
+
+- Uten JSPI kjøres effektene synkront, og løftet er ferdig med en gang.
+- Senere blir den samme signaturen en WIT-world (`forg build --wit`). Da kan modulen brukes fra wasmtime, Rust
+  eller via `jco` uten egen `.mjs`-lim.
 
 ---
 
