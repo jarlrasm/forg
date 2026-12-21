@@ -31,6 +31,8 @@ WasmCodegen = module where [
     data::List<List<Int>>,
     dataCount::Int,
     dataIndex::Map<String, Int>,
+    names::Map<String, Int>,
+    nameLists::Map<String, Int>,
     declared::List<Int>,
     declaredSet::Set<Int>,
     builtins::Map<String, Int>,
@@ -80,6 +82,30 @@ WasmCodegen = module where [
         Nothing ->
           C (x::Cg -> match x.dataCount [ i -> match List.cons bytes x.data [ data -> match Map.insert text i x.dataIndex [ index ->
             Out [I32Const 0, I32Const (List.length bytes), ArrayNewData tStr i] { x | data = data, dataCount = i + 1, dataIndex = index } ] ] ])
+      ]);
+
+  private newConstant t::ValType init::List<Instr> =
+    C (s::Cg -> match s.globalCount [ n -> match List.cons ({ globalType = t, globalMutable = False, init = init } :: Wasm.Global) s.globals [ gs ->
+      Out n { s | globals = gs, globalCount = n + 1 } ] ]);
+
+  private name text::String =
+    get |> andThen (s::Cg ->
+      match Map.get text s.names [
+        Just g -> ret [GlobalGet g];
+        Nothing ->
+          let bytes = Wasm.utf8 text in
+          newConstant (Wasm.refOf tStr) (List.map (x -> I32Const x) bytes ++ [ArrayNewFixed tStr (List.length bytes)]) |> andThen (g ->
+            modify (x::Cg -> { x | names = Map.insert text g x.names }) |> next (ret [GlobalGet g]))
+      ]);
+
+  private nameList ns::List<String> =
+    let key = String.join "\n" ns in
+    get |> andThen (s::Cg ->
+      match Map.get key s.nameLists [
+        Just g -> ret [GlobalGet g];
+        Nothing -> collect name ns |> andThen (is ->
+          newConstant (Wasm.refOf tEnv) (is ++ [ArrayNewFixed tEnv (List.length ns)]) |> andThen (g ->
+            modify (x::Cg -> { x | nameLists = Map.insert key g x.nameLists }) |> next (ret [GlobalGet g])))
       ]);
 
   private refFunc index::Int =
@@ -137,18 +163,15 @@ WasmCodegen = module where [
 
   private intConstant i::Int = constant "I {i}" a (RefNull Any) (ret [I64Const i, StructNew tInt]);
 
-  private fieldNames ns::List<String> =
-    constant ("N " ++ String.join " " ns) (Wasm.refNull tEnv) (RefNull (Idx tEnv)) (collect str ns |> map (is -> is ++ [ArrayNewFixed tEnv (List.length ns)]));
-
   private namesOf names =
     match names [
       Nothing -> ret [RefNull (Idx tEnv)];
-      Just ns -> fieldNames ns
+      Just ns -> nameList ns
     ];
 
   private nullary tag::Int n::String names =
     constant ("C {tag} {n} {Util.isJust names}") a (RefNull Any)
-      (namesOf names |> andThen (cn -> str n |> map (sn -> [I32Const tag] ++ sn ++ [GlobalGet WasmRuntime.emptyEnv] ++ cn ++ [StructNew tData])));
+      (namesOf names |> andThen (cn -> name n |> map (sn -> [I32Const tag] ++ sn ++ [GlobalGet WasmRuntime.emptyEnv] ++ cn ++ [StructNew tData])));
 
   private loadVar v::Int =
     get |> map (s::Cg -> match Map.get v s.fn.vars [
@@ -204,7 +227,7 @@ WasmCodegen = module where [
       Core.CCon tag n names args ->
         collect lazy args |> andThen (fields ->
           namesOf names |> andThen (cn ->
-            str n |> map (sn -> [I32Const tag] ++ sn ++ fields ++ [ArrayNewFixed tEnv (List.length args)] ++ cn ++ [StructNew tData])));
+            name n |> map (sn -> [I32Const tag] ++ sn ++ fields ++ [ArrayNewFixed tEnv (List.length args)] ++ cn ++ [StructNew tData])));
       Core.CPrim op args ->
         collect (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args)
           |> map (is -> is ++ [Call (primFn op)]);
@@ -551,6 +574,8 @@ WasmCodegen = module where [
   private resolveOne i::Instr s::Cg =
     match i [
       Str text -> match run (str text) s [ Out code s2 -> ({ instrs = [Seq code], cg = s2 } :: Resolved) ];
+      Name text -> match run (name text) s [ Out code s2 -> ({ instrs = [Seq code], cg = s2 } :: Resolved) ];
+      Names ns -> match run (nameList ns) s [ Out code s2 -> ({ instrs = [Seq code], cg = s2 } :: Resolved) ];
       RefFunc f -> match run (refFunc f) s [ Out r s2 -> one r s2 ];
       Seq is -> let r = resolve is s in { r | instrs = [Seq r.instrs] };
       Block bt is -> let r = resolve is s in { r | instrs = [Block bt r.instrs] };
@@ -591,7 +616,7 @@ WasmCodegen = module where [
   compile p::Core.Program =
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
-      globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
+      globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, names = Map.empty, nameLists = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
       globalNames = Map.empty, directs = Map.empty, constants = Map.empty, constantInits = [], front = [], back = [], failure = Nothing, owner = ""
     } :: Cg) in
     let program =

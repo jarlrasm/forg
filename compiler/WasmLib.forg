@@ -38,6 +38,8 @@ WasmLib = module where [
 
   strI s::String = [Str s];
 
+  nameI s::String = [Name s];
+
   whileLoop cond::List<Instr> body::List<Instr> = Block NoResult [Loop NoResult (cond ++ [I32Eqz, BrIf 1] ++ body ++ [Br 0])];
 
   andThenI x::List<Instr> y::List<Instr> = x ++ [If (Result I32) y [I32Const 0]];

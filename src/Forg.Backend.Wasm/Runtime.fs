@@ -438,12 +438,12 @@ type Runtime(b: Builder, jsMode: bool) =
         )
         def mkFloat [] [ L 0; StructNew T.Float ]
         def mkData [] [ L 0; L 1; L 2; RefNull(Idx T.Env); StructNew T.Data ]
-        def nil [] ([ I32Const 0 ; Seq(b.Str "Nil"); GlobalGet emptyEnv; Call mkData ])
-        def cons [] ([ I32Const 1 ; Seq(b.Str "Cons"); L 0; L 1; Call env2; Call mkData ])
-        def just [] ([ I32Const 0 ; Seq(b.Str "Just"); L 0; Call env1; Call mkData ])
-        def nothing [] ([ I32Const 1 ; Seq(b.Str "Nothing"); GlobalGet emptyEnv; Call mkData ])
-        def ok [] ([ I32Const 0 ; Seq(b.Str "Ok"); L 0; Call env1; Call mkData ])
-        def err [] ([ I32Const 1 ; Seq(b.Str "Err"); L 0; Call env1; Call mkData ])
+        def nil [] ([ I32Const 0 ; Seq(b.Name "Nil"); GlobalGet emptyEnv; Call mkData ])
+        def cons [] ([ I32Const 1 ; Seq(b.Name "Cons"); L 0; L 1; Call env2; Call mkData ])
+        def just [] ([ I32Const 0 ; Seq(b.Name "Just"); L 0; Call env1; Call mkData ])
+        def nothing [] ([ I32Const 1 ; Seq(b.Name "Nothing"); GlobalGet emptyEnv; Call mkData ])
+        def ok [] ([ I32Const 0 ; Seq(b.Name "Ok"); L 0; Call env1; Call mkData ])
+        def err [] ([ I32Const 1 ; Seq(b.Name "Err"); L 0; Call env1; Call mkData ])
         def mkThunk [] [ I32Const 0; L 0; L 1; RefNull Any; StructNew T.Thunk ]
         def env1 [] [ L 0; ArrayNewFixed(T.Env, 1) ]
         def env2 [] [ L 0; L 1; ArrayNewFixed(T.Env, 2) ]
@@ -725,8 +725,8 @@ type Runtime(b: Builder, jsMode: bool) =
                     L 0; Call treeItems; Call show; Call concat2; Return ],
                   []
               ) ]
-            @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Str "Nil"); Call strEq ]
-            @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Str "Cons"); Call strEq; I32Or ]
+            @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Name "Nil"); Call strEq ]
+            @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Name "Cons"); Call strEq; I32Or ]
             @ [ If(
                     NoResult,
                     [ Seq(b.Str "["); S 2; L 0; S 5; I32Const 1; S 6
@@ -769,7 +769,7 @@ type Runtime(b: Builder, jsMode: bool) =
                   NoResult,
                   [ L 0; RefCast(Idx T.Data); StructGet(T.Data, 2); ArrayLen; I32Const 0; I32GtS
                     L 0; RefCast(Idx T.Data); StructGet(T.Data, 3); RefIsNull; I32And
-                    L 0; RefCast(Idx T.Data); StructGet(T.Data, 1); Seq(b.Str "Cons"); Call strEq; I32Eqz; I32And
+                    L 0; RefCast(Idx T.Data); StructGet(T.Data, 1); Seq(b.Name "Cons"); Call strEq; I32Eqz; I32And
                     If(NoResult, [ Seq(b.Str "("); L 1; Call concat2; Seq(b.Str ")"); Call concat2; Return ], []) ],
                   []
               )
@@ -1062,25 +1062,25 @@ type Runtime(b: Builder, jsMode: bool) =
         let field i = [ L 4; I32Const i; ArrayGet T.Env ]
 
         let entry =
-            [ I32Const 0; Seq(b.Str "Entry") ] @ field 1 @ field 2
-            @ [ ArrayNewFixed(T.Env, 2); Seq(b.Str "key"); Seq(b.Str "value"); ArrayNewFixed(T.Env, 2); StructNew T.Data ]
+            [ I32Const 0; Seq(b.Name "Entry") ] @ field 1 @ field 2
+            @ [ ArrayNewFixed(T.Env, 2); Seq(b.Names [ "key"; "value" ]); StructNew T.Data ]
 
         def treeWalk [ refNull T.Data; refNull T.Env ] (
             [ L 0; forceI; RefCast(Idx T.Data); S 3; L 3; StructGet(T.Data, 2); S 4
-              L 3; StructGet(T.Data, 1); Seq(b.Str "Map.MapNode"); Call strEq
+              L 3; StructGet(T.Data, 1); Seq(b.Name "Map.MapNode"); Call strEq
               If(
                   NoResult,
                   field 0 @ [ L 1; L 1; If(Result anyref, field 1, entry) ] @ field 3 @ [ L 1; L 2; Call treeWalk; Call cons; Call treeWalk; Return ],
                   []
               )
-              L 3; StructGet(T.Data, 1); Seq(b.Str "Vector.VecNode"); Call strEq
+              L 3; StructGet(T.Data, 1); Seq(b.Name "Vector.VecNode"); Call strEq
               If(NoResult, field 0 @ [ L 1 ] @ field 1 @ field 2 @ [ L 1; L 2; Call treeWalk; Call cons; Call treeWalk; Return ], [])
               L 2 ]
         )
 
         def treeItems [] (
             [ L 0; forceI; S 0
-              L 0; RefCast(Idx T.Data); StructGet(T.Data, 1); Seq(b.Str "Set.SetOf"); Call strEq
+              L 0; RefCast(Idx T.Data); StructGet(T.Data, 1); Seq(b.Name "Set.SetOf"); Call strEq
               If(
                   Result anyref,
                   [ L 0; RefCast(Idx T.Data); StructGet(T.Data, 2); I32Const 0; ArrayGet T.Env; I32Const 1; Call nil; Call treeWalk ],

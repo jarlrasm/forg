@@ -178,14 +178,6 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
             constantInits.Add(init @ [ GlobalSet g ])
             [ GlobalGet g ]
 
-    let fieldNames (ns: string list) =
-        constant ("N " + String.concat " " ns) (refNull T.Env) (RefNull(Idx T.Env)) (fun () ->
-            (ns |> List.collect b.Str) @ [ ArrayNewFixed(T.Env, ns.Length) ])
-
-    let namesOf (names: string list option) =
-        match names with
-        | None -> [ RefNull(Idx T.Env) ]
-        | Some ns -> fieldNames ns
     let builtins = Dictionary<string, int>()
     let jsBuiltins = Dictionary<string, int * int>()
     let pending = Queue<unit -> unit>()
@@ -304,14 +296,19 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
                     code @ [ LocalSet l ])
 
             create @ fill @ strict @ this.Expr(f, body)
-        | CCon(tag, n, names, []) ->
-            constant (sprintf "C %d %s %b" tag n names.IsSome) anyref (RefNull Any) (fun () ->
-                let cn = namesOf names
-                [ I32Const tag ] @ b.Str n @ [ GlobalGet rt.EmptyEnv ] @ cn @ [ StructNew T.Data ])
-        | CCon(tag, n, names, args) ->
-            let fields = args |> List.collect (fun a -> this.Lazy(f, a))
-            let cn = namesOf names
-            [ I32Const tag ] @ b.Str n @ fields @ [ ArrayNewFixed(T.Env, args.Length) ] @ cn @ [ StructNew T.Data ]
+        | CCon(tag, n, fieldNames, args) ->
+            let names =
+                match fieldNames with
+                | None -> [ RefNull(Idx T.Env) ]
+                | Some ns -> b.Names ns
+
+            match args with
+            | [] ->
+                constant (sprintf "C %d %s %b" tag n fieldNames.IsSome) anyref (RefNull Any) (fun () ->
+                    [ I32Const tag ] @ b.Name n @ [ GlobalGet rt.EmptyEnv ] @ names @ [ StructNew T.Data ])
+            | _ ->
+                let fields = (args |> List.collect (fun a -> this.Lazy(f, a))) @ [ ArrayNewFixed(T.Env, args.Length) ]
+                [ I32Const tag ] @ b.Name n @ fields @ names @ [ StructNew T.Data ]
         | CPrim(op, args) ->
             (args |> List.mapi (fun i a -> if forcesArgument op i then this.Strict(f, a) else this.Lazy(f, a)) |> List.concat)
             @ [ Call(rt.Prim(sprintf "%A" op)) ]

@@ -16,6 +16,8 @@ Wasm = module where [
   Instr = type
     | Seq List<Instr>
     | Str String
+    | Name String
+    | Names List<String>
     | Unreachable | Nop
     | Block BlockType List<Instr>
     | Loop BlockType List<Instr>
@@ -129,6 +131,8 @@ Wasm = module where [
     match i [
       Seq is -> instrs is;
       Str _ -> none;
+      Name _ -> none;
+      Names _ -> none;
       Unreachable -> op 0; Nop -> op 1;
       Block bt body -> all [op 2, blockType bt, instrs body, op 11];
       Loop bt body -> all [op 3, blockType bt, instrs body, op 11];

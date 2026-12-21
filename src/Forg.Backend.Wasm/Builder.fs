@@ -47,6 +47,12 @@ type Builder() =
     let data = List<byte[]>()
     let dataIndex = Dictionary<string, int>()
     let declared = HashSet<int>()
+    let names = Dictionary<string, int>()
+    let nameLists = Dictionary<string list, int>()
+
+    let constant (t: ValType) (init: Instr list) =
+        globals.Add { Type = t; Mutable = false; Init = init }
+        globals.Count - 1
 
     member _.FuncType(ps: ValType list, rs: ValType list) =
         let t = FuncT(ps, rs)
@@ -79,6 +85,24 @@ type Builder() =
     member _.RefFunc(index: int) =
         declared.Add index |> ignore
         RefFunc index
+
+    member _.Name(s: string) : Instr list =
+        match names.TryGetValue s with
+        | true, g -> [ GlobalGet g ]
+        | _ ->
+            let bytes = Encoding.UTF8.GetBytes s
+            let g = constant (refOf T.Str) ([ for x in bytes -> I32Const(int x) ] @ [ ArrayNewFixed(T.Str, bytes.Length) ])
+            names[s] <- g
+            [ GlobalGet g ]
+
+    member b.Names(ns: string list) : Instr list =
+        match nameLists.TryGetValue ns with
+        | true, g -> [ GlobalGet g ]
+        | _ ->
+            let init = (ns |> List.collect b.Name) @ [ ArrayNewFixed(T.Env, ns.Length) ]
+            let g = constant (refOf T.Env) init
+            nameLists[ns] <- g
+            [ GlobalGet g ]
 
     member _.Str(s: string) : Instr list =
         let bytes = Encoding.UTF8.GetBytes s
