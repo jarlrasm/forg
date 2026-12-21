@@ -1282,9 +1282,17 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   - The tests run without parallelism, and each measurement is the fastest of three runs.
   - The first test compares `forgc` parsing itself (`compiler/` and `lib/Parsec.forg`, 36 kB) with
     `forg parse` on the same files, both as separate processes.
-  - The limit is in `Budget` in the tests. It was 12 times the F# time, but is raised to 30 while the compiler is
-    being finished. The positions in the syntax tree made the parser slower, and it will be optimized when the
-    compiler is done.
+  - The limit is in `Budget` in the tests. It was 12 times the F# time, was raised to 30 while the compiler was being
+    finished, and is now 20 on .NET and 25 on wasm. In December 2026 (`compiler/` and `lib/Parsec.forg`, about 400 kB)
+    the ratio was 12.6 on .NET, 17.3 on wasmtime and 5.8 on Node, with other work on the machine.
+  - What made it faster on .NET, found with `dotnet-trace`:
+    - Thunks no longer take a lock.
+    - `True`/`False` and small integers are shared boxes, and integer constants are static fields.
+    - A record update copies once.
+    - Programs run with server GC.
+    - `Parsec` no longer keeps old errors alive, and turns keyword text into code points once.
+  - `forgc` is still twice as fast on Node as on .NET. The .NET representation (a thunk per lazy argument, `BigInteger`
+    for every `Int`, delegates for every function) is the next place to look.
   - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
   - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
 - **Numbers at introduction:**

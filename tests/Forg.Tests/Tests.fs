@@ -801,8 +801,8 @@ type ForgcPrograms() =
 type PerformanceCollection() = class end
 
 module private Budget =
-    let parseSlowdown = 30.0
-    let parseSlowdownWasm = 30.0
+    let parseSlowdown = 20.0
+    let parseSlowdownWasm = 25.0
     let fsharpCompileOfForgc = TimeSpan.FromSeconds 10.0
 
 let private fastest (runs: int) (measure: unit -> TimeSpan) =
