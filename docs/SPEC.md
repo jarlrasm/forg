@@ -464,13 +464,18 @@ test "teller besøk" =
   (record { total = 0, byPath = Map.empty } "/a").total == 1;
 
 test "hilser med navn" =
-  simulate askAndGreet { Console.input = ["Ola"] }
+  simulate ["Ola"] askAndGreet
     == [Print "Navn?", Barrier, ReadLine, Print "Hei Ola"];
 ```
 
-- En test som feiler, er en kompileringsfeil.
-- `simulate` kjører en effekt mot en falsk World med forhåndsgitte svar og returnerer listen av effekter.
-  Det er mulig fordi World bare er en beskrivelse.
+- En test som feiler, er en kompileringsfeil. Er testen en sammenligning (`a == b`), viser feilmeldingen begge sidene.
+- `simulate :: List<String> -> (World -> World) -> List<Event>` kjører en effekt mot en falsk World og returnerer
+  effektene som `Event`-verdier: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep` og `Barrier`.
+  - Listen er input til `Console.readLine`. Filsystemet er tomt og simuleres i minnet.
+  - Effektene kjøres én om gangen, i den rekkefølgen de legges på World, så resultatet er deterministisk.
+  - Det er mulig fordi World bare er en beskrivelse.
+- Det finnes ingen ekte World ved kompilering, bare simulerte. Derfor er det trygt for kompilatoren å evaluere
+  hva som helst.
 
 ---
 
@@ -657,6 +662,19 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   `private`-sjekk og turbofish er ikke implementert ennå.
 - **Ingen halekall:** Kompilatoren lager ikke halekall ennå, så veldig dyp rekursjon i ren kode kan gå tom for stack.
   Løkker gjennom effekter er trygge.
+
+### Milepæl 2: hva som virker
+- **Partiell evaluering:** Toppnivåverdier som ikke er funksjoner, regnes ut ved kompilering og bakes inn som
+  konstanter. Lukkede deluttrykk inne i funksjoner (uten frie variabler) foldes også.
+  - **Budsjetter:** 2 000 000 steg per toppnivåverdi og 100 000 per deluttrykk. Rekursjonsdybden er begrenset
+    til 100 000.
+  - **Når kompilatoren gir opp:** Verdier som er for store (over 2 000 elementer) eller uendelige, beholdes
+    som lazy runtime-kode. En advarsel gis bare når en toppnivåverdi ikke blir ferdig, eller når den krasjer.
+- **Compile-time-tester:** `test "navn" = …` kjøres med et budsjett på 50 000 000 steg, og `simulate` er på plass.
+- **Implementasjon:** Evaluatoren tolker kjerne-IR-en med runtime-bibliotekets egne verdier, så resultatet ved
+  kompilering og ved kjøring er likt per konstruksjon (`src/Forg.Core/PartialEval.fs`).
+- **Ikke gjort ennå:** inlining av konstanter på tvers av definisjoner, spesialisering av funksjoner for kjente
+  argumenter og planlegging av statiske effektgrafer ved kompilering.
 
 Milepælene:
 

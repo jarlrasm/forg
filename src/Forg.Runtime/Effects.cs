@@ -29,9 +29,15 @@ public static class Effects
             TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
 
     /// <summary>An effect without a result: runs after the world's barrier.</summary>
-    public static World Do(object world, string label, Action action)
+    public static World Do(object world, string label, Action action, Func<SimulationState, object> simulate)
     {
         var w = W(world);
+        if (w.Sim is { } sim)
+        {
+            sim.Record(simulate(sim));
+            return w;
+        }
+
         var node = new Node(label, After(w.Barrier, () =>
         {
             action();
@@ -46,9 +52,18 @@ public static class Effects
     /// on its own task, so that building the rest of the graph never waits for the effect unless the
     /// continuation forces the result.
     /// </summary>
-    public static World WithResult(object world, string label, Func<object> produce, object continuation)
+    public static World WithResult(object world, string label, Func<object> produce,
+        Func<SimulationState, (object Event, object Result)> simulate, object continuation)
     {
         var w = W(world);
+        if (w.Sim is { } sim)
+        {
+            // Simulated effects run immediately and in order, so the result is known right away.
+            var (ev, result) = simulate(sim);
+            sim.Record(ev);
+            return W(Fn.Call(Fn.Call(continuation, result), w));
+        }
+
         var task = After(w.Barrier, produce);
         var node = new Node(label, task);
         Graph.Record(node, [w.Barrier]);

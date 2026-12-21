@@ -1,0 +1,6 @@
+GaveUpWarning = module where [
+  spin n::Int = if n < 0 then 0 else spin (n + 1);
+  stuck = spin 0;
+  loop = loop + 1;
+  main world::World = Console.print "hi" world
+]

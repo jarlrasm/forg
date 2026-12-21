@@ -137,6 +137,7 @@ type Reason =
     | AnnotationExpr of Span
     | RecordField of field: string * Span
     | MainType of Span
+    | TestReason of name: string * Span
     | Generic of Span
 
 exception Mismatch of expected: Type * actual: Type

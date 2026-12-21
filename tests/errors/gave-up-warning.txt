@@ -1,0 +1,23 @@
+-- GAVE UP AT COMPILE TIME (warning) ---------- tests/errors/gave-up-warning.forg
+
+I tried to compute `stuck` while compiling, but gave up because the recursion
+went more than 100,000 calls deep:
+
+3│   stuck = spin 0;
+     ^^^^^
+
+It will be computed when the program runs instead.
+
+Hint: If it should finish quickly, check for a recursion that never reaches its
+base case.
+
+-- CRASH AT COMPILE TIME (warning) ------------ tests/errors/gave-up-warning.forg
+
+Computing `loop` fails:
+
+4│   loop = loop + 1;
+     ^^^^
+
+This value depends on itself (an infinite loop).
+
+The program will fail the same way if it uses this value when it runs.

@@ -14,12 +14,16 @@ public static class Builtins
 
     private static readonly Dictionary<string, object> Table = new()
     {
-        // --- effects ---
-        ["Console.print"] = Fn.Of((s, w) => Effects.Do(w, "Console.print", () => Console.Out.WriteLine(Str(s)))),
-        ["Console.readLine"] = Fn.Of((k, w) =>
-            Effects.WithResult(w, "Console.readLine", () => Console.In.ReadLine() ?? "", k)),
-        ["File.readText"] = Fn.Of((path, k, w) =>
-            Effects.WithResult(w, "File.readText", () =>
+        // --- effects (each with a real action and a simulated one, see Simulation) ---
+        ["Console.print"] = Fn.Of((s, w) => Effects.Do(w, "Console.print",
+            () => Console.Out.WriteLine(Str(s)),
+            sim => Simulation.Print(Str(s)))),
+        ["Console.readLine"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.readLine",
+            () => Console.In.ReadLine() ?? "",
+            sim => (Simulation.ReadLine, sim.Input.Count > 0 ? sim.Input.Dequeue() : ""),
+            k)),
+        ["File.readText"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.readText",
+            () =>
             {
                 try
                 {
@@ -29,10 +33,21 @@ public static class Builtins
                 {
                     return Data.Err(e.Message);
                 }
-            }, k)),
-        ["File.writeText"] = Fn.Of((path, text, w) =>
-            Effects.Do(w, "File.writeText", () => File.WriteAllText(Str(path), Str(text)))),
-        ["Time.sleep"] = Fn.Of((ms, w) => Effects.Do(w, "Time.sleep", () => Thread.Sleep((int)Int(ms)))),
+            },
+            sim => (Simulation.ReadFile(Str(path)),
+                sim.Files.TryGetValue(Str(path), out var text) ? Data.Ok(text) : Data.Err($"Could not find file '{Str(path)}'.")),
+            k)),
+        ["File.writeText"] = Fn.Of((path, text, w) => Effects.Do(w, "File.writeText",
+            () => File.WriteAllText(Str(path), Str(text)),
+            sim =>
+            {
+                sim.Files[Str(path)] = Str(text);
+                return Simulation.WriteFile(Str(path), Str(text));
+            })),
+        ["Time.sleep"] = Fn.Of((ms, w) => Effects.Do(w, "Time.sleep",
+            () => Thread.Sleep((int)Int(ms)),
+            sim => Simulation.Sleep(Int(ms)))),
+        ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
 
         // --- strings ---
         ["show"] = Fn.Of(v => Prims.Show(v)),

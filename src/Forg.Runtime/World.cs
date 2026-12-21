@@ -31,19 +31,31 @@ public sealed class World
     public readonly Node Barrier;
     public readonly ImmutableList<Node> Pending;
 
-    public World(Node barrier, ImmutableList<Node> pending)
+    /// <summary>Set for a simulated world (see <see cref="Simulation"/>): effects are recorded, not run.</summary>
+    public readonly SimulationState? Sim;
+
+    public World(Node barrier, ImmutableList<Node> pending, SimulationState? sim = null)
     {
         Barrier = barrier;
         Pending = pending;
+        Sim = sim;
     }
 
     public static World Initial() => new(Node.Start, ImmutableList<Node>.Empty);
+
+    public static World Simulated(SimulationState sim) => new(Node.Start, ImmutableList<Node>.Empty, sim);
 
     public World Add(Node node) => new(Barrier, Pending.Add(node));
 
     /// <summary>`!`: everything so far must finish before anything added later starts.</summary>
     public World WithBarrier()
     {
+        if (Sim is { } sim)
+        {
+            sim.Barrier();
+            return this;
+        }
+
         if (Pending.IsEmpty) return this;
         var all = Pending.Add(Barrier);
         var node = new Node("barrier", Task.WhenAll(all.Select(n => n.Task)).ContinueWith(_ => { },
@@ -55,6 +67,7 @@ public sealed class World
     /// <summary>`&`: join two branches of the graph.</summary>
     public static World Merge(World a, World b)
     {
+        if (a.Sim is not null) return a;
         var pending = a.Pending.AddRange(b.Pending.Where(n => !a.Pending.Contains(n)));
         if (ReferenceEquals(a.Barrier, b.Barrier)) return new World(a.Barrier, pending);
         var both = ImmutableList.Create(a.Barrier, b.Barrier);

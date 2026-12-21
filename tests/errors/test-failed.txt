@@ -1,0 +1,40 @@
+-- TEST FAILED ------------------------------------ tests/errors/test-failed.forg
+
+The test "doubles" failed:
+
+5│   test "doubles" = double 4 == 9;
+          ^^^^^^^^^
+
+I expected these two values to be equal, but they are not. The left side is:
+
+    8
+
+And the right side is:
+
+    9
+
+-- TEST FAILED ------------------------------------ tests/errors/test-failed.forg
+
+The test "greets" failed:
+
+6│   test "greets" = simulate [] greet == [Print "Hi", Print "there"];
+          ^^^^^^^^
+
+I expected these two values to be equal, but they are not. The left side is:
+
+    [Print "Hi", Barrier, Print "there"]
+
+And the right side is:
+
+    [Print "Hi", Print "there"]
+
+-- TEST FAILED ------------------------------------ tests/errors/test-failed.forg
+
+The test "not empty" failed:
+
+7│   test "not empty" = List.length [] != 0;
+          ^^^^^^^^^^^
+
+I expected these two values to be different, but both are:
+
+    0

@@ -38,6 +38,7 @@ public sealed class Thunk
     private object Eval()
     {
         if (_done) return _value!;
+        Budget.Tick?.Invoke();
         lock (this)
         {
             if (_done) return _value!;
@@ -62,6 +63,15 @@ public sealed class Thunk
 }
 
 public sealed class ForgRuntimeException(string message) : Exception(message);
+
+/// <summary>
+/// Lets the compiler's partial evaluator count work done inside the runtime (thunks, list loops), so it can
+/// give up on computations that take too long. Unused at run time.
+/// </summary>
+public static class Budget
+{
+    [ThreadStatic] public static Action? Tick;
+}
 
 /// <summary>A function value. Arguments are passed lazily (possibly as thunks).</summary>
 public abstract class Fn
@@ -123,6 +133,7 @@ public sealed class Data(int tag, string name, object[] fields, string[]? fieldN
         var d = (Data)Thunk.Force(list);
         while (d.Tag == 1)
         {
+            Budget.Tick?.Invoke();
             yield return d.Fields[0];
             d = (Data)Thunk.Force(d.Fields[1]);
         }

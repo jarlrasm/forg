@@ -7,11 +7,13 @@
 
   <ItemGroup>
     <Compile Include="Core.fs" />
+    <Compile Include="PartialEval.fs" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Forg.Syntax\Forg.Syntax.fsproj" />
     <ProjectReference Include="..\Forg.Types\Forg.Types.fsproj" />
+    <ProjectReference Include="..\Forg.Runtime\Forg.Runtime.csproj" />
   </ItemGroup>
 
 </Project>

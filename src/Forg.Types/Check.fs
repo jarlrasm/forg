@@ -111,6 +111,10 @@ let private mismatch (reason: Reason) (expected: Type) (actual: Type) : Diagnost
             sp,
             sprintf "The %s field of this record is not what I expect:" (code field),
             [ Text "It is:"; Block a; Text "But the record type needs it to be:"; Block e ]
+        | TestReason(name, sp) ->
+            sp,
+            sprintf "The test \"%s\" does not evaluate to a `Bool`:" name,
+            [ Text "It is:"; Block a; Text "But a test must be `True` or `False`." ]
         | MainType sp ->
             sp,
             "The `main` definition has the wrong type:",
@@ -139,6 +143,7 @@ let private reasonSpan reason =
     | AnnotationExpr s
     | RecordField(_, s)
     | MainType s
+    | TestReason(_, s)
     | Generic s -> s
 
 let private constraintFailed (reason: Reason) (c: Constraint) (t: Type) : Diagnostic =
@@ -298,6 +303,14 @@ type Checker(m: Module) =
         addCtor "Maybe" 1 [ "Just", 1; "Nothing", 0 ] false [ idOf a ] [] (tMaybe a)
         addCtor "Result" 0 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ a ] (tResult a e)
         addCtor "Result" 1 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ e ] (tResult a e)
+        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0 ]
+        let tEvent = TCon("Event", [])
+        addCtor "Event" 0 events false [] [ tString ] tEvent
+        addCtor "Event" 1 events false [] [] tEvent
+        addCtor "Event" 2 events false [] [ tString ] tEvent
+        addCtor "Event" 3 events false [] [ tString; tString ] tEvent
+        addCtor "Event" 4 events false [] [ tInt ] tEvent
+        addCtor "Event" 5 events false [] [] tEvent
         addCtor "List" 0 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [] (tList a)
         addCtor "List" 1 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [ a; tList a ] (tList a)
 
@@ -943,6 +956,20 @@ type Checker(m: Module) =
 
         for KeyValue(n, s) in env.Locals do
             globals[n] <- s
+
+        let testEnv = { Locals = env.Locals; TypeVars = Map.empty }
+
+        for d in m.Decls do
+            match d with
+            | DTest(name, _, body, _) ->
+                try
+                    currentLevel <- 1
+                    unify (TestReason(name, body.Span)) tBool (infer testEnv body)
+                    currentLevel <- 0
+                with TypeErr diag ->
+                    currentLevel <- 0
+                    if diag.Title <> "" then diagnostics.Add diag
+            | _ -> ()
 
         match globals.TryGetValue "main" with
         | true, s ->

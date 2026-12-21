@@ -1,0 +1,12 @@
+-- TYPE MISMATCH -------------------------------- tests/errors/test-not-bool.forg
+
+The test "answer" does not evaluate to a `Bool`:
+
+2│   test "answer" = 42;
+                     ^^
+
+It is:
+
+    Int
+
+But a test must be `True` or `False`.

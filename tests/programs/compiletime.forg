@@ -1,0 +1,30 @@
+# Values that do not depend on the World are computed while compiling,
+# and tests run at compile time, including tests of effects with `simulate`.
+CompileTime = module where [
+  Person = type name::String, age::Int;
+
+  banner = List.repeat 3 "ho" |> String.join " ";
+  squares = List.map (x -> x * x) (List.range 1 10);
+  naturals = from 1 where [ from n = List.cons n (from (n + 1)) ];
+
+  fib n::Int = if n < 2 then n else fib (n - 1) + fib (n - 2);
+
+  askAndGreet world::World =
+    Console.readLine (name -> Console.print "Hello, {name}!") (Console.print "Name?" world)!;
+
+  copy world::World =
+    File.writeText "a.txt" "data" world ! File.readText "a.txt" (r ->
+      match r [ Ok text -> Console.print text; Err e -> Console.print e ]);
+
+  test "fib" = fib 20 == 6765;
+  test "squares" = List.sum squares == 385;
+  test "lazy infinite list" = List.take 3 naturals == [1, 2, 3];
+  test "records" = { name = "Ola", age = 40 } == { name = "Ola", age = 40 };
+  test "greets" =
+    simulate ["Ada"] askAndGreet == [Print "Name?", Barrier, ReadLine, Print "Hello, Ada!"];
+  test "files" =
+    simulate [] copy == [WriteFile "a.txt" "data", Barrier, ReadFile "a.txt", Print "data"];
+
+  main world::World =
+    Console.print "{banner} {squares} {fib 25} {List.take 5 naturals}" world
+]

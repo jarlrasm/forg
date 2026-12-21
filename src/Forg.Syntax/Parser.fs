@@ -456,9 +456,18 @@ let private typeDecl: P<Decl> =
                           Body = body
                           Span = sp }
 
+let private testDecl: P<Decl> =
+    getPosition
+    >>= fun start ->
+        keyword "test" >>. withSpan (lexeme (pchar '"' >>. stringChars .>> pchar '"')) <?> "a test name in quotes"
+        >>= fun (name, nameSpan) ->
+            (equals >>. expr <??> sprintf "the test \"%s\"" name) >>= fun body ->
+                spanFrom start |>> fun sp -> DTest(name, nameSpan, body, sp)
+
 do
     declRef.Value <-
         typeDecl
+        <|> testDecl
         <|> (getPosition
              >>= fun start ->
                  opt (keyword "private") .>>. lowerIdent >>= fun (priv, name) ->

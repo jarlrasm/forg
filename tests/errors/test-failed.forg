@@ -1,0 +1,9 @@
+TestFailed = module where [
+  double n::Int = n + n;
+  greet world::World = Console.print "Hi" world ! Console.print "there";
+
+  test "doubles" = double 4 == 9;
+  test "greets" = simulate [] greet == [Print "Hi", Print "there"];
+  test "not empty" = List.length [] != 0;
+  main world::World = greet world
+]

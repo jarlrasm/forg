@@ -28,7 +28,8 @@ let signatures =
       "List.reverse", "List<a> -> List<a>"
       "List.take", "Int -> List<a> -> List<a>"
       "List.sum", "List<Int> -> Int"
-      "List.cons", "a -> List<a> -> List<a>" ]
+      "List.cons", "a -> List<a> -> List<a>"
+      "simulate", "List<String> -> (World -> World) -> List<Event>" ]
 
 /// Built-in types and their number of type parameters.
 let builtinTypes =
@@ -39,4 +40,5 @@ let builtinTypes =
       "World", 0
       "List", 1
       "Maybe", 1
-      "Result", 2 ]
+      "Result", 2
+      "Event", 0 ]

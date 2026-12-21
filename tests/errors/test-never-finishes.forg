@@ -1,0 +1,5 @@
+TestNeverFinishes = module where [
+  count n::Int = count (n + 1);
+  test "counts forever" = count 0 == 1;
+  main world::World = Console.print "hi" world
+]

@@ -1,0 +1,4 @@
+TestNotBool = module where [
+  test "answer" = 42;
+  main world::World = Console.print "hi" world
+]

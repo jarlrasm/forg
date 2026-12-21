@@ -62,7 +62,11 @@ type CExpr =
 type Program =
     { Name: string
       /// Top-level definitions, in source order.
-      Globals: (string * CExpr) list }
+      Globals: (string * CExpr) list
+      /// Where each top-level definition is, for messages.
+      Spans: Map<string, Forg.Diagnostics.Span>
+      /// Compile-time tests: name, span of the name, body.
+      Tests: (string * Forg.Diagnostics.Span * CExpr) list }
 
 // ---------------------------------------------------------------------------
 // Lowering
@@ -236,8 +240,23 @@ type private Lowerer(c: Checked) =
                 | DValue v -> Some(v.Name.Text, valueDecl Map.empty v)
                 | _ -> None)
 
+        let spans =
+            c.Module.Decls
+            |> List.choose (function
+                | DValue v -> Some(v.Name.Text, v.Name.Span)
+                | _ -> None)
+            |> Map.ofList
+
+        let tests =
+            c.Module.Decls
+            |> List.choose (function
+                | DTest(name, nameSpan, body, _) -> Some(name, nameSpan, lowerExpr Map.empty body)
+                | _ -> None)
+
         { Name = c.Module.Name.Text
-          Globals = globals }
+          Globals = globals
+          Spans = spans
+          Tests = tests }
 
 let lower (c: Checked) : Program = Lowerer(c).Lower()
 

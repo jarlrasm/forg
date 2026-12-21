@@ -1,0 +1,11 @@
+-- TEST DID NOT FINISH -------------------- tests/errors/test-never-finishes.forg
+
+The test "counts forever" did not finish:
+
+3│   test "counts forever" = count 0 == 1;
+          ^^^^^^^^^^^^^^^^
+
+I gave up because the recursion went more than 100,000 calls deep.
+
+Hint: Check for a recursion that never reaches its base case, or an infinite
+list that is used in full.

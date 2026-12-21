@@ -49,7 +49,7 @@ let private build (name: string) =
     let work = workDir name
 
     match Driver.build (relative file) source (Path.Combine(work, "bin")) with
-    | Ok dll -> dll, work
+    | Ok(dll, _) -> dll, work
     | Error ds -> failwithf "%s did not compile:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
 
 /// Run a compiled program; returns (stdout, stderr, exit code, elapsed time).
@@ -114,6 +114,32 @@ type Programs() =
         Assert.Equal(2, reads.Length)
         Assert.Equal(reads[0], reads[1])
 
+type CompileTime() =
+    let compile name =
+        let file = Path.Combine(dir "programs", name + ".forg")
+
+        match Driver.compile (relative file) (File.ReadAllText file) with
+        | Ok c -> c
+        | Error _ -> failwithf "%s did not compile" name
+
+    [<Fact>]
+    member _.``values that do not depend on the World are computed while compiling``() =
+        let globals = (compile "compiletime").Program.Globals |> Map.ofList
+        Assert.Equal(Core.CString "ho ho ho", globals["banner"])
+
+        match globals["squares"] with
+        | Core.CCon(1, "Cons", _, [ Core.CInt one; _ ]) -> Assert.Equal(System.Numerics.BigInteger.One, one)
+        | other -> failwithf "squares was not computed: %A" other
+
+        // An infinite list stays lazy.
+        match globals["naturals"] with
+        | Core.CCon _ -> failwith "naturals should not be expanded"
+        | _ -> ()
+
+    [<Fact>]
+    member _.``tests run at compile time``() =
+        Assert.Equal(6, (compile "compiletime").Program.Tests.Length)
+
 type Errors() =
     static member Names = sources "errors"
 
@@ -125,6 +151,10 @@ type Errors() =
         let source = File.ReadAllText file
         let rel = relative file
 
-        match Driver.check rel source with
-        | Ok _ -> failwithf "%s was expected to fail" name
-        | Error ds -> golden (Path.Combine(dir "errors", name + ".txt")) (Driver.renderDiagnostics false rel source ds)
+        let ds =
+            match Driver.compile rel source with
+            | Ok compiled when not compiled.Warnings.IsEmpty -> compiled.Warnings
+            | Ok _ -> failwithf "%s was expected to give errors or warnings" name
+            | Error ds -> ds
+
+        golden (Path.Combine(dir "errors", name + ".txt")) (Driver.renderDiagnostics false rel source ds)

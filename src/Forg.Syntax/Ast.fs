@@ -119,5 +119,7 @@ and Decl =
     | DValue of ValueDecl
     | DSig of Name * TypeExpr * Span
     | DType of TypeDecl
+    /// `test "name" = expr`, run at compile time
+    | DTest of name: string * nameSpan: Span * body: Expr * span: Span
 
 type Module = { Name: Name; Decls: Decl list }
