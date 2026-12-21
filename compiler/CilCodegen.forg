@@ -6,9 +6,19 @@ CilCodegen = module where [
   import Cil exposing [ Instr ];
   import Pe exposing [ Column; Cell ];
 
-  Location = type | Arg | EnvSlot Int | Local Int;
+  Location = type | Arg | Param Int | EnvSlot Int | Local Int;
 
-  Job = type | LambdaJob String Int List<Int> Int CExpr | ThunkJob String Int List<Int> CExpr;
+  Job = type
+    | LambdaJob String Int List<Int> Int CExpr
+    | ThunkJob String Int List<Int> CExpr
+    | DirectJob String Int List<Int> CExpr
+    | CurriedJob String Int Int Int Int;
+
+  Direct = type directRow::Int, directArity::Int;
+
+  Nullary = type nullaryTag::Int, nullaryName::String, nullaryRecord::Bool, nullaryField::Int;
+
+  GlobalInit = type | ThunkInit String Int | ClosureInit String Int;
 
   MethodDef = type methodName::String, methodFlags::Int, methodSig::List<Int>, methodBody::List<Int>;
 
@@ -24,6 +34,8 @@ CilCodegen = module where [
     builtinOrder::List<String>,
     intFields::Map<Int, Int>,
     intOrder::List<Int>,
+    directs::Map<String, Direct>,
+    nullaryFields::Map<String, Nullary>,
     fieldNames::List<String>,
     fieldCount::Int,
     userStrings::Map<String, Int>,
@@ -170,6 +182,8 @@ CilCodegen = module where [
     MemberRow "Prims.False" (OnType "Prims") "False" (fieldSig [object]),
     MemberRow "IsTrue" (OnType "Prims") "IsTrue" (staticSig [boolean] [[object]]),
     MemberRow "Field" (OnType "Prims") "Field" (staticSig [object] [[object], [int32]]),
+    MemberRow "LazyField" (OnType "Prims") "LazyField" (staticSig [object] [[object], [int32]]),
+    MemberRow "IntEquals" (OnType "Prims") "IntEquals" (staticSig [boolean] [[object], [object]]),
     MemberRow "Update" (OnType "Prims") "Update" (staticSig [object] [[object], [int32], [object]]),
     MemberRow "Copy" (OnType "Prims") "Copy" (staticSig [object] [[object]]),
     MemberRow "Concat" (OnType "Prims") "Concat" (staticSig [object] [objects]),
@@ -233,6 +247,17 @@ CilCodegen = module where [
           C (x::Cg -> match Map.insert i row x.intFields [ fields -> match List.cons i x.intOrder [ order -> Out row { x | intFields = fields, intOrder = order } ] ]))
       ]);
 
+  private nullaryField tag::Int n::String record::Bool =
+    let key = "{tag} {n} {record}" in
+    get |> andThen (s::Cg ->
+      match Map.get key s.nullaryFields [
+        Just found -> ret found.nullaryField;
+        Nothing -> addField ("C_" ++ show (Map.size s.nullaryFields)) |> andThen (row ->
+          C (x::Cg -> match Map.insert key ({ nullaryTag = tag, nullaryName = n, nullaryRecord = record, nullaryField = row } :: Nullary) x.nullaryFields [
+            fields -> Out row { x | nullaryFields = fields }
+          ]))
+      ]);
+
   private newMethod = C (s::Cg -> match s.methodCount [ n -> Out (n + 1) { s | methodCount = n + 1 } ]);
 
   private enqueue job::Job = C (s::Cg -> match s.back [ back -> Out True { s | back = List.cons job back } ]);
@@ -246,6 +271,7 @@ CilCodegen = module where [
   private loadVar v::Int =
     get |> andThen (s::Cg -> match Map.get v s.vars [
       Just Arg -> emit Cil.ldarg1;
+      Just (Param i) -> emit (Cil.Ldarg i);
       Just (EnvSlot i) -> emitAll [Cil.ldarg0, Cil.LdcI4 i, Cil.ldelemRef];
       Just (Local l) -> emit (Cil.Ldloc l);
       Nothing -> emit Cil.ldnull
@@ -287,11 +313,12 @@ CilCodegen = module where [
       Core.CFloat x -> emitAll [Cil.LdcR8 x, Cil.box (typeToken "Double")];
       Core.CString s -> ldstr s;
       Core.CBool v -> emit (Cil.ldsfld (member (if v then "Prims.True" else "Prims.False")));
-      Core.CApp f x -> expr f |> next (lazy x) |> next (emit (call "Fn.Call" (-1)));
+      Core.CApp f x -> application False e (expr f |> next (lazy x) |> next (emit (call "Fn.Call" (-1))));
       Core.CLam v body ->
         let free = Strictness.freeVars e in
         lambdaMethod free v body |> andThen (row -> emitEnv free |> next (delegate row "Func3.new") |> next (emit (newobj "Closure.new" (-1))));
       Core.CLet binds body -> letBinds binds |> next (expr body);
+      Core.CCon tag n names [] -> nullaryField tag n (Util.isJust names) |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CCon tag n names args ->
         emit (Cil.LdcI4 tag) |> next (ldstr n)
           |> next (newArray (List.length args) "Object") |> next (storeEach lazy args)
@@ -300,7 +327,7 @@ CilCodegen = module where [
             Just ns -> newArray (List.length ns) "String" |> next (storeEach ldstr ns)
           ])
           |> next (emit (newobj "Data.new" (-3)));
-      Core.CPrim op args -> each lazy args |> next (emit (call (primName op) (1 - List.length args)));
+      Core.CPrim op args -> each (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args) |> next (emit (call (primName op) (1 - List.length args)));
       Core.CIf c t f ->
         newLabel |> andThen (elseLabel -> newLabel |> andThen (endLabel ->
           expr c |> next (emitAll [call "IsTrue" 0, Cil.brfalse elseLabel])
@@ -325,11 +352,74 @@ CilCodegen = module where [
           |> next (emit (call "Concat" 0))
     ];
 
+  private forcesArgument op i::Int =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True; Core.Div -> True; Core.Mod -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      Core.Append -> i == 0;
+      _ -> False
+    ];
+
+  private strict e::CExpr =
+    match e [
+      Core.CInt _ -> expr e; Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e;
+      _ -> expr e |> next (emit force)
+    ];
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private application inTail::Bool e::CExpr otherwise =
+    let sp = spine e [] in
+    match sp.first [
+      Core.CGlobal n -> get |> andThen (s::Cg ->
+        match Map.get n s.directs [
+          Just d -> if List.length sp.second >= d.directArity then directCall inTail d sp.second else otherwise;
+          Nothing -> otherwise
+        ]);
+      Core.CLam _ _ -> applied inTail sp.first sp.second;
+      _ -> otherwise
+    ];
+
+  private directCall inTail::Bool d::Direct args::List<CExpr> =
+    let rest = Util.drop d.directArity args in
+    let target = Cil.call (methodToken d.directRow) (1 - d.directArity) in
+    each lazy (List.take d.directArity args)
+      |> next (if inTail && List.length rest == 0 then emitAll [Cil.TailPrefix, target, Cil.Ret]
+        else emit target
+          |> next (each (a -> lazy a |> next (emit (call "Fn.Call" (-1)))) rest)
+          |> next (if inTail then emit Cil.Ret else ret True));
+
+  private applied inTail::Bool f::CExpr args::List<CExpr> =
+    let lam = lambdas f in
+    let n = Util.min (List.length lam.first) (List.length args) in
+    let body = List.foldl (p b -> Core.CLam p b) lam.second (List.reverse (Util.drop n lam.first)) in
+    let rest = List.foldl (a acc -> Core.CApp acc a) body (Util.drop n args) in
+    each (pa::Util.Pair<Int, CExpr> -> newLocal |> andThen (l -> lazy pa.second |> next (emit (Cil.Stloc l)) |> next (setVar pa.first (Local l))))
+        (Util.zip (List.take n lam.first) (List.take n args))
+      |> next (if inTail then tail rest else expr rest);
+
   private scrutinee s::CExpr = newLocal |> andThen (value -> expr s |> next (emitAll [force, Cil.Stloc value]) |> next (ret value));
 
   BindSlot = type slotLocal::Int, slotFree::List<Int>;
 
+  private isForced e::CExpr = match e [ Core.CForce _ -> True; _ -> False ];
+
   private letBinds binds::List<Core.Bind> =
+    lazyBinds (List.filter (b::Core.Bind -> isForced b.bindValue == False) binds)
+      |> next (each (b::Core.Bind -> newLocal |> andThen (l -> expr b.bindValue |> next (emit (Cil.Stloc l)) |> next (setVar b.bindVar (Local l))))
+        (List.filter (b::Core.Bind -> isForced b.bindValue) binds));
+
+  private lazyBinds binds::List<Core.Bind> =
     each (b::Core.Bind ->
         let free = Strictness.freeVars b.bindValue in
         thunkMethod free b.bindValue |> andThen (row -> newLocal |> andThen (l ->
@@ -348,7 +438,7 @@ CilCodegen = module where [
 
   private tail e::CExpr =
     match e [
-      Core.CApp f x ->
+      Core.CApp f x -> application True e (
         newLabel |> andThen (native -> newLocal |> andThen (fn ->
           let closure = typeToken "Closure" in
           expr f
@@ -358,7 +448,7 @@ CilCodegen = module where [
             |> next (lazy x)
             |> next (emitAll [Cil.TailPrefix, Cil.callvirt (member "Func3.Invoke") (-2), Cil.Ret, Cil.Label native, Cil.Ldloc fn])
             |> next (lazy x)
-            |> next (emitAll [call "Fn.Call" (-1), Cil.Ret])));
+            |> next (emitAll [call "Fn.Call" (-1), Cil.Ret]))));
       Core.CIf c t f ->
         newLabel |> andThen (elseLabel ->
           expr c |> next (emitAll [call "IsTrue" 0, Cil.brfalse elseLabel]) |> next (tail t) |> next (emit (Cil.Label elseLabel)) |> next (tail f));
@@ -377,9 +467,17 @@ CilCodegen = module where [
       Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e; Core.CLam _ _ -> expr e;
       Core.CCon _ _ _ _ -> expr e;
       Core.CForce _ -> expr e;
+      Core.CField (Core.CLocal _) i -> lazyField e i;
+      Core.CField (Core.CGlobal _) i -> lazyField e i;
       _ ->
         let free = Strictness.freeVars e in
         thunkMethod free e |> andThen (row -> delegate row "Func2.new" |> next (emitEnv free) |> next (emit (newobj "Thunk.new" (-1))))
+    ];
+
+  private lazyField e::CExpr i::Int =
+    match e [
+      Core.CField r _ -> expr r |> next (emitAll [Cil.LdcI4 i, call "LazyField" (-1)]);
+      _ -> expr e
     ];
 
   private testPattern value::Int p::CPat fail::Int =
@@ -387,7 +485,7 @@ CilCodegen = module where [
       Core.CPAny -> ret True;
       Core.CPBind v -> setVar v (Local value);
       Core.CPBool v -> emitAll [Cil.Ldloc value, Cil.unboxAny (typeToken "Boolean"), if v then Cil.brfalse fail else Cil.brtrue fail];
-      Core.CPInt i -> emit (Cil.Ldloc value) |> next (expr (Core.CInt i)) |> next (emitAll [call "Equal" (-1), Cil.brfalse fail]);
+      Core.CPInt i -> emit (Cil.Ldloc value) |> next (expr (Core.CInt i)) |> next (emitAll [call "IntEquals" (-1), Cil.brfalse fail]);
       Core.CPString s -> emit (Cil.Ldloc value) |> next (ldstr s) |> next (emitAll [call "Equal" (-1), Cil.brfalse fail]);
       Core.CPCon tag _ args ->
         let data = typeToken "Data" in
@@ -434,8 +532,26 @@ CilCodegen = module where [
       LambdaJob owner row free param body ->
         ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next (tail body) |> next (endMethod row "{owner}$l{row}" 145 lambdaSig);
       ThunkJob owner row free body ->
-        ownedBy owner |> next (startMethod (envVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 145 thunkSig)
+        ownedBy owner |> next (startMethod (envVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 145 thunkSig);
+      DirectJob owner row params body ->
+        let vars = List.foldl (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc) Map.empty (Util.indexed params) in
+        ownedBy owner |> next (startMethod vars) |> next (tail body)
+          |> next (endMethod row "{owner}$d{row}" 145 (staticSig [object] (List.repeat (List.length params) [object])));
+      CurriedJob owner first direct arity i ->
+        ownedBy owner |> next (startMethod Map.empty) |> next (curriedStep first direct arity i)
+          |> next (endMethod (first + i - 1) "{owner}$c{first + i - 1}" 145 lambdaSig)
     ];
+
+  private curriedStep first::Int direct::Int arity::Int i::Int =
+    if i == arity then
+      each (j -> emitAll [Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef]) (List.range 0 (arity - 2))
+        |> next (emitAll [Cil.ldarg1, Cil.TailPrefix, Cil.call (methodToken direct) (1 - arity), Cil.Ret])
+    else
+      newArray i "Object"
+        |> next (each (j -> emitAll [Cil.dup, Cil.LdcI4 j, Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef, Cil.stelemRef]) (List.range 0 (i - 2)))
+        |> next (emitAll [Cil.dup, Cil.LdcI4 (i - 1), Cil.ldarg1, Cil.stelemRef])
+        |> next (delegate (first + i) "Func3.new")
+        |> next (emitAll [newobj "Closure.new" (-1), Cil.Ret]);
 
   private drain =
     get |> andThen (s::Cg ->
@@ -450,17 +566,27 @@ CilCodegen = module where [
   private mainRow = 1;
   private cctorRow = 2;
 
-  private typeInitializer globals::List<Util.Pair<String, Int>> =
+  private typeInitializer globals::List<GlobalInit> =
     get |> andThen (s::Cg ->
       startMethod Map.empty
         |> next (each (i ->
             (if i >= minI64 && i <= maxI64 then emitAll [Cil.LdcI8 i, call "IntOf" 0] else ldstr (String.fromInt i) |> next (emit (call "ParseInt" 0)))
               |> next (emit (Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get i s.intFields)))))) (List.reverse s.intOrder))
         |> next (each (n -> ldstr n |> next (emitAll [call "Get" 0, Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get n s.builtinFields)))])) (List.reverse s.builtinOrder))
-        |> next (each (g::Util.Pair<String, Int> ->
-            delegate g.second "Func2.new" |> next (emitAll [Cil.ldnull, newobj "Thunk.new" (-1), Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get g.first s.globalFields)))])) globals)
+        |> next (each (nl::Nullary ->
+            emit (Cil.LdcI4 nl.nullaryTag) |> next (ldstr nl.nullaryName) |> next (newArray 0 "Object")
+              |> next (if nl.nullaryRecord then newArray 0 "String" else emit Cil.ldnull)
+              |> next (emitAll [newobj "Data.new" (-3), Cil.stsfld (fieldToken nl.nullaryField)]))
+          (List.map (e::Map.Entry<String, Nullary> -> e.value) (Map.toList s.nullaryFields)))
+        |> next (each (g::GlobalInit ->
+            match g [
+              ThunkInit n row -> delegate row "Func2.new" |> next (emitAll [Cil.ldnull, newobj "Thunk.new" (-1), Cil.stsfld (globalField s n)]);
+              ClosureInit n row -> emit Cil.ldnull |> next (delegate row "Func3.new") |> next (emitAll [newobj "Closure.new" (-1), Cil.stsfld (globalField s n)])
+            ]) globals)
         |> next (emit Cil.Ret)
         |> next (endMethod cctorRow ".cctor" 6289 (staticSig [1] [])));
+
+  private globalField s::Cg n::String = fieldToken (Util.withDefault 0 (Map.get n s.globalFields));
 
   private mainMethod =
     get |> andThen (s::Cg ->
@@ -470,19 +596,43 @@ CilCodegen = module where [
 
   private program p::Core.Program =
     each (g::Core.Global -> addField ("G_" ++ g.globalName) |> andThen (row -> modify (s::Cg -> { s | globalFields = Map.insert g.globalName row s.globalFields }))) p.globals
-      |> next (mapThunks p.globals [])
+      |> next (each registerDirect p.globals)
+      |> next (mapGlobals p.globals [])
       |> andThen (globals -> drain |> next (typeInitializer globals) |> next mainMethod);
 
-  private mapThunks gs::List<Core.Global> acc::List<Util.Pair<String, Int>> =
+  private registerDirect g::Core.Global =
+    match (lambdas g.globalExpr).first [
+      [] -> ret True;
+      ps -> newMethod |> andThen (row ->
+        modify (s::Cg -> { s | directs = Map.insert g.globalName ({ directRow = row, directArity = List.length ps } :: Direct) s.directs }))
+    ];
+
+  private mapGlobals gs::List<Core.Global> acc::List<GlobalInit> =
     match gs [
       [] -> ret (List.reverse acc);
-      [g, ...rest] -> ownedBy g.globalName |> next (thunkMethod [] g.globalExpr) |> andThen (row -> mapThunks rest (List.cons (Util.pair g.globalName row) acc))
+      [g, ...rest] -> ownedBy g.globalName |> next (globalInit g) |> andThen (i -> mapGlobals rest (List.cons i acc))
     ];
+
+  private globalInit g::Core.Global =
+    get |> andThen (s::Cg ->
+      match Map.get g.globalName s.directs [
+        Just d ->
+          let lam = lambdas g.globalExpr in
+          enqueue (DirectJob g.globalName d.directRow lam.first lam.second) |> next (curried g.globalName d);
+        Nothing -> thunkMethod [] g.globalExpr |> andThen (row -> ret (ThunkInit g.globalName row))
+      ]);
+
+  private curried owner::String d::Direct =
+    newMethods d.directArity |> andThen (first ->
+      each (i -> enqueue (CurriedJob owner first d.directRow d.directArity i)) (List.range 1 d.directArity)
+        |> next (ret (ClosureInit owner first)));
+
+  private newMethods k::Int = C (s::Cg -> match s.methodCount [ n -> Out (n + 1) { s | methodCount = n + k } ]);
 
   private start0 = ({
     vars = Map.empty, code = [], labelCount = 0, localCount = 0,
     methods = Map.empty, methodCount = 2,
-    globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], fieldNames = [], fieldCount = 0,
+    globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], directs = Map.empty, nullaryFields = Map.empty, fieldNames = [], fieldCount = 0,
     userStrings = Map.empty, usChunks = [[0]], usSize = 1,
     localSigs = Map.empty, localSigOrder = [],
     front = [], back = [], owner = ""

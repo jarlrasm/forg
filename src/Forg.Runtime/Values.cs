@@ -192,23 +192,30 @@ public static class Prims
 {
     private static object F(object o) => Thunk.Force(o);
 
+    private static bool Small(BigInteger x, out long v)
+    {
+        var i = int.CreateSaturating(x);
+        v = i;
+        return i != int.MinValue && i != int.MaxValue;
+    }
+
     public static object Add(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => Int(x + y),
+        (BigInteger x, BigInteger y) => Small(x, out var i) && Small(y, out var j) ? IntOf(i + j) : Int(x + y),
         (double x, double y) => x + y,
         var (x, y) => throw Bad("+", x, y)
     };
 
     public static object Sub(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => Int(x - y),
+        (BigInteger x, BigInteger y) => Small(x, out var i) && Small(y, out var j) ? IntOf(i - j) : Int(x - y),
         (double x, double y) => x - y,
         var (x, y) => throw Bad("-", x, y)
     };
 
     public static object Mul(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => Int(x * y),
+        (BigInteger x, BigInteger y) => Small(x, out var i) && Small(y, out var j) ? IntOf(i * j) : Int(x * y),
         (double x, double y) => x * y,
         var (x, y) => throw Bad("*", x, y)
     };
@@ -291,12 +298,16 @@ public static class Prims
 
     public static object Int(BigInteger v)
     {
-        if (v < SmallMin || v > SmallMax) return v;
-        var i = (int)v - SmallMin;
-        return SmallInts[i] ??= v;
+        var i = int.CreateSaturating(v);
+        if (i < SmallMin || i > SmallMax) return v;
+        return SmallInts[i - SmallMin] ??= v;
     }
 
-    public static object IntOf(long v) => Int(new BigInteger(v));
+    public static object IntOf(long v)
+    {
+        if (v < SmallMin || v > SmallMax) return new BigInteger(v);
+        return SmallInts[v - SmallMin] ??= new BigInteger(v);
+    }
 
     public static bool IntEquals(object value, object constant) =>
         ReferenceEquals(value, constant) || value is BigInteger x && constant is BigInteger y && x.Equals(y);
@@ -313,6 +324,8 @@ public static class Prims
     {
         var x = F(a);
         var y = F(b);
+        if (x is BigInteger p && y is BigInteger q) return p.Equals(q);
+        if (x is string s && y is string t) return string.Equals(s, t);
         if (TreeKind(x) != Tree.None) return Equal(TreeItems(x), TreeItems(y));
         switch (x)
         {

@@ -9,6 +9,7 @@ Cil = module where [
     | LdcI4 Int
     | LdcI8 Int
     | LdcR8 Float
+    | Ldarg Int
     | Ldloc Int
     | Stloc Int
     | Branch Int Int Int
@@ -59,6 +60,7 @@ Cil = module where [
       LdcI4 v -> if v >= -1 && v <= 8 then 1 else if v >= -128 && v <= 127 then 2 else 5;
       LdcI8 _ -> 9;
       LdcR8 _ -> 9;
+      Ldarg n -> localSize n;
       Ldloc n -> localSize n;
       Stloc n -> localSize n;
       Branch _ _ _ -> 5;
@@ -78,6 +80,7 @@ Cil = module where [
       LdcI4 _ -> 1;
       LdcI8 _ -> 1;
       LdcR8 _ -> 1;
+      Ldarg _ -> 1;
       Ldloc _ -> 1;
       Stloc _ -> -1;
       Branch _ _ d -> d;
@@ -122,6 +125,7 @@ Cil = module where [
         else Binary.join (Binary.byte 32) (Binary.u32 v);
       LdcI8 v -> Binary.join (Binary.byte 33) (Binary.u64 v);
       LdcR8 v -> Binary.join (Binary.byte 35) (Binary.raw (Float.toBytes v));
+      Ldarg n -> local n 2 14 9;
       Ldloc n -> local n 6 17 12;
       Stloc n -> local n 10 19 14;
       Branch op l _ -> Binary.join (Binary.byte op) (Binary.u32 (Util.withDefault 0 (Map.get l labels) - (offset + 5)));
