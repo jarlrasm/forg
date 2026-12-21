@@ -1,7 +1,7 @@
 # Json
 
 > Status: virker. Ren forg (`lib/Json/module.forg`, ingen målfiler) på `lib/Parsec.forg`, testet på .NET, wasmtime og
-> Node (`tests/programs/jsonlib.forg`). Tillegg til API-et under står i SPEC §14.
+> Node (`tests/programs/jsonlib.forg`). Tillegg til API-et under står i SPEC §15.
 
 Lesing og skriving av JSON. Modulen vet ingenting om Http og brukes like gjerne til filer, konfig og `fetch`.
 

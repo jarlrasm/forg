@@ -1,7 +1,7 @@
 # Http
 
 > Status: `module.forg` og `dotnet.forg` virker (ASP.NET Core). `wasi.node.forg` mangler, fordi det krever JS-import og
-> asynkrone effekter på wasm. Avvik fra skissene under står i SPEC §14 («Avvik fra designet for Http og Json»).
+> asynkrone effekter på wasm. Avvik fra skissene under står i SPEC §15 («Avvik fra designet for Http og Json»).
 
 Http-tjenester med **samme API på ASP.NET Core og Node**. Biblioteket er skrevet i forg. Det eneste som trengs
 fra runtime, er den generelle callback-regelen i SPEC §9.2.
@@ -138,7 +138,7 @@ Http = module where [
 ```
 
 - `(req, res) => …` er en JS-callback. Samme callback-regel gjelder, og et `Promise` blir et løfte, som `Task`.
-- Dette krever at wasm-runtime kan vente på JS asynkront (JSPI) og la effekter overlappe. SPEC §14 lister det
+- Dette krever at wasm-runtime kan vente på JS asynkront (JSPI) og la effekter overlappe. SPEC §15 lister det
   som gjenstående i milepæl 5.
 - Node kjører JS på én tråd, men for brukeren er oppførselen den samme. Effektene er asynkrone, og forespørsler
   overlapper i tid.

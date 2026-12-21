@@ -1,7 +1,7 @@
 # Biblioteker (`lib/`)
 
 > Status: `Parsec`, `Json`, `HttpJson` og `Http` på .NET virker. `Http` på Node mangler. Se
-> [SPEC §9.6](../docs/SPEC.md#96-biblioteker-og-mål) og avvikene i SPEC §14.
+> [SPEC §9.6](../docs/SPEC.md#96-biblioteker-og-mål) og avvikene i SPEC §15.
 
 `lib/` inneholder forg-biblioteker som ikke hører til kjernen. Kjernen er de innebygde funksjonene: `Console`,
 `File`, `String`, `List` og så videre. Bibliotekene er skrevet i forg, oppå `import dotnet`, JS-import og WIT

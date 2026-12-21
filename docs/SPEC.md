@@ -21,8 +21,9 @@ som avhengighetene tillater. Språket har to backender, .NET og WebAssembly, og 
 10. [Runtime](#10-runtime)
 11. [Feilmeldinger](#11-feilmeldinger)
 12. [Verktøy](#12-verktøy)
-13. [Utsatt og åpne spørsmål](#13-utsatt-og-åpne-spørsmål)
-14. [Implementasjonsstatus](#14-implementasjonsstatus)
+13. [Prosjekter og pakker](#13-prosjekter-og-pakker)
+14. [Utsatt og åpne spørsmål](#14-utsatt-og-åpne-spørsmål)
+15. [Implementasjonsstatus](#15-implementasjonsstatus)
 
 ---
 
@@ -187,7 +188,7 @@ area s::Shape =
   Aritmetikken gir nøyaktig samme svar ved kompilering, på .NET og på wasm.
 - **Andre:** `Float`, `Bool` og `String` (UTF-8 på begge mål, konvertert ved .NET-grensen).
 - **Samlinger:** `List<a>` er lazy og kan være uendelig; den er hovedverktøyet for strømmer. `Vector<a>`, `Map<k, v>`
-  og `Set<a>` er persistente og brukes for data (se «Forberedelse til self-hosting: samlinger» i §14).
+  og `Set<a>` er persistente og brukes for data (se «Forberedelse til self-hosting: samlinger» i §15).
 
 ### 3.4 Totale funksjoner
 Standardbiblioteket har ingen funksjoner som kan krasje:
@@ -590,6 +591,7 @@ HttpClient.GetStringAsync :: HttpClient -> String
 - Forg-moduler kan eksporteres med `export`.
 - JS-moduler importeres med `import js "node:http" as NodeHttp;` når verten er Node eller nettleseren. Et
   `Promise` blir et løfte, som `Task<T>`.
+- I et prosjekt er `import dotnet`, `import js` og `import wit` bare lov i wrapper-prosjekter (§13.3).
 
 **Callbacks** er speilbildet av at `Task<T>` blir et løfte. Der .NET eller JS venter en funksjon, sendes en
 forg-effekt:
@@ -819,18 +821,140 @@ Prioritert tidlig:
 
 ---
 
-## 13. Utsatt og åpne spørsmål
-- **Pakker og distribusjon:** utsatt til språket fungerer.
+## 13. Prosjekter og pakker
+
+> Design. Ingenting i dette kapitlet er implementert ennå.
+
+### 13.1 Prosjektfil
+Et prosjekt beskrives i `Project.forg`. Det er en vanlig forg-modul som kompilatoren evaluerer ved kompilering:
+
+```
+Project = module where [
+  name    = "jarl/webshop";
+  version = "0.3.0";
+  kind    = App;                      # App, Library eller Wrapper
+  targets = [DotNet, Wasi];
+  main    = "src/Main.forg";
+  deps = [
+    git  "github.com/jarl/forg-json" "v1.2.0",
+    path "../forg-util",
+    git  "github.com/jarl/forg-npgsql" "v9.0.1"
+  ];
+]
+```
+
+- Prosjektfilen får ingen World, så den kan ikke gjøre I/O. Den er typesjekket, og feil i den gir vanlige
+  feilmeldinger.
+- `targets` bruker de samme målene som kompilatoren.
+- Uten prosjektfil virker `forg build fil.forg` som før.
+
+### 13.2 Import av pakker
+Hver avhengighet blir en biblioteksmappe (§15, «Biblioteksmapper»), som `-I`. Modulene i den importeres som andre
+filer (§4.1b):
+
+```
+import Json exposing [ Value ];       # Json.forg eller Json/ i jarl/forg-json
+import Npgsql;                        # forg-API-et fra wrapperen jarl/forg-npgsql
+```
+
+- Hvor pakken kommer fra, og hvilken versjon, står bare i prosjektfilen. Kildekoden endres ikke ved oppgradering.
+- Finnes samme modulnavn i to avhengigheter, er det en feil (`AMBIGUOUS MODULE`). Feilmeldingen nevner begge
+  pakkene.
+- Mål avgjøres som for biblioteker med målfiler (§9.6): en pakke støtter snittet av sine egne mål og målene til
+  pakkene den bruker.
+
+### 13.3 Wrapper-prosjekter
+Eksterne avhengigheter (NuGet-pakker, npm-pakker, wasm-komponenter) og `import dotnet`, `import js` og `import wit`
+er bare lov i et wrapper-prosjekt:
+
+```
+Project = module where [
+  name    = "jarl/forg-npgsql";
+  kind    = Wrapper;
+  native  = [ nuget "Npgsql" "9.0.1" ];
+  targets = [DotNet];
+]
+```
+
+- Wrapperen gir et forg-API med signaturer. Brukerne ser ikke .NET-, JS- eller WIT-typene direkte.
+- `native`, `import dotnet`, `import js` og `import wit` utenfor en wrapper er en kompileringsfeil med hint om
+  `forg new --wrapper`.
+- Hvilke mål en wrapper støtter, følger av målfilene og `native`.
+- Bibliotekene i `lib/` følger med kompilatoren og regnes som pålitelige. De kan bruke vertsimport i målfilene sine.
+
+### 13.4 Signering
+En avhengighet må være signert hvis den rører World eller er en wrapper. Rene pakker trenger ingen signatur.
+
+- **Kompilatoren avgjør om en pakke er effektfull:** Den er det hvis en offentlig verdi har `World` i typen, hvis
+  den bruker en innebygd effekt, eller hvis den er en wrapper. Dette regnes ut på nytt hos brukeren, så pakken kan
+  ikke lyve om det.
+- `forg publish` signerer manifestet (hash av kilden, hash av den offentlige modulsignaturen, om pakken er
+  effektfull, og `native`) med en ed25519-nøkkel.
+- Godkjente nøkler står i prosjektfilen eller i brukerens `trust.forg`. `forg add` viser nøkkelen til en effektfull
+  pakke og ber om godkjenning, og nøkkelen lagres i `forg.lock`.
+- Signaturen sjekkes ved nedlasting og ved hver bygging. Mangler den, er den feil, eller har pakken byttet nøkkel,
+  er det en kompileringsfeil til brukeren godkjenner.
+- En ren pakke som blir effektfull i en ny versjon, krever signatur og ny godkjenning.
+- Eget prosjekt og `path`-avhengigheter signeres ikke.
+
+### 13.5 Signert utgivelsesliste
+Hver pakke har en signert liste over alle utgivelsene sine (`releases.forg`). Hver rad har versjon, hash av
+kildetreet, hash av den offentlige modulsignaturen, om pakken er effektfull, `native` og nøkkel-ID. Utgiveren
+signerer hele listen hver gang den endres.
+
+- **Ingen bytte av innhold:** En versjon kan ikke få nytt innhold, selv om git-taggen flyttes.
+- **Ingen nedgradering:** Klienten husker forrige liste og avviser en eldre liste eller en liste der versjoner
+  mangler.
+- **Tilbaketrekking:** En versjon kan merkes `yanked` eller `compromised` med en grunn, og `forg build` advarer.
+- **Nytt nøkkelpar:** Den gamle nøkkelen signerer et innslag om at den nye tar over. Da kan nøkkelbyttet sjekkes, og
+  brukeren trenger ikke godkjenne nøkkelen på nytt.
+- **Endringer synes før nedlasting:** `forg update` ser av listen om en ny versjon endrer API-et eller blir
+  effektfull.
+- Senere, sammen med et register: en felles logg der man bare kan legge til (som Go sin sumdb), slik at ingen kan vise
+  ulike lister til ulike brukere.
+
+### 13.6 Versjoner
+- Versjonen bestemmes av den offentlige signaturen, som i Elm: fjernet eller endret medlem gir ny major, nytt medlem
+  gir ny minor, ellers patch. `forg diff` viser endringene. Å bli effektfull er en major-endring.
+
+### 13.7 Låsefil og cache
+- `forg.lock` har kilde, nøyaktig versjon eller commit, sha256 av kildetreet, hash av signaturen og signeringsnøkkel
+  for hver avhengighet.
+- Kilder lagres i en cache adressert på innhold. Kompilerte moduler og resultatene av compile-time-tester caches med
+  hash av kilde, kompilatorversjon og mål.
+- `forg build --offline` bygger bare fra cachen. `forg vendor` kopierer avhengighetene inn i prosjektet.
+
+### 13.8 Kilder
+- `git` (tag eller commit), `path` og `url` med påkrevd sha256.
+- `nuget`, `npm` og wasm-komponenter bare som `native` i wrappere.
+- Et sentralt register er utsatt.
+
+### 13.9 Kommandoer
+```
+forg new <navn> [--wrapper]       lag et nytt prosjekt
+forg add <kilde>@<versjon>        legg til en avhengighet og oppdater forg.lock
+forg fetch | update | vendor
+forg build | run | check          uten filargument: hele prosjektet
+forg diff | publish               signaturbasert versjonering og signering
+forg why <pakke>                  hvorfor pakken er med, og om den er effektfull
+```
+
+---
+
+## 14. Utsatt og åpne spørsmål
+- **Pakker:** sentralt register, felles logg over utgivelser og avgrenset World (`World<Console>`). Resten av
+  designet står i §13.
+- **Vertsimport i vanlige prosjekter:** om `import dotnet "System"` også skal kreve en wrapper.
 - **Strictness-analyse:** detaljene er utsatt.
 - **Nøyaktig semantikk for `&`** når grener forgreines fra ulike World-forfedre.
 - **Representasjon av dynamiske modulverdier** i runtime.
 - **Feilgjenoppretting i parseren:** tas når LSP-en lages.
-- **Biblioteker:** versjonering henger sammen med pakker.
+- **Biblioteker:** versjonering følger pakkene (§13.6).
 - **`Http`:** om `wasi:http` (WASI 0.3) skal gi Http på wasmtime. Se [lib/Http](../lib/Http/README.md).
 
 ---
 
-## 14. Implementasjonsstatus
+## 15. Implementasjonsstatus
 
 Bootstrap-kompilatoren er skrevet i F# (.NET 10) med FParsec.
 
