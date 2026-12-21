@@ -9,10 +9,16 @@ type Compiled =
       Module: Ast.Module
       Warnings: Diagnostic list }
 
+let mutable libraryDirs: string list =
+    match System.Environment.GetEnvironmentVariable "FORG_PATH" with
+    | null
+    | "" -> []
+    | path -> path.Split(System.IO.Path.PathSeparator, System.StringSplitOptions.RemoveEmptyEntries) |> List.ofArray
+
 /// Parse, type check for `target`, lower, evaluate at compile time and run the tests.
 /// On failure the diagnostics include errors and any warnings.
 let compileFor (target: Prelude.Target) (file: string) (source: string) : Result<Compiled, Diagnostic list> =
-    match Modules.load Prelude.modules file source Parser.parseModule with
+    match Modules.load Prelude.modules libraryDirs file source Parser.parseModule with
     | Result.Error ds -> Result.Error ds
     | Result.Ok loaded ->
         let m = loaded.Program

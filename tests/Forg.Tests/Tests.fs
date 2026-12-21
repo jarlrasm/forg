@@ -20,6 +20,8 @@ let private repoRoot =
 // Source paths in messages are relative to the repository root, and imports are read relative to them.
 do Directory.SetCurrentDirectory repoRoot
 
+do Driver.libraryDirs <- [ "lib" ]
+
 let private dir name = Path.Combine(repoRoot, "tests", name)
 
 let private sources name =

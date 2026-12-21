@@ -336,6 +336,7 @@ type Checker(m: Module, target: Prelude.Target) =
     let signatures = Dictionary<string, RecordInfo>()
     /// Record types declared in the prelude.
     let preludeRecords = HashSet<string>()
+    let mutable recordHint: RecordInfo option = None
     /// Abstract type members of each signature, in order (they follow the signature's own parameters).
     let sigAbstract = Dictionary<string, string list>()
     /// Type aliases: parameters and the type they stand for.
@@ -851,7 +852,12 @@ type Checker(m: Module, target: Prelude.Target) =
                 fail (error "DUPLICATE FIELD" n.Span (sprintf "This record has the field %s more than once:" (code dup)) [] None)
             | None -> ()
 
-            let info = recordWithFields sp names true
+            let info =
+                match recordHint with
+                | Some(hinted: RecordInfo) when Set.ofList hinted.FieldNames = Set.ofList names -> hinted
+                | _ -> recordWithFields sp names true
+
+            recordHint <- None
             let t, types = info.Instantiate()
 
             for n, v in fields do
@@ -967,6 +973,11 @@ type Checker(m: Module, target: Prelude.Target) =
         | EAnnot(x, te, sp) ->
             let vars = Dictionary<string, Type>(env.TypeVars)
             let t = flexible vars te
+
+            match x, prune t with
+            | ERecord _, TCon(n, _) when records.ContainsKey n -> recordHint <- Some records[n]
+            | _ -> ()
+
             unify (AnnotationExpr x.Span) t (infer env x)
             t
         | EModule(_, sp) ->
@@ -1364,49 +1375,76 @@ type Checker(m: Module, target: Prelude.Target) =
         let names = values |> List.map (fun v -> v.Name.Text) |> Set.ofList
 
         // Dependencies between definitions in this group.
-        let rec refs (e: Expr) : string list =
+        let rec patternNames (p: Pattern) : string list =
+            match p with
+            | PVar n -> [ n.Text ]
+            | PCon(_, args, _) -> List.collect patternNames args
+            | PList(items, rest, _) -> List.collect patternNames items @ (rest |> Option.toList |> List.collect patternNames)
+            | _ -> []
+
+        let localNames (ds: Decl list) =
+            ds
+            |> List.choose (function
+                | DValue v -> Some v.Name.Text
+                | _ -> None)
+            |> Set.ofList
+
+        let rec refs (bound: Set<string>) (e: Expr) : string list =
+            let go = refs bound
+
             match e with
             | EVar n
             | ECon n ->
                 let prefix = n.Text.Split('.')[0]
-                [ n.Text; prefix ] |> List.filter names.Contains |> List.distinct
+
+                [ n.Text; prefix ]
+                |> List.filter (fun x -> names.Contains x && not (bound.Contains x))
+                |> List.distinct
             | EModule(ds, _) ->
+                let inner = Set.union bound (localNames ds)
+
                 ds
                 |> List.collect (function
-                    | DValue v -> declRefs v
+                    | DValue v -> declRefs inner v
                     | _ -> [])
-            | EImplicitArg(x, _) -> refs x
+            | EImplicitArg(x, _) -> go x
             | EInt _
             | EFloat _ -> []
             | EString(parts, _) ->
                 parts
                 |> List.collect (function
-                    | Interp x -> refs x
+                    | Interp x -> go x
                     | Lit _ -> [])
             | EApp(a, b, _)
-            | EBinOp(_, a, b, _) -> refs a @ refs b
-            | ELam(_, b, _)
+            | EBinOp(_, a, b, _) -> go a @ go b
+            | ELam(ps, b, _) -> refs (ps |> List.fold (fun acc p -> Set.add p.Name.Text acc) bound) b
             | EBarrier(b, _)
             | ENeg(b, _)
             | EField(b, _, _)
             | EAnnot(b, _, _)
-            | EQuestion(b, _) -> refs b
-            | ETry(a, b, _) -> refs a @ refs b
-            | EIf(a, b, c, _) -> refs a @ refs b @ refs c
-            | EMatch(s, arms, _) -> refs s @ (arms |> List.collect (fun a -> refs a.Body))
-            | ELet(d, b, _) -> declRefs d @ refs b
-            | ERecord(fs, _) -> fs |> List.collect (snd >> refs)
-            | EUpdate(r, fs, _) -> refs r @ (fs |> List.collect (snd >> refs))
-            | EList(xs, _) -> xs |> List.collect refs
+            | EQuestion(b, _) -> go b
+            | ETry(a, b, _) -> go a @ go b
+            | EIf(a, b, c, _) -> go a @ go b @ go c
+            | EMatch(s, arms, _) ->
+                go s @ (arms |> List.collect (fun a -> refs (Set.union bound (Set.ofList (patternNames a.Pattern))) a.Body))
+            | ELet(d, b, _) ->
+                let inner = Set.add d.Name.Text bound
+                declRefs inner d @ refs inner b
+            | ERecord(fs, _) -> fs |> List.collect (snd >> go)
+            | EUpdate(r, fs, _) -> go r @ (fs |> List.collect (snd >> go))
+            | EList(xs, _) -> xs |> List.collect go
 
-        and declRefs (d: ValueDecl) =
-            refs d.Body
+        and declRefs (bound: Set<string>) (d: ValueDecl) =
+            let withParams = d.Params |> List.fold (fun acc p -> Set.add p.Name.Text acc) bound
+            let inner = Set.union withParams (localNames d.Where)
+
+            refs inner d.Body
             @ (d.Where
                |> List.collect (function
-                   | DValue v -> declRefs v
+                   | DValue v -> declRefs inner v
                    | _ -> []))
 
-        let deps = values |> List.map (fun v -> v.Name.Text, declRefs v |> List.distinct) |> Map.ofList
+        let deps = values |> List.map (fun v -> v.Name.Text, declRefs Set.empty v |> List.distinct) |> Map.ofList
 
         // Tarjan's strongly connected components, in dependency order.
         let index = Dictionary<string, int>()

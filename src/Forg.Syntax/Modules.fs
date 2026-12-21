@@ -248,7 +248,7 @@ let preludePrefix = "<prelude>/"
 /// Load a module and every module it imports, and merge them into one program.
 /// `prelude` lists modules (name, source) that every module imports, with the type of the same name
 /// exposed (like `Map`): `Map<String, Int>` and `Map.insert`.
-let load (prelude: (string * string) list) (rootFile: string) (rootSource: string) (parse: string -> string -> Result<Module, Diagnostic>) : Result<Loaded, Diagnostic list> =
+let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile: string) (rootSource: string) (parse: string -> string -> Result<Module, Diagnostic>) : Result<Loaded, Diagnostic list> =
     let diagnostics = List<Diagnostic>()
     let virtualFiles = prelude |> List.map (fun (name, source) -> preludePrefix + name + ".forg", source) |> Map.ofList
     let modules = Dictionary<string, string * Module>() // file -> (file, module)
@@ -263,7 +263,13 @@ let load (prelude: (string * string) list) (rootFile: string) (rootSource: strin
             | DModuleImport imp ->
                 let dir = Path.GetDirectoryName file
                 let relative = String.Join("/", imp.Path |> List.map (fun n -> n.Text)) + ".forg"
-                let path = if String.IsNullOrEmpty dir then relative else Path.Combine(dir, relative)
+                let local = if String.IsNullOrEmpty dir then relative else Path.Combine(dir, relative)
+                let candidates = local :: (libraryDirs |> List.map (fun d -> Path.Combine(d, relative)))
+
+                let path =
+                    candidates
+                    |> List.tryFind (fun p -> virtualFiles.ContainsKey p || modules.ContainsKey p || File.Exists p)
+                    |> Option.defaultValue local
 
                 if List.contains path stack then
                     let cycle = (List.rev stack |> List.skipWhile (fun f -> f <> path)) @ [ path ]
@@ -287,12 +293,13 @@ let load (prelude: (string * string) list) (rootFile: string) (rootSource: strin
                         let close = suggestions imp.ModuleName available
 
                         diagnostics.Add(
-                            error "MODULE NOT FOUND" imp.Span (sprintf "I cannot find the module %s. I looked for this file:" (code imp.ModuleName))
-                                ([ Block path ]
+                            error "MODULE NOT FOUND" imp.Span
+                                (sprintf "I cannot find the module %s. I looked for %s:" (code imp.ModuleName) (if candidates.Length = 1 then "this file" else "these files"))
+                                ([ Block(String.Join("\n", candidates)) ]
                                  @ (match close with
                                     | [] -> []
                                     | xs -> [ Text "These modules are in that folder:"; Block(String.Join("\n", xs)) ]))
-                                (Some "Imports are relative to the file that imports them: `import Compiler.Lexer;` reads Compiler/Lexer.forg.")
+                                (Some "Imports are relative to the file that imports them (`import Compiler.Lexer;` reads Compiler/Lexer.forg), or to a library folder given with `-I folder` or FORG_PATH.")
                         )
                     else
                         match parse path source.Value with

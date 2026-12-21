@@ -1,0 +1,6 @@
+{"name": "forg", "lazy": true, "version": 0.5, "targets": ["dotnet", "wasm"], "tags": {}}
+[1, 2.5e3, -0.25, "tab\tand \"quotes\"", null]
+  { "b": 2, "a": 1 }
+{"a": 1,}
+[1 2]
+"unterminated

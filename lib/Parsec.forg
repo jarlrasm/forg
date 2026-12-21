@@ -1,0 +1,237 @@
+Parsec = module where [
+  Pos = type offset::Int, line::Int, column::Int;
+
+  State = type input::List<Int>, pos::Pos;
+
+  Problem = type at::Pos, expected::List<String>, messages::List<String>;
+
+  Reply<a> = type | Done a State Bool Problem | Failed Bool Problem;
+
+  Parser<a> = type | Parser (State -> Reply<a>);
+
+  start text::String = ({ input = String.codePoints text, pos = ({ offset = 0, line = 1, column = 1 } :: Pos) } :: State);
+
+  run p::Parser<a> s::State = match p [ Parser f -> f s ];
+
+  parse p::Parser<a> text::String =
+    match run p (start text) [
+      Done x _ _ _ -> Ok x;
+      Failed _ problem -> Err problem
+    ];
+
+  describe problem::Problem =
+    "line {problem.at.line}, column {problem.at.column}: " ++ explain problem;
+
+  private explain problem::Problem =
+    match problem.messages [
+      [message, ..._] -> message;
+      [] -> match unique problem.expected [
+        [] -> "unexpected input";
+        labels -> "expected " ++ orList labels
+      ]
+    ];
+
+  private unique xs::List<String> = Set.toList (Set.fromList xs);
+
+  private orList xs::List<String> =
+    match xs [
+      [] -> "";
+      [x] -> x;
+      [x, y] -> "{x} or {y}";
+      [x, ...rest] -> "{x}, " ++ orList rest
+    ];
+
+  private none pos::Pos = ({ at = pos, expected = [], messages = [] } :: Problem);
+
+  private expecting pos::Pos label::String = ({ at = pos, expected = [label], messages = [] } :: Problem);
+
+  private merge a::Problem b::Problem =
+    if a.at.offset > b.at.offset then a
+    else if b.at.offset > a.at.offset then b
+    else ({ at = a.at, expected = a.expected ++ b.expected, messages = a.messages ++ b.messages } :: Problem);
+
+  succeed x = Parser (s::State -> Done x s False (none s.pos));
+
+  problem message::String = Parser (s::State -> Failed False ({ at = s.pos, expected = [], messages = [message] } :: Problem));
+
+  map f p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Done x rest consumed e -> Done (f x) rest consumed e;
+        Failed consumed e -> Failed consumed e
+      ]);
+
+  andThen next p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Failed consumed e -> Failed consumed e;
+        Done x s1 c1 e1 ->
+          match run (next x) s1 [
+            Done y s2 c2 e2 -> Done y s2 (c1 || c2) (if c2 then e2 else merge e1 e2);
+            Failed c2 e2 -> Failed (c1 || c2) (if c2 then e2 else merge e1 e2)
+          ]
+      ]);
+
+  keep p::Parser<a> pf = andThen (f -> map f p) pf;
+  skip p::Parser<a> pa = andThen (x -> map (_ -> x) p) pa;
+
+  map2 f p::Parser<a> q::Parser<b> = succeed f |> keep p |> keep q;
+  map3 f p::Parser<a> q::Parser<b> r::Parser<c> = succeed f |> keep p |> keep q |> keep r;
+
+  next q::Parser<b> p::Parser<a> = andThen (_ -> q) p;
+
+  between open::Parser<x> close::Parser<y> p::Parser<a> = succeed (v -> v) |> skip open |> keep p |> skip close;
+
+  orElse q::Parser<a> p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Failed False e1 ->
+          match run q s [
+            Done x rest c e2 -> Done x rest c (if c then e2 else merge e1 e2);
+            Failed c e2 -> Failed c (if c then e2 else merge e1 e2)
+          ];
+        reply -> reply
+      ]);
+
+  choice ps::List<Parser<a>> =
+    match ps [
+      [] -> problem "no alternatives";
+      [p] -> p;
+      [p, ...rest] -> p |> orElse (choice rest)
+    ];
+
+  attempt p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Failed True e -> Failed False e;
+        reply -> reply
+      ]);
+
+  label name::String p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Failed False e -> Failed False (merge (expecting s.pos name) ({ at = e.at, expected = [], messages = e.messages } :: Problem));
+        Done x rest False e -> Done x rest False (expecting s.pos name);
+        reply -> reply
+      ]);
+
+  quiet p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Done x rest consumed _ -> Done x rest consumed (none rest.pos);
+        reply -> reply
+      ]);
+
+  optional p::Parser<a> = map Just p |> orElse (succeed Nothing);
+
+  many p::Parser<a> = Parser (s::State -> manyFrom p s [] False (none s.pos));
+
+  private manyFrom p::Parser<a> s::State acc::List<a> consumed::Bool problem::Problem =
+    match run p s [
+      Done x rest True e -> manyFrom p rest (List.cons x acc) True e;
+      Done _ _ False _ -> Failed consumed ({ at = s.pos, expected = [], messages = ["`many` was given a parser that succeeds without reading anything"] } :: Problem);
+      Failed True e -> Failed True e;
+      Failed False e -> Done (List.reverse acc) s consumed (merge problem e)
+    ];
+
+  many1 p::Parser<a> = map2 List.cons p (many p);
+
+  skipMany p::Parser<a> = map List.length (many p);
+
+  sepBy1 p::Parser<a> sep::Parser<x> = map2 List.cons p (many (sep |> next p));
+  sepBy p::Parser<a> sep::Parser<x> = sepBy1 p sep |> orElse (succeed []);
+
+  sepEndBy p::Parser<a> sep::Parser<x> =
+    p |> andThen (x -> (sep |> next (sepEndBy p sep) |> map (rest -> List.cons x rest)) |> orElse (succeed [x]))
+      |> orElse (succeed []);
+
+  chainl1 p::Parser<a> op =
+    p |> andThen (x -> chainRest p op x);
+
+  private chainRest p::Parser<a> op x =
+    op |> andThen (f -> p |> andThen (y -> chainRest p op (f x y))) |> orElse (succeed x);
+
+  lookahead p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Done x _ _ _ -> Done x s False (none s.pos);
+        Failed _ e -> Failed False e
+      ]);
+
+  notFollowedBy name::String p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Done _ _ _ _ -> Failed False ({ at = s.pos, expected = [], messages = ["unexpected " ++ name] } :: Problem);
+        Failed _ _ -> Done True s False (none s.pos)
+      ]);
+
+  position = Parser (s::State -> Done s.pos s False (none s.pos));
+
+  eof = Parser (s::State ->
+    match s.input [
+      [] -> Done True s False (none s.pos);
+      _ -> Failed False (expecting s.pos "the end of the input")
+    ]);
+
+  private advance pos::Pos c::Int =
+    if c == 10 then ({ offset = pos.offset + 1, line = pos.line + 1, column = 1 } :: Pos)
+    else ({ offset = pos.offset + 1, line = pos.line, column = pos.column + 1 } :: Pos);
+
+  satisfy name::String pred =
+    Parser (s::State ->
+      match s.input [
+        [c, ...rest] ->
+          if pred c then Done c ({ input = rest, pos = advance s.pos c } :: State) True (none (advance s.pos c))
+          else Failed False (expecting s.pos name);
+        [] -> Failed False (expecting s.pos name)
+      ]);
+
+  anyChar = satisfy "any character" (_ -> True);
+  digit = satisfy "a digit" Char.isDigit;
+  letter = satisfy "a letter" Char.isAlpha;
+
+  char text::String =
+    match String.codePoints text [
+      [code] -> satisfy ("`" ++ text ++ "`") (c -> c == code);
+      _ -> problem "`char` needs a string with exactly one character"
+    ];
+
+  string text::String =
+    Parser (s::State ->
+      match prefix (String.codePoints text) s.input s.pos [
+        Just state -> Done text state True (none state.pos);
+        Nothing -> Failed False (expecting s.pos ("`" ++ text ++ "`"))
+      ]);
+
+  private prefix wanted::List<Int> input::List<Int> pos::Pos =
+    match wanted [
+      [] -> Just ({ input = input, pos = pos } :: State);
+      [w, ...ws] ->
+        match input [
+          [c, ...cs] -> if c == w then prefix ws cs (advance pos c) else Nothing;
+          [] -> Nothing
+        ]
+    ];
+
+  manySatisfy pred = map String.fromCodePoints (many (satisfy "" pred));
+
+  many1Satisfy name::String pred = map String.fromCodePoints (many1 (satisfy name pred));
+
+  spaces = quiet (skipMany (satisfy "whitespace" Char.isSpace));
+  spaces1 = label "whitespace" (map List.length (many1 (satisfy "whitespace" Char.isSpace)));
+
+  int =
+    label "a number" (quiet
+      (map2 (sign digits -> sign * (match String.toInt digits [ Just n -> n; Nothing -> 0 ]))
+         (map (_ -> -1) (char "-") |> orElse (succeed 1))
+         (many1Satisfy "a digit" Char.isDigit)));
+
+  float =
+    label "a number" (quiet
+      (map2 (whole rest -> match String.toFloat (whole ++ rest) [ Just f -> f; Nothing -> 0.0 ])
+         (map2 (sign digits -> sign ++ digits) (map (_ -> "-") (char "-") |> orElse (succeed "")) (many1Satisfy "a digit" Char.isDigit))
+         (map2 (a b -> a ++ b)
+            (map2 (dot ds -> dot ++ ds) (string ".") (many1Satisfy "a digit" Char.isDigit) |> attempt |> orElse (succeed ""))
+            (map3 (e sign ds -> e ++ sign ++ ds) (map (_ -> "e") (char "e" |> orElse (char "E"))) (string "-" |> orElse (string "+") |> orElse (succeed "")) (many1Satisfy "a digit" Char.isDigit)
+               |> attempt |> orElse (succeed "")))))
+]

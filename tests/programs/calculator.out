@@ -1,0 +1,8 @@
+1 + 2 * 3 = 7.0
+(1 + 2) * (3 + 4) = 21.0
+2 ^ 10 / 4 = 256.0
+-3.5 * 2 = -7.0
+1 +: line 1, column 4: expected `(`, `-` or a number
+(1 + 2: line 1, column 7: expected `)`, `*`, `+`, `-`, `/` or `^`
+1 2: line 1, column 3: expected `*`, `+`, `-`, `/`, `^` or the end of the input
+12.5e2 - 50 = 1200.0

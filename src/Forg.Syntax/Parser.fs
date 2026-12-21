@@ -218,7 +218,8 @@ let private numberLiteral: P<Expr> =
 let private stringLiteral: P<Expr> =
     let part =
         (many1Strings stringPiece |>> Lit)
-        <|> (pchar '{' >>. ws >>. expr .>> (pchar '}' <?> "`}` to end the interpolation") |>> Interp)
+        <|> ((pchar '{' >>. ws >>. expr .>> (pchar '}' <?> "`}` to end the interpolation") |>> Interp)
+             <??> "an interpolation `{...}` in a string")
 
     let merge parts =
         parts
@@ -674,7 +675,7 @@ let private toDiagnostic (file: string) (source: string) (err: ParserError) : Di
 
     let expected =
         if not structuralExpected.IsEmpty then structuralExpected
-        else e.Expected |> List.filter (fun l -> l <> "`'#'`" && l <> "")
+        else e.Expected |> List.filter (fun l -> l <> "`'#'`" && l <> "`#`" && l <> "")
 
     let context =
         match e.Context with
@@ -715,8 +716,24 @@ let private toDiagnostic (file: string) (source: string) (err: ParserError) : Di
                     else
                         sprintf "I was expecting to see %s here." (expected |> List.map describe |> orList)
 
+                let keywordHere =
+                    let l = lineText pos.Line
+                    let from = pos.Col - 1
+
+                    if from >= 0 && from < l.Length then
+                        let word = String(l.Substring(from) |> Seq.takeWhile (fun c -> Char.IsLetterOrDigit c || c = '_') |> Array.ofSeq)
+                        if keywords.Contains word then Some word else None
+                    else
+                        None
+
+                let inInterpolation = e.Context |> List.exists (fun c -> c.StartsWith "an interpolation")
+
                 let hint =
-                    if currentChar = Some '=' then
+                    if inInterpolation then
+                        Some "In a string, `{` starts an interpolation like \"{name}\". Write `\\{` for a `{` that is just text."
+                    elif keywordHere.IsSome then
+                        Some(sprintf "`%s` is a keyword, so it cannot be used as a name. Choose another name." keywordHere.Value)
+                    elif currentChar = Some '=' then
                         Some "To compare two values, use `==`. A single `=` is only used in definitions."
                     elif currentChar = Some '\t' then
                         Some "Tabs are not allowed. Use spaces instead."

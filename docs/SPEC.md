@@ -890,6 +890,37 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   rekursjon, `match` og lokale hjelpefunksjoner, og løkker over lazy lister. Den kjøres på .NET, wasmtime og Node.
   Ti millioner iterasjoner går også uten at stakken vokser.
 
+### Parser-kombinatorer i forg (`lib/Parsec.forg`)
+- **Et bibliotek i FParsec-stil, skrevet i forg.** Det skal brukes til å skrive kompilatoren i forg.
+- **Input** er en `List<Int>` med kodepunkter. Å gå tilbake er da bare å ta vare på den gamle tilstanden.
+- **Semantikk som i FParsec:**
+  - `orElse` prøver neste alternativ bare når den første parseren feilet uten å konsumere input.
+  - `attempt` gjør en feil etter konsumering om til en feil uten konsumering.
+  - Feil fra samme posisjon slås sammen til «expected a, b or c». `label` tilsvarer `<?>`, og `quiet` fjerner
+    forventningene fra en parser som lyktes.
+- **Pipelines i stedet for egne operatorer:** `succeed f |> keep p |> skip q`. I tillegg finnes `map`, `map2`,
+  `map3`, `andThen`, `next` (FParsecs `>>.`), `between`, `choice`, `optional`, `many`, `many1`, `skipMany`, `sepBy`,
+  `sepBy1`, `sepEndBy`, `chainl1`, `lookahead`, `notFollowedBy`, `position`, `eof`, `satisfy`, `char`, `string`,
+  `manySatisfy`, `many1Satisfy`, `spaces`, `spaces1`, `int` og `float`.
+- **Rekursive grammatikker** kan referere til seg selv direkte, fordi definisjonene er lazy. Det trengs ingen
+  `createParserForwardedToRef`.
+- `Parsec.parse p text` gir `Result<a, Problem>`, og `Parsec.describe` gir teksten
+  `line 3, column 7: expected a digit or `)``.
+- **Eksempler og tester:** `tests/programs/calculator.forg` (presedens, parenteser, høyreassosiativ `^`) og
+  `tests/programs/json.forg`. Begge kjøres på .NET, wasmtime og Node.
+
+### Biblioteksmapper og andre endringer
+- **Biblioteksmapper:** En import leses først relativt til filen som importerer, deretter fra hver biblioteksmappe gitt
+  med `-I mappe` eller `FORG_PATH`. Testene bruker `lib`.
+- **Annotert record-literal:** `({ ... } :: Pos)` velger record-typen når flere typer har de samme feltene.
+- **Bedre feilmeldinger:**
+  - et hint når et nøkkelord, som `then` eller `test`, brukes som navn
+  - et hint om `\{` når en `{` i en streng blir lest som en interpolasjon
+- **Rettet feil:** Typesjekkeren fant avhengigheter mellom definisjoner uten å ta hensyn til lokale navn.
+  - **Hva som skjedde:** En lokal parameter `value` i `Map`-modulen ble regnet som en referanse til et program sitt
+    toppnivå-`value`. Da ble `Map`-funksjonene monomorfe i det programmet.
+  - **Nå:** Avhengighetsanalysen tar hensyn til parametre, `let`, `where`, mønstre og lambdaer.
+
 Milepælene:
 
 1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med

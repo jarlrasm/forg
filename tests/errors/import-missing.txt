@@ -1,15 +1,17 @@
 -- MODULE NOT FOUND ---------------------------- tests/errors/import-missing.forg
 
-I cannot find the module `Secrets`. I looked for this file:
+I cannot find the module `Secrets`. I looked for these files:
 
 2│   import Lib.Secrets;
      ^^^^^^^^^^^^^^^^^^
 
     tests/errors/Lib/Secrets.forg
+    lib/Lib/Secrets.forg
 
 These modules are in that folder:
 
     Secret
 
-Hint: Imports are relative to the file that imports them: `import
-Compiler.Lexer;` reads Compiler/Lexer.forg.
+Hint: Imports are relative to the file that imports them (`import
+Compiler.Lexer;` reads Compiler/Lexer.forg), or to a library folder given with
+`-I folder` or FORG_PATH.

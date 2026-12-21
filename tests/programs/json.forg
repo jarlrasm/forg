@@ -1,0 +1,61 @@
+Json = module where [
+  import Parsec;
+
+  Value = type | Null | Boolean Bool | Number Float | Text String | Array List<Value> | Object Map<String, Value>;
+
+  token p = p |> Parsec.skip Parsec.spaces;
+  symbol s = token (Parsec.string s);
+
+  value = token (Parsec.choice [
+    Parsec.map (_ -> Null) (Parsec.string "null"),
+    Parsec.map (_ -> Boolean True) (Parsec.string "true"),
+    Parsec.map (_ -> Boolean False) (Parsec.string "false"),
+    Parsec.map Number Parsec.float,
+    Parsec.map Text text,
+    Parsec.map Array (Parsec.between (symbol "[") (symbol "]") (Parsec.sepBy value (symbol ","))),
+    Parsec.map (entries -> Object (Map.fromList entries)) (Parsec.between (symbol "\{") (symbol "}") (Parsec.sepBy member (symbol ",")))
+  ]) |> Parsec.label "a JSON value";
+
+  member = Parsec.map2 (k v -> { key = k, value = v }) (token text |> Parsec.skip (symbol ":")) value;
+
+  text = Parsec.between (Parsec.char "\"") (Parsec.char "\"") (Parsec.map (parts -> String.join "" parts) (Parsec.many character)) |> Parsec.label "a string";
+
+  character = Parsec.choice [
+    Parsec.char "\\" |> Parsec.next escape,
+    Parsec.map (c -> String.fromCodePoints [c]) (Parsec.satisfy "a character" (c -> c != 34 && c != 92))
+  ];
+
+  escape = Parsec.choice [
+    Parsec.map (_ -> "\"") (Parsec.char "\""),
+    Parsec.map (_ -> "\\") (Parsec.char "\\"),
+    Parsec.map (_ -> "/") (Parsec.char "/"),
+    Parsec.map (_ -> "\n") (Parsec.char "n"),
+    Parsec.map (_ -> "\t") (Parsec.char "t")
+  ] |> Parsec.label "an escape like \\n";
+
+  document = Parsec.succeed (v -> v) |> Parsec.skip Parsec.spaces |> Parsec.keep value |> Parsec.skip Parsec.eof;
+
+  write v = match v [
+    Null -> "null";
+    Boolean b -> if b then "true" else "false";
+    Number n -> "{n}";
+    Text s -> show s;
+    Array items -> "[" ++ String.join "," (List.map write items) ++ "]";
+    Object fields -> "\{" ++ String.join "," (List.map (e -> show e.key ++ ":" ++ write e.value) (Map.toList fields)) ++ "}"
+  ];
+
+  main world::World = Console.lines (lines -> each lines) world;
+
+  each lines = match lines [
+    [] -> (w -> w);
+    [line, ...rest] -> Console.print (roundTrip line) ! each rest
+  ];
+
+  roundTrip line = match Parsec.parse document line [
+    Ok v -> write v;
+    Err problem -> "error at " ++ Parsec.describe problem
+  ];
+
+  test "nested" = Parsec.parse document "\{\"a\": [1, true, null]}"
+    == Ok (Object (Map.fromList [{ key = "a", value = Array [Number 1.0, Boolean True, Null] }]))
+]

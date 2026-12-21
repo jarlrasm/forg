@@ -1,0 +1,45 @@
+Calculator = module where [
+  import Parsec;
+
+  token p = p |> Parsec.skip Parsec.spaces;
+  symbol s = token (Parsec.string s);
+
+  number = token Parsec.float;
+
+  parens = Parsec.between (symbol "(") (symbol ")") expr;
+
+  atom = Parsec.choice [number, parens, Parsec.map (x -> 0.0 - x) (symbol "-" |> Parsec.next atom)];
+
+  power = atom |> Parsec.andThen (base -> Parsec.map (e -> pow base e) (symbol "^" |> Parsec.next power) |> Parsec.orElse (Parsec.succeed base));
+
+  term = Parsec.chainl1 power (Parsec.choice [
+    Parsec.map (_ -> a b -> a * b) (symbol "*"),
+    Parsec.map (_ -> a b -> match a / b [ Ok q -> q; Err _ -> 0.0 ]) (symbol "/")
+  ]);
+
+  expr = Parsec.chainl1 term (Parsec.choice [
+    Parsec.map (_ -> a b -> a + b) (symbol "+"),
+    Parsec.map (_ -> a b -> a - b) (symbol "-")
+  ]);
+
+  whole = Parsec.succeed (v -> v) |> Parsec.skip Parsec.spaces |> Parsec.keep expr |> Parsec.skip Parsec.eof;
+
+  pow base e = if e <= 0.0 then 1.0 else base * pow base (e - 1.0);
+
+  evaluate text = match Parsec.parse whole text [
+    Ok v -> "{text} = {v}";
+    Err problem -> "{text}: {Parsec.describe problem}"
+  ];
+
+  main world::World = Console.lines (lines -> each lines) world;
+
+  each lines = match lines [
+    [] -> (w -> w);
+    [line, ...rest] -> Console.print (evaluate line) ! each rest
+  ];
+
+  test "precedence" = Parsec.parse whole "1 + 2 * 3" == Ok 7.0;
+  test "parentheses" = Parsec.parse whole "(1 + 2) * 3" == Ok 9.0;
+  test "left to right" = Parsec.parse whole "10 - 4 - 3" == Ok 3.0;
+  test "power is right to left" = Parsec.parse whole "2 ^ 3 ^ 2" == Ok 512.0
+]

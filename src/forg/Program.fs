@@ -15,8 +15,11 @@ Usage:
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile and run
 
+Options for all commands:
+  -I <folder>                             also look for imported modules in <folder> (FORG_PATH works too)
+
 Run a built program with: dotnet <dir>/<Module>.dll
-                      or: wasmtime run --dir . <dir>/<Module>.wasm
+                      or: wasmtime run -W gc=y,function-references=y,tail-call=y --dir . <dir>/<Module>.wasm
                       or: node <dir>/<Module>.mjs
 """
 
@@ -60,9 +63,17 @@ let private readSource (file: string) =
         eprintfn "forg: I cannot find the file %s" file
         None
 
+let rec private libraryOptions (args: string list) =
+    match args with
+    | "-I" :: dir :: rest ->
+        Driver.libraryDirs <- Driver.libraryDirs @ [ dir ]
+        libraryOptions rest
+    | a :: rest -> a :: libraryOptions rest
+    | [] -> []
+
 [<EntryPoint>]
 let main argv =
-    match List.ofArray argv with
+    match libraryOptions (List.ofArray argv) with
     | "check" :: file :: rest ->
         match targetOption rest, readSource file with
         | Error message, _ ->
