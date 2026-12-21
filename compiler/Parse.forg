@@ -47,9 +47,11 @@ Parse = module where [
 
   private toPos p::Parsec.Pos = Diagnostics.pos p.line p.column;
 
-  private spanFrom start::Parsec.Pos = map2 (file end -> Diagnostics.span file (toPos start) (toPos end)) inputName lastEnd;
+  private spanOf file::String start::Parsec.Pos end::Parsec.Pos = Diagnostics.span file (toPos start)! (toPos end)!;
 
-  private located p = position |> andThen (start -> p |> andThen (k -> spanFrom start |> map k));
+  private spanFrom start::Parsec.Pos = Parsec.ending (file end -> spanOf file start end);
+
+  private located p = Parsec.region (file start end k -> k (spanOf file start end)) p;
 
   private lineEnd = skipWhile "" (c -> c != 10);
   private comment = char "#" |> next lineEnd;

@@ -167,6 +167,16 @@ Parsec = module where [
 
   lastEnd = Parser (s::State -> Done s.mark s False (none s.pos));
 
+  ending f = Parser (s::State -> Done (f s.name s.mark)! s False (none s.pos));
+
+  region f p::Parser<a> = Parser (s::State -> regionEnd f (run p s)! s.name s.pos);
+
+  private regionEnd f reply::Reply<a> name::String start::Pos =
+    match reply [
+      Done x rest consumed e -> Done (f name start rest.mark x)! rest consumed (merge e (none rest.pos));
+      Failed consumed e -> Failed consumed e
+    ];
+
   quiet p::Parser<a> =
     Parser (s::State ->
       match run p s [
