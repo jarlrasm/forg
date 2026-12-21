@@ -5,7 +5,8 @@
 
 Forg er et lazy, rent funksjonelt språk der alle sideeffekter beskrives som en graf som bygges opp i en
 verdi av typen `World`. Når et entrypoint returnerer en `World`, kjøres grafen med så mye parallellisme
-som avhengighetene tillater. Språket har to mål: .NET og WebAssembly.
+som avhengighetene tillater. Språket har to backender, .NET og WebAssembly, og målene `dotnet`, `wasi` og
+`browser` (§9.1).
 
 ## Innhold
 1. [Grunnprinsipper](#1-grunnprinsipper)
@@ -232,6 +233,8 @@ import Geometry.Vector exposing [ Vector; add ];
 - **`private`:** Navn merket `private` kan bare brukes i sin egen modul.
 - **Hele programmet kompileres samlet.** Compile-time-tester i importerte moduler kjøres også.
 - **Ingen sykler:** Moduler kan ikke importere hverandre i en sirkel.
+- **Mapper:** Er `Http` en mappe, leser `import Http` filen `Http/module.forg` og målfilen for målet det bygges
+  for (§9.6).
 
 ### 4.2 Signaturer og abstrakte typer
 En signatur (modultype) beskriver hva en modul har. Typer i en signatur kan være abstrakte.
@@ -436,12 +439,12 @@ Hovedmodellen er at hendelser kommer som en uendelig lazy liste som foldes. Når
 den på neste hendelse:
 
 ```
-main world::World = Http.requests 8080 (reqs -> handle 0 reqs) world;
+main world::World = Console.lines (lines -> echo 1 lines) world;
 
-handle n::Int reqs::List<Request> =
-  match reqs [
-    []           -> (w -> w);
-    [r, ...rest] -> Http.respond r "Besøk nr {n}" & handle (n + 1) rest
+echo n::Int lines::List<String> =
+  match lines [
+    []              -> (w -> w);
+    [line, ...rest] -> Console.print "{n}: {line}" ! echo (n + 1) rest
   ];
 ```
 
@@ -451,12 +454,39 @@ Flere kilder kan flettes med `List.merge`.
 For tilstand som deles mellom parallelle håndterere finnes `Ref`, med atomiske oppdateringer:
 
 ```
+import Http;
+
 main world::World =
   Ref.new 0 (counter ->
-    Http.serve 8080 (req ->
+    Http.serve 8080 (req respond ->
       Ref.modify counter (n -> n + 1) (n ->
-        Http.respond req "Besøk nr {n}"))) world;
+        respond (Http.text 200 "Besøk nr {n}")))) world;
 ```
+
+### 7.3 HTTP-tjenester
+HTTP ligger ikke i kjernen. Biblioteket [`lib/Http`](../lib/Http/README.md) (§9.6) er skrevet i forg og har samme
+API på ASP.NET Core (`dotnet`) og Node (`wasi` på Node):
+
+```
+import Http;
+
+handle req::Request respond =
+  match [req.method, ...req.path] [
+    ["GET"]              -> respond (Http.text 200 "Hei");
+    ["GET", "users", id] -> respond (Http.text 200 "Bruker {id}");
+    _                    -> respond Http.notFound
+  ];
+
+test "rot svarer" = (Http.simulate [] handle (Http.get "/")).status == 200;
+
+main world::World = Http.serve 8080 handle world;
+```
+
+- En handler er en `Eff<Response>`: `Request -> (Response -> World -> World) -> World -> World`.
+- Ruting er mønstermatching. Det finnes ingen ruting-DSL.
+- Hver forespørsel er en egen World-gren, så forespørsler kjører parallelt.
+- Middleware er `Handler -> Handler`. Verdier som innlogget bruker sendes videre som typede argumenter.
+  Veikartet mot produksjon (auth, TLS, grenser, strømming, WebSockets …) står i bibliotekets README.
 
 ---
 
@@ -519,6 +549,8 @@ De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelu
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Http.serve`, `Http.method`, `Http.path`, `Http.body`, `Http.respond` | ✓ | – | – |
 
+De innebygde `Http.*` erstattes av biblioteket `lib/Http` (§7.3) og fjernes når det virker på .NET.
+
 En nettside har ikke stdin, filsystem, kommandolinje eller exit-kode og kan ikke lytte på en port.
 `File.list mappe` gir navnene på filene i en mappe (ikke undermapper), i ingen bestemt rekkefølge.
 `Process.args` gir argumentene uten programnavnet. `Process.exit` avslutter med en gang, så den bør komme etter
@@ -555,6 +587,19 @@ HttpClient.GetStringAsync :: HttpClient -> String
 - `null` blir `Maybe`.
 - .NET-interfaces og WIT-interfaces blir signaturer. WIT-`resource` og .NET-klasser blir moduler med abstrakte typer.
 - Forg-moduler kan eksporteres med `export`.
+- JS-moduler importeres med `import js "node:http" as NodeHttp;` når verten er Node eller nettleseren. Et
+  `Promise` blir et løfte, som `Task<T>`.
+
+**Callbacks** er speilbildet av at `Task<T>` blir et løfte. Der .NET eller JS venter en funksjon, sendes en
+forg-effekt:
+
+| .NET eller JS forventer | forg sender |
+|---|---|
+| `Func<A, Task>`, `RequestDelegate`, `(a) => Promise<void>` | `A -> World -> World` |
+| `Func<A, Task<B>>`, `(a) => Promise<B>` | `A -> (B -> World -> World) -> World -> World` (en `Eff<B>`) |
+
+Hvert kall fra verten lager en ny World-gren. `Task`/`Promise` fullføres når grenens effekter er ferdige, eller
+med `B` når fortsettelsen kalles. Regelen er generell og gjør at biblioteker som `Http` kan skrives i forg.
 
 ### 9.3 Muterbare fremmede objekter
 Effekter på **samme** muterbare fremmede objekt (for eksempel en `StringBuilder`, en `HttpClient` eller en DOM-node)
@@ -590,6 +635,29 @@ main world::World =
 ### 9.5 Entrypoints
 - `main :: World -> World` er entrypoint for kjørbare programmer, både som .NET-exe og som WASI command.
 - `export` brukes for biblioteker og wasm-komponenter.
+
+### 9.6 Biblioteker og mål
+Biblioteker utenfor kjernen ligger i [`lib/`](../lib/README.md), er skrevet i forg og importeres som andre filer
+(§4.1b) via biblioteksmappene. Et bibliotek som er likt på alle mål, er én fil (`lib/Parsec.forg`). Et bibliotek
+som trenger noe fra verten, er en mappe:
+
+```
+lib/Http/
+  module.forg        # felles: typer, signatur, rene funksjoner
+  dotnet.forg        # målfil for dotnet
+  wasi.node.forg     # målfil for wasi, bare på Node
+  tests.forg         # kjøres mot hvert mål og hver vert biblioteket støtter
+```
+
+- **Målfiler heter `<mål>.forg` eller `<mål>.<vert>.forg`.** Den mest spesifikke vinner. Bruker programmet en
+  vertsspesifikk fil, må verten oppgis når det bygges (`forg build --target wasi --host node`).
+- **Målene kommer fra filene.** Et bibliotek støtter de målene og vertene det har en fil for. En mappe uten
+  målfiler støtter alle mål.
+- **Samme API overalt:** Hver målfil sjekkes mot signaturen i `module.forg`.
+- **Avhengigheter:** Et bibliotek støtter snittet av sine egne mål og målene til bibliotekene det importerer.
+- **Feil mål** gir `NOT ON THIS TARGET`, som for innebygde funksjoner, med en liste over målene biblioteket støtter.
+- **Nødutganger:** En målfil kan ha en ekstra undermodul (som `Http.Dotnet`) med ting bare den verten har. Bruker
+  et program den, låses det til det målet.
 
 ---
 
@@ -663,6 +731,9 @@ Prioritert tidlig:
 - **Nøyaktig semantikk for `&`** når grener forgreines fra ulike World-forfedre.
 - **Representasjon av dynamiske modulverdier** i runtime.
 - **Feilgjenoppretting i parseren:** tas når LSP-en lages.
+- **Biblioteker:** versjonering henger sammen med pakker.
+- **`Http`:** hvordan en gren merker at den er ferdig uten svar, og om `wasi:http` (WASI 0.3) skal gi Http på
+  wasmtime. Se [lib/Http](../lib/Http/README.md).
 
 ---
 
@@ -988,7 +1059,9 @@ Milepælene:
    parallell scheduler og Elm-aktige feilmeldinger.
 2. Partiell evaluator med budsjett, compile-time-tester og `simulate`.
 3. Moduler som verdier, signaturer, abstrakte typer, implicits og `try`/`?`.
-4. .NET-import fra metadata, `export`, `Ref` og hendelseslister.
+4. .NET-import fra metadata, `export`, `Ref` og hendelseslister. Gjenstår: callbacks (§9.2), biblioteker med
+   målfiler (§9.6), `lib/Json` og `lib/Http` for `dotnet`.
 5. Wasm-backend (WasmGC + WASI). Første del er gjort. Gjenstår: heltall med vilkårlig presisjon og eksakt
-   formatering av desimaltall, asynkron overlapp av effekter (JSPI/WASI 0.3), WIT-import, `export` og DOM.
+   formatering av desimaltall, asynkron overlapp av effekter (JSPI/WASI 0.3), WIT-import, JS-import, `export`,
+   DOM og `lib/Http` på Node.
 6. Verktøy (LSP, grafvisualisering, REPL, formatter) og self-hosting.
