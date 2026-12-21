@@ -94,8 +94,21 @@ Parsec = module where [
           ]
       ]);
 
-  keep p::Parser<a> pf = andThen (f -> map f p) pf;
-  skip p::Parser<a> pa = andThen (x -> map (_ -> x) p) pa;
+  keep p::Parser<a> pf = sequence (f x -> f x) pf p;
+  skip p::Parser<a> pa = sequence (x _ -> x) pa p;
+
+  private sequence combine first second =
+    Parser (s::State ->
+      match run first s [
+        Failed consumed e -> Failed consumed e;
+        Done x s1 c1 e1 ->
+          match run second s1 [
+            Done y s2 True e2 -> Done (combine x y)! s2 True e2;
+            Done y s2 False e2 -> Done (combine x y)! s2 c1 (merge e1 e2);
+            Failed True e2 -> Failed True e2;
+            Failed False e2 -> Failed c1 (merge e1 e2)
+          ]
+      ]);
 
   map2 f p::Parser<a> q::Parser<b> = succeed f |> keep p |> keep q;
   map3 f p::Parser<a> q::Parser<b> r::Parser<c> = succeed f |> keep p |> keep q |> keep r;

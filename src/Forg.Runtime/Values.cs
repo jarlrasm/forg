@@ -192,6 +192,8 @@ public abstract class Data(int tag, string name, string[]? fieldNames)
         1 => new Data1(tag, name, fieldNames, fields[0]),
         2 => new Data2(tag, name, fieldNames, fields[0], fields[1]),
         3 => new Data3(tag, name, fieldNames, fields[0], fields[1], fields[2]),
+        4 => new Data4(tag, name, fieldNames, fields[0], fields[1], fields[2], fields[3]),
+        5 => new Data5(tag, name, fieldNames, fields[0], fields[1], fields[2], fields[3], fields[4]),
         _ => new DataN(tag, name, fieldNames, fields)
     };
 
@@ -202,7 +204,7 @@ public abstract class Data(int tag, string name, string[]? fieldNames)
         return copy;
     }
 
-    public virtual Data Copy() => (Data)MemberwiseClone();
+    public abstract Data Copy();
 
     public static readonly Data Nil = new Data0(0, "Nil", null);
     public static Data Cons(object head, object tail) => new Data2(1, "Cons", null, head, tail);
@@ -239,6 +241,8 @@ public sealed class Data0(int tag, string name, string[]? fieldNames) : Data(tag
         get => throw new IndexOutOfRangeException();
         set => throw new IndexOutOfRangeException();
     }
+
+    public override Data Copy() => new Data0(Tag, Name, FieldNames);
 }
 
 public sealed class Data1(int tag, string name, string[]? fieldNames, object f0) : Data(tag, name, fieldNames)
@@ -246,6 +250,8 @@ public sealed class Data1(int tag, string name, string[]? fieldNames, object f0)
     public object F0 = f0;
 
     public override int Count => 1;
+
+    public override Data Copy() => new Data1(Tag, Name, FieldNames, F0);
 
     public override object this[int index]
     {
@@ -264,6 +270,8 @@ public sealed class Data2(int tag, string name, string[]? fieldNames, object f0,
     public object F1 = f1;
 
     public override int Count => 2;
+
+    public override Data Copy() => new Data2(Tag, Name, FieldNames, F0, F1);
 
     public override object this[int index]
     {
@@ -288,6 +296,8 @@ public sealed class Data3(int tag, string name, string[]? fieldNames, object f0,
 
     public override int Count => 3;
 
+    public override Data Copy() => new Data3(Tag, Name, FieldNames, F0, F1, F2);
+
     public override object this[int index]
     {
         get => index switch { 0 => F0, 1 => F1, 2 => F2, _ => throw new IndexOutOfRangeException() };
@@ -298,6 +308,64 @@ public sealed class Data3(int tag, string name, string[]? fieldNames, object f0,
                 case 0: F0 = value; break;
                 case 1: F1 = value; break;
                 case 2: F2 = value; break;
+                default: throw new IndexOutOfRangeException();
+            }
+        }
+    }
+}
+
+public sealed class Data4(int tag, string name, string[]? fieldNames, object f0, object f1, object f2, object f3) : Data(tag, name, fieldNames)
+{
+    public object F0 = f0;
+    public object F1 = f1;
+    public object F2 = f2;
+    public object F3 = f3;
+
+    public override int Count => 4;
+
+    public override Data Copy() => new Data4(Tag, Name, FieldNames, F0, F1, F2, F3);
+
+    public override object this[int index]
+    {
+        get => index switch { 0 => F0, 1 => F1, 2 => F2, 3 => F3, _ => throw new IndexOutOfRangeException() };
+        set
+        {
+            switch (index)
+            {
+                case 0: F0 = value; break;
+                case 1: F1 = value; break;
+                case 2: F2 = value; break;
+                case 3: F3 = value; break;
+                default: throw new IndexOutOfRangeException();
+            }
+        }
+    }
+}
+
+public sealed class Data5(int tag, string name, string[]? fieldNames, object f0, object f1, object f2, object f3, object f4) : Data(tag, name, fieldNames)
+{
+    public object F0 = f0;
+    public object F1 = f1;
+    public object F2 = f2;
+    public object F3 = f3;
+    public object F4 = f4;
+
+    public override int Count => 5;
+
+    public override Data Copy() => new Data5(Tag, Name, FieldNames, F0, F1, F2, F3, F4);
+
+    public override object this[int index]
+    {
+        get => index switch { 0 => F0, 1 => F1, 2 => F2, 3 => F3, 4 => F4, _ => throw new IndexOutOfRangeException() };
+        set
+        {
+            switch (index)
+            {
+                case 0: F0 = value; break;
+                case 1: F1 = value; break;
+                case 2: F2 = value; break;
+                case 3: F3 = value; break;
+                case 4: F4 = value; break;
                 default: throw new IndexOutOfRangeException();
             }
         }

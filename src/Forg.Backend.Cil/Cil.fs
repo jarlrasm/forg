@@ -36,7 +36,7 @@ let private fnCall = typeof<Fn>.GetMethod("Call")
 let private closureCode = typeof<Closure>.GetField("Code")
 let private closureEnv = typeof<Closure>.GetField("Env")
 let private func2Invoke = typeof<Func<obj[], obj, obj>>.GetMethod("Invoke")
-let private inlineDataFields = 3
+let private inlineDataFields = 5
 
 let private dataType (arity: int) =
     match arity with
@@ -44,6 +44,8 @@ let private dataType (arity: int) =
     | 1 -> typeof<Data1>
     | 2 -> typeof<Data2>
     | 3 -> typeof<Data3>
+    | 4 -> typeof<Data4>
+    | 5 -> typeof<Data5>
     | _ -> typeof<DataN>
 
 let private dataCtor (arity: int) =
@@ -85,6 +87,30 @@ let rec private spine (e: CExpr) (args: CExpr list) =
     match e with
     | CApp(f, a) -> spine f (a :: args)
     | f -> f, args
+
+let private constructed (e: CExpr) =
+    match e with
+    | CCon(tag, n, _, args) -> Some(tag, n, args)
+    | _ ->
+        match spine e [] with
+        | (CLam _ as f), args ->
+            match lambdas f with
+            | ps, CCon(tag, n, _, fields) when ps.Length = args.Length && fields = List.map CLocal ps -> Some(tag, n, args)
+            | _ -> None
+        | _ -> None
+
+let private rebuildsScrutinee (pat: CPat) (body: CExpr) =
+    match pat, constructed body with
+    | CPCon(tag, n, subs), Some(tag', n', args) when tag = tag' && n = n' && subs.Length = args.Length ->
+        List.forall2
+            (fun sub arg ->
+                match sub, arg with
+                | CPBind v, CLocal v' -> v = v'
+                | CPBool b, CBool b' -> b = b'
+                | _ -> false)
+            subs
+            args
+    | _ -> false
 
 let private lazyField = typeof<Prims>.GetMethod("LazyField")
 let private runtimeError = typeof<ForgRuntimeException>.GetConstructor([| typeof<string> |])
@@ -163,6 +189,16 @@ type private Compiler(name: string) =
         | _ ->
             let f = program.DefineField(sprintf "C_%d" nullaries.Count, typeof<obj>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
             nullaries[key] <- f
+            f
+
+    let fieldNameArrays = Dictionary<string list, FieldBuilder>()
+
+    let fieldNamesField (names: string list) =
+        match fieldNameArrays.TryGetValue names with
+        | true, f -> f
+        | _ ->
+            let f = program.DefineField(sprintf "N_%d" fieldNameArrays.Count, typeof<string[]>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            fieldNameArrays[names] <- f
             f
 
     let builtinField (n: string) =
@@ -279,16 +315,7 @@ type private Compiler(name: string) =
 
             match fieldNames with
             | None -> il.Emit(OpCodes.Ldnull)
-            | Some names ->
-                il.Emit(OpCodes.Ldc_I4, names.Length)
-                il.Emit(OpCodes.Newarr, typeof<string>)
-
-                names
-                |> List.iteri (fun i s ->
-                    il.Emit(OpCodes.Dup)
-                    il.Emit(OpCodes.Ldc_I4, i)
-                    il.Emit(OpCodes.Ldstr, s)
-                    il.Emit(OpCodes.Stelem_Ref))
+            | Some names -> il.Emit(OpCodes.Ldsfld, fieldNamesField names)
 
             if args.Length <= inlineDataFields then
                 args |> List.iter (fun a -> this.EmitLazy(ctx, a))
@@ -362,7 +389,12 @@ type private Compiler(name: string) =
             for pat, body in arms do
                 let next = il.DefineLabel()
                 this.Test(ctx, value, pat, next)
-                this.Emit(ctx, body)
+
+                if rebuildsScrutinee pat body then
+                    il.Emit(OpCodes.Ldloc, value)
+                else
+                    this.Emit(ctx, body)
+
                 il.Emit(OpCodes.Br, endLabel)
                 il.MarkLabel next
 
@@ -480,7 +512,13 @@ type private Compiler(name: string) =
             for pat, body in arms do
                 let next = il.DefineLabel()
                 this.Test(ctx, value, pat, next)
-                this.EmitTail(ctx, body)
+
+                if rebuildsScrutinee pat body then
+                    il.Emit(OpCodes.Ldloc, value)
+                    il.Emit(OpCodes.Ret)
+                else
+                    this.EmitTail(ctx, body)
+
                 il.MarkLabel next
 
             il.Emit(OpCodes.Ldstr, "Internal error: no branch of a match applied.")
@@ -736,6 +774,21 @@ type private Compiler(name: string) =
                       il.Emit(OpCodes.Newobj, dataCtor 0)
                       il.Emit(OpCodes.Stsfld, f) ]
 
+        let fieldNameInits =
+            [ for KeyValue(names, f) in fieldNameArrays ->
+                  fun (il: ILGenerator) ->
+                      il.Emit(OpCodes.Ldc_I4, names.Length)
+                      il.Emit(OpCodes.Newarr, typeof<string>)
+
+                      names
+                      |> List.iteri (fun i s ->
+                          il.Emit(OpCodes.Dup)
+                          il.Emit(OpCodes.Ldc_I4, i)
+                          il.Emit(OpCodes.Ldstr, s)
+                          il.Emit(OpCodes.Stelem_Ref))
+
+                      il.Emit(OpCodes.Stsfld, f) ]
+
         let globalInits =
             [ for n, body in bodies ->
                   fun (il: ILGenerator) ->
@@ -751,7 +804,7 @@ type private Compiler(name: string) =
                       il.Emit(OpCodes.Stsfld, globals[n]) ]
 
         let initChunks =
-            builtinInits @ intInits @ nullaryInits @ globalInits
+            builtinInits @ intInits @ fieldNameInits @ nullaryInits @ globalInits
             |> List.chunkBySize 64
             |> List.mapi (fun i inits ->
                 let m = program.DefineMethod(sprintf "init_%d" i, MethodAttributes.Private ||| MethodAttributes.Static, typeof<Void>, Type.EmptyTypes)
