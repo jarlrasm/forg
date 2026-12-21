@@ -1,7 +1,7 @@
 # Json
 
-> Status: design. Ren forg (`lib/Json/module.forg`, ingen målfiler). Kan bygges på `lib/Parsec.forg` så snart `import` kan lese `Json/module.forg`.
-> `tests/programs/json.forg` har allerede en parser som kan være utgangspunktet.
+> Status: virker. Ren forg (`lib/Json/module.forg`, ingen målfiler) på `lib/Parsec.forg`, testet på .NET, wasmtime og
+> Node (`tests/programs/jsonlib.forg`). Tillegg til API-et under står i SPEC §14.
 
 Lesing og skriving av JSON. Modulen vet ingenting om Http og brukes like gjerne til filer, konfig og `fetch`.
 
@@ -25,7 +25,15 @@ FromJson<a> = sig where [ fromJson :: Value -> Result<a, JsonError> ];
 encode {T::ToJson<a>}   x::a      = render (T.toJson x);
 decode {F::FromJson<a>} s::String = parse s |> andThen F.fromJson;
 
-field :: String -> Value -> Result<Value, JsonError>;   # hjelpere for FromJson-instanser
+JsonError = type | SyntaxError String | Expected String Value | MissingField String;
+describe :: JsonError -> String;
+
+pair   :: String -> Value -> Field;                        # et felt uten record-literal
+field  :: String -> Value -> Result<Value, JsonError>;     # hjelpere for FromJson-instanser
+string :: Value -> Result<String, JsonError>;              # også float, int, bool
+list   :: (Value -> Result<a, JsonError>) -> Value -> Result<List<a>, JsonError>;
+andThen, map                                               # for Result
+toValue {T::ToJson<a>} x::a; fromValue {F::FromJson<a>} v::Value;
 ```
 
 ## Eksempel
@@ -56,7 +64,7 @@ snittet av målene deres (`dotnet` og `wasi` på Node). Det heter `HttpJson` og 
 er det siste leddet (§4.1b), og det ville kollidert med `Json`.
 
 ```
-HttpJson.ok   :: {T::ToJson<a>} Int -> a -> Response;
+HttpJson.ok   :: {T::ToJson<a>} Int -> a -> Response;    # Content-Type application/json
 HttpJson.read :: {F::FromJson<a>} Request -> (Result<a, HttpError> -> World -> World) -> World -> World;
 ```
 

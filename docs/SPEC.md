@@ -470,8 +470,8 @@ API på ASP.NET Core (`dotnet`) og Node (`wasi` på Node):
 ```
 import Http;
 
-handle req::Request respond =
-  match [req.method, ...req.path] [
+handle req::Http.Request respond =
+  match List.cons req.method req.path [
     ["GET"]              -> respond (Http.text 200 "Hei");
     ["GET", "users", id] -> respond (Http.text 200 "Bruker {id}");
     _                    -> respond Http.notFound
@@ -523,6 +523,8 @@ test "hilser med navn" =
   - Listen er input til `Console.readLine`. Filsystemet er tomt og simuleres i minnet.
   - Effektene kjøres én om gangen, i den rekkefølgen de legges på World, så resultatet er deterministisk.
   - Det er mulig fordi World bare er en beskrivelse.
+- `simulateValue :: List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>` kjører en `Eff<a>` på
+  samme måte og gir verdien som fortsettelsen ble kalt med første gang, eller `Nothing`. `Http.simulate` bygger på den.
 - Det finnes ingen ekte World ved kompilering, bare simulerte. Derfor er det trygt for kompilatoren å evaluere
   hva som helst.
 
@@ -531,12 +533,14 @@ test "hilser med navn" =
 ## 9. Interop med .NET, wasm og DOM
 
 ### 9.1 Standardbibliotek
-Et felles standardbibliotek (`Console`, `File`, `Http`, `Time`, `Random` …) med implementasjon per mål.
+Et felles standardbibliotek (`Console`, `File`, `Time`, `Random` …) med implementasjon per mål. Http er et
+bibliotek skrevet i forg (§7.3, §9.6).
 Målene er `dotnet`, `wasi` (WASI command) og `browser` (wasm i en nettside).
 
 De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelude.targetOnly`):
 
-- **Kjernen finnes på alle mål:** alle rene funksjoner (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`, `simulate`),
+- **Kjernen finnes på alle mål:** alle rene funksjoner (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`, `simulate`,
+  `simulateValue`),
   `Ref.*`, `Time.sleep`, `Console.print` (`console.log` i nettleseren) og `Console.printError` (stderr,
   `console.error` i nettleseren). `Float.toBytes` gir de åtte bytene i et desimaltall, minst signifikante først. Et program som bare bruker kjernen,
   kjører overalt.
@@ -547,9 +551,6 @@ De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelu
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
 | `File.readText`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
-| `Http.serve`, `Http.method`, `Http.path`, `Http.body`, `Http.respond` | ✓ | – | – |
-
-De innebygde `Http.*` erstattes av biblioteket `lib/Http` (§7.3) og fjernes når det virker på .NET.
 
 En nettside har ikke stdin, filsystem, kommandolinje eller exit-kode og kan ikke lytte på en port.
 `File.list mappe` gir navnene på filene i en mappe (ikke undermapper), i ingen bestemt rekkefølge.
@@ -601,10 +602,18 @@ forg-effekt:
 Hvert kall fra verten lager en ny World-gren. `Task`/`Promise` fullføres når grenens effekter er ferdige, eller
 med `B` når fortsettelsen kalles. Regelen er generell og gjør at biblioteker som `Http` kan skrives i forg.
 
+- Regelen gjelder alle delegattyper som returnerer `Task` eller `Task<B>`, også egne som `RequestDelegate`.
+- Feiler en effekt i grenen, eller kaster forg-koden mens grenen bygges, feiler `Task`-en.
+- Kalles fortsettelsen aldri i en `Eff<B>`, feiler `Task<B>`-en når grenen er ferdig.
+
 ### 9.3 Muterbare fremmede objekter
 Effekter på **samme** muterbare fremmede objekt (for eksempel en `StringBuilder`, en `HttpClient` eller en DOM-node)
-kjøres én om gangen og i rekkefølge. Ulike objekter kjører fortsatt parallelt. Dette er et bevisst unntak fra §5.4,
+kjøres én om gangen. Ulike objekter kjører fortsatt parallelt. Dette er et bevisst unntak fra §5.4,
 fordi fremmede objekter ikke er trådsikre.
+
+- Effekter som er klare samtidig (barrierene deres er ferdige), kjøres i den rekkefølgen de ble lagt på World.
+- En effekt venter aldri på en effekt som ble lagt på World tidligere, men som ikke er klar ennå. Ellers kunne en
+  effekt etter en `!` vente på en effekt som `!` selv venter på.
 
 ### 9.4 DOM og UI
 Standardbiblioteket følger Elm-arkitekturen:
@@ -654,8 +663,15 @@ lib/Http/
 - **Målene kommer fra filene.** Et bibliotek støtter de målene og vertene det har en fil for. En mappe uten
   målfiler støtter alle mål.
 - **Samme API overalt:** Hver målfil sjekkes mot signaturen i `module.forg`.
+  - Signaturen er den som heter `<Modul>Sig` (`HttpSig`). Hver av medlemmene må være definert, enten i `module.forg`
+    eller i målfilen, ellers gir kompilatoren `MISSING MEMBERS` i målfilen.
+  - `module.forg` og målfilen blir én modul. Målfilen ser alt i `module.forg` uten kvalifisering, og omvendt.
+  - Medlemmene får typen fra signaturen som annotasjon, så en målfil med feil type gir `TYPE MISMATCH` der
+    definisjonen står.
 - **Avhengigheter:** Et bibliotek støtter snittet av sine egne mål og målene til bibliotekene det importerer.
 - **Feil mål** gir `NOT ON THIS TARGET`, som for innebygde funksjoner, med en liste over målene biblioteket støtter.
+  Feilen kommer på `import`-linjen i filen som bruker biblioteket, også når det er en avhengighet som mangler målet.
+- **Uten `--host`** brukes bare `<mål>.forg`. En vertsspesifikk fil (`wasi.node.forg`) krever `--host`.
 - **Nødutganger:** En målfil kan ha en ekstra undermodul (som `Http.Dotnet`) med ting bare den verten har. Bruker
   et program den, låses det til det målet.
 
@@ -732,8 +748,7 @@ Prioritert tidlig:
 - **Representasjon av dynamiske modulverdier** i runtime.
 - **Feilgjenoppretting i parseren:** tas når LSP-en lages.
 - **Biblioteker:** versjonering henger sammen med pakker.
-- **`Http`:** hvordan en gren merker at den er ferdig uten svar, og om `wasi:http` (WASI 0.3) skal gi Http på
-  wasmtime. Se [lib/Http](../lib/Http/README.md).
+- **`Http`:** om `wasi:http` (WASI 0.3) skal gi Http på wasmtime. Se [lib/Http](../lib/Http/README.md).
 
 ---
 
@@ -849,14 +864,13 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   - **`pure`:** Medlemmer merket `pure` er vanlige funksjoner og kan kjøres ved kompilering. Med `Result<T, String>`
     som resultattype blir unntak til `Err`.
   - **Effekter:** Andre medlemmer er effekter. Effekter med resultat gir fortsettelsen en `Result<T, String>`.
-- **Serialisering per objekt:** Effekter på samme muterbare objekt (en .NET-instans, en `Ref`, en HTTP-forespørsel)
+- **Serialisering per objekt:** Effekter på samme muterbare objekt (en .NET-instans eller en `Ref`)
   kjøres én om gangen, i den rekkefølgen de ble lagt på World (§9.3).
 - **`Ref`:** `Ref.new`, `Ref.read`, `Ref.write` og `Ref.modify`. `modify` er atomisk og gir den nye verdien.
 - **Hendelser som lazy lister:**
   - `Console.lines` gir input-linjene. Hver linje leses først når listen tvinges så langt.
-  - `Http.serve port` gir forespørslene som en uendelig liste. De besvares med `Http.respond`, og
-    `Http.method`, `Http.path` og `Http.body` leser forespørselen.
-- **I simuleringer:** .NET-effekter blir `DotNet`-hendelser med `Err` som resultat, og `Http.serve` gir en tom liste.
+  - (De innebygde `Http.serve`, `Http.method`, `Http.path`, `Http.body` og `Http.respond` er erstattet av `lib/Http`.)
+- **I simuleringer:** .NET-effekter blir `DotNet`-hendelser med `Err` som resultat.
 
 ### Avvik i milepæl 4
 - **Bare oppførte medlemmer:** Bare medlemmene som står i `where [ … ]`, importeres, ikke hele navnerom.
@@ -867,7 +881,6 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Ytelse:** Hvert importert medlem får en kompilert delegat (expression trees) og ferdigvalgte konverteringer,
   så kall går ikke via `MethodInfo.Invoke`. Et kall koster likevel rundt 0,2 µs ekstra, fordi argumentene
   konverteres og pakkes inn i objekter. Direkte `call` i den genererte koden ville fjerne det meste av resten.
-- **`Http.serve`:** lytter bare på `localhost` og svarer med tekst.
 
 ### Milepæl 5 (første del): wasm-backend
 - **Kommandoer:**
@@ -899,7 +912,7 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 ### Avvik på wasm
 - **Strenger:** `String.toUpper` og `String.toLower` endrer bare ASCII, og `String.trim` fjerner bare ASCII-mellomrom.
 - **Ingen overlapp:** Effekter overlapper ikke ennå, heller ikke asynkron I/O.
-- **Ikke tilgjengelig på wasm:** `import dotnet`, `Http.*` og `simulate` når programmet kjører. Compile-time-tester
+- **Ikke tilgjengelig på wasm:** `import dotnet`, `simulate` og `simulateValue` når programmet kjører. Compile-time-tester
   med `simulate` virker, fordi de kjøres av kompilatoren. Kompilatoren peker på stedet i koden.
 - **Ikke implementert ennå:** WIT-import, `export`, DOM og JSPI.
 
@@ -1053,14 +1066,69 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   - **Nå:** Runtimen skriver på nytt til alt er skrevet. Den prøver igjen ved `EAGAIN` og bruker bare antallet
     skrevne bytes når kallet lykkes.
 
+### Biblioteker med målfiler, callbacks, Json og Http (resten av milepæl 4)
+- **Biblioteksmapper med målfiler (§9.6):** `import Http` leser `Http.forg`, eller `Http/module.forg` og målfilen for
+  målet. Begge kompilatorene gjør det (`src/Forg.Syntax/Modules.fs` og `compiler/Modules.forg`), og testene sammenligner
+  `forg resolve` og `forgc resolve` som før.
+  - `--host wasmtime|node` finnes på `forg check`, `build`, `run` og `resolve` og på `forgc resolve`, sammen med
+    `--target`. `forg run --target wasm` bruker verten den kjører på.
+  - Målene et bibliotek støtter, regnes ut fra filene og bibliotekene det importerer, for `dotnet`, `wasi` på wasmtime,
+    `wasi` på Node og `browser`. Testene `tests/errors/library-not-on-target`, `library-missing-member` og
+    `library-wrong-type` viser feilmeldingene, og `tests/programs/targetfiles` velger målfil på .NET, wasmtime og Node.
+  - `forg parse` og `forgc parse` følger mapper og skriver `module.forg` og alle målfilene.
+- **Callbacks (§9.2) på .NET:** En delegattype som returnerer `Task` eller `Task<B>` blir en forg-funksjon med
+  `World` til slutt, og runtime lager delegaten (`src/Forg.Runtime/Callbacks.cs`). Testes av
+  `tests/programs/callbacks.forg` (`Task.Run`) og `CallbackRule` i testene.
+- **Mer fra `import dotnet`:**
+  - `get_X` og `set_X` kan importeres ved navn, så egenskaper kan settes (`HttpResponse.set_StatusCode`) og indeksere
+    leses (`IHeaderDictionary.get_Item`).
+  - Et interface har også medlemmene fra interfacene det arver (`IHeaderDictionary.Keys`).
+  - En annotasjon kan bruke en subklasse der .NET venter en basistype eller et interface, som
+    `RunExtensions.Run :: WebApplication -> …` der metoden tar `IApplicationBuilder`.
+  - Typer finnes i alle assemblies i de delte rammeverkene, også ASP.NET Core. Kompilatoren refererer
+    `Microsoft.AspNetCore.App`, og et program får det i `runtimeconfig.json` bare når det importerer noe derfra.
+- **`simulateValue`** er en ny innebygd funksjon i kjernen (§8.2).
+- **`lib/Json`** er ren forg og gir samme resultat på .NET, wasmtime og Node (`tests/programs/jsonlib.forg`).
+- **`lib/Http`** (`module.forg` og `dotnet.forg`) kjører på ASP.NET Core (Kestrel), og **`lib/HttpJson.forg`** kobler
+  Http og Json. `Servers` i testene starter `tests/servers/http.forg` og sender ekte forespørsler: ruting, 404,
+  headere, query, UTF-8 i kroppen, JSON, en handler som aldri svarer og en som krasjer.
+- **De innebygde `Http.*` og typen `Request` er fjernet.** Testen deres (`tests/servers/counter.forg`) er erstattet av
+  `tests/servers/http.forg`, og `tests/errors-wasm/http-not-on-wasi` viser nå feilen for biblioteket.
+- **Rettet feil:** En barriere (`!`) eller `&` skjulte feil i effektene før seg, så programmet endte med kode 0 selv
+  om en effekt hadde feilet. Feilen følger nå med videre, og effektene etter barrieren kjøres fortsatt (§5.6).
+- **Rettet feil:** Effekter på samme objekt ventet på hverandre i den rekkefølgen de ble lagt på World. En effekt etter
+  en `!` kunne da vente på en effekt som `!` selv ventet på, og programmet hang. Regelen i §9.3 er presisert.
+
+### Avvik fra designet for Http og Json
+- **Ruting:** Listeuttrykk har ikke `...rest`, så ruting skrives `match List.cons req.method req.path [ … ]` og ikke
+  `match [req.method, ...req.path] [ … ]`.
+- **`Http.pure` heter `Http.pureHandler`**, fordi `pure` er et nøkkelord.
+- **Signaturen** som målfilene sjekkes mot, finnes etter navnet (`<Modul>Sig`). En fil kan ikke annoteres med
+  `:: HttpSig`, slik skissen viser.
+- **`readText` står i `module.forg`.** `Request` har et ekstra felt, `readBody`, som målfilen fyller med effekten som
+  leser kroppen. Da kan `simulate`, `get` og `post` lage forespørsler uten vert. Feltet er en grunn til at brukerkode
+  ikke skal lage `Request`-literaler.
+- **`Config`** har også `address` (standard `0.0.0.0`). `HttpError` er `ReadError String | InvalidBody String`.
+- **500:** En handler som aldri svarer, gir 500 med teksten «The handler did not respond.». En handler som krasjer
+  før den svarer, gir 500 fra ASP.NET med tom kropp.
+- **Stier:** `req.path` dekodes én gang fra den kodede stien (`PathString.ToUriComponent`). En `%2F` i et ledd blir
+  stående som teksten `%2F`.
+- **Tester:** Http-testene ligger i `tests/servers/http.forg` og ikke i `lib/Http/tests.forg`, siden bare .NET finnes ennå.
+- **Implicits:** Implisitte parametre velges før typen er kjent. `HttpJson.read req (r -> …)` er derfor tvetydig til
+  fortsettelsen annoteres, som `(r::Result<List<Int>, Http.HttpError> -> …)`.
+- **Json** har i tillegg `pair`, `describe`, `toValue`, `fromValue` og hjelperne `string`, `float`, `int`, `bool`, `list`,
+  `andThen` og `map` for `FromJson`-instanser. `JsonError` er `SyntaxError String | Expected String Value |
+  MissingField String`. Heltall skrives uten desimaler, og `NaN` og uendelig blir `null`.
+- **Node:** `wasi.node.forg` mangler. Det krever JS-import og asynkrone effekter på wasm (milepæl 5).
+
 Milepælene:
 
 1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med
    parallell scheduler og Elm-aktige feilmeldinger.
 2. Partiell evaluator med budsjett, compile-time-tester og `simulate`.
 3. Moduler som verdier, signaturer, abstrakte typer, implicits og `try`/`?`.
-4. .NET-import fra metadata, `export`, `Ref` og hendelseslister. Gjenstår: callbacks (§9.2), biblioteker med
-   målfiler (§9.6), `lib/Json` og `lib/Http` for `dotnet`.
+4. .NET-import fra metadata, `export`, `Ref` og hendelseslister, callbacks (§9.2), biblioteker med målfiler (§9.6),
+   `lib/Json` og `lib/Http` for `dotnet`.
 5. Wasm-backend (WasmGC + WASI). Første del er gjort. Gjenstår: heltall med vilkårlig presisjon og eksakt
    formatering av desimaltall, asynkron overlapp av effekter (JSPI/WASI 0.3), WIT-import, JS-import, `export`,
    DOM og `lib/Http` på Node.

@@ -1,13 +1,12 @@
 # Http
 
-> Status: design. `dotnet.forg` bygger på `import dotnet` (finnes) og callbacks (SPEC §9.2, mangler).
-> `wasi.node.forg` krever i tillegg JS-import og asynkrone effekter på wasm.
+> Status: `module.forg` og `dotnet.forg` virker (ASP.NET Core). `wasi.node.forg` mangler, fordi det krever JS-import og
+> asynkrone effekter på wasm. Avvik fra skissene under står i SPEC §14 («Avvik fra designet for Http og Json»).
 
 Http-tjenester med **samme API på ASP.NET Core og Node**. Biblioteket er skrevet i forg. Det eneste som trengs
 fra runtime, er den generelle callback-regelen i SPEC §9.2.
 
-Biblioteket **erstatter de innebygde** `Http.serve`, `Http.method`, `Http.path`, `Http.body` og `Http.respond`.
-De fjernes når `lib/Http` virker på .NET, og testene deres flyttes over.
+Biblioteket **har erstattet de innebygde** `Http.serve`, `Http.method`, `Http.path`, `Http.body` og `Http.respond`.
 
 | Mål | Implementasjon |
 |---|---|
@@ -22,8 +21,8 @@ De fjernes når `lib/Http` virker på .NET, og testene deres flyttes over.
 import Http;
 
 Api = module where [
-  handle req::Request respond =
-    match [req.method, ...req.path] [
+  handle req::Http.Request respond =
+    match List.cons req.method req.path [
       ["GET"]              -> respond (Http.text 200 "Hei fra forg");
       ["GET", "users", id] -> getUser id respond;
       ["POST", "echo"]     -> Http.readText req (r ->
@@ -44,18 +43,20 @@ test "ukjent gir 404"  = (Http.simulate [] Api.handle (Http.get "/finnes/ikke"))
 main world::World = Http.serve 8080 Api.handle world;
 ```
 
-Ruting er mønstermatching på `[req.method, ...req.path]`. Det finnes ingen ruting-DSL.
+Ruting er mønstermatching på `List.cons req.method req.path`. Det finnes ingen ruting-DSL.
 
 ## API (`module.forg`)
 
 ```
 Header     = type name::String, value::String;
-Request    = type method::String, path::List<String>, query::List<Header>, headers::List<Header>;
+Request    = type method::String, path::List<String>, query::List<Header>, headers::List<Header>,
+                  readBody::((Result<String, HttpError> -> World -> World) -> World -> World);
 Body       = type | Empty | Text String;
 Response   = type status::Int, headers::List<Header>, body::Body;
 Handler    = Request -> (Response -> World -> World) -> World -> World;   # en Eff<Response>
 Middleware = Handler -> Handler;
-Config     = type port::Int;
+Config     = type port::Int, address::String;
+HttpError  = type | ReadError String | InvalidBody String;
 
 serve           :: Int -> Handler -> World -> World;     # serveWith { defaults | port = … }
 serveWith       :: Config -> Handler -> World -> World;
@@ -68,7 +69,7 @@ withContentType :: String -> Response -> Response;
 withHeader      :: String -> String -> Response -> Response;
 notFound        :: Response;
 header          :: String -> Request -> Maybe<String>;
-pure            :: (Request -> Response) -> Handler;
+pureHandler     :: (Request -> Response) -> Handler;
 
 simulate        :: List<String> -> Handler -> Request -> Response;
 get             :: String -> Request;                    # "/users/42?x=1"
@@ -236,7 +237,6 @@ Hele kjeden sjekkes av HM. En rute som bruker `user` uten å gå gjennom auth, g
 
 ## Åpne spørsmål
 
-- Hvordan en gren merker at den er ferdig uten svar (for 500-regelen).
 - Om `Http.requests` som lazy liste (SPEC §7.1) skal finnes ved siden av `serve`.
 - Syntaksen `import js "…" as Navn`.
 - Om `wasi.forg` skal komme via `wasi:http` (WASI 0.3), slik at Http også virker på wasmtime.

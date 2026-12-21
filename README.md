@@ -3,7 +3,7 @@
 Forg er et lazy, rent funksjonelt språk der sideeffekter bygges opp som en graf i en `World`-verdi.
 Når et entrypoint returnerer en `World`, kjøres grafen med så mye parallellisme som avhengighetene tillater.
 Språket har to backender, .NET og WebAssembly, og målene `dotnet`, `wasi` og `browser`.
-Biblioteker som `Parsec`, og etter hvert `Http` og `Json`, ligger i [lib/](lib/README.md).
+Biblioteker som `Parsec`, `Json` og `Http` ligger i [lib/](lib/README.md).
 
 ```
 Hello = module where [
