@@ -1,0 +1,760 @@
+Eval = module where [
+  import Util;
+  import Core exposing [ CExpr; CPat ];
+
+  Value = type
+    | VInt Int
+    | VFloat Float
+    | VStr String
+    | VBool Bool
+    | VData Int String List<Value> Maybe<List<String>>
+    | VClo Int CExpr Map<Int, Value>
+    | VPrim String Int List<Value>
+    | VFn Native
+    | VThunk Int
+    | VWorld Int
+    | VRef Int;
+
+  Native = type | Native (Value -> E<Value>);
+
+  Cell = type | Pending Map<Int, Value> CExpr | Delayed (E<Value>) | Ready Value | Busy Cell;
+
+  Reason = type | TooManySteps Int | TooDeep Int | Crash String;
+
+  Sim = type input::List<String>, files::Map<String, String>, fileOrder::List<String>, events::List<Value>, since::Bool;
+
+  St = type heap::Map<Int, Cell>, next::Int, steps::Int, limit::Int, depth::Int, sims::Map<Int, Sim>, refs::Map<Int, Value>, globals::Map<String, Value>;
+
+  Res<a> = type | Fine a St | Stop Reason St;
+
+  E<a> = type | E (St -> Res<a>);
+
+  runE m::E<a> s::St = match m [ E f -> f s ];
+
+  ret x = E (s -> Fine x s);
+
+  andThen f m::E<a> = E (s -> match runE m s [ Fine x s2 -> runE (f x) s2; Stop r s2 -> Stop r s2 ]);
+
+  next n::E<b> m::E<a> = andThen (_ -> n) m;
+
+  map f m::E<a> = andThen (x -> ret (f x)) m;
+
+  get = E (s -> Fine s s);
+
+  modify f = E (s -> Fine True (f s));
+
+  stop r::Reason = E (s -> Stop r s);
+
+  crash message::String = stop (Crash message);
+
+  maxDepth = 100000;
+
+  private empty = ([] :: List<Value>);
+
+  alloc cell::Cell = E (s::St -> Fine (s.next + 1) { s | heap = Map.insert (s.next + 1) cell s.heap, next = s.next + 1 });
+
+  delayed m::E<Value> = alloc (Delayed m) |> map VThunk;
+
+  private cellAt s::St a::Int = Util.withDefault (Ready (VBool False)) (Map.get a s.heap);
+
+  Frame = type
+    | KArg Value
+    | KUpdate Int
+    | KCall
+    | KIf CExpr CExpr Map<Int, Value>
+    | KMatch List<Core.Case> Map<Int, Value>
+    | KField Int
+    | KUpdateRecord List<Core.FieldSet> Map<Int, Value>
+    | KForce
+    | KPrimLeft Core.PrimOp CExpr Map<Int, Value>
+    | KPrimRight Core.PrimOp Value;
+
+  Control = type | Go CExpr Map<Int, Value> | Back Value;
+
+  private trivial e::CExpr =
+    match e [
+      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CBuiltin _ -> True; Core.CInt _ -> True;
+      Core.CFloat _ -> True; Core.CString _ -> True; Core.CBool _ -> True; Core.CLam _ _ -> True;
+      _ -> False
+    ];
+
+  private immediate e::CExpr env::Map<Int, Value> s::St =
+    match e [
+      Core.CLocal v -> Util.withDefault (VBool False) (Map.get v env);
+      Core.CGlobal n -> Util.withDefault (VBool False) (Map.get n s.globals);
+      Core.CBuiltin n -> VPrim n (arity n) [];
+      Core.CInt i -> VInt i;
+      Core.CFloat f -> VFloat f;
+      Core.CString t -> VStr t;
+      Core.CBool b -> VBool b;
+      Core.CLam v body -> VClo v body env;
+      _ -> VBool False
+    ];
+
+  private delay e::CExpr env::Map<Int, Value> s::St =
+    if trivial e then Fine (immediate e env s) s
+    else Fine (VThunk (s.next + 1)) { s | heap = Map.insert (s.next + 1) (Pending env e) s.heap, next = s.next + 1 };
+
+  private tick s::St = if s.steps + 1 > s.limit then Stop (TooManySteps s.limit) s else Fine True { s | steps = s.steps + 1 };
+
+  private push frame::Frame kont::List<Frame> depth::Int s::St ctrl::Control =
+    if depth + 1 > maxDepth then Stop (TooDeep maxDepth) s else loop s ctrl (List.cons frame kont) (depth + 1);
+
+  private loop s::St ctrl::Control kont::List<Frame> depth::Int =
+    match ctrl [
+      Go e env -> match tick s [
+        Stop r s2 -> Stop r s2;
+        Fine _ s2 -> goExpr s2 e env kont depth
+      ];
+      Back v -> match v [
+        VThunk a -> force s a kont depth;
+        _ -> match kont [
+          [] -> Fine v { s | depth = depth };
+          [f, ...rest] -> frame s v f rest (depth - 1)
+        ]
+      ]
+    ];
+
+  private force s::St a::Int kont::List<Frame> depth::Int =
+    match tick s [
+      Stop r s2 -> Stop r s2;
+      Fine _ s2 -> match cellAt s2 a [
+        Ready w -> loop s2 (Back w) kont depth;
+        Busy _ -> Stop (Crash "This value depends on itself (an infinite loop).") s2;
+        Pending env e -> push (KUpdate a) kont depth { s2 | heap = Map.insert a (Busy (Pending env e)) s2.heap } (Go e env);
+        Delayed m -> match runE m { s2 | heap = Map.insert a (Busy (Delayed m)) s2.heap, depth = depth } [
+          Stop r s3 -> Stop r s3;
+          Fine w s3 -> push (KUpdate a) kont depth s3 (Back w)
+        ]
+      ]
+    ];
+
+  private goExpr s::St e::CExpr env::Map<Int, Value> kont::List<Frame> depth::Int =
+    match e [
+      Core.CApp f x -> match delay x env s [
+        Fine arg s2 -> push (KArg arg) kont depth s2 (Go f env);
+        Stop r s2 -> Stop r s2
+      ];
+      Core.CLet binds body ->
+        let base = s.next in
+        let env2 = List.foldl (ib::Util.Pair<Int, Core.Bind> acc -> Map.insert ib.second.bindVar (VThunk (base + 1 + ib.first)) acc) env (Util.indexed binds) in
+        let heap = List.foldl (ib::Util.Pair<Int, Core.Bind> acc -> Map.insert (base + 1 + ib.first) (Pending env2 ib.second.bindValue) acc) s.heap (Util.indexed binds) in
+        loop { s | heap = heap, next = base + List.length binds } (Go body env2) kont depth;
+      Core.CCon tag name names args -> match delayAll args env s empty [
+        Fine vs s2 -> loop s2 (Back (VData tag name vs names)) kont depth;
+        Stop r s2 -> Stop r s2
+      ];
+      Core.CPrim op args -> primStart s op args env kont depth;
+      Core.CIf c t f -> push (KIf t f env) kont depth s (Go c env);
+      Core.CMatch scrutinee cases -> push (KMatch cases env) kont depth s (Go scrutinee env);
+      Core.CField r i -> push (KField i) kont depth s (Go r env);
+      Core.CUpdate r sets -> push (KUpdateRecord sets env) kont depth s (Go r env);
+      Core.CForce x -> push KForce kont depth s (Go x env);
+      Core.CConcat parts -> native s kont depth (concatParts parts env);
+      _ -> loop s (Back (immediate e env s)) kont depth
+    ];
+
+  private delayAll args::List<CExpr> env::Map<Int, Value> s::St acc::List<Value> =
+    match args [
+      [] -> Fine (List.reverse acc) s;
+      [x, ...rest] -> match delay x env s [
+        Fine v s2 -> delayAll rest env s2 (List.cons v acc);
+        Stop r s2 -> Stop r s2
+      ]
+    ];
+
+  private native s::St kont::List<Frame> depth::Int m::E<Value> =
+    match runE m { s | depth = depth } [
+      Fine v s2 -> loop s2 (Back v) kont depth;
+      Stop r s2 -> Stop r s2
+    ];
+
+  private primStart s::St op args::List<CExpr> env::Map<Int, Value> kont::List<Frame> depth::Int =
+    match args [
+      [a, b] -> if isArith op then push (KPrimLeft op b env) kont depth s (Go a env) else delayedPrim s op args env kont depth;
+      _ -> delayedPrim s op args env kont depth
+    ];
+
+  private delayedPrim s::St op args::List<CExpr> env::Map<Int, Value> kont::List<Frame> depth::Int =
+    match delayAll args env s empty [
+      Fine vs s2 -> native s2 kont depth (prim op vs);
+      Stop r s2 -> Stop r s2
+    ];
+
+  private isArith op =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True; Core.Div -> True; Core.Mod -> True;
+      Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True; Core.Eq -> True; Core.Neq -> True;
+      _ -> False
+    ];
+
+  private frame s::St v::Value f::Frame kont::List<Frame> depth::Int =
+    match f [
+      KArg arg -> apply s v arg kont depth;
+      KUpdate a -> loop { s | heap = Map.insert a (Ready v) s.heap } (Back v) kont depth;
+      KCall -> loop s (Back v) kont depth;
+      KIf t e env -> match v [
+        VBool True -> loop s (Go t env) kont depth;
+        _ -> loop s (Go e env) kont depth
+      ];
+      KMatch cases env -> native s kont depth (matchCases v cases env);
+      KField i -> match v [
+        VData _ _ fields _ -> loop s (Back (Util.withDefault (VBool False) (List.head (Util.drop i fields)))) kont depth;
+        _ -> Stop (Crash "Internal error: not a record.") s
+      ];
+      KUpdateRecord sets env -> match v [
+        VData tag name fields names -> match updateFields fields sets env s [
+          Fine fs s2 -> loop s2 (Back (VData tag name fs names)) kont depth;
+          Stop r s2 -> Stop r s2
+        ];
+        _ -> Stop (Crash "Internal error: not a record.") s
+      ];
+      KForce -> loop s (Back v) kont depth;
+      KPrimLeft op b env -> push (KPrimRight op v) kont depth s (Go b env);
+      KPrimRight op left -> native s kont depth (binary op left v)
+    ];
+
+  private updateFields fields::List<Value> sets::List<Core.FieldSet> env::Map<Int, Value> s::St =
+    match sets [
+      [] -> Fine fields s;
+      [u, ...rest] -> match delay u.setValue env s [
+        Fine x s2 -> updateFields (List.map (iv::Util.Pair<Int, Value> -> if iv.first == u.setIndex then x else iv.second) (Util.indexed fields)) rest env s2;
+        Stop r s2 -> Stop r s2
+      ]
+    ];
+
+  private apply s::St fv::Value arg::Value kont::List<Frame> depth::Int =
+    match fv [
+      VClo v body env -> push KCall kont depth s (Go body (Map.insert v arg env));
+      VPrim name n args ->
+        if List.length args + 1 >= n then native s kont depth (builtin name (args ++ [arg]))
+        else loop s (Back (VPrim name n (args ++ [arg]))) kont depth;
+      VFn (Native f) -> native s kont depth (f arg);
+      _ -> Stop (Crash "Internal error: this is not a function.") s
+    ];
+
+  whnf v::Value =
+    match v [
+      VThunk _ -> E (s::St -> loop s (Back v) [] s.depth);
+      _ -> ret v
+    ];
+
+  call f::Value arg::Value = E (s::St -> loop s (Back f) [KArg arg] (s.depth + 1)) |> andThen whnf;
+
+  evalIn env::Map<Int, Value> e::CExpr = E (s::St -> loop s (Go e env) [] s.depth);
+
+  private matchCases v::Value cases::List<Core.Case> env::Map<Int, Value> =
+    match cases [
+      [] -> crash "Internal error: no branch of a match applied.";
+      [c, ...rest] -> matchPattern v c.casePattern env |> andThen (m ->
+        match m [
+          Just env2 -> evalIn env2 c.caseBody;
+          Nothing -> matchCases v rest env
+        ])
+    ];
+
+  private matchPattern v::Value p::CPat env::Map<Int, Value> =
+    match p [
+      Core.CPAny -> ret (Just env);
+      Core.CPBind x -> ret (Just (Map.insert x v env));
+      Core.CPBool b -> whnf v |> map (w -> if w == VBool b then Just env else Nothing);
+      Core.CPInt i -> equal v (VInt i) |> map (same -> if same then Just env else Nothing);
+      Core.CPString t -> equal v (VStr t) |> map (same -> if same then Just env else Nothing);
+      Core.CPCon tag _ args -> whnf v |> andThen (w ->
+        match w [
+          VData t _ fields _ -> if t != tag then ret Nothing else matchFields fields args env;
+          _ -> ret Nothing
+        ])
+    ];
+
+  private matchFields fields::List<Value> pats::List<CPat> env::Map<Int, Value> =
+    match pats [
+      [] -> ret (Just env);
+      [p, ...rest] -> match fields [
+        [] -> ret Nothing;
+        [f, ...more] -> matchPattern f p env |> andThen (m ->
+          match m [
+            Just env2 -> matchFields more rest env2;
+            Nothing -> ret Nothing
+          ])
+      ]
+    ];
+
+  private concatParts parts::List<Core.Piece> env::Map<Int, Value> =
+    foldE parts "" (acc p -> match p [
+      Core.PText t -> ret (acc ++ t);
+      Core.PExpr x -> evalIn env x |> andThen whnf |> andThen (v -> match v [
+        VStr t -> ret (acc ++ t);
+        _ -> showValue v |> map (t -> acc ++ t)
+      ])
+    ]) |> map VStr;
+
+  foldE xs acc f =
+    match xs [
+      [] -> ret acc;
+      [x, ...rest] -> f acc x |> andThen (acc2 -> foldE rest acc2 f)
+    ];
+
+  mapE f xs =
+    match xs [
+      [] -> ret [];
+      [x, ...rest] -> f x |> andThen (y -> mapE f rest |> map (ys -> List.cons y ys))
+    ];
+
+  nil = VData 0 "Nil" [] Nothing;
+  cons x::Value xs::Value = VData 1 "Cons" [x, xs] Nothing;
+  just x::Value = VData 0 "Just" [x] Nothing;
+  nothing = VData 1 "Nothing" [] Nothing;
+  ok x::Value = VData 0 "Ok" [x] Nothing;
+  err x::Value = VData 1 "Err" [x] Nothing;
+
+  fromList vs::List<Value> = List.foldl (x acc -> cons x acc) nil (List.reverse vs);
+
+  private maybeOf m f = match m [ Just x -> just (f x); Nothing -> nothing ];
+
+  private resultOf r = match r [ Ok x -> ok x; Err e -> err (VStr e) ];
+
+  toList v::Value = spine v [];
+
+  private spine v::Value acc::List<Value> =
+    whnf v |> andThen (w ->
+      match w [
+        VData 1 _ [x, rest] _ -> spine rest (List.cons x acc);
+        _ -> ret (List.reverse acc)
+      ]);
+
+  int v::Value = whnf v |> andThen (w -> match w [ VInt i -> ret i; _ -> crash "Internal error: expected an Int." ]);
+  float v::Value = whnf v |> andThen (w -> match w [ VFloat f -> ret f; _ -> crash "Internal error: expected a Float." ]);
+  str v::Value = whnf v |> andThen (w -> match w [ VStr t -> ret t; _ -> crash "Internal error: expected a String." ]);
+
+  strings v::Value = toList v |> andThen (mapE str);
+  ints v::Value = toList v |> andThen (mapE int);
+
+  private stringList ts::List<String> = fromList (List.map VStr ts);
+
+  private signatureArity t::String = arrows (String.codePoints t) 0 0;
+
+  private arrows cs::List<Int> depth::Int count::Int =
+    match cs [
+      [] -> count;
+      [40, ...rest] -> arrows rest (depth + 1) count;
+      [41, ...rest] -> arrows rest (depth - 1) count;
+      [45, 62, ...rest] -> arrows rest depth (if depth == 0 then count + 1 else count);
+      [_, ...rest] -> arrows rest depth count
+    ];
+
+  private arities = List.foldl (b::Prelude.Builtin acc -> Map.insert b.name (signatureArity b.signature) acc) (Map.insert "negate" 1 Map.empty) Prelude.builtins;
+
+  arity name::String = Util.withDefault 1 (Map.get name arities);
+
+  private number op l::Value r::Value =
+    match l [
+      VInt a -> match r [
+        VInt b -> match op [
+          Core.Add -> ret (VInt (a + b)); Core.Sub -> ret (VInt (a - b)); Core.Mul -> ret (VInt (a * b));
+          Core.Div -> ret (resultOf (match a / b [ Ok q -> Ok (VInt q); Err e -> Err e ]));
+          Core.Mod -> ret (resultOf (match a % b [ Ok q -> Ok (VInt q); Err e -> Err e ]));
+          _ -> crash "Internal error: bad operator."
+        ];
+        _ -> crash "Internal error: mixed numbers."
+      ];
+      VFloat a -> match r [
+        VFloat b -> match op [
+          Core.Add -> ret (VFloat (a + b)); Core.Sub -> ret (VFloat (a - b)); Core.Mul -> ret (VFloat (a * b));
+          Core.Div -> ret (resultOf (match a / b [ Ok q -> Ok (VFloat q); Err e -> Err e ]));
+          Core.Mod -> ret (resultOf (match a % b [ Ok q -> Ok (VFloat q); Err e -> Err e ]));
+          _ -> crash "Internal error: bad operator."
+        ];
+        _ -> crash "Internal error: mixed numbers."
+      ];
+      _ -> crash "Internal error: not a number."
+    ];
+
+  private binary op l::Value r::Value =
+    match op [
+      Core.Eq -> equal l r |> map VBool;
+      Core.Neq -> equal l r |> map (b -> VBool (b == False));
+      Core.Lt -> compareV l r |> map (c -> VBool (c < 0));
+      Core.Le -> compareV l r |> map (c -> VBool (c <= 0));
+      Core.Gt -> compareV l r |> map (c -> VBool (c > 0));
+      Core.Ge -> compareV l r |> map (c -> VBool (c >= 0));
+      _ -> number op l r
+    ];
+
+  private prim op vs::List<Value> =
+    match vs [
+      [a, b] -> match op [
+        Core.Append -> whnf a |> andThen (x -> match x [
+          VStr t -> str b |> map (u -> VStr (t ++ u));
+          _ -> appendList x b
+        ]);
+        Core.Merge -> whnf a |> andThen (x -> match x [
+          VWorld _ -> whnf b |> next (ret x);
+          _ -> ret (VFn (Native (w -> call x w |> andThen (first -> call b w |> next (ret first)))))
+        ]);
+        Core.Then -> whnf a |> andThen (x -> match x [
+          VWorld _ -> barrier x |> andThen (w -> call b w);
+          _ -> ret (VFn (Native (w -> call x w |> andThen barrier |> andThen (w2 -> call b w2))))
+        ]);
+        _ -> whnf a |> andThen (x -> whnf b |> andThen (y -> binary op x y))
+      ];
+      [a] -> whnf a |> andThen (x -> match x [
+        VWorld _ -> barrier x;
+        _ -> ret (VFn (Native (w -> call x w |> andThen barrier)))
+      ]);
+      _ -> crash "Internal error: bad primitive."
+    ];
+
+  private appendList xs::Value ys::Value =
+    match xs [
+      VData 1 _ [h, t] _ -> delayed (whnf t |> andThen (tw -> appendList tw ys)) |> map (rest -> cons h rest);
+      _ -> whnf ys
+    ];
+
+  TreeKind = type | NoTree | MapTree | SetTree | VectorTree;
+
+  private treeKind v::Value =
+    match v [
+      VData _ name _ _ ->
+        if name == "Map.MapEmpty" || name == "Map.MapNode" then MapTree
+        else if name == "Set.SetOf" then SetTree
+        else if name == "Vector.VecEmpty" || name == "Vector.VecNode" then VectorTree
+        else NoTree;
+      _ -> NoTree
+    ];
+
+  private treeItems v::Value =
+    match v [
+      VData _ "Set.SetOf" [m] _ -> walk m True [] |> map (items -> fromList (List.reverse items));
+      _ -> walk v False [] |> map (items -> fromList (List.reverse items))
+    ];
+
+  private walk node::Value keysOnly::Bool acc::List<Value> =
+    whnf node |> andThen (d ->
+      match d [
+        VData _ "Map.MapNode" [l, k, x, r, _] _ ->
+          walk l keysOnly acc |> andThen (acc2 ->
+            walk r keysOnly (List.cons (if keysOnly then k else VData 0 "Entry" [k, x] (Just ["key", "value"])) acc2));
+        VData _ "Vector.VecNode" [l, x, r, _, _] _ -> walk l keysOnly acc |> andThen (acc2 -> walk r keysOnly (List.cons x acc2));
+        _ -> ret acc
+      ]);
+
+  private isFunction v::Value = match v [ VClo _ _ _ -> True; VPrim _ _ _ -> True; VFn _ -> True; _ -> False ];
+
+  equal a::Value b::Value =
+    whnf a |> andThen (x -> whnf b |> andThen (y ->
+      if treeKind x != NoTree then treeItems x |> andThen (ix -> treeItems y |> andThen (iy -> equal ix iy))
+      else match x [
+        VData tx nx fx _ -> match y [
+          VData ty ny fy _ -> if tx != ty || nx != ny || List.length fx != List.length fy then ret False else equalAll fx fy;
+          _ -> ret False
+        ];
+        VInt i -> ret (y == VInt i);
+        VFloat f -> match y [ VFloat g -> ret (f == g); _ -> ret False ];
+        VStr t -> ret (y == VStr t);
+        VBool p -> ret (y == VBool p);
+        VWorld i -> ret (y == VWorld i);
+        VRef i -> ret (y == VRef i);
+        _ -> if isFunction x then crash "Functions cannot be compared." else ret False
+      ]));
+
+  private equalAll xs::List<Value> ys::List<Value> =
+    match xs [
+      [] -> ret True;
+      [x, ...xr] -> match ys [
+        [] -> ret True;
+        [y, ...yr] -> equal x y |> andThen (same -> if same then equalAll xr yr else ret False)
+      ]
+    ];
+
+  compareV a::Value b::Value =
+    whnf a |> andThen (x -> whnf b |> andThen (y ->
+      match x [
+        VInt i -> match y [ VInt j -> ret (compare i j); _ -> crash "Internal error: compare." ];
+        VFloat f -> match y [ VFloat g -> ret (compare f g); _ -> crash "Internal error: compare." ];
+        VStr t -> match y [ VStr u -> ret (compare t u); _ -> crash "Internal error: compare." ];
+        VBool p -> match y [ VBool q -> ret (compare p q); _ -> crash "Internal error: compare." ];
+        VData tx _ fx _ ->
+          if treeKind x != NoTree then treeItems x |> andThen (ix -> treeItems y |> andThen (iy -> compareV ix iy))
+          else match y [
+            VData ty _ fy _ -> if tx != ty then ret (if tx < ty then -1 else 1) else compareAll fx fy;
+            _ -> crash "Internal error: compare."
+          ];
+        _ -> if isFunction x then crash "Functions cannot be compared." else crash "Internal error: compare."
+      ]));
+
+  private compareAll xs::List<Value> ys::List<Value> =
+    match xs [
+      [] -> ret 0;
+      [x, ...xr] -> match ys [
+        [] -> ret 0;
+        [y, ...yr] -> compareV x y |> andThen (c -> if c != 0 then ret c else compareAll xr yr)
+      ]
+    ];
+
+  private quote t::String = "\"" ++ (t |> String.replace "\\" "\\\\" |> String.replace "\"" "\\\"") ++ "\"";
+
+  showValue v::Value =
+    whnf v |> andThen (x ->
+      match x [
+        VStr t -> ret (quote t);
+        VInt i -> ret (show i);
+        VFloat f -> ret (show f);
+        VBool b -> ret (if b then "True" else "False");
+        VData _ name fields names ->
+          if name == "Nil" || name == "Cons" then toList x |> andThen (mapE showValue) |> map (ts -> "[" ++ String.join ", " ts ++ "]")
+          else match treeKind x [
+            NoTree -> match names [
+              Just ns -> mapE showValue fields |> map (ts -> "\{ " ++ String.join ", " (List.map (p::Util.Pair<String, String> -> p.first ++ " = " ++ p.second) (Util.zip ns ts)) ++ " }");
+              Nothing -> match fields [
+                [] -> ret name;
+                _ -> mapE showArg fields |> map (ts -> name ++ " " ++ String.join " " ts)
+              ]
+            ];
+            kind -> treeItems x |> andThen showValue |> map (t -> treeName kind ++ ".fromList " ++ t)
+          ];
+        VWorld _ -> ret "<world>";
+        VRef _ -> ret "Forg.Runtime.Ref";
+        _ -> ret "<function>"
+      ]);
+
+  private treeName k::TreeKind = match k [ MapTree -> "Map"; SetTree -> "Set"; VectorTree -> "Vector"; NoTree -> "" ];
+
+  private showArg f::Value =
+    showValue f |> andThen (t -> whnf f |> map (fx ->
+      let parens = treeKind fx != NoTree || (match fx [
+        VData _ name [_, ..._] Nothing -> name != "Nil" && name != "Cons";
+        VInt i -> i < 0;
+        VFloat d -> d < 0.0;
+        _ -> False
+      ]) in
+      if parens then "(" ++ t ++ ")" else t));
+
+  private event tag::Int name::String fields::List<Value> = VData tag name fields Nothing;
+
+  private record ev::Maybe<Value> sim::Sim =
+    match ev [
+      Just e -> { sim | events = List.cons e sim.events, since = True };
+      Nothing -> sim
+    ];
+
+  private simOf w::Value =
+    whnf w |> andThen (x ->
+      match x [
+        VWorld id -> get |> andThen (s::St -> match Map.get id s.sims [
+          Just sim -> ret (Util.pair id sim);
+          Nothing -> crash "Effects cannot run while compiling."
+        ]);
+        _ -> crash "Internal error: expected a World."
+      ]);
+
+  private setSim id::Int sim::Sim = modify (s::St -> { s | sims = Map.insert id sim s.sims });
+
+  barrier w::Value =
+    simOf w |> andThen (p::Util.Pair<Int, Sim> ->
+      let sim = p.second in
+      (if sim.since then setSim p.first { sim | events = List.cons (event 5 "Barrier" []) sim.events, since = False } else ret True)
+        |> next (ret (VWorld p.first)));
+
+  private effect w::Value action =
+    simOf w |> andThen (p::Util.Pair<Int, Sim> ->
+      action p.second |> andThen (r::Util.Pair<Maybe<Value>, Sim> -> setSim p.first (record r.first r.second) |> next (ret (VWorld p.first))));
+
+  private withResult w::Value k::Value action =
+    simOf w |> andThen (p::Util.Pair<Int, Sim> ->
+      action p.second |> andThen (r::Util.Pair<Util.Pair<Maybe<Value>, Value>, Sim> ->
+        setSim p.first (record r.first.first r.second)
+          |> next (call k r.first.second)
+          |> andThen (f -> call f (VWorld p.first))));
+
+  private same sim::Sim ev::Maybe<Value> = ret (Util.pair ev sim);
+
+  private folderOf path::String =
+    let dot = Util.lastIndexOf 47 path in
+    if dot < 0 then "" else String.slice 0 dot path;
+
+  private fileName path::String = String.slice (Util.lastIndexOf 47 path + 1) 1000000 path;
+
+  private simulate input::Value eff::Value =
+    strings input |> andThen (lines -> get |> andThen (s::St ->
+      let id = s.next + 1 in
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False } :: Sim) x.sims })
+        |> next (call eff (VWorld id))
+        |> next get
+        |> map (after::St -> match Map.get id after.sims [
+          Just sim -> fromList (List.reverse sim.events);
+          Nothing -> nil
+        ])));
+
+  private refOf v::Value = whnf v |> andThen (x -> match x [ VRef i -> ret i; _ -> crash "Internal error: expected a Ref." ]);
+
+  private newRef v::Value = get |> andThen (s::St -> modify (x::St -> { x | next = s.next + 1, refs = Map.insert (s.next + 1) v x.refs }) |> next (ret (VRef (s.next + 1))));
+
+  private readRef i::Int = get |> map (s::St -> Util.withDefault nil (Map.get i s.refs));
+
+  private writeRef i::Int v::Value = modify (s::St -> { s | refs = Map.insert i v s.refs });
+
+  private lazyMap f::Value xs::Value =
+    whnf xs |> andThen (d ->
+      match d [
+        VData 1 _ [h, t] _ -> delayed (call f h) |> andThen (head -> delayed (lazyMap f t) |> map (tail -> cons head tail));
+        _ -> ret nil
+      ]);
+
+  private lazyFilter p::Value xs::Value =
+    whnf xs |> andThen (d ->
+      match d [
+        VData 1 _ [h, t] _ -> call p h |> andThen (keep ->
+          if keep == VBool True then delayed (lazyFilter p t) |> map (tail -> cons h tail) else lazyFilter p t);
+        _ -> ret nil
+      ]);
+
+  private lazyRange a::Int b::Int = if a > b then ret nil else delayed (lazyRange (a + 1) b) |> map (tail -> cons (VInt a) tail);
+
+  private lazyTake n::Int xs::Value =
+    if n <= 0 then ret nil
+    else whnf xs |> andThen (d ->
+      match d [
+        VData 1 _ [h, t] _ -> delayed (lazyTake (n - 1) t) |> map (tail -> cons h tail);
+        _ -> ret nil
+      ]);
+
+  private foldlV f::Value acc::Value xs::Value =
+    whnf xs |> andThen (d ->
+      match d [
+        VData 1 _ [h, t] _ -> call f h |> andThen (g -> call g acc) |> andThen (acc2 -> foldlV f acc2 t);
+        _ -> whnf acc
+      ]);
+
+  private char predicate v::Value = int v |> map (c -> VBool (predicate c));
+
+  builtin name::String args::List<Value> =
+    match args [
+      [a] -> unary name a;
+      [a, b] -> binaryBuiltin name a b;
+      [a, b, c] -> ternary name a b c;
+      [a, b, c, d] -> match name [
+        "Ref.modify" -> withResult d c (sim::Sim ->
+          refOf a |> andThen (i -> readRef i |> andThen (old -> call b old |> andThen (updated -> writeRef i updated |> next (ret (Util.pair (Util.pair Nothing updated) sim))))));
+        "Http.respond" -> effect d (sim::Sim -> same sim (Just (event 6 "DotNet" [VStr "Http.respond"])));
+        _ -> crash "Internal error: unknown builtin {name}."
+      ];
+      _ -> crash "Internal error: unknown builtin {name}."
+    ];
+
+  private unary name::String a::Value =
+    match name [
+      "show" -> showValue a |> map VStr;
+      "String.length" -> str a |> map (t -> VInt (String.length t));
+      "String.trim" -> str a |> map (t -> VStr (String.trim t));
+      "String.toUpper" -> str a |> map (t -> VStr (String.toUpper t));
+      "String.toLower" -> str a |> map (t -> VStr (String.toLower t));
+      "String.toInt" -> str a |> map (t -> maybeOf (String.toInt t) VInt);
+      "String.fromInt" -> int a |> map (i -> VStr (String.fromInt i));
+      "String.codePoints" -> str a |> map (t -> fromList (List.map VInt (String.codePoints t)));
+      "String.fromCodePoints" -> ints a |> map (cs -> VStr (String.fromCodePoints cs));
+      "String.chars" -> str a |> map (t -> stringList (String.chars t));
+      "String.toFloat" -> str a |> map (t -> maybeOf (String.toFloat t) VFloat);
+      "Char.isDigit" -> char Char.isDigit a;
+      "Char.isAlpha" -> char Char.isAlpha a;
+      "Char.isAlphaNum" -> char Char.isAlphaNum a;
+      "Char.isSpace" -> char Char.isSpace a;
+      "Char.isUpper" -> char Char.isUpper a;
+      "Char.isLower" -> char Char.isLower a;
+      "Int.toFloat" -> int a |> map (i -> VFloat (Int.toFloat i));
+      "Float.round" -> float a |> map (f -> VInt (Float.round f));
+      "Float.toBytes" -> float a |> map (f -> fromList (List.map VInt (Float.toBytes f)));
+      "negate" -> whnf a |> andThen (x -> match x [ VInt i -> ret (VInt (0 - i)); VFloat f -> ret (VFloat (0.0 - f)); _ -> crash "Internal error: negate." ]);
+      "List.length" -> toList a |> map (xs -> VInt (List.length xs));
+      "List.head" -> whnf a |> map (d -> match d [ VData 1 _ [h, _] _ -> just h; _ -> nothing ]);
+      "List.reverse" -> toList a |> map (xs -> fromList (List.reverse xs));
+      "List.sum" -> toList a |> andThen (xs -> foldE xs (VInt 0) (acc x -> whnf x |> andThen (y -> number Core.Add acc y)));
+      "Http.method" -> crash "Http requests do not exist while compiling.";
+      "Http.path" -> crash "Http requests do not exist while compiling.";
+      "Http.body" -> crash "Http requests do not exist while compiling.";
+      _ -> crash "Internal error: unknown builtin {name}."
+    ];
+
+  private binaryBuiltin name::String a::Value b::Value =
+    match name [
+      "compare" -> compareV a b |> map VInt;
+      "String.join" -> str a |> andThen (sep -> strings b |> map (ts -> VStr (String.join sep ts)));
+      "String.split" -> str a |> andThen (sep -> str b |> map (t -> stringList (String.split sep t)));
+      "String.contains" -> str a |> andThen (x -> str b |> map (y -> VBool (String.contains x y)));
+      "String.startsWith" -> str a |> andThen (x -> str b |> map (y -> VBool (String.startsWith x y)));
+      "String.endsWith" -> str a |> andThen (x -> str b |> map (y -> VBool (String.endsWith x y)));
+      "String.indexOf" -> str a |> andThen (x -> str b |> map (y -> maybeOf (String.indexOf x y) VInt));
+      "String.repeat" -> int a |> andThen (n -> str b |> map (t -> VStr (String.repeat n t)));
+      "List.map" -> lazyMap a b;
+      "List.filter" -> lazyFilter a b;
+      "List.range" -> int a |> andThen (x -> int b |> andThen (y -> lazyRange x y));
+      "List.repeat" -> int a |> map (n -> fromList (List.repeat n b));
+      "List.take" -> int a |> andThen (n -> lazyTake n b);
+      "List.cons" -> ret (cons a b);
+      "simulate" -> simulate a b;
+      "Console.print" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
+      "Console.printError" -> effect b (sim::Sim -> str a |> map (t -> Util.pair (Just (event 7 "PrintError" [VStr t])) sim));
+      "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) sim));
+      "Process.exit" -> effect b (sim::Sim -> int a |> map (c -> Util.pair (Just (event 9 "Exit" [VInt c])) sim));
+      "Console.readLine" -> withResult b a (sim::Sim -> match sim.input [
+        [line, ...rest] -> ret (Util.pair (Util.pair (Just (event 1 "ReadLine" [])) (VStr line)) { sim | input = rest });
+        [] -> ret (Util.pair (Util.pair (Just (event 1 "ReadLine" [])) (VStr "")) sim)
+      ]);
+      "Console.lines" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (stringList sim.input)) sim));
+      "Process.args" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing nil) sim));
+      _ -> crash "Internal error: unknown builtin {name}."
+    ];
+
+  private ternary name::String a::Value b::Value c::Value =
+    match name [
+      "String.slice" -> int a |> andThen (x -> int b |> andThen (y -> str c |> map (t -> VStr (String.slice x y t))));
+      "String.replace" -> str a |> andThen (x -> str b |> andThen (y -> str c |> map (t -> VStr (String.replace x y t))));
+      "List.foldl" -> foldlV a b c;
+      "Ref.new" -> withResult c b (sim::Sim -> newRef a |> map (r -> Util.pair (Util.pair Nothing r) sim));
+      "Ref.read" -> withResult c b (sim::Sim -> refOf a |> andThen readRef |> map (v -> Util.pair (Util.pair Nothing v) sim));
+      "Ref.write" -> effect c (sim::Sim -> refOf a |> andThen (i -> writeRef i b) |> next (same sim Nothing));
+      "File.readText" -> withResult c b (sim::Sim -> str a |> map (path ->
+        Util.pair (Util.pair (Just (event 2 "ReadFile" [VStr path])) (match Map.get path sim.files [
+          Just t -> ok (VStr t);
+          Nothing -> err (VStr "Could not find file '{path}'.")
+        ])) sim));
+      "File.writeText" -> effect c (sim::Sim -> str a |> andThen (path -> str b |> map (t ->
+        Util.pair (Just (event 3 "WriteFile" [VStr path, VStr t]))
+          { sim | files = Map.insert path t sim.files, fileOrder = if Map.member path sim.files then sim.fileOrder else sim.fileOrder ++ [path] })));
+      "File.writeBytes" -> effect c (sim::Sim -> str a |> andThen (path -> toList b |> map (bytes ->
+        Util.pair (Just (event 8 "WriteBytes" [VStr path, VInt (List.length bytes)])) sim)));
+      "File.list" -> withResult c b (sim::Sim -> str a |> map (folder ->
+        Util.pair (Util.pair (Just (event 10 "ListFiles" [VStr folder]))
+          (ok (stringList (List.map fileName (List.filter (f -> folderOf f == folder) sim.fileOrder))))) sim));
+      "Http.serve" -> withResult c b (sim::Sim -> ret (Util.pair (Util.pair Nothing nil) sim));
+      _ -> crash "Internal error: unknown builtin {name}."
+    ];
+
+  Reified = type | Reified CExpr | NotReified;
+
+  reify nodes::Int v::Value =
+    if nodes <= 0 then ret (Util.pair NotReified 0)
+    else whnf v |> andThen (x ->
+      match x [
+        VInt i -> ret (Util.pair (Reified (Core.CInt i)) (nodes - 1));
+        VFloat f -> ret (Util.pair (Reified (Core.CFloat f)) (nodes - 1));
+        VStr t -> ret (Util.pair (Reified (Core.CString t)) (nodes - 1));
+        VBool b -> ret (Util.pair (Reified (Core.CBool b)) (nodes - 1));
+        VData tag name fields names -> reifyFields fields (nodes - 1) [] |> map (r::Util.Pair<Maybe<List<CExpr>>, Int> ->
+          match r.first [
+            Just xs -> Util.pair (Reified (Core.CCon tag name names xs)) r.second;
+            Nothing -> Util.pair NotReified r.second
+          ]);
+        _ -> ret (Util.pair NotReified (nodes - 1))
+      ]);
+
+  private reifyFields fields::List<Value> nodes::Int acc::List<CExpr> =
+    match fields [
+      [] -> ret (Util.pair (Just (List.reverse acc)) nodes);
+      [f, ...rest] -> reify nodes f |> andThen (r::Util.Pair<Reified, Int> ->
+        match r.first [
+          Reified c -> reifyFields rest r.second (List.cons c acc);
+          NotReified -> ret (Util.pair Nothing r.second)
+        ])
+    ]
+]

@@ -10,6 +10,7 @@ Forgc = module where [
   import CoreText;
   import Strictness;
   import WasmCodegen;
+  import PartialEval;
   import Diagnostics exposing [ Diagnostic ];
 
   Source = type | Source String String;
@@ -37,12 +38,12 @@ Forgc = module where [
     "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports";
 
   private start o::Options world::World =
-    if (o.command == "types" || o.command == "core" || o.command == "build") && o.file != "" then
+    if (o.command == "types" || o.command == "core" || o.command == "build" || o.command == "check") && o.file != "" then
       File.readText o.file (r ->
         match r [
           Ok text -> Modules.load preludeModules o.libraries o.file text (result ->
             match result [
-              Ok loaded -> if o.command == "core" then coreOf o loaded else if o.command == "build" then buildOf o loaded else typesOf loaded;
+              Ok loaded -> if o.command == "core" then coreOf o loaded else if o.command == "build" then buildOf o loaded else if o.command == "check" then checkOf o loaded else typesOf loaded;
               Err p -> report p.second p.first
             ]);
           Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w ! Process.exit 1
@@ -75,11 +76,42 @@ Forgc = module where [
       Err ds -> report loaded.sources ds
     ];
 
+  Compiled = type | Compiled Core.Program List<Diagnostic> | Failed List<Diagnostic>;
+
+  private compileProgram o::Options loaded::Modules.Loaded =
+    match Check.check o.target loaded.program [
+      Ok c ->
+        let optimized = PartialEval.optimize (Core.lower c) in
+        match optimized.errors [
+          [] -> Compiled (Strictness.annotate optimized.program) optimized.warnings;
+          errors -> Failed (errors ++ optimized.warnings)
+        ];
+      Err ds -> Failed ds
+    ];
+
+  private printWarnings sources::Map<String, String> ds::List<Diagnostic> world::World =
+    match ds [
+      [] -> world;
+      _ -> Console.printError (dropNewline (Diagnostics.render False (linesOf sources) ds)) world
+    ];
+
+  private checkOf o::Options loaded::Modules.Loaded =
+    match compileProgram o loaded [
+      Compiled program warnings -> w ->
+        let tests = List.length program.tests in
+        let passed = if tests > 0 then " {plural tests "test"} passed." else "" in
+        printWarnings loaded.sources warnings w ! Console.print "No errors in {o.file}.{passed}";
+      Failed ds -> report loaded.sources ds
+    ];
+
   private buildOf o::Options loaded::Modules.Loaded =
     if o.target != "wasi" then w -> Console.printError "forgc: only `--target wasm` can be built so far." w ! Process.exit 1
-    else match Check.check o.target loaded.program [
-      Ok c ->
-        let program = Strictness.annotate (Core.lower c) in
+    else match compileProgram o loaded [
+      Compiled program warnings -> w -> printWarnings loaded.sources warnings w ! emitWasm o loaded program;
+      Failed ds -> report loaded.sources ds
+    ];
+
+  private emitWasm o::Options loaded::Modules.Loaded program::Core.Program =
         if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then
           report loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
             "This module has no `main` definition, so there is nothing to run." []
@@ -94,8 +126,6 @@ Forgc = module where [
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
             (Just "Build it for .NET instead (without `--target wasm`).")]
         ];
-      Err ds -> report loaded.sources ds
-    ];
 
   private typesOf loaded::Modules.Loaded =
     match Check.check "dotnet" loaded.program [
