@@ -2,7 +2,7 @@ Parse = module where [
   import Ast;
   import Util;
   import Diagnostics exposing [ Diagnostic; Span ];
-  import Parsec exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; context; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; char; string; eof; notFollowedBy; position; markEnd; lastEnd; inputName ];
+  import Parsec exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; context; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; manyCodes; many1Codes; skipWhile; char; string; eof; notFollowedBy; position; markEnd; lastEnd; inputName ];
 
   parseModule file::String text::String =
     match Parsec.parseNamed file moduleParser text [
@@ -51,13 +51,13 @@ Parse = module where [
 
   private located p = position |> andThen (start -> p |> andThen (k -> spanFrom start |> map k));
 
-  private lineEnd = skipMany (satisfy "" (c -> c != 10));
+  private lineEnd = skipWhile "" (c -> c != 10);
   private comment = char "#" |> next lineEnd;
   private ws = Parsec.spaces |> next (skipMany (comment |> next Parsec.spaces));
 
   private lexeme p::Parser<a> = p |> skip markEnd |> skip ws;
 
-  private word first = map2 List.cons (satisfy "" first) (many (satisfy "" isIdent)) |> chars;
+  private word first = map2 List.cons (satisfy "" first) (manyCodes "" isIdent) |> chars;
   private lowerRaw = word isLower;
   private upperRaw = word isUpper;
 
@@ -97,7 +97,7 @@ Parse = module where [
   private typeExpr =
     located (map2 (a rest -> sp -> match rest [ Just b -> Ast.TFun a b sp; Nothing -> a ]) typeAtom (optional (arrow |> next typeExpr)));
 
-  private digits = chars (many1 (satisfy "a digit" isDigit));
+  private digits = chars (many1Codes "a digit" isDigit);
 
   private intLiteral =
     lexeme (attempt
@@ -112,7 +112,7 @@ Parse = module where [
     else d - 55;
 
   private unicode =
-    char "u" |> next (char "\{") |> next (many1 (satisfy "" isHex)) |> skip (char "}")
+    char "u" |> next (char "\{") |> next (many1Codes "" isHex) |> skip (char "}")
       |> andThen (ds -> if List.length ds <= 6 && validCodePoint (hexValue ds) then succeed (String.fromCodePoints [hexValue ds])
                         else problem "`\\u\{{String.fromCodePoints ds}}` is not a Unicode code point");
 
@@ -127,7 +127,7 @@ Parse = module where [
 
   private escape = char "\\" |> next (unicode |> orElse simpleEscape |> label "an escape: \\n, \\r, \\t, \\\", \\\\, \\\{, \\} or \\u\{hex}");
 
-  private plain = chars (many1 (satisfy "" (c -> c != 34 && c != 92 && c != 123 && c != 10)));
+  private plain = chars (many1Codes "" (c -> c != 34 && c != 92 && c != 123 && c != 10));
 
   private stringPiece = plain |> orElse escape;
 

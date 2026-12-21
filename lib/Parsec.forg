@@ -56,6 +56,9 @@ Parsec = module where [
   private merge a::Problem b::Problem =
     if a.at.offset > b.at.offset then a
     else if b.at.offset > a.at.offset then b
+    else if blank b then a
+    else if blank a then b
+    else if b.at.offset > a.at.offset then b
     else ({
       at = a.at,
       origin = if b.origin.offset != b.at.offset then b.origin else a.origin,
@@ -63,6 +66,9 @@ Parsec = module where [
       messages = a.messages ++ b.messages,
       context = match b.context [ [] -> a.context; c -> c ]
     } :: Problem);
+
+  private blank problem::Problem =
+    problem.origin.offset == problem.at.offset && List.length problem.expected == 0 && List.length problem.messages == 0 && List.length problem.context == 0;
 
   succeed x = Parser (s::State -> Done x s False (none s.pos));
 
@@ -250,11 +256,51 @@ Parsec = module where [
         ]
     ];
 
-  manySatisfy pred = map String.fromCodePoints (many (satisfy "" pred));
+  manyCodes name::String pred = Parser (s::State -> scan name pred s s.input s.pos [] False);
 
-  many1Satisfy name::String pred = map String.fromCodePoints (many1 (satisfy name pred));
+  many1Codes name::String pred =
+    Parser (s::State ->
+      let reply = scan name pred s s.input s.pos [] False in
+      match reply [
+        Done _ _ False e -> Failed False e;
+        reply -> reply
+      ]);
 
-  spaces = quiet (skipMany (satisfy "whitespace" Char.isSpace));
+  private scan name::String pred s::State input::List<Int> pos::Pos acc::List<Int> consumed::Bool =
+    match input [
+      [c, ...rest] ->
+        if pred c then
+          let next = advance pos c in
+          if next.offset + next.line + next.column > 0 then scan name pred s rest next (List.cons c acc) True
+          else stopScan name s input pos acc consumed
+        else stopScan name s input pos acc consumed;
+      [] -> stopScan name s input pos acc consumed
+    ];
+
+  private stopScan name::String s::State input::List<Int> pos::Pos acc::List<Int> consumed::Bool =
+    Done (List.reverse acc) { s | input = input, pos = pos } consumed (expecting pos name);
+
+  skipWhile name::String pred = Parser (s::State -> skipFrom name pred s s.input s.pos 0);
+
+  private skipFrom name::String pred s::State input::List<Int> pos::Pos count::Int =
+    match input [
+      [c, ...rest] ->
+        if pred c then
+          let next = advance pos c in
+          if next.offset + next.line + next.column > 0 then skipFrom name pred s rest next (count + 1)
+          else stopSkip name s input pos count
+        else stopSkip name s input pos count;
+      [] -> stopSkip name s input pos count
+    ];
+
+  private stopSkip name::String s::State input::List<Int> pos::Pos count::Int =
+    Done count { s | input = input, pos = pos } (count > 0) (expecting pos name);
+
+  manySatisfy pred = map String.fromCodePoints (manyCodes "" pred);
+
+  many1Satisfy name::String pred = map String.fromCodePoints (many1Codes name pred);
+
+  spaces = quiet (skipWhile "whitespace" Char.isSpace);
   spaces1 = label "whitespace" (map List.length (many1 (satisfy "whitespace" Char.isSpace)));
 
   int =
