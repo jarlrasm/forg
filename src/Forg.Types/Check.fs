@@ -184,16 +184,35 @@ let private constraintFailed (reason: Reason) (c: Constraint) (t: Type) : Diagno
         | OperatorRight(op, _) -> Some op
         | _ -> None
 
+    let fnName =
+        match reason with
+        | ArgReason(Some f, i, _) -> Some(f, i)
+        | _ -> None
+
     let intro =
         match opName, c with
+        | _, _ when fnName.IsSome ->
+            let f, i = fnName.Value
+            sprintf "The %s argument to %s is not what I expect:" (ordinal i) (code f)
         | Some "!", _ -> "The `!` operator does not work on this value:"
         | Some "&", _ -> "The `&` operator does not work on this value:"
         | Some op, _ -> sprintf "I cannot use (%s) on this value:" op
         | None, WorldLike -> "The `!` operator does not work on this value:"
         | None, _ -> "This value cannot be used here:"
 
+    let sigOf c =
+        match c with
+        | Num -> Some "Num"
+        | Ord -> Some "Ord"
+        | Append -> Some "Append"
+        | _ -> None
+
     let hint =
         match c, resolve t with
+        | _, TCon(typeName, _) when fnName.IsSome && (sigOf c).IsSome && not (List.contains typeName [ "Int"; "Float"; "String"; "List"; "Bool" ]) ->
+            let f, _ = fnName.Value
+            let s = (sigOf c).Value
+            Some(sprintf "%s uses operators without an implicit parameter, so it only works with built-in types. To make it work with %s, give it one, like `%s {N::%s<a>} x::a = ...`." (code f) (code typeName) f s)
         | Num, TCon("String", []) -> Some "To put strings together, use `++`."
         | Num, TCon("List", _) -> Some "To put lists together, use `++`."
         | Num, TFn _ when opName = Some "-" ->
@@ -315,6 +334,12 @@ type Checker(m: Module) =
     let moduleOf = refDict<Expr, RecordInfo> ()
     let pending = List<Pending>()
     let implicitSlots = refDict<Expr, Pending list> ()
+    /// Operators on user-defined types: the implicit module to call, and the member index.
+    let operatorSlots = refDict<Expr, Pending * int> ()
+    /// Operators whose operand type is decided at the end of their definition group, once it is known:
+    /// the environment, the operator expression, its symbol, the built-in constraint, the operand type
+    /// and the span to blame.
+    let deferredOps = List<Env * Expr * string * Constraint * Type * Span>()
     /// Modules marked `implicit`, with their number of implicit parameters.
     let implicitModules = List<string * Scheme * int>()
 
@@ -741,15 +766,15 @@ type Checker(m: Module) =
         | ELet(d, body, _) ->
             let env' = inferGroup env [ DValue d ]
             infer env' body
-        | EBinOp(op, l, r, _) -> inferOp env op l r
+        | EBinOp(op, l, r, _) -> inferOp env e op l r
         | EBarrier(x, sp) ->
             let t = freshConstrained WorldLike
             unify (OperatorLeft("!", x.Span)) t (infer env x)
             t
         | ENeg(x, _) ->
-            let t = freshConstrained Num
-            unify (OperatorRight("-", x.Span)) t (infer env x)
-            t
+            let tx = infer env x
+            deferredOps.Add(env, e, "negate", Num, tx, x.Span)
+            tx
         | EField(r, f, sp) ->
             let tr = infer env r
 
@@ -1093,12 +1118,78 @@ type Checker(m: Module) =
         if slots.Count > 0 then implicitSlots[head] <- List.ofSeq slots
         t
 
-    and inferOp (env: Env) (op: Name) (l: Expr) (r: Expr) : Type =
+    /// Is this operand of a user-defined type (or a type with an implicit parameter in scope), so that the
+    /// operator has to use an implicit module instead of the built-in operation?
+    and userOperand (env: Env) (c: Constraint) (t: Type) : bool =
+        let builtin =
+            match c, prune t with
+            | Num, TCon(("Int" | "Float"), [])
+            | Ord, TCon(("Int" | "Float" | "String"), [])
+            | Append, TCon("String", [])
+            | Append, TCon("List", [ _ ]) -> true
+            | _ -> false
+
+        match prune t with
+        | TCon _ -> not builtin
+        | TVar _
+        | TSkolem _ ->
+            let sigName =
+                match c with
+                | Num -> "Num"
+                | Ord -> "Ord"
+                | _ -> "Append"
+
+            env.ImplicitParams
+            |> List.exists (fun (_, pt) ->
+                match prune pt with
+                | TCon(s, [ arg ]) -> s = sigName && resolve arg = resolve t
+                | _ -> false)
+        | _ -> false
+
+    /// Record that the operator `e` calls `member` of an implicit `sigName<t>` module.
+    and operatorModule (env: Env) (e: Expr) (opText: string) (sigName: string) (memberName: string) (t: Type) =
+        let slot =
+            { Required = TCon(sigName, [ t ])
+              Function = sprintf "(%s)" opText
+              Span = e.Span
+              LocalCandidates = env.ImplicitParams
+              Chosen = None }
+
+        pending.Add slot
+        operatorSlots[e] <- (slot, signatures[sigName].Index memberName)
+
+    /// Decide the operators recorded since `start`: an implicit module for user-defined types,
+    /// otherwise the built-in operation (which needs the operand type to satisfy the constraint).
+    and settleOperators (start: int) =
+        let items = [ for i in start .. deferredOps.Count - 1 -> deferredOps[i] ]
+        deferredOps.RemoveRange(start, deferredOps.Count - start)
+
+        for env, e, op, c, t, sp in items do
+            try
+                let user =
+                    if op = "negate" then Some("Num", "negate") else Prelude.operatorMembers.TryFind op
+
+                match user with
+                | Some(sigName, memberName) when userOperand env c t ->
+                    operatorModule env e (if op = "negate" then "-" else op) sigName memberName t
+                | _ -> unify (OperatorLeft((if op = "negate" then "-" else op), sp)) (freshConstrained c) t
+            with TypeErr d ->
+                if d.Title <> "" then diagnostics.Add d
+
+    and inferOp (env: Env) (e: Expr) (op: Name) (l: Expr) (r: Expr) : Type =
         let both c result =
-            let t = freshConstrained c
-            unify (OperatorLeft(op.Text, l.Span)) t (infer env l)
-            unify (OperatorRight(op.Text, r.Span)) t (infer env r)
-            result t
+            let tl = infer env l
+
+            if Prelude.operatorMembers.ContainsKey op.Text then
+                // Built-in operation or implicit module: decided once the operand type is known.
+                unify (OperatorRight(op.Text, r.Span)) tl (infer env r)
+                deferredOps.Add(env, e, op.Text, c, tl, l.Span)
+                result tl
+            else
+                let t = freshConstrained c
+                unify (OperatorLeft(op.Text, l.Span)) t tl
+                unify (OperatorRight(op.Text, r.Span)) t (infer env r)
+                result t
 
         match op.Text with
         | "+"
@@ -1331,6 +1422,7 @@ type Checker(m: Module) =
                             None))
                 |> Map.ofList
 
+            let operatorsStart = deferredOps.Count
             let placeholders = group |> List.map (fun d -> d.Name.Text, freshVar ()) |> Map.ofList
 
             let groupLocals =
@@ -1369,6 +1461,7 @@ type Checker(m: Module) =
                     if diag.Title <> "" then diagnostics.Add diag
                     failed.Add d.Name.Text |> ignore
 
+            settleOperators operatorsStart
             currentLevel <- currentLevel - 1
 
             for d in group do
@@ -1459,6 +1552,8 @@ type Checker(m: Module) =
                     if diag.Title <> "" then diagnostics.Add diag
             | _ -> ()
 
+        settleOperators 0
+
         // Fill in implicit parameters, now that all types are known.
         let printer = Printer()
 
@@ -1524,8 +1619,19 @@ type Checker(m: Module) =
                         |> Seq.map (fun kv -> kv.Key)
                         |> List.ofSeq
 
+                    let isOperator = p.Function.StartsWith "("
+
+                    let skeleton =
+                        match prune req with
+                        | TCon(n, _) when isOperator && signatures.ContainsKey n ->
+                            let members = signatures[n].FieldNames |> List.map (fun f -> sprintf "  %s ... = ...;" f) |> String.concat "\n"
+                            [ Text "Define one with the members of the signature, like:"
+                              Block(sprintf "implicit %s%s = module where [\n%s\n] :: %s" n (sigText.Replace(n, "").Trim('<', '>')) (members.TrimEnd(';')) sigText) ]
+                        | _ -> []
+
                     let hint =
                         match explicitOnly with
+                        | _ when isOperator -> sprintf "Operators on your own types use implicit modules. For built-in types like `Int` and `String` they work without one."
                         | m :: _ ->
                             sprintf "%s has this signature, but it is not marked `implicit`. Pass it explicitly, like `%s {%s} ...`." (code m) p.Function m
                         | [] ->
@@ -1533,7 +1639,7 @@ type Checker(m: Module) =
 
                     Result.Error(
                         error "NO IMPLICIT FOUND" p.Span intro
-                            [ Text "There is no module marked `implicit` with this signature in scope, and no implicit parameter for it." ]
+                            (Text "There is no module marked `implicit` with this signature in scope, and no implicit parameter for it." :: skeleton)
                             (Some hint)
                     )
                 | [ _ ] ->
@@ -1558,6 +1664,11 @@ type Checker(m: Module) =
 
         for KeyValue(e, slots) in implicitSlots do
             implicitArgs[e] <- slots |> List.map (fun s -> defaultArg s.Chosen { Name = "?"; Args = [] })
+
+        let operatorImplicits = refDict<Expr, ImplicitArg * int> ()
+
+        for KeyValue(e, (slot, index)) in operatorSlots do
+            operatorImplicits[e] <- (defaultArg slot.Chosen { Name = "?"; Args = [] }, index)
 
         match globals.TryGetValue "main" with
         | true, s ->
@@ -1585,7 +1696,9 @@ type Checker(m: Module) =
                   Globals = globals
                   MemberAccess = memberAccess
                   ModuleOf = moduleOf
-                  ImplicitArgs = implicitArgs }
+                  ImplicitArgs = implicitArgs
+                  OperatorImplicits = operatorImplicits }
 
-/// Type check a module.
-let check (m: Module) = Checker(m).Run()
+/// Type check a module, together with the prelude (Prelude.source), whose definitions become part of it.
+let check (m: Module) =
+    Checker({ m with Decls = Parser.parseDecls "<prelude>" Prelude.source @ m.Decls }).Run()

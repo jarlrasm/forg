@@ -1,0 +1,35 @@
+# Operators on your own types: `+ - *` and negation use an implicit `Num` module,
+# `< <= > >=` use `Ord`, and `++` uses `Append`. Built-in types work without any modules.
+Operators = module where [
+  Vector = type x::Float, y::Float;
+  Money = type cents::Int;
+  Path = type parts::List<String>;
+
+  implicit NumVector = module where [
+    add a b = { x = a.x + b.x, y = a.y + b.y };
+    sub a b = { x = a.x - b.x, y = a.y - b.y };
+    mul a b = { x = a.x * b.x, y = a.y * b.y };
+    negate a = { x = -a.x, y = -a.y }
+  ] :: Num<Vector>;
+
+  implicit OrdMoney = module where [ compare a b = a.cents - b.cents ] :: Ord<Money>;
+
+  implicit AppendPath = module where [ append a b = { parts = a.parts ++ b.parts } ] :: Append<Path>;
+
+  # Generic code can use operators through an implicit parameter.
+  total {N::Num<a>} zero::a xs::List<a> = List.foldl (x acc -> acc + x) zero xs;
+
+  largest {O::Ord<a>} first::a rest::List<a> = List.foldl (x best -> if x > best then x else best) first rest;
+
+  origin = { x = 0.0, y = 0.0 };
+  steps = [{ x = 1.0, y = 2.0 }, { x = 3.0, y = -1.0 }];
+
+  test "vectors" = total origin steps == { x = 4.0, y = 1.0 };
+  test "money" = largest { cents = 5 } [{ cents = 12 }, { cents = 7 }] == { cents = 12 };
+
+  main world::World =
+    Console.print "{total origin steps} {-(steps |> List.head |> orOrigin)}" world
+      ! Console.print "{{ cents = 3 } < { cents = 4 }} {{ parts = ["usr"] } ++ { parts = ["bin"] }}"
+      ! Console.print "{total 0 [1, 2, 3]} {1 + 2 * 3}"
+    where [ orOrigin m = match m [ Just v -> v; Nothing -> origin ] ]
+]

@@ -57,6 +57,8 @@ type Checked =
       /// For each `EModule`, its signature (which gives the order of its members).
       ModuleOf: Dictionary<Expr, RecordInfo>
       /// For each reference to a function with implicit parameters, the modules the compiler filled in.
-      ImplicitArgs: Dictionary<Expr, ImplicitArg list> }
+      ImplicitArgs: Dictionary<Expr, ImplicitArg list>
+      /// Operators (`EBinOp`, `ENeg`) on user-defined types: the module and the index of the member to call.
+      OperatorImplicits: Dictionary<Expr, ImplicitArg * int> }
 
 let refDict<'k, 'v when 'k: not struct> () = Dictionary<'k, 'v>(HashIdentity.Reference)

@@ -151,6 +151,20 @@ type private Lowerer(c: Checked) =
         | ELet(d, body, _) ->
             let scope', binds = group scope [ DValue d ]
             CLet(binds, lowerExpr scope' body)
+        | EBinOp(op, l, r, _) when c.OperatorImplicits.ContainsKey e ->
+            // An operator on a user-defined type: call the member of the implicit module.
+            let m, index = c.OperatorImplicits[e]
+            let call = CApp(CApp(CField(implicitArg scope m, index), go l), go r)
+
+            match op.Text with
+            | "<" -> CPrim(Lt, [ call; CInt BigInteger.Zero ])
+            | "<=" -> CPrim(Le, [ call; CInt BigInteger.Zero ])
+            | ">" -> CPrim(Gt, [ call; CInt BigInteger.Zero ])
+            | ">=" -> CPrim(Ge, [ call; CInt BigInteger.Zero ])
+            | _ -> call
+        | ENeg(x, _) when c.OperatorImplicits.ContainsKey e ->
+            let m, index = c.OperatorImplicits[e]
+            CApp(CField(implicitArg scope m, index), go x)
         | EBinOp(op, l, r, _) ->
             let prim p = CPrim(p, [ go l; go r ])
 
@@ -220,6 +234,10 @@ type private Lowerer(c: Checked) =
         | None when globalNames.Contains n -> CGlobal n
         | None -> CBuiltin n
 
+    /// A module filled in for an implicit parameter, applied to its own implicit modules.
+    and implicitArg (scope: Map<string, VarId>) (a: ImplicitArg) : CExpr =
+        a.Args |> List.fold (fun acc x -> CApp(acc, implicitArg scope x)) (name scope a.Name)
+
     /// A variable or module member, with any implicit modules the checker filled in.
     and reference (scope: Map<string, VarId>) (e: Expr) (n: string) : CExpr =
         let target =
@@ -227,11 +245,8 @@ type private Lowerer(c: Checked) =
             | true, (m, index) -> CField(name scope m, index)
             | _ -> name scope n
 
-        let rec implicitArg (a: ImplicitArg) =
-            a.Args |> List.fold (fun acc x -> CApp(acc, implicitArg x)) (name scope a.Name)
-
         match c.ImplicitArgs.TryGetValue e with
-        | true, args -> args |> List.fold (fun acc a -> CApp(acc, implicitArg a)) target
+        | true, args -> args |> List.fold (fun acc a -> CApp(acc, implicitArg scope a)) target
         | _ -> target
 
     /// A constructor used as a value: a curried function building the data.

@@ -652,8 +652,7 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   World-feil, for mange argumenter, `=` brukt i stedet for `==` og manglende `;`.
 
 ### Midlertidige avvik fra designet
-- **Operatorer uten traits:** Operatorene bruker innebygde typebegrensninger (`Num`, `Ord`, `Eq`, `Append`, `WorldLike`)
-  i stedet for implicit-moduler (§4.3). De oppløses dynamisk i runtime.
+- **Operatorer (løst i 3b):** Operatorene brukte innebygde typebegrensninger i stedet for implicit-moduler.
 - **Strenger:** De bruker .NETs UTF-16-strenger internt. `String.length` teller grafemer.
 - **Feiltyper:** `/` og `%` gir `Result<a, String>`, og `File.readText` gir `Result<String, String>`.
   Egne feiltyper kommer senere.
@@ -690,13 +689,32 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 ### Avvik i milepæl 3a
 - **Implisitte parametre må deklareres:** De utledes ikke. Kode som bruker en implicit for en generisk type, må
   selv ha en `{D::S<a>}`-parameter, ellers gir kompilatoren en feil.
-- **Implicit-moduler uten parametre:** Implicit-moduler kan ikke ha egne parametre ennå. Det betyr for eksempel at
-  `Show<List<a>>` ikke kan bygges fra `Show<a>`.
-- **Ingen abstrakte typer eller funktorer:** Abstrakte typemedlemmer (`T :: type`) og funktorer mangler.
-  Medlemstyper kan bare bruke signaturens parametre.
 - **Samme feiltype i `try`:** Alle `?` i en `try` må ha samme feiltype. Det felles kravet `Show<e>` fra §6.3 er ikke
   implementert.
-- **Operatorer:** De bruker fortsatt de innebygde begrensningene, ikke implicit-moduler.
+
+### Milepæl 3b: hva som virker
+- **Implicit-moduler med egne implisitte parametre:** For eksempel
+  `implicit DescribeList {D::Describe<a>} = module where [ … ] :: Describe<List<a>>`. Kompilatoren bygger
+  `DescribeList(DescribeInt)` selv, også i flere nivåer.
+- **Abstrakte typer:** `T :: type` i signaturer, `T = type …` inne i moduler og typealiaser på toppnivå.
+  - **Forsegling:** Navngitte moduler forsegles, så `IntSet.T` er ugjennomsiktig utenfor `IntSet`.
+  - **`S.T` i parametertyper:** `{S::Set<a>}` gjør `S.T` tilgjengelig i senere parametertyper.
+- **Funktorer:** funksjoner fra modul til modul, som `MakeSet {C::Compare<a>} = module where [ … ] :: Set<a>`.
+  `IntSet = MakeSet :: Set<Int>` finner `Compare<Int>` selv, og `MakeSet {Backwards}` gir den eksplisitt.
+- **Operatorer på egne typer:** `+ - *` og unær minus bruker `Num<a>`, `< <= > >=` bruker `Ord<a>` og `++` bruker
+  `Append<a>`. Signaturene og modulene for de innebygde typene (`NumInt`, `OrdString`, `AppendList` …) står i en
+  prelude skrevet i forg (`src/Forg.Types/Prelude.fs`).
+  - **Rask vei:** For innebygde typer brukes de innebygde operasjonene direkte.
+  - **Generisk kode:** Kode med `{N::Num<a>}` bruker modulen.
+
+### Avvik etter milepæl 3b
+- **`==` og `!=` er strukturelle** for alle typer, også egne typer, uten noen `Eq`-modul.
+- **`/` og `%` virker bare på `Int` og `Float`.**
+- **Implisitte parametre utledes ikke.** Generisk kode som bruker operatorer uten `{N::Num<a>}`, virker bare
+  med innebygde typer. Kompilatoren forklarer dette i feilmeldingen.
+- **Funktorresultater er gjennomsiktige** til de bindes til et navn (`IntSet = …`). Først da forsegles de.
+  Forseglingen virker bare når den abstrakte typen ikke er generisk.
+- **Tester kan ikke ha `where`.**
 
 Milepælene:
 

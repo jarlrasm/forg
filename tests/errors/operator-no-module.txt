@@ -1,0 +1,21 @@
+-- NO IMPLICIT FOUND ----------------------- tests/errors/operator-no-module.forg
+
+`(+)` needs an implicit `Num<Vector>` module, but I cannot find one:
+
+3│   sum = { x = 1.0, y = 2.0 } + { x = 3.0, y = 4.0 };
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+There is no module marked `implicit` with this signature in scope, and no
+implicit parameter for it.
+
+Define one with the members of the signature, like:
+
+    implicit NumVector = module where [
+      add ... = ...;
+      sub ... = ...;
+      mul ... = ...;
+      negate ... = ...
+    ] :: Num<Vector>
+
+Hint: Operators on your own types use implicit modules. For built-in types like
+`Int` and `String` they work without one.

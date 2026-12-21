@@ -42,3 +42,41 @@ let builtinTypes =
       "Maybe", 1
       "Result", 2
       "Event", 0 ]
+
+/// Declarations written in forg that every module can use. The operators use these signatures for
+/// user-defined types: `a + b` on a `Vector` needs an implicit `Num<Vector>` module.
+let source =
+    """
+Num<a> = sig where [
+  add :: a -> a -> a;
+  sub :: a -> a -> a;
+  mul :: a -> a -> a;
+  negate :: a -> a
+];
+Ord<a> = sig where [ compare :: a -> a -> Int ];
+Append<a> = sig where [ append :: a -> a -> a ];
+
+implicit NumInt = module where [
+  add a b = a + b; sub a b = a - b; mul a b = a * b; negate a = -a
+] :: Num<Int>;
+implicit NumFloat = module where [
+  add a b = a + b; sub a b = a - b; mul a b = a * b; negate a = -a
+] :: Num<Float>;
+implicit OrdInt = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<Int>;
+implicit OrdFloat = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<Float>;
+implicit OrdString = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<String>;
+implicit AppendString = module where [ append a b = a ++ b ] :: Append<String>;
+implicit AppendList = module where [ append a b = a ++ b ] :: Append<List<a>>
+"""
+
+/// For each operator on user-defined types: the signature and the member it calls.
+let operatorMembers =
+    [ "+", ("Num", "add")
+      "-", ("Num", "sub")
+      "*", ("Num", "mul")
+      "<", ("Ord", "compare")
+      "<=", ("Ord", "compare")
+      ">", ("Ord", "compare")
+      ">=", ("Ord", "compare")
+      "++", ("Append", "append") ]
+    |> Map.ofList

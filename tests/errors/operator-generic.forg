@@ -1,0 +1,11 @@
+OperatorGeneric = module where [
+  Vector = type x::Float, y::Float;
+  implicit NumVector = module where [
+    add a b = { x = a.x + b.x, y = a.y + b.y };
+    sub a b = { x = a.x - b.x, y = a.y - b.y };
+    mul a b = { x = a.x * b.x, y = a.y * b.y };
+    negate a = { x = -a.x, y = -a.y }
+  ] :: Num<Vector>;
+  double x = x + x;
+  main world::World = Console.print "{double { x = 1.0, y = 2.0 }}" world
+]

@@ -683,6 +683,14 @@ let parseModule (file: string) (source: string) : Result<Module, Diagnostic> =
     | Success(m, _, _) -> Result.Ok m
     | Failure(_, err, _) -> Result.Error(toDiagnostic file source err)
 
+/// Parse a list of declarations, separated by `;` (used for the prelude).
+let parseDecls (file: string) (source: string) : Decl list =
+    let start = Position(file, 0L, 1L, 1L)
+
+    match runParserOnString (ws >>. sepEndBy decl semi .>> eof) { File = file; LastEnd = start } file source with
+    | Success(ds, _, _) -> ds
+    | Failure(msg, _, _) -> failwithf "Bad prelude: %s" msg
+
 /// Parse a standalone type (used for the prelude).
 let parseType (text: string) : TypeExpr =
     let start = Position("<prelude>", 0L, 1L, 1L)

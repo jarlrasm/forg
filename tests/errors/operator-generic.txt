@@ -1,0 +1,16 @@
+-- TYPE MISMATCH ----------------------------- tests/errors/operator-generic.forg
+
+The 1st argument to `double` is not what I expect:
+
+10│   main world::World = Console.print "{double { x = 1.0, y = 2.0 }}" world
+                                                 ^^^^^^^^^^^^^^^^^^^^
+
+It is:
+
+    Vector
+
+But this needs a number (`Int` or `Float`).
+
+Hint: `double` uses operators without an implicit parameter, so it only works
+with built-in types. To make it work with `Vector`, give it one, like `double
+{N::Num<a>} x::a = ...`.
