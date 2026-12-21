@@ -1,0 +1,12 @@
+-- AMBIGUOUS .NET MEMBER --------------------- tests/errors/import-ambiguous.forg
+
+`Math.Abs` has several overloads, so I need to know which one you mean:
+
+2│   import dotnet "System" where [ pure Math.Abs ];
+                                         ^^^^^^^^
+
+    Int -> Int
+    IntPtr -> IntPtr
+    Float -> Float
+
+Hint: Add the type of the one you want, like `Math.Abs :: Int -> Int`.

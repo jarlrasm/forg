@@ -1,0 +1,42 @@
+# Calling .NET. Members are effects unless they are imported as `pure`; pure ones can run at compile time.
+DotNet = module where [
+  import dotnet "System" where [
+    pure Math.Sqrt;
+    pure Math.Max :: Int -> Int -> Int;
+    pure Math.PI;
+    pure Int32.Parse :: String -> Result<Int, String>;
+    pure String.Join :: String -> List<String> -> String;
+    Environment.GetEnvironmentVariable :: String -> Maybe<String>;
+    Guid.NewGuid;
+    pure Guid.ToString :: Guid -> String
+  ];
+  import dotnet "System.Text" where [
+    StringBuilder.new :: StringBuilder;
+    StringBuilder.Append :: StringBuilder -> String -> StringBuilder;
+    pure StringBuilder.ToString :: StringBuilder -> String
+  ];
+
+  hypotenuse = Math.Sqrt (3.0 * 3.0 + 4.0 * 4.0);
+
+  test "compile time" = hypotenuse == 5.0 && Math.Max 3 7 == 7;
+  test "parse" = Int32.Parse "42" == Ok 42;
+
+  main world::World =
+    Console.print "{hypotenuse} {Math.Max 3 7} {Math.PI > 3.14} {Int32.Parse "nope" |> isErr}" world
+      ! Environment.GetEnvironmentVariable "FORG_TEST_VALUE" (v -> Console.print "env: {v}")
+      ! Guid.NewGuid (g -> Console.print "guid length: {String.length (orEmpty (resultMap Guid.ToString g))}")
+      ! StringBuilder.new (r -> match r [
+          Err e -> Console.print e;
+          Ok sb ->
+            # Effects on the same StringBuilder run one at a time, in order.
+            StringBuilder.Append sb "a" (_ -> w -> w)
+              & StringBuilder.Append sb "b" (_ -> w -> w)
+              & StringBuilder.Append sb "c" (_ -> w -> w)
+              ! Console.print (String.Join "-" ["built", StringBuilder.ToString sb])
+        ])
+    where [
+      isErr r = match r [ Ok _ -> False; Err _ -> True ];
+      orEmpty r = match r [ Ok s -> s; Err _ -> "" ];
+      resultMap f r = match r [ Ok x -> Ok (f x); Err e -> Err e ]
+    ]
+]

@@ -86,6 +86,9 @@ public abstract class Fn
 
     public static Fn Of(Func<object, object, object, object> f) =>
         new Native(a => new Native(b => new Native(c => f(a, b, c))));
+
+    public static Fn Of(Func<object, object, object, object, object> f) =>
+        new Native(a => new Native(b => new Native(c => new Native(d => f(a, b, c, d)))));
 }
 
 public sealed class Native(Func<object, object> f) : Fn

@@ -1,0 +1,11 @@
+-- PURE WITHOUT RESULT ----------------------- tests/errors/import-pure-void.forg
+
+`Console.Beep` does not return anything, so it cannot be `pure`:
+
+2│   import dotnet "System" where [ pure Console.Beep :: World ];
+                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A pure function is only useful for its result. Something that returns nothing is
+only useful for its effect.
+
+Hint: Remove `pure`, so that it becomes an effect that runs when the World does.

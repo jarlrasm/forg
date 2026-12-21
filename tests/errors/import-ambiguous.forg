@@ -1,0 +1,4 @@
+ImportAmbiguous = module where [
+  import dotnet "System" where [ pure Math.Abs ];
+  main world::World = Console.print "{Math.Abs -2}" world
+]

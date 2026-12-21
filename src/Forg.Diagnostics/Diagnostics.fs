@@ -196,9 +196,22 @@ let editDistance (a: string) (b: string) =
 let suggestions (name: string) (candidates: string seq) =
     let limit = max 1 (name.Length / 3)
 
+    // For `Module.member`, compare only the member names within the same module.
+    let distance (c: string) =
+        let dn = name.LastIndexOf '.'
+        let dc = c.LastIndexOf '.'
+
+        if dn > 0 && dc > 0 && name.Substring(0, dn) = c.Substring(0, dc) then
+            let a = name.Substring(dn + 1)
+            let b = c.Substring(dc + 1)
+            let d = editDistance a b
+            if d <= max 1 (a.Length / 3) then d else limit + 1
+        else
+            editDistance name c
+
     candidates
     |> Seq.distinct
-    |> Seq.map (fun c -> c, editDistance name c)
+    |> Seq.map (fun c -> c, distance c)
     |> Seq.filter (fun (c, d) -> d <= limit || (c.EndsWith("." + name)))
     |> Seq.sortBy snd
     |> Seq.truncate 4

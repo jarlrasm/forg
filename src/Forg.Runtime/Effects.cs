@@ -28,8 +28,33 @@ public static class Effects
         barrier.Task.ContinueWith(_ => action(), CancellationToken.None,
             TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
 
+    private sealed class Chain
+    {
+        public Task Last = Task.CompletedTask;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Chain> Chains = new();
+
+    /// <summary>
+    /// Like <see cref="After(Node, Func{object})"/>, but effects on the same mutable object (a `Ref`, a .NET
+    /// object) also wait for each other, in the order they were added, so they never run at the same time.
+    /// </summary>
+    private static Task<object> After(Node barrier, Func<object> action, object? serializeOn)
+    {
+        if (serializeOn is null) return After(barrier, action);
+        var chain = Chains.GetValue(serializeOn, _ => new Chain());
+        lock (chain)
+        {
+            var task = Task.WhenAll(barrier.Task, chain.Last).ContinueWith(_ => action(), CancellationToken.None,
+                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
+            chain.Last = task;
+            return task;
+        }
+    }
+
     /// <summary>An effect without a result: runs after the world's barrier.</summary>
-    public static World Do(object world, string label, Action action, Func<SimulationState, object> simulate)
+    public static World Do(object world, string label, Action action, Func<SimulationState, object?> simulate,
+        object? serializeOn = null)
     {
         var w = W(world);
         if (w.Sim is { } sim)
@@ -42,7 +67,7 @@ public static class Effects
         {
             action();
             return null!;
-        }));
+        }, serializeOn));
         Graph.Record(node, [w.Barrier]);
         return w.Add(node);
     }
@@ -53,7 +78,7 @@ public static class Effects
     /// continuation forces the result.
     /// </summary>
     public static World WithResult(object world, string label, Func<object> produce,
-        Func<SimulationState, (object Event, object Result)> simulate, object continuation)
+        Func<SimulationState, (object? Event, object Result)> simulate, object continuation, object? serializeOn = null)
     {
         var w = W(world);
         if (w.Sim is { } sim)
@@ -64,7 +89,7 @@ public static class Effects
             return W(Fn.Call(Fn.Call(continuation, result), w));
         }
 
-        var task = After(w.Barrier, produce);
+        var task = After(w.Barrier, produce, serializeOn);
         var node = new Node(label, task);
         Graph.Record(node, [w.Barrier]);
         var w1 = w.Add(node);

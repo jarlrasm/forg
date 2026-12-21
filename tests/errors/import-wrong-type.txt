@@ -1,0 +1,16 @@
+-- NO MATCHING .NET OVERLOAD ---------------- tests/errors/import-wrong-type.forg
+
+None of the overloads of `Math.Round` has this type:
+
+2│   import dotnet "System" where [ pure Math.Round :: String -> String ];
+                                                       ^^^^^^^^^^^^^^^^
+
+The ones forg can use are:
+
+    Float -> Float
+    Float -> MidpointRounding -> Float
+    Float -> Int -> Float
+    Float -> Int -> MidpointRounding -> Float
+
+Hint: Write one of them after `::`. For a pure function, `Result<a, String>` as
+the result turns exceptions into `Err`.

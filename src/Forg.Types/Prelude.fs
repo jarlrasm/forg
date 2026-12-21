@@ -29,7 +29,17 @@ let signatures =
       "List.take", "Int -> List<a> -> List<a>"
       "List.sum", "List<Int> -> Int"
       "List.cons", "a -> List<a> -> List<a>"
-      "simulate", "List<String> -> (World -> World) -> List<Event>" ]
+      "simulate", "List<String> -> (World -> World) -> List<Event>"
+      "Ref.new", "a -> (Ref<a> -> World -> World) -> World -> World"
+      "Ref.read", "Ref<a> -> (a -> World -> World) -> World -> World"
+      "Ref.write", "Ref<a> -> a -> World -> World"
+      "Ref.modify", "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World"
+      "Console.lines", "(List<String> -> World -> World) -> World -> World"
+      "Http.serve", "Int -> (List<Request> -> World -> World) -> World -> World"
+      "Http.method", "Request -> String"
+      "Http.path", "Request -> String"
+      "Http.body", "Request -> String"
+      "Http.respond", "Request -> Int -> String -> World -> World" ]
 
 /// Built-in types and their number of type parameters.
 let builtinTypes =
@@ -41,7 +51,9 @@ let builtinTypes =
       "List", 1
       "Maybe", 1
       "Result", 2
-      "Event", 0 ]
+      "Event", 0
+      "Ref", 1
+      "Request", 0 ]
 
 /// Declarations written in forg that every module can use. The operators use these signatures for
 /// user-defined types: `a + b` on a `Vector` needs an implicit `Num<Vector>` module.

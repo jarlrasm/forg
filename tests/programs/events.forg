@@ -1,0 +1,25 @@
+# Events as lazy lists: each line of input is read when the list is forced that far.
+# Refs: the three updates can run in parallel, but updates of one Ref never overlap.
+Events = module where [
+  main world::World =
+    counter world ! Console.lines (lines -> numbered 1 lines);
+
+  numbered n::Int lines::List<String> =
+    match lines [
+      [] -> Console.print "end of input";
+      [line, ...rest] -> Console.print "{n}: {line}" ! numbered (n + 1) rest
+    ];
+
+  counter world::World =
+    Ref.new 0 (r ->
+      Ref.modify r (n -> n + 1) ignore
+        & Ref.modify r (n -> n + 10) ignore
+        & Ref.modify r (n -> n + 100) ignore
+        ! Ref.read r (n -> Console.print "count: {n}")) world
+    where [ ignore x w = w ];
+
+  test "lines" =
+    simulate ["a", "b"] (Console.lines (lines -> numbered 1 lines))
+      == [Print "1: a", Barrier, Print "2: b", Barrier, Print "end of input"];
+  test "refs" = simulate [] counter == [Print "count: 111"]
+]

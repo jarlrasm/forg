@@ -9,6 +9,7 @@
     <Compile Include="Types.fs" />
     <Compile Include="Env.fs" />
     <Compile Include="Prelude.fs" />
+    <Compile Include="DotNet.fs" />
     <Compile Include="Exhaustive.fs" />
     <Compile Include="Check.fs" />
   </ItemGroup>

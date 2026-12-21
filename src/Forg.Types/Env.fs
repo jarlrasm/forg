@@ -59,6 +59,8 @@ type Checked =
       /// For each reference to a function with implicit parameters, the modules the compiler filled in.
       ImplicitArgs: Dictionary<Expr, ImplicitArg list>
       /// Operators (`EBinOp`, `ENeg`) on user-defined types: the module and the index of the member to call.
-      OperatorImplicits: Dictionary<Expr, ImplicitArg * int> }
+      OperatorImplicits: Dictionary<Expr, ImplicitArg * int>
+      /// Imported .NET members by forg name, with the spec the runtime uses to call them.
+      Imports: Dictionary<string, string> }
 
 let refDict<'k, 'v when 'k: not struct> () = Dictionary<'k, 'v>(HashIdentity.Reference)

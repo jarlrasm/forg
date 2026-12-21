@@ -143,12 +143,27 @@ and SigDecl =
       Abstract: Name list
       Span: Span }
 
+and ImportEntry =
+    { Pure: bool
+      /// `Math.Sqrt`, `StringBuilder.new`
+      Name: Name
+      Type: TypeExpr option
+      Span: Span }
+
+and ImportDecl =
+    { Kind: string
+      Namespace: string
+      Entries: ImportEntry list
+      Span: Span }
+
 and Decl =
     | DValue of ValueDecl
     | DSig of Name * TypeExpr * Span
     | DType of TypeDecl
     /// `Show<a> = sig where [ show :: a -> String ]`
     | DSigDecl of SigDecl
+    /// `import dotnet "System" where [ pure Math.Sqrt; ... ]`
+    | DImport of ImportDecl
     /// `test "name" = expr`, run at compile time
     | DTest of name: string * nameSpan: Span * body: Expr * span: Span
 

@@ -220,7 +220,7 @@ let private stringLiteral: P<Expr> =
     <?> "a string"
 
 let private qualifiedVar: P<Expr> =
-    withSpan (lexeme (attempt (upperRaw .>>. (pchar '.' >>. lowerRaw))))
+    withSpan (lexeme (attempt (upperRaw .>>. (pchar '.' >>. (lowerRaw <|> upperRaw)))))
     |>> fun ((m, n), sp) -> EVar { Text = m + "." + n; Span = sp }
 
 let private recordField: P<Name * Expr> = lowerIdent .>> equals .>>. expr
@@ -516,10 +516,40 @@ let private sigDecl: P<Decl> =
                                 | _ -> None)
                           Span = sp }
 
+let private importDecl: P<Decl> =
+    getPosition
+    >>= fun start ->
+        let entry =
+            getPosition
+            >>= fun entryStart ->
+                opt (keyword "pure") .>>. withSpan (lexeme (upperRaw .>>. (pchar '.' >>. (upperRaw <|> lowerRaw))))
+                .>>. opt (colons >>. typeExpr)
+                >>= fun ((isPure, ((t, m), sp)), ty) ->
+                    spanFrom entryStart
+                    |>> fun esp ->
+                        { Pure = isPure.IsSome
+                          Name = { Text = t + "." + m; Span = sp }
+                          Type = ty
+                          Span = esp }
+            <?> "an imported member like `Math.Sqrt` or `pure Math.Sqrt :: Float -> Float`"
+
+        keyword "import" >>. (lexeme (pstring "dotnet") <?> "`dotnet`")
+        >>. (lexeme (pchar '"' >>. stringChars .>> pchar '"') <?> "a namespace in quotes, like \"System\"")
+        >>= fun ns ->
+            (keyword "where" >>. bracketBlock entry <??> sprintf "the import of \"%s\"" ns) >>= fun entries ->
+                spanFrom start
+                |>> fun sp ->
+                    DImport
+                        { Kind = "dotnet"
+                          Namespace = ns
+                          Entries = entries
+                          Span = sp }
+
 do
     declRef.Value <-
         typeDecl
         <|> sigDecl
+        <|> importDecl
         <|> testDecl
         <|> (getPosition
              >>= fun start ->

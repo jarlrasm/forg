@@ -232,6 +232,7 @@ type private Lowerer(c: Checked) =
         match scope.TryFind n with
         | Some v -> CLocal v
         | None when globalNames.Contains n -> CGlobal n
+        | None when c.Imports.ContainsKey n -> CBuiltin("interop:" + c.Imports[n])
         | None -> CBuiltin n
 
     /// A module filled in for an implicit parameter, applied to its own implicit modules.

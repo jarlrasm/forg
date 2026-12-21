@@ -1,0 +1,4 @@
+ImportUnknownMember = module where [
+  import dotnet "System" where [ pure Math.Sqr ];
+  main world::World = Console.print "{Math.Sqr 2.0}" world
+]

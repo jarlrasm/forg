@@ -330,6 +330,10 @@ type Checker(m: Module) =
     let aliases = Dictionary<string, Name list * TypeExpr>()
     /// Abstract types of sealed modules, like `IntSet.T`.
     let opaqueTypes = Dictionary<string, Type>()
+    /// Imported .NET members: forg name -> runtime spec.
+    let imports = Dictionary<string, string>()
+    /// .NET types used by imports, by forg name.
+    let dotnetTypes = Dictionary<string, System.Type>()
     let memberAccess = refDict<Expr, string * int> ()
     let moduleOf = refDict<Expr, RecordInfo> ()
     let pending = List<Pending>()
@@ -425,7 +429,7 @@ type Checker(m: Module) =
         addCtor "Maybe" 1 [ "Just", 1; "Nothing", 0 ] false [ idOf a ] [] (tMaybe a)
         addCtor "Result" 0 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ a ] (tResult a e)
         addCtor "Result" 1 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ e ] (tResult a e)
-        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0 ]
+        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1 ]
         let tEvent = TCon("Event", [])
         addCtor "Event" 0 events false [] [ tString ] tEvent
         addCtor "Event" 1 events false [] [] tEvent
@@ -433,6 +437,7 @@ type Checker(m: Module) =
         addCtor "Event" 3 events false [] [ tString; tString ] tEvent
         addCtor "Event" 4 events false [] [ tInt ] tEvent
         addCtor "Event" 5 events false [] [] tEvent
+        addCtor "Event" 6 events false [] [ tString ] tEvent
         addCtor "List" 0 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [] (tList a)
         addCtor "List" 1 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [ a; tList a ] (tList a)
 
@@ -1522,9 +1527,118 @@ type Checker(m: Module) =
 
         env
 
-    member _.Run() : Result<Checked, Diagnostic list> =
+    /// Give imported .NET members forg types, from their metadata.
+    member _.DeclareImports() =
+        let opaque (t: System.Type) : Type =
+            let name = t.Name
+
+            match dotnetTypes.TryGetValue name with
+            | true, existing when existing <> t ->
+                TCon(t.FullName, [])
+            | _ ->
+                if not (dotnetTypes.ContainsKey name) && not (typeArity.ContainsKey name) then
+                    dotnetTypes[name] <- t
+                    typeArity[name] <- 0
+
+                TCon(name, [])
+
+        for d in m.Decls do
+            match d with
+            | DImport imp ->
+                for entry in imp.Entries do
+                    try
+                        let typeName, memberName =
+                            let i = entry.Name.Text.IndexOf '.'
+                            entry.Name.Text.Substring(0, i), entry.Name.Text.Substring(i + 1)
+
+                        let t =
+                            match DotNet.findType imp.Namespace typeName with
+                            | Some t -> t
+                            | None ->
+                                fail (
+                                    error "UNKNOWN .NET TYPE" entry.Name.Span
+                                        (sprintf "I cannot find a .NET type %s in the namespace %s:" (code typeName) (code imp.Namespace)) []
+                                        (Some "Check the spelling, and that the type is public and part of the .NET framework.")
+                                )
+
+                        let all = DotNet.candidates opaque t memberName
+
+                        if all.IsEmpty then
+                            let close = suggestions memberName (DotNet.memberNames t)
+
+                            fail (
+                                error "UNKNOWN .NET MEMBER" entry.Name.Span
+                                    (sprintf "The .NET type %s has no member %s that forg can use:" (code typeName) (code memberName))
+                                    (match close with
+                                     | [] -> [ Text "It may not exist, or use types forg cannot convert (generic methods, `out` parameters, pointers)." ]
+                                     | xs -> [ Text "These names seem close though:"; Block(String.concat "\n" xs) ])
+                                    None
+                            )
+
+                        let p = Printer()
+                        let describe (c: DotNet.Candidate) = p.Print c.Plain
+
+                        // Pick the overload: by annotation if given, otherwise there must be only one.
+                        let chosen, wrapResult =
+                            match entry.Type with
+                            | Some te ->
+                                let wanted = flexible (Dictionary()) te
+
+                                let wrapped, plainWanted =
+                                    match entry.Pure, arrows wanted with
+                                    | true, (ps, TCon("Result", [ r; TCon("String", []) ])) ->
+                                        true, List.foldBack (fun a acc -> TFn(a, acc)) ps r
+                                    | _ -> false, wanted
+
+                                match all |> List.filter (fun c -> resolve c.Plain = resolve plainWanted) with
+                                | c :: _ -> c, wrapped
+                                | [] ->
+                                    fail (
+                                        error "NO MATCHING .NET OVERLOAD" te.Span
+                                            (sprintf "None of the overloads of %s has this type:" (code entry.Name.Text))
+                                            [ Text "The ones forg can use are:"; Block(all |> List.map describe |> List.distinct |> String.concat "\n") ]
+                                            (Some "Write one of them after `::`. For a pure function, `Result<a, String>` as the result turns exceptions into `Err`.")
+                                    )
+                            | None ->
+                                match all |> List.distinctBy describe with
+                                | [ c ] -> c, false
+                                | many ->
+                                    fail (
+                                        error "AMBIGUOUS .NET MEMBER" entry.Name.Span
+                                            (sprintf "%s has several overloads, so I need to know which one you mean:" (code entry.Name.Text))
+                                            [ Block(many |> List.map describe |> String.concat "\n") ]
+                                            (Some(sprintf "Add the type of the one you want, like `%s :: %s`." entry.Name.Text (describe many.Head)))
+                                    )
+
+                        if entry.Pure && chosen.Result.IsNone then
+                            fail (
+                                error "PURE WITHOUT RESULT" entry.Span (sprintf "%s does not return anything, so it cannot be `pure`:" (code entry.Name.Text))
+                                    [ Text "A pure function is only useful for its result. Something that returns nothing is only useful for its effect." ]
+                                    (Some "Remove `pure`, so that it becomes an effect that runs when the World does.")
+                            )
+
+                        let forgType =
+                            match entry.Pure, chosen.Result with
+                            | true, Some r ->
+                                let r = if wrapResult then tResult r tString else r
+                                List.foldBack (fun a acc -> TFn(a, acc)) chosen.ParamTypes r
+                            | _, None -> List.foldBack (fun a acc -> TFn(a, acc)) chosen.ParamTypes tEffect
+                            | false, Some r ->
+                                let k = TFn(tResult r tString, tEffect)
+                                List.foldBack (fun a acc -> TFn(a, acc)) chosen.ParamTypes (TFn(k, tEffect))
+
+                        builtins[entry.Name.Text] <- mono forgType
+                        imports[entry.Name.Text] <- DotNet.spec chosen entry.Pure wrapResult
+                    with TypeErr d ->
+                        diagnostics.Add d
+                        // Uses of a failed import should not give more errors.
+                        builtins[entry.Name.Text] <- mono TError
+            | _ -> ()
+
+    member this.Run() : Result<Checked, Diagnostic list> =
         currentLevel <- 0
         declareTypes ()
+        this.DeclareImports()
 
         for name, sigText in Prelude.signatures do
             let te = Parser.parseType sigText
@@ -1697,7 +1811,8 @@ type Checker(m: Module) =
                   MemberAccess = memberAccess
                   ModuleOf = moduleOf
                   ImplicitArgs = implicitArgs
-                  OperatorImplicits = operatorImplicits }
+                  OperatorImplicits = operatorImplicits
+                  Imports = imports }
 
 /// Type check a module, together with the prelude (Prelude.source), whose definitions become part of it.
 let check (m: Module) =

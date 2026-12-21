@@ -1,0 +1,4 @@
+ImportPureVoid = module where [
+  import dotnet "System" where [ pure Console.Beep :: World ];
+  main world::World = world
+]

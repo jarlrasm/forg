@@ -1,0 +1,4 @@
+ImportWrongType = module where [
+  import dotnet "System" where [ pure Math.Round :: String -> String ];
+  main world::World = Console.print (Math.Round "2.5") world
+]

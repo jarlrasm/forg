@@ -1,0 +1,9 @@
+-- UNKNOWN .NET TYPE ---------------------- tests/errors/import-unknown-type.forg
+
+I cannot find a .NET type `Maths` in the namespace `System`:
+
+2│   import dotnet "System" where [ pure Maths.Sqrt ];
+                                         ^^^^^^^^^^
+
+Hint: Check the spelling, and that the type is public and part of the .NET
+framework.

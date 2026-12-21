@@ -1,0 +1,10 @@
+-- UNKNOWN .NET MEMBER ------------------ tests/errors/import-unknown-member.forg
+
+The .NET type `Math` has no member `Sqr` that forg can use:
+
+2│   import dotnet "System" where [ pure Math.Sqr ];
+                                         ^^^^^^^^
+
+These names seem close though:
+
+    Sqrt

@@ -49,6 +49,57 @@ public static class Builtins
             sim => Simulation.Sleep(Int(ms)))),
         ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
 
+        // --- mutable references (effects on one Ref never overlap) ---
+        ["Ref.new"] = Fn.Of((value, k, w) => Effects.WithResult(w, "Ref.new",
+            () => new Ref(value),
+            sim => (null, new Ref(value)),
+            k)),
+        ["Ref.read"] = Fn.Of((r, k, w) =>
+        {
+            var re = (Ref)F(r);
+            return Effects.WithResult(w, "Ref.read", () => re.Value, sim => (null, re.Value), k, re);
+        }),
+        ["Ref.write"] = Fn.Of((r, value, w) =>
+        {
+            var re = (Ref)F(r);
+            return Effects.Do(w, "Ref.write", () => re.Value = value, sim =>
+            {
+                re.Value = value;
+                return null;
+            }, re);
+        }),
+        ["Ref.modify"] = Fn.Of((r, f, k, w) =>
+        {
+            var re = (Ref)F(r);
+            object Modify()
+            {
+                // Evaluate the new value fully here, so later effects never see a half-done update.
+                var next = F(Fn.Call(f, re.Value));
+                re.Value = next;
+                return next;
+            }
+            return Effects.WithResult(w, "Ref.modify", Modify, sim => (null, Modify()), k, re);
+        }),
+
+        // --- events as lazy lists ---
+        ["Console.lines"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.lines",
+            () => Events.Lines(Console.In),
+            sim => (null, Data.FromEnumerable(sim.Input.ToList().Select(s => (object)s))),
+            k)),
+        ["Http.serve"] = Fn.Of((port, k, w) => Effects.WithResult(w, "Http.serve",
+            () => Http.Serve((int)Int(port)),
+            sim => (null, Data.Nil),
+            k)),
+        ["Http.method"] = Fn.Of(r => ((Request)F(r)).Method),
+        ["Http.path"] = Fn.Of(r => ((Request)F(r)).Path),
+        ["Http.body"] = Fn.Of(r => ((Request)F(r)).Body),
+        ["Http.respond"] = Fn.Of((r, status, text, w) =>
+        {
+            var req = (Request)F(r);
+            return Effects.Do(w, "Http.respond", () => req.Respond((int)Int(status), Str(text)),
+                sim => Simulation.DotNet("Http.respond"), req);
+        }),
+
         // --- strings ---
         ["show"] = Fn.Of(v => Prims.Show(v)),
         ["String.length"] = Fn.Of(s => new BigInteger(System.Globalization.StringInfo.ParseCombiningCharacters(Str(s)).Length)),
@@ -125,8 +176,11 @@ public static class Builtins
         return Data.Cons(d.Fields[0], new Thunk(_ => Take(n - 1, tail), null));
     }
 
-    public static object Get(string name) =>
-        Table.TryGetValue(name, out var v) ? v : throw new ForgRuntimeException($"Internal error: unknown builtin {name}");
+    public static object Get(string name)
+    {
+        if (name.StartsWith("interop:")) return Interop.Get(name["interop:".Length..]);
+        return Table.TryGetValue(name, out var v) ? v : throw new ForgRuntimeException($"Internal error: unknown builtin {name}");
+    }
 
     public static IEnumerable<string> Names => Table.Keys;
 

@@ -1,0 +1,4 @@
+ImportUnknownType = module where [
+  import dotnet "System" where [ pure Maths.Sqrt ];
+  main world::World = Console.print "{Maths.Sqrt 2.0}" world
+]

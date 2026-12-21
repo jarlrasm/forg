@@ -716,6 +716,44 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   Forseglingen virker bare når den abstrakte typen ikke er generisk.
 - **Tester kan ikke ha `where`.**
 
+### Milepæl 4: hva som virker
+- **`import dotnet "Namespace" where [ … ]`:** importerer de oppførte medlemmene. Typene utledes fra metadata.
+  - **Hva som kan importeres:** statiske og instansmetoder, konstruktører (`Type.new`), felt og properties.
+  - **Typeavbildning:**
+
+    | .NET | forg |
+    |---|---|
+    | heltall | `Int` |
+    | `double` og `float` | `Float` |
+    | `string` | `String` |
+    | `bool` | `Bool` |
+    | arrays og `IEnumerable<T>` | `List` |
+    | resultater som kan være `null` (fra nullability-metadata) | `Maybe` |
+    | `Task<T>` | venter på resultatet |
+    | andre klasser og structs | ugjennomsiktige typer (`StringBuilder`) |
+  - **Overloads:** Er det flere, velges én med en annotasjon (`Math.Max :: Int -> Int -> Int`). De bredeste
+    talltypene foretrekkes.
+  - **`pure`:** Medlemmer merket `pure` er vanlige funksjoner og kan kjøres ved kompilering. Med `Result<T, String>`
+    som resultattype blir unntak til `Err`.
+  - **Effekter:** Andre medlemmer er effekter. Effekter med resultat gir fortsettelsen en `Result<T, String>`.
+- **Serialisering per objekt:** Effekter på samme muterbare objekt (en .NET-instans, en `Ref`, en HTTP-forespørsel)
+  kjøres én om gangen, i den rekkefølgen de ble lagt på World (§9.3).
+- **`Ref`:** `Ref.new`, `Ref.read`, `Ref.write` og `Ref.modify`. `modify` er atomisk og gir den nye verdien.
+- **Hendelser som lazy lister:**
+  - `Console.lines` gir input-linjene. Hver linje leses først når listen tvinges så langt.
+  - `Http.serve port` gir forespørslene som en uendelig liste. De besvares med `Http.respond`, og
+    `Http.method`, `Http.path` og `Http.body` leser forespørselen.
+- **I simuleringer:** .NET-effekter blir `DotNet`-hendelser med `Err` som resultat, og `Http.serve` gir en tom liste.
+
+### Avvik i milepæl 4
+- **Bare oppførte medlemmer:** Bare medlemmene som står i `where [ … ]`, importeres, ikke hele navnerom.
+- **Interfaces:** De blir ugjennomsiktige typer, ikke signaturer.
+- **Ikke implementert ennå:** WIT-import og `export`. Det kommer med wasm-backenden.
+- **Feiltype:** Feil fra .NET er `String`, ikke en egen `DotNetError`-type.
+- **Unntak i rene kall:** Et unntak i et `pure`-kall uten `Result`-annotasjon er en kjørefeil.
+- **Ytelse:** Kall går via refleksjon.
+- **`Http.serve`:** lytter bare på `localhost` og svarer med tekst.
+
 Milepælene:
 
 1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med

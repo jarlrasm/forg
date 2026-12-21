@@ -8,8 +8,9 @@ public sealed class SimulationState(IEnumerable<string> input)
     public readonly List<object> Events = [];
     private bool _sinceBarrier;
 
-    public void Record(object ev)
+    public void Record(object? ev)
     {
+        if (ev is null) return;
         Events.Add(ev);
         _sinceBarrier = true;
     }
@@ -35,6 +36,7 @@ public static class Simulation
     public static object WriteFile(string path, string text) => new Data(3, "WriteFile", [path, text]);
     public static object Sleep(System.Numerics.BigInteger ms) => new Data(4, "Sleep", [ms]);
     public static readonly object BarrierEvent = new Data(5, "Barrier", []);
+    public static object DotNet(string member) => new Data(6, "DotNet", [member]);
 
     public static object Run(object input, object effect)
     {
