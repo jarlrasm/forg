@@ -64,17 +64,17 @@ Wasm = module where [
   field t::ValType = ({ storage = Val t, isMutable = False } :: FieldType);
   mutField t::ValType = ({ storage = Val t, isMutable = True } :: FieldType);
 
-  Bytes = type | Bytes (List<Int> -> List<Int>);
+  Builder = type | Builder (List<Int> -> List<Int>);
 
-  private emit b::Bytes rest::List<Int> = match b [ Bytes f -> f rest ];
+  private emit b::Builder rest::List<Int> = match b [ Builder f -> f rest ];
 
-  toList b::Bytes = emit b [];
+  toList b::Builder = emit b [];
 
-  none = Bytes (rest -> rest);
-  byte x::Int = Bytes (rest -> List.cons x rest);
-  raw xs::List<Int> = Bytes (rest -> xs ++ rest);
-  join a::Bytes b::Bytes = Bytes (rest -> emit a (emit b rest));
-  all bs::List<Bytes> = List.foldl (b acc -> join acc b) none bs;
+  none = Builder (rest -> rest);
+  byte x::Int = Builder (rest -> List.cons x rest);
+  raw xs::List<Int> = Builder (rest -> xs ++ rest);
+  join a::Builder b::Builder = Builder (rest -> emit a (emit b rest));
+  all bs::List<Builder> = List.foldl (b acc -> join acc b) none bs;
 
   private shiftRight v::Int = Util.floorDiv v 128;
   private low7 v::Int = Util.floorMod v 128;
@@ -193,7 +193,7 @@ Wasm = module where [
       RefI31 -> gc 28; I31GetS -> gc 29; I31GetU -> gc 30
     ];
 
-  private section id::Int content::Bytes =
+  private section id::Int content::Builder =
     let bytes = toList content in
     all [byte id, len (List.length bytes), raw bytes];
 

@@ -62,6 +62,22 @@ public sealed class Thunk
 
 public sealed class ForgRuntimeException(string message) : Exception(message);
 
+public sealed class Bytes(byte[] data)
+{
+    public readonly byte[] Data = data;
+
+    public override bool Equals(object? other) => other is Bytes b && Data.AsSpan().SequenceEqual(b.Data);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.AddBytes(Data);
+        return hash.ToHashCode();
+    }
+
+    public int CompareTo(Bytes other) => Math.Sign(Data.AsSpan().SequenceCompareTo(other.Data));
+}
+
 public static class Budget
 {
     [ThreadStatic] public static Action? Tick;
@@ -266,6 +282,7 @@ public static class Prims
             case (double d, double e): return Math.Sign(d.CompareTo(e));
             case (string s, string t): return CompareCodePoints(s, t);
             case (bool p, bool q): return p.CompareTo(q);
+            case (Bytes p, Bytes q): return p.CompareTo(q);
             case (Data, Data) when TreeKind(x) != Tree.None:
                 return Compare(TreeItems(x), TreeItems(y));
             case (Data dx, Data dy):
@@ -332,6 +349,8 @@ public static class Prims
                 return r.Contains('.') || r.Contains('E') || r.Contains("Infinity") || r.Contains("NaN") ? r : r + ".0";
             case bool b:
                 return b ? "True" : "False";
+            case Bytes bytes:
+                return "Bytes.fromList [" + string.Join(", ", bytes.Data) + "]";
             case Data { Name: "Nil" or "Cons" }:
                 return "[" + string.Join(", ", Data.Enumerate(x).Select(Show)) + "]";
             case Data when TreeKind(x) != Tree.None:
@@ -344,7 +363,7 @@ public static class Prims
                 {
                     var s = Show(f);
                     var fx = F(f);
-                    var needsParens = TreeKind(fx) != Tree.None
+                    var needsParens = TreeKind(fx) != Tree.None || fx is Bytes
                                       || fx is Data { Fields.Length: > 0, FieldNames: null } fd && fd.Name is not ("Nil" or "Cons")
                                       || (fx is BigInteger bi && bi.Sign < 0) || (fx is double dd && dd < 0);
                     return needsParens ? "(" + s + ")" : s;

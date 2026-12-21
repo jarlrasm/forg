@@ -1,6 +1,6 @@
 Pe = module where [
   import Util;
-  import Binary exposing [ Bytes ];
+  import Binary exposing [ Builder ];
 
   Column = type | U16 | U32 | StrIdx | GuidIdx | BlobIdx | TableIdx Int | CodedIdx List<Int>;
 
@@ -151,13 +151,13 @@ Pe = module where [
 
   private chunks cs::List<List<Int>> = Binary.all (List.map Binary.raw (List.reverse cs));
 
-  private padded b::Bytes =
+  private padded b::Builder =
     let bytes = Binary.toList b in
     Util.pair (List.length bytes + Binary.padding (List.length bytes) 4) (Binary.join (Binary.raw bytes) (Binary.zeros (Binary.padding (List.length bytes) 4)));
 
-  StreamData = type streamName::String, streamSize::Int, streamBytes::Bytes;
+  StreamData = type streamName::String, streamSize::Int, streamBytes::Builder;
 
-  private stream n::String b::Bytes = let p = padded b in ({ streamName = n, streamSize = p.first, streamBytes = p.second } :: StreamData);
+  private stream n::String b::Builder = let p = padded b in ({ streamName = n, streamSize = p.first, streamBytes = p.second } :: StreamData);
 
   private streamHeaderSize st::StreamData = 8 + Binary.align 4 (String.length st.streamName + 1);
 
@@ -201,9 +201,9 @@ Pe = module where [
   private sectionAlignment = 8192;
   private cliHeaderSize = 72;
 
-  BodyLayout = type bodyOffsets::Map<Int, Int>, nextOffset::Int, bodyBytes::Bytes;
+  BodyLayout = type bodyOffsets::Map<Int, Int>, nextOffset::Int, bodyBytes::Builder;
 
-  private layoutBodies bodies::List<List<Int>> offset::Int index::Int offsets::Map<Int, Int> parts::List<Bytes> =
+  private layoutBodies bodies::List<List<Int>> offset::Int index::Int offsets::Map<Int, Int> parts::List<Builder> =
     match bodies [
       [] -> ({ bodyOffsets = offsets, nextOffset = offset, bodyBytes = Binary.all (List.reverse parts) } :: BodyLayout);
       [b, ...rest] -> match Binary.align 4 offset [

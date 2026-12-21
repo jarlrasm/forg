@@ -1,17 +1,17 @@
 Binary = module where [
   import Util;
 
-  Bytes = type | Bytes (List<Int> -> List<Int>);
+  Builder = type | Builder (List<Int> -> List<Int>);
 
-  private emit b::Bytes rest::List<Int> = match b [ Bytes f -> f rest ];
+  private emit b::Builder rest::List<Int> = match b [ Builder f -> f rest ];
 
-  toList b::Bytes = emit b [];
+  toList b::Builder = emit b [];
 
-  none = Bytes (rest -> rest);
-  byte x::Int = Bytes (rest -> List.cons x rest);
-  raw xs::List<Int> = Bytes (rest -> xs ++ rest);
-  join a::Bytes b::Bytes = Bytes (rest -> emit a (emit b rest));
-  all bs::List<Bytes> = List.foldl (b acc -> join acc b) none bs;
+  none = Builder (rest -> rest);
+  byte x::Int = Builder (rest -> List.cons x rest);
+  raw xs::List<Int> = Builder (rest -> xs ++ rest);
+  join a::Builder b::Builder = Builder (rest -> emit a (emit b rest));
+  all bs::List<Builder> = List.foldl (b acc -> join acc b) none bs;
 
   zeros n::Int = if n > 0 then raw (List.repeat n 0) else none;
 

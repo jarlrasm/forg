@@ -128,7 +128,7 @@ Forgc = module where [
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
           File.writeBytes dll (CilCodegen.compile program)
             ! File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") CilCodegen.runtimeConfig
-            ! File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") runtime
+            ! File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
             ! Console.print "Built {dll}";
         Err _ -> w -> Console.printError "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`." w ! Process.exit 1
       ]);

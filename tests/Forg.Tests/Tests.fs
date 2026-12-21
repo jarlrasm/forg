@@ -317,17 +317,23 @@ let private runIn (cwd: string) (exe: string) (args: string list) (stdin: string
 
 let private forgcSource = "compiler/Forgc.forg"
 
-let private buildForgc (wasm: bool) =
-    let source = File.ReadAllText forgcSource
-    let out = Path.Combine(workDir (if wasm then "forgc-wasm" else "forgc-dotnet"), "bin")
+let private forgcDll =
+    lazy
+        (let source = File.ReadAllText forgcSource
+         let out = Path.Combine(workDir "forgc-dotnet", "bin")
 
-    match (if wasm then Driver.buildWasm else Driver.build) forgcSource source out with
-    | Ok(output, _) -> output
-    | Error ds -> failwithf "forgc did not compile:\n%s" (Driver.renderDiagnostics false forgcSource source ds)
+         match Driver.build forgcSource source out with
+         | Ok(output, _) -> output
+         | Error ds -> failwithf "forgc did not compile:\n%s" (Driver.renderDiagnostics false forgcSource source ds))
 
-let private forgcDll = lazy (buildForgc false)
 let private runtimeDll = typeof<Forg.Runtime.Thunk>.Assembly.Location
-let private forgcWasm = lazy (buildForgc true)
+
+let private forgcWasm =
+    lazy
+        (let out = workDir "forgc-wasm"
+         let _, err, code, _ = runIn repoRoot "dotnet" [ forgcDll.Force(); "build"; forgcSource; "-I"; "lib"; "-o"; out; "--target"; "wasm" ] ""
+         if code <> 0 then failwithf "forgc did not build itself for wasm:\n%s" err
+         Path.Combine(out, "Forgc.wasm"))
 
 let private forgcCommand (host: string) =
     match host with
@@ -654,8 +660,7 @@ type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
             let lower = time (fun () -> lowered.Value <- Core.lower checkedModule.Value)
             let optimize = time (fun () -> let p, _, _ = PartialEval.optimize lowered.Value in optimized.Value <- Strictness.annotate p)
             let cil = time (fun () -> Backend.Cil.compile optimized.Value out)
-            let wasm = time (fun () -> Backend.Wasm.Codegen.compile optimized.Value (out + "-wasm"))
-            [ "parse (with imports and prelude)", parse; "type check", check; "lower to core", lower; "partial evaluation and strictness", optimize; "CIL code generation", cil; "wasm code generation", wasm ]
+            [ "parse (with imports and prelude)", parse; "type check", check; "lower to core", lower; "partial evaluation and strictness", optimize; "CIL code generation", cil ]
 
         // act
         let runs = List.init 3 (fun _ -> phases ())

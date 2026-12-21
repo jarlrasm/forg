@@ -1,6 +1,6 @@
 Cil = module where [
   import Util;
-  import Binary exposing [ Bytes ];
+  import Binary exposing [ Builder ];
 
   Instr = type
     | Simple Int Int
@@ -136,7 +136,7 @@ Cil = module where [
     else if n < 256 then Binary.join (Binary.byte byteForm) (Binary.byte n)
     else Binary.all [Binary.byte 254, Binary.byte wide, Binary.u16 n];
 
-  private encode is::List<Instr> labels::Map<Int, Int> at::Int parts::List<Bytes> =
+  private encode is::List<Instr> labels::Map<Int, Int> at::Int parts::List<Builder> =
     match is [
       [] -> Binary.all (List.reverse parts);
       [i, ...rest] -> match encodeOne labels at i [ b -> match at + size i [ next -> encode rest labels next (List.cons b parts) ] ]

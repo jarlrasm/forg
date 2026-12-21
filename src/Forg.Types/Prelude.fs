@@ -47,6 +47,10 @@ let core =
       "String.replace", "String -> String -> String -> String"
       "String.repeat", "Int -> String -> String"
       "String.toFloat", "String -> Maybe<Float>"
+      "Bytes.length", "Bytes -> Int"
+      "Bytes.get", "Int -> Bytes -> Int"
+      "Bytes.toList", "Bytes -> List<Int>"
+      "Bytes.fromList", "List<Int> -> Bytes"
       "Float.toBytes", "Float -> List<Int>"
       "Char.isDigit", "Int -> Bool"
       "Char.isAlpha", "Int -> Bool"
@@ -77,7 +81,7 @@ let targetOnly =
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
       "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
-      "File.readBytes", "String -> (Result<List<Int>, String> -> World -> World) -> World -> World", files
+      "File.readBytes", "String -> (Result<Bytes, String> -> World -> World) -> World -> World", files
       "File.writeText", "String -> String -> World -> World", files
       "File.writeBytes", "String -> List<Int> -> World -> World", files
       "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files
@@ -100,7 +104,8 @@ let builtinTypes =
       "Result", 2
       "Event", 0
       "Ref", 1
-      "Request", 0 ]
+      "Request", 0
+      "Bytes", 0 ]
 
 let source =
     """

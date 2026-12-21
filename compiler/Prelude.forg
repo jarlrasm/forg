@@ -37,6 +37,10 @@ Prelude = module where [
     ({ name = "String.replace", signature = "String -> String -> String -> String", targets = [] } :: Builtin),
     ({ name = "String.repeat", signature = "Int -> String -> String", targets = [] } :: Builtin),
     ({ name = "String.toFloat", signature = "String -> Maybe<Float>", targets = [] } :: Builtin),
+    ({ name = "Bytes.length", signature = "Bytes -> Int", targets = [] } :: Builtin),
+    ({ name = "Bytes.get", signature = "Int -> Bytes -> Int", targets = [] } :: Builtin),
+    ({ name = "Bytes.toList", signature = "Bytes -> List<Int>", targets = [] } :: Builtin),
+    ({ name = "Bytes.fromList", signature = "List<Int> -> Bytes", targets = [] } :: Builtin),
     ({ name = "Float.toBytes", signature = "Float -> List<Int>", targets = [] } :: Builtin),
     ({ name = "Char.isDigit", signature = "Int -> Bool", targets = [] } :: Builtin),
     ({ name = "Char.isAlpha", signature = "Int -> Bool", targets = [] } :: Builtin),
@@ -60,7 +64,7 @@ Prelude = module where [
     ({ name = "Console.readLine", signature = "(String -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Console.lines", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.readText", signature = "String -> (Result<String, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
-    ({ name = "File.readBytes", signature = "String -> (Result<List<Int>, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
+    ({ name = "File.readBytes", signature = "String -> (Result<Bytes, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.writeText", signature = "String -> String -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.writeBytes", signature = "String -> List<Int> -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.list", signature = "String -> (Result<List<String>, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
@@ -84,7 +88,8 @@ Prelude = module where [
     ({ typeName = "Result", arity = 2 } :: BuiltinType),
     ({ typeName = "Event", arity = 0 } :: BuiltinType),
     ({ typeName = "Ref", arity = 1 } :: BuiltinType),
-    ({ typeName = "Request", arity = 0 } :: BuiltinType)
+    ({ typeName = "Request", arity = 0 } :: BuiltinType),
+    ({ typeName = "Bytes", arity = 0 } :: BuiltinType)
   ];
 
   operatorMembers = [

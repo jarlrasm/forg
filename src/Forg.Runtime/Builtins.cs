@@ -92,6 +92,17 @@ public static class Builtins
                 : Data.Nothing;
         }),
 
+        ["Bytes.length"] = Fn.Of(b => new BigInteger(((Bytes)F(b)).Data.Length)),
+        ["Bytes.get"] = Fn.Of((i, b) =>
+        {
+            var data = ((Bytes)F(b)).Data;
+            var index = Int(i);
+            if (index < 0 || index >= data.Length)
+                throw new ForgRuntimeException($"Bytes.get: the index {index} is outside the {data.Length} bytes.");
+            return new BigInteger(data[(int)index]);
+        }),
+        ["Bytes.toList"] = Fn.Of(b => Data.FromEnumerable(((Bytes)F(b)).Data.Select(x => (object)new BigInteger(x)))),
+        ["Bytes.fromList"] = Fn.Of(xs => new Bytes(ByteArray(xs))),
         ["Float.toBytes"] = Fn.Of(f => Data.FromEnumerable(BitConverter.GetBytes((double)F(f)).Select(b => (object)new BigInteger(b)))),
         ["Char.isDigit"] = Fn.Of(c => IsAscii(c, ch => ch is >= '0' and <= '9')),
         ["Char.isAlpha"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z')),
@@ -164,7 +175,7 @@ public static class Builtins
             {
                 try
                 {
-                    return Data.Ok(ByteList(File.ReadAllBytes(Str(path))));
+                    return Data.Ok(new Bytes(File.ReadAllBytes(Str(path))));
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
@@ -173,7 +184,7 @@ public static class Builtins
             },
             sim => (Simulation.ReadFile(Str(path)),
                 sim.Files.TryGetValue(Str(path), out var text)
-                    ? Data.Ok(ByteList(System.Text.Encoding.UTF8.GetBytes(text)))
+                    ? Data.Ok(new Bytes(System.Text.Encoding.UTF8.GetBytes(text)))
                     : Data.Err($"Could not find file '{Str(path)}'.")),
             k)),
         ["File.writeText"] = Fn.Of((path, text, w) => Effects.Do(w, "File.writeText",
@@ -184,8 +195,8 @@ public static class Builtins
                 return Simulation.WriteFile(Str(path), Str(text));
             })),
         ["File.writeBytes"] = Fn.Of((path, bytes, w) => Effects.Do(w, "File.writeBytes",
-            () => File.WriteAllBytes(Str(path), Bytes(bytes)),
-            sim => Simulation.WriteBytes(Str(path), Bytes(bytes).Length))),
+            () => File.WriteAllBytes(Str(path), ByteArray(bytes)),
+            sim => Simulation.WriteBytes(Str(path), ByteArray(bytes).Length))),
 
         ["File.list"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.list",
             () =>
@@ -231,14 +242,7 @@ public static class Builtins
         }),
     };
 
-    private static object ByteList(byte[] bytes)
-    {
-        object list = Data.Nil;
-        for (var i = bytes.Length - 1; i >= 0; i--) list = Data.Cons(new System.Numerics.BigInteger(bytes[i]), list);
-        return list;
-    }
-
-    private static byte[] Bytes(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
+    private static byte[] ByteArray(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
 
     private static int[] CodePoints(string s) => s.EnumerateRunes().Select(r => r.Value).ToArray();
 

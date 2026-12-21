@@ -1165,8 +1165,16 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Runtime:** Fortsettelser etter en effekt og selve effektene kjører nå på egne tråder med 256 MB stakk
   (`BigStack` i `Forg.Runtime`), som hovedtråden. Før kjørte de på trådpoolen med vanlig stakk, og lange late
   kjeder ga stack overflow.
-- **`File.readBytes`:** `String -> (Result<List<Int>, String> -> World -> World) -> World -> World`, på `dotnet`
-  og `wasi`. `forgc` bruker den til å kopiere runtimen, og den trengs senere til å lese .NET-metadata.
+- **`Bytes`:** en innebygd type for binærdata med oppslag i konstant tid. `Bytes.length :: Bytes -> Int`,
+  `Bytes.get :: Int -> Bytes -> Int` (feil utenfor området), `Bytes.toList :: Bytes -> List<Int>` og
+  `Bytes.fromList :: List<Int> -> Bytes` (tar hvert tall modulo 256). `show` gir `Bytes.fromList [1, 2]`.
+  - På .NET er verdien klassen `Bytes` i `Forg.Runtime`. På wasm og i evaluatoren ved kompilering er den en
+    konstruktør med navnet `<bytes>`, som ikke kan skrives i forg, rundt en byte-array eller en liste.
+  - En `Bytes`-verdi blir ikke til en konstant ved kompilering. Den regnes ut når programmet kjører.
+- **`File.readBytes`:** `String -> (Result<Bytes, String> -> World -> World) -> World -> World`, på `dotnet` og
+  `wasi`. `forgc` bruker den til å kopiere runtimen og til å lese .NET-metadata.
+- **F#-backenden for wasm** har ikke `Bytes` eller `File.readBytes`. Den bygger derfor ikke lenger `forgc`;
+  testene bygger `forgc.wasm` med `forgc`.
 - **Evaluering ved kompilering (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
   - En lat tolk for Core, bygget som en abstrakt maskin (CEK) der fortsettelsen er en liste av rammer. Rekursjon i
     programmet bruker derfor ikke stakken til `forgc`.

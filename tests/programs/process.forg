@@ -20,6 +20,8 @@ Process = module where [
 
   isErr r = match r [ Ok _ -> False; Err _ -> True ];
 
+  test "bytes" = Bytes.length (Bytes.fromList [1, 2, 300]) == 3 && Bytes.get 2 (Bytes.fromList [1, 2, 300]) == 44 && Bytes.toList (Bytes.fromList [7, -1]) == [7, 255];
+
   test "float bytes" = Float.toBytes 0.0 == [0, 0, 0, 0, 0, 0, 0, 0] && Float.toBytes (-2.0) == [0, 0, 0, 0, 0, 0, 0, 192];
 
   test "exit is an event" = simulate [] (w -> Console.printError "e" w ! Process.exit 2) == [PrintError "e", Barrier, Exit 2]

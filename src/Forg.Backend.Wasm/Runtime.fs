@@ -25,7 +25,6 @@ let builtinArity =
       "Float.toBytes", 1
       "Console.readLine", 2
       "File.readText", 3
-      "File.readBytes", 3
       "File.writeText", 3
       "Time.sleep", 2
       "show", 1
@@ -155,7 +154,6 @@ type Runtime(b: Builder) =
     let readLine = fn "readLine" [] [ str ]
     let copyToMem = fn "copyToMem" [ str; I32 ] []
     let readFile = fn "readFile" [ a ] [ a ]
-    let bytesOf = fn "bytesOf" [ a ] [ a ]
     let writeFile = fn "writeFile" [ a; a ] []
     let writeBytes = fn "writeBytes" [ a; a ] []
     let argsList = fn "argsList" [] [ a ]
@@ -768,16 +766,6 @@ type Runtime(b: Builder) =
                 L 3; Call ok ]
         )
 
-        def bytesOf [ refNull T.Str; I32; anyref ] (
-            [ L 0; tagOf.[0]; tagOf.[1]
-              If(NoResult, [ L 0; Return ], [])
-              L 0; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; Call strOf; S 1
-              Call nil; S 3
-              L 1; ArrayLen; S 2
-              whileLoop [ L 2; I32Const 0; I32GtS ] [ L 2; I32Const 1; I32Sub; S 2; L 1; L 2; ArrayGetU T.Str; I64ExtendI32U; Call mkInt; L 3; Call cons; S 3 ]
-              L 3; Call ok ]
-        )
-
         def writeFile [ refNull T.Str; I32 ] (
             [ L 0; Call strOf; S 2; L 2; I32Const OutBuf; Call copyToMem
               I32Const 3; I32Const 1; I32Const OutBuf; L 2; ArrayLen; I32Const 9; I64Const 0x200040L; I64Const 0L; I32Const 0; I32Const 8; Call pathOpen
@@ -1073,7 +1061,6 @@ type Runtime(b: Builder) =
         )
 
         def "File.readText" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); Call readFile ]))
-        def "File.readBytes" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); Call readFile; Call bytesOf ]))
         def "File.writeText" [] (worldArg 2 @ arg 0 @ [ Seq(arg 1); Call writeFile ] @ world)
 
         def "Time.sleep" [] (
