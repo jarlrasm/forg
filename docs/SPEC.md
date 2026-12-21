@@ -1058,6 +1058,10 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
     dem for alle programmer og feiltester som ikke importerer fra .NET.
   - **Gjenstår:** import fra .NET. Det skal komme via en leser for .NET-metadata skrevet i forg, slik at det også
     virker når `forgc` kjører på wasm.
+- **Lowering og strictness (`compiler/Core.forg`, `compiler/Strictness.forg`):** De lager samme Core-program som
+  `Forg.Core` og `Forg.Strictness`, også med de samme variabelnumrene. `forg core <fil> [--strict]` og
+  `forgc core <fil> [--strict]` skriver programmet (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), og testene
+  sammenligner dem for alle programmer og for kompilatoren selv.
 - **Rettet feil:** Posisjonen i `Parsec` ble bygget som en kjede av late uttrykk, én per tegn. En lang strengliteral
   tømte stakken på wasmtime. `satisfy` regner nå ut posisjonen med en gang.
 - **Rettet feil:** `Console.print` på wasm mistet alt etter de første 64 kB når stdout var et rør under Node.

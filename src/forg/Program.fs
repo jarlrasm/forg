@@ -15,6 +15,7 @@ Usage:
   forg parse <file.forg>                  print the syntax tree of a file and the files it imports
   forg resolve <file.forg>                print the whole program after imports are resolved
   forg types <file.forg>                  print the type of every top-level definition
+  forg core <file.forg> [--strict]        print the program in the core language, before optimisation
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile and run
 
@@ -90,6 +91,20 @@ let main argv =
                 let passed = if tests > 0 then sprintf " %s passed." (plural tests "test") else ""
                 printfn "No errors in %s.%s" file passed
                 0
+            | Error ds -> report file source ds
+    | "core" :: file :: flags ->
+        match readSource file with
+        | None -> 1
+        | Some source ->
+            match Modules.load Prelude.modules Driver.libraryDirs file source Parser.parseModule with
+            | Ok loaded ->
+                match Check.check Prelude.DotNet loaded.Program with
+                | Ok c ->
+                    let lowered = Core.lower c
+                    let shown = if List.contains "--strict" flags then Strictness.annotate lowered else lowered
+                    printf "%s" (CoreText.programText shown)
+                    0
+                | Error ds -> report file source ds
             | Error ds -> report file source ds
     | [ "types"; file ] ->
         match readSource file with

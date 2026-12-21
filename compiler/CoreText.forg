@@ -1,0 +1,59 @@
+CoreText = module where [
+  import Core exposing [ CExpr; CPat; PrimOp ];
+  import Sexp;
+
+  private node head::String items::List<String> =
+    match items [
+      [] -> "(" ++ head ++ ")";
+      _ -> "(" ++ head ++ " " ++ String.join " " items ++ ")"
+    ];
+
+  private primName op::PrimOp =
+    match op [
+      Core.Add -> "Add"; Core.Sub -> "Sub"; Core.Mul -> "Mul"; Core.Div -> "Div"; Core.Mod -> "Mod";
+      Core.Eq -> "Eq"; Core.Neq -> "Neq"; Core.Lt -> "Lt"; Core.Le -> "Le"; Core.Gt -> "Gt"; Core.Ge -> "Ge";
+      Core.Append -> "Append"; Core.Merge -> "Merge"; Core.Then -> "Then"; Core.Fence -> "Barrier"
+    ];
+
+  private var v::Int = "v{v}";
+
+  private bool b::Bool = if b then "true" else "false";
+
+  pattern p::CPat =
+    match p [
+      Core.CPAny -> "_";
+      Core.CPBind v -> var v;
+      Core.CPCon tag name args -> node "pcon" (["{tag}", name] ++ List.map pattern args);
+      Core.CPBool b -> bool b;
+      Core.CPInt i -> show i;
+      Core.CPString s -> Sexp.quote s
+    ];
+
+  expr e::CExpr =
+    match e [
+      Core.CLocal v -> var v;
+      Core.CGlobal n -> node "global" [n];
+      Core.CBuiltin n -> node "builtin" [n];
+      Core.CInt i -> show i;
+      Core.CFloat f -> node "float" [show f];
+      Core.CString s -> Sexp.quote s;
+      Core.CBool b -> bool b;
+      Core.CApp f a -> node "app" [expr f, expr a];
+      Core.CLam v b -> node "lam" [var v, expr b];
+      Core.CLet binds body -> node "let" [node "" (List.map (b::Core.Bind -> node (var b.bindVar) [expr b.bindValue]) binds), expr body];
+      Core.CCon tag name fields args ->
+        let fs = match fields [ Just ns -> node "fields" ns; Nothing -> "-" ] in
+        node "con" (["{tag}", name, fs] ++ List.map expr args);
+      Core.CPrim op args -> node "prim" (List.cons (primName op) (List.map expr args));
+      Core.CIf c t f -> node "if" [expr c, expr t, expr f];
+      Core.CMatch s cases -> node "match" (List.cons (expr s) (List.map (c::Core.Case -> node "case" [pattern c.casePattern, expr c.caseBody]) cases));
+      Core.CField r i -> node "field" [expr r, "{i}"];
+      Core.CUpdate r sets -> node "update" (List.cons (expr r) (List.map (s::Core.FieldSet -> node "{s.setIndex}" [expr s.setValue]) sets));
+      Core.CConcat parts -> node "concat" (List.map (p -> match p [ Core.PText s -> Sexp.quote s; Core.PExpr x -> expr x ]) parts);
+      Core.CForce x -> node "force" [expr x]
+    ];
+
+  programText p::Core.Program =
+    String.join "\n" (List.map (g::Core.Global -> node "global" [g.globalName, expr g.globalExpr]) p.globals
+      ++ List.map (t::Core.Test -> node "test" [Sexp.quote t.testName, expr t.testExpr]) p.tests)
+]

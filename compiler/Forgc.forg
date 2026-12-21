@@ -6,21 +6,25 @@ Forgc = module where [
   import Modules;
   import Prelude;
   import Check;
+  import Core;
+  import CoreText;
+  import Strictness;
   import Diagnostics exposing [ Diagnostic ];
 
   Source = type | Source String String;
 
-  Options = type command::String, file::String, libraries::List<String>;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [] } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [] } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
       ["-I", dir, ...rest] -> optionsFrom rest { o | libraries = o.libraries ++ [dir] };
       [a, ...rest] ->
-        if o.command == "" then optionsFrom rest { o | command = a }
+        if String.startsWith "--" a then optionsFrom rest { o | flags = o.flags ++ [a] }
+        else if o.command == "" then optionsFrom rest { o | command = a }
         else if o.file == "" then optionsFrom rest { o | file = a }
         else optionsFrom rest o;
       [] -> o
@@ -30,12 +34,12 @@ Forgc = module where [
     "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports";
 
   private start o::Options world::World =
-    if o.command == "types" && o.file != "" then
+    if (o.command == "types" || o.command == "core") && o.file != "" then
       File.readText o.file (r ->
         match r [
           Ok text -> Modules.load preludeModules o.libraries o.file text (result ->
             match result [
-              Ok loaded -> typesOf loaded;
+              Ok loaded -> if o.command == "core" then coreOf o loaded else typesOf loaded;
               Err p -> report p.second p.first
             ]);
           Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w ! Process.exit 1
@@ -59,6 +63,14 @@ Forgc = module where [
     else Console.print usage world ! Process.exit (if o.command == "" then 0 else 1);
 
   private programOf loaded::Modules.Loaded = loaded.program;
+
+  private coreOf o::Options loaded::Modules.Loaded =
+    match Check.check "dotnet" loaded.program [
+      Ok c ->
+        let lowered = Core.lower c in
+        Console.print (CoreText.programText (if Util.contains "--strict" o.flags then Strictness.annotate lowered else lowered));
+      Err ds -> report loaded.sources ds
+    ];
 
   private typesOf loaded::Modules.Loaded =
     match Check.check "dotnet" loaded.program [
