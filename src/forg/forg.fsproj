@@ -17,6 +17,7 @@
     <ProjectReference Include="..\Forg.Backend.Cil\Forg.Backend.Cil.fsproj" />
     <ProjectReference Include="..\Forg.Diagnostics\Forg.Diagnostics.fsproj" />
     <ProjectReference Include="..\Forg.Runtime\Forg.Runtime.csproj" />
+    <ProjectReference Include="..\Forg.Backend.Wasm\Forg.Backend.Wasm.fsproj" />
   </ItemGroup>
 
 </Project>

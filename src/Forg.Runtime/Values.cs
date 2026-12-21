@@ -260,7 +260,7 @@ public static class Prims
             case string s:
                 return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
             case BigInteger i:
-                return i.ToString();
+                return i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             case double d:
                 var r = d.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
                 return r.Contains('.') || r.Contains('E') || r.Contains("Infinity") || r.Contains("NaN") ? r : r + ".0";

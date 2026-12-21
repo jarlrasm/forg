@@ -756,6 +756,33 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   konverteres og pakkes inn i objekter. Direkte `call` i den genererte koden ville fjerne det meste av resten.
 - **`Http.serve`:** lytter bare på `localhost` og svarer med tekst.
 
+### Milepæl 5 (første del): wasm-backend
+- **Kommandoer:**
+  - `forg build fil.forg --target wasm` gir `Modul.wasm`, som er en WasmGC-modul for WASI preview 1, og `Modul.mjs`.
+  - `forg run fil.forg --target wasm --host wasmtime|node` kjører den.
+  - Den samme `.wasm`-filen kjører på wasmtime (`wasmtime run -W gc=y,function-references=y --dir . Modul.wasm`) og
+    på Node 24 (`node Modul.mjs`, som bruker `node:wasi`).
+- **Ingen eksterne verktøy:** Kompilatoren skriver wasm-binærformatet selv (`src/Forg.Backend.Wasm/Wasm.fs`).
+- **Runtime-biblioteket** er skrevet som wasm-instruksjoner i en liten F#-DSL (`Runtime.fs`). Det inneholder thunks,
+  closures, data, show, likhet, lazy lister, World og WASI-I/O.
+- **Representasjon:** Samme som på .NET. Alt er `anyref`, thunks og closures er GC-structs, og strenger er UTF-8-arrays.
+- **Effekter** kjøres én om gangen i den rekkefølgen de legges på World, slik `simulate` gjør, men for ekte. Det er en
+  gyldig plan etter semantikken i §5, fordi barrierer og dataavhengigheter alltid respekteres.
+- **Tester:** Alle golden-programmene, unntatt .NET-importen, gir identisk utskrift på .NET, wasmtime og Node.
+  Testsuiten kjører dem på begge vertene.
+
+### Avvik på wasm
+- **`Int` er 64-bit.** Overflyt gir en kjørefeil, siden heltall med vilkårlig presisjon ikke er implementert på wasm ennå.
+  Tall i koden som er større enn 64 bit, gir en kompileringsfeil.
+- **Desimaltall:** `show` gir hele tall som `12.0` og andre med opptil 15 signifikante sifre, mens .NET gir korteste
+  eksakte form. Eksempel: `0.3` på wasm mot `0.30000000000000004` på .NET.
+- **Strenger:** `String.toUpper` og `String.toLower` endrer bare ASCII, `String.trim` fjerner bare ASCII-mellomrom,
+  og `String.length` teller kodepunkter, ikke grafemer.
+- **Ingen overlapp:** Effekter overlapper ikke ennå, heller ikke asynkron I/O.
+- **Ikke tilgjengelig på wasm:** `import dotnet`, `Http.*` og `simulate` når programmet kjører. Compile-time-tester
+  med `simulate` virker, fordi de kjøres av kompilatoren. Kompilatoren peker på stedet i koden.
+- **Ikke implementert ennå:** WIT-import, `export`, DOM og JSPI.
+
 Milepælene:
 
 1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med
@@ -763,5 +790,6 @@ Milepælene:
 2. Partiell evaluator med budsjett, compile-time-tester og `simulate`.
 3. Moduler som verdier, signaturer, abstrakte typer, implicits og `try`/`?`.
 4. .NET-import fra metadata, `export`, `Ref` og hendelseslister.
-5. Wasm-backend (WasmGC + WASI 0.3/JSPI).
+5. Wasm-backend (WasmGC + WASI). Første del er gjort. Gjenstår: heltall med vilkårlig presisjon og eksakt
+   formatering av desimaltall, asynkron overlapp av effekter (JSPI/WASI 0.3), WIT-import, `export` og DOM.
 6. Verktøy (LSP, grafvisualisering, REPL, formatter) og self-hosting.

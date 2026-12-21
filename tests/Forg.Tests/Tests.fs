@@ -114,6 +114,83 @@ type Programs() =
         Assert.Equal(2, reads.Length)
         Assert.Equal(reads[0], reads[1])
 
+/// Find a program on PATH (or where the wasmtime installer and snap put it).
+let private findExe (name: string) =
+    let home = Environment.GetFolderPath Environment.SpecialFolder.UserProfile
+
+    (Environment.GetEnvironmentVariable "PATH").Split(Path.PathSeparator)
+    |> Array.append [| Path.Combine(home, ".wasmtime", "bin"); "/snap/bin" |]
+    |> Array.map (fun d -> Path.Combine(d, name))
+    |> Array.tryFind File.Exists
+
+/// Run a compiled .wasm file on a host; None if the host is not installed.
+let private runWasm (host: string) (wasm: string) (stdin: string option) =
+    match findExe host with
+    | None -> None
+    | Some exe ->
+        let _, args = Driver.wasmCommand host wasm
+        let psi = ProcessStartInfo(exe)
+
+        for a in args do
+            psi.ArgumentList.Add a
+
+        psi.WorkingDirectory <- Path.GetDirectoryName wasm
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        psi.RedirectStandardInput <- true
+        use p = Process.Start psi
+
+        match stdin with
+        | Some text -> p.StandardInput.Write text
+        | None -> ()
+
+        p.StandardInput.Close()
+        let out = p.StandardOutput.ReadToEndAsync()
+        let err = p.StandardError.ReadToEndAsync()
+        p.WaitForExit()
+        Some(out.Result, err.Result, p.ExitCode)
+
+type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Names =
+        sources "programs"
+        |> Array.collect (fun n -> [| [| n[0]; box "wasmtime" |]; [| n[0]; box "node" |] |])
+
+    /// Every program gives the same output on wasm as on .NET (the same golden files), on both hosts.
+    [<Theory>]
+    [<MemberData("Names")>]
+    member _.``program output on wasm matches golden file``(name: string, host: string) =
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let source = File.ReadAllText file
+        let work = workDir (name + "-wasm-" + host)
+
+        match Driver.buildWasm (relative file) source (Path.Combine(work, "bin")) with
+        | Error ds when ds |> List.exists (fun d -> d.Title = "NOT AVAILABLE ON WASM") ->
+            output.WriteLine(sprintf "%s uses things that are not available on wasm; skipped." name)
+        | Error ds -> failwithf "%s did not compile for wasm:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
+        | Ok(wasm, _) ->
+            let input = Path.Combine(dir "programs", name + ".in")
+            let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+
+            match runWasm host wasm stdin with
+            | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+            | Some(out, err, code) ->
+                Assert.True((code = 0), sprintf "%s on %s exited with %d:\n%s" name host code err)
+                Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
+
+    static member ErrorNames = sources "errors-wasm"
+
+    [<Theory>]
+    [<MemberData("ErrorNames")>]
+    member _.``wasm error message matches golden file``(name: string) =
+        let file = Path.Combine(dir "errors-wasm", name + ".forg")
+        let source = File.ReadAllText file
+        let rel = relative file
+
+        match Driver.buildWasm rel source (Path.Combine(workDir (name + "-wasm-error"), "bin")) with
+        | Ok _ -> failwithf "%s was expected to fail on wasm" name
+        | Error ds -> golden (Path.Combine(dir "errors-wasm", name + ".txt")) (Driver.renderDiagnostics false rel source ds)
+
 type Servers() =
     [<Fact>]
     member _.``requests arrive as a lazy list and are answered``() =

@@ -9,10 +9,14 @@ let private usage =
 
 Usage:
   forg check <file.forg>                  type check a file
-  forg build <file.forg> [-o <dir>]       compile to <dir>/<Module>.dll (default: ./out)
-  forg run <file.forg> [--dump-graph]     compile and run
+  forg build <file.forg> [-o <dir>] [--target dotnet|wasm]
+                                          compile to <dir>/<Module>.dll or .wasm (default: ./out)
+  forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
+                                          compile and run
 
 Run a built program with: dotnet <dir>/<Module>.dll
+                      or: wasmtime run --dir . <dir>/<Module>.wasm
+                      or: node <dir>/<Module>.mjs
 """
 
 let private useColor () =
@@ -56,33 +60,57 @@ let main argv =
                 0
             | Error ds -> report file source ds
     | "build" :: file :: rest ->
-        let outDir =
-            match rest with
-            | [ "-o"; dir ] -> dir
-            | _ -> "out"
+        let rec option name =
+            function
+            | o :: v :: _ when o = name -> Some v
+            | _ :: tl -> option name tl
+            | [] -> None
+
+        let outDir = option "-o" rest |> Option.defaultValue "out"
+        let wasm = option "--target" rest = Some "wasm"
 
         match readSource file with
         | None -> 1
         | Some source ->
-            match Driver.build file source outDir with
-            | Ok(dll, warnings) ->
+            match (if wasm then Driver.buildWasm else Driver.build) file source outDir with
+            | Ok(output, warnings) ->
                 printDiagnostics file source warnings
-                printfn "Built %s" dll
+                printfn "Built %s" output
                 0
             | Error ds -> report file source ds
     | "run" :: file :: rest ->
+        let rec option name =
+            function
+            | o :: v :: _ when o = name -> Some v
+            | _ :: tl -> option name tl
+            | [] -> None
+
+        let rec others =
+            function
+            | ("--target" | "--host") :: _ :: tl -> others tl
+            | "--dump-graph" :: tl -> others tl
+            | a :: tl -> a :: others tl
+            | [] -> []
+
         match readSource file with
         | None -> 1
         | Some source ->
             let dumpGraph = List.contains "--dump-graph" rest
-            let args = rest |> List.filter (fun a -> a <> "--dump-graph")
+            let wasm = option "--target" rest = Some "wasm"
             let outDir = Path.Combine(Path.GetTempPath(), "forg-run", Path.GetFileNameWithoutExtension(file) + "-" + string (abs (hash (Path.GetFullPath file))))
 
-            match Driver.build file source outDir with
-            | Ok(dll, warnings) ->
-                printDiagnostics file source warnings
-                Driver.runDll dll dumpGraph args
-            | Error ds -> report file source ds
+            if wasm then
+                match Driver.buildWasm file source outDir with
+                | Ok(output, warnings) ->
+                    printDiagnostics file source warnings
+                    Driver.runWasm (option "--host" rest |> Option.defaultValue "wasmtime") output
+                | Error ds -> report file source ds
+            else
+                match Driver.build file source outDir with
+                | Ok(dll, warnings) ->
+                    printDiagnostics file source warnings
+                    Driver.runDll dll dumpGraph (others rest)
+                | Error ds -> report file source ds
     | _ ->
         printf "%s" usage
         if argv.Length = 0 || argv[0] = "--help" || argv[0] = "-h" then 0 else 1

@@ -1,0 +1,10 @@
+-- NOT AVAILABLE ON WASM --------------------- tests/errors-wasm/not-on-wasm.forg
+
+This program uses something the WebAssembly target does not support:
+
+3│     Http.serve 8080 (requests -> w -> w) world
+       ^^^^^^^^^^
+
+`Http.serve` is not available on wasm yet.
+
+Hint: Build it for .NET instead (without `--target wasm`).

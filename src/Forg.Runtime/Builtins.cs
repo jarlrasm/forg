@@ -110,7 +110,7 @@ public static class Builtins
         ["String.split"] = Fn.Of((sep, s) => Data.FromEnumerable(Str(s).Split(Str(sep)))),
         ["String.toInt"] = Fn.Of(s => BigInteger.TryParse(Str(s).Trim(), System.Globalization.NumberStyles.AllowLeadingSign,
             System.Globalization.CultureInfo.InvariantCulture, out var i) ? Data.Just(i) : Data.Nothing),
-        ["String.fromInt"] = Fn.Of(i => Int(i).ToString()),
+        ["String.fromInt"] = Fn.Of(i => Int(i).ToString(System.Globalization.CultureInfo.InvariantCulture)),
 
         // --- numbers ---
         ["Int.toFloat"] = Fn.Of(i => (double)Int(i)),
