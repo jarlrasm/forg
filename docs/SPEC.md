@@ -1079,12 +1079,18 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Callbacks (§9.2) på .NET:** En delegattype som returnerer `Task` eller `Task<B>` blir en forg-funksjon med
   `World` til slutt, og runtime lager delegaten (`src/Forg.Runtime/Callbacks.cs`). Testes av
   `tests/programs/callbacks.forg` (`Task.Run`) og `CallbackRule` i testene.
+  - Delegater går bare fra forg til .NET. Et medlem som gir en delegat tilbake til forg (`IApplicationBuilder.Build`),
+    kan ikke importeres, og feilmeldingen sier hvorfor.
+  - Et argument til en callback som kan være `null` (`Nullable<T>`, eller en referansetype merket som nullable), blir
+    `Maybe`. Får et annet argument `null`, feiler `Task`-en med en melding som nevner argumentet.
 - **Mer fra `import dotnet`:**
   - `get_X` og `set_X` kan importeres ved navn, så egenskaper kan settes (`HttpResponse.set_StatusCode`) og indeksere
     leses (`IHeaderDictionary.get_Item`).
   - Et interface har også medlemmene fra interfacene det arver (`IHeaderDictionary.Keys`).
   - En annotasjon kan bruke en subklasse der .NET venter en basistype eller et interface, som
-    `RunExtensions.Run :: WebApplication -> …` der metoden tar `IApplicationBuilder`.
+    `RunExtensions.Run :: WebApplication -> …` der metoden tar `IApplicationBuilder`. Det gjelder også mottakeren av
+    en instansmetode (`TextWriter.Write :: StringWriter -> String -> World`).
+  - Når både en `char`- og en `string`-overload passer, velges `string`.
   - Typer finnes i alle assemblies i de delte rammeverkene, også ASP.NET Core. Kompilatoren refererer
     `Microsoft.AspNetCore.App`, og et program får det i `runtimeconfig.json` bare når det importerer noe derfra.
 - **`simulateValue`** er en ny innebygd funksjon i kjernen (§8.2).
@@ -1097,7 +1103,10 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Rettet feil:** En barriere (`!`) eller `&` skjulte feil i effektene før seg, så programmet endte med kode 0 selv
   om en effekt hadde feilet. Feilen følger nå med videre, og effektene etter barrieren kjøres fortsatt (§5.6).
 - **Rettet feil:** Effekter på samme objekt ventet på hverandre i den rekkefølgen de ble lagt på World. En effekt etter
-  en `!` kunne da vente på en effekt som `!` selv ventet på, og programmet hang. Regelen i §9.3 er presisert.
+  en `!` kunne da vente på en effekt som `!` selv ventet på, og programmet hang. Regelen i §9.3 er presisert. Ventingen
+  holder ingen tråd, så mange effekter på én `Ref` binder ikke opp trådpoolen (`tests/programs/contention.forg`).
+- **Abstrakte typer i `<Modul>Sig`** (`T :: type`) må defineres som en type i `module.forg` eller målfilen, ellers lister
+  `MISSING MEMBERS` dem. Typen er ikke forseglet: brukere av biblioteket ser hva `T` er.
 
 ### Avvik fra designet for Http og Json
 - **Ruting:** Listeuttrykk har ikke `...rest`, så ruting skrives `match List.cons req.method req.path [ … ]` og ikke
@@ -1110,15 +1119,17 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   ikke skal lage `Request`-literaler.
 - **`Config`** har også `address` (standard `0.0.0.0`). `HttpError` er `ReadError String | InvalidBody String`.
 - **500:** En handler som aldri svarer, gir 500 med teksten «The handler did not respond.». En handler som krasjer
-  før den svarer, gir 500 fra ASP.NET med tom kropp.
-- **Stier:** `req.path` dekodes én gang fra den kodede stien (`PathString.ToUriComponent`). En `%2F` i et ledd blir
-  stående som teksten `%2F`.
+  før den svarer, gir 500 fra ASP.NET med tom kropp. Kan ikke serveren starte, avslutter programmet med kode 1.
+- **Stier og query:** `req.path` er URL-dekodet, også `%2F`. Kestrel dekoder `%25` før resten, så `%252F` blir også
+  `/`; biblioteket ser ikke den rå stien, fordi `IHttpRequestFeature.RawTarget` krever en generisk metode.
+  I query er `+` et mellomrom. `Http.simulate` dekoder på samme måte, og testene sjekker begge.
 - **Tester:** Http-testene ligger i `tests/servers/http.forg` og ikke i `lib/Http/tests.forg`, siden bare .NET finnes ennå.
 - **Implicits:** Implisitte parametre velges før typen er kjent. `HttpJson.read req (r -> …)` er derfor tvetydig til
   fortsettelsen annoteres, som `(r::Result<List<Int>, Http.HttpError> -> …)`.
 - **Json** har i tillegg `pair`, `describe`, `toValue`, `fromValue` og hjelperne `string`, `float`, `int`, `bool`, `list`,
   `andThen` og `map` for `FromJson`-instanser. `JsonError` er `SyntaxError String | Expected String Value |
-  MissingField String`. Heltall skrives uten desimaler, og `NaN` og uendelig blir `null`.
+  MissingField String`. Heltall skrives uten desimaler, og `NaN` og uendelig blir `null`. Et surrogat uten partner
+  i en `\u`-escape blir U+FFFD.
 - **Node:** `wasi.node.forg` mangler. Det krever JS-import og asynkrone effekter på wasm (milepæl 5).
 
 Milepælene:
