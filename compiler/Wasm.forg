@@ -21,7 +21,7 @@ Wasm = module where [
     | Loop BlockType List<Instr>
     | If BlockType List<Instr> List<Instr>
     | Br Int | BrIf Int | Return
-    | Call Int | CallRef Int | ReturnCallRef Int
+    | Call Int | CallRef Int | ReturnCall Int | ReturnCallRef Int
     | Drop | Select
     | LocalGet Int | LocalSet Int | LocalTee Int | GlobalGet Int | GlobalSet Int
     | I32Load8U Int | I32Load Int | I64Load Int | I32Store8 Int | I32Store Int | I64Store Int
@@ -138,6 +138,7 @@ Wasm = module where [
       Return -> op 15;
       Call f -> join (op 16) (u32 f);
       CallRef t -> join (op 20) (u32 t);
+      ReturnCall f -> join (op 18) (u32 f);
       ReturnCallRef t -> join (op 21) (u32 t);
       Drop -> op 26; Select -> op 27;
       LocalGet n -> join (op 32) (u32 n);

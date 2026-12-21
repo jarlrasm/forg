@@ -8,7 +8,15 @@ WasmCodegen = module where [
 
   Location = type | Arg | EnvSlot Int | Local Int;
 
-  Job = type | LambdaJob String Int List<Int> Int CExpr | ThunkJob String Int List<Int> CExpr;
+  Job = type
+    | LambdaJob String Int List<Int> Int CExpr
+    | ThunkJob String Int List<Int> CExpr
+    | DirectJob String Int List<Int> CExpr
+    | CurriedJob String Int Int Int Int;
+
+  Direct = type directIndex::Int, directArity::Int;
+
+  GlobalInit = type | ThunkInit Int | ClosureInit Int;
 
   Fn = type vars::Map<Int, Location>, localTypes::List<ValType>, localCount::Int, params::Int;
 
@@ -28,6 +36,9 @@ WasmCodegen = module where [
     builtins::Map<String, Int>,
     builtinOrder::List<String>,
     globalNames::Map<String, Int>,
+    directs::Map<String, Direct>,
+    constants::Map<String, Int>,
+    constantInits::List<List<Instr>>,
     front::List<Job>,
     back::List<Job>,
     failure::Maybe<Util.Pair<String, String>>,
@@ -115,6 +126,30 @@ WasmCodegen = module where [
             C (x::Cg -> match Map.insert n g x.builtins [ builtins -> match (x.builtinOrder ++ [n]) [ order -> Out g { x | builtins = builtins, builtinOrder = order } ] ]))
       ]);
 
+  private constant key::String t::ValType empty::Instr make::C<List<Instr>> =
+    get |> andThen (s::Cg ->
+      match Map.get key s.constants [
+        Just g -> ret [GlobalGet g];
+        Nothing -> make |> andThen (init -> newGlobal t [empty] |> andThen (g ->
+          C (x::Cg -> match Map.insert key g x.constants [ constants -> match List.cons (init ++ [GlobalSet g]) x.constantInits [ inits ->
+            Out [GlobalGet g] { x | constants = constants, constantInits = inits } ] ])))
+      ]);
+
+  private intConstant i::Int = constant "I {i}" a (RefNull Any) (ret [I64Const i, StructNew tInt]);
+
+  private fieldNames ns::List<String> =
+    constant ("N " ++ String.join " " ns) (Wasm.refNull tEnv) (RefNull (Idx tEnv)) (collect str ns |> map (is -> is ++ [ArrayNewFixed tEnv (List.length ns)]));
+
+  private namesOf names =
+    match names [
+      Nothing -> ret [RefNull (Idx tEnv)];
+      Just ns -> fieldNames ns
+    ];
+
+  private nullary tag::Int n::String names =
+    constant ("C {tag} {n} {Util.isJust names}") a (RefNull Any)
+      (namesOf names |> andThen (cn -> str n |> map (sn -> [I32Const tag] ++ sn ++ [GlobalGet WasmRuntime.emptyEnv] ++ cn ++ [StructNew tData])));
+
   private loadVar v::Int =
     get |> map (s::Cg -> match Map.get v s.fn.vars [
       Just Arg -> [LocalGet 1];
@@ -152,31 +187,28 @@ WasmCodegen = module where [
       Core.CGlobal n -> get |> map (s::Cg -> [GlobalGet (Util.withDefault 0 (Map.get n s.globalNames))]);
       Core.CBuiltin n -> builtinGlobal n |> map (g -> [GlobalGet g]);
       Core.CInt i ->
-        if i >= minI64 && i <= maxI64 then ret [I64Const i, StructNew tInt]
+        if i >= minI64 && i <= maxI64 then intConstant i
         else
           let limbs = limbsOf (if i < 0 then 0 - i else i) in
           ret ([I32Const (if i < 0 then 1 else 0)] ++ List.map I32Const limbs ++ [ArrayNewFixed tLimbs (List.length limbs), StructNew tBig]);
       Core.CFloat x -> ret [F64Const x, StructNew tFloat];
       Core.CString s -> str s;
       Core.CBool v -> ret [I32Const (if v then 1 else 0), RefI31];
-      Core.CApp f x -> expr f |> andThen (cf -> lazy x |> map (cx -> cf ++ cx ++ [Call WasmRuntime.apply]));
+      Core.CApp f x -> application False e (expr f |> andThen (cf -> lazy x |> map (cx -> cf ++ cx ++ [Call WasmRuntime.apply])));
       Core.CLam v body ->
         let free = Strictness.freeVars e in
         lambda free v body |> andThen (index -> refFunc index |> andThen (r -> envOf free |> map (env -> [r] ++ env ++ [StructNew tClosure])));
       Core.CLet binds body ->
         Util.pair binds body |> letCode |> andThen (code -> expr body |> map (b -> code ++ b));
-      Core.CCon tag n fieldNames args ->
-        (match args [
-          [] -> ret [GlobalGet WasmRuntime.emptyEnv];
-          _ -> collect lazy args |> map (fs -> fs ++ [ArrayNewFixed tEnv (List.length args)])
-        ]) |> andThen (fields ->
-          (match fieldNames [
-            Nothing -> ret [RefNull (Idx tEnv)];
-            Just ns -> collect str ns |> map (is -> is ++ [ArrayNewFixed tEnv (List.length ns)])
-          ]) |> andThen (names ->
-            str n |> map (sn -> [I32Const tag] ++ sn ++ fields ++ names ++ [StructNew tData])));
-      Core.CPrim op args -> collect lazy args |> map (is -> is ++ [Call (primFn op)]);
-      Core.CIf c t f -> expr c |> andThen (cc -> expr t |> andThen (ct -> expr f |> map (cf -> cc ++ [Call WasmRuntime.isTrue, If (Result a) ct cf])));
+      Core.CCon tag n names [] -> nullary tag n names;
+      Core.CCon tag n names args ->
+        collect lazy args |> andThen (fields ->
+          namesOf names |> andThen (cn ->
+            str n |> map (sn -> [I32Const tag] ++ sn ++ fields ++ [ArrayNewFixed tEnv (List.length args)] ++ cn ++ [StructNew tData])));
+      Core.CPrim op args ->
+        collect (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args)
+          |> map (is -> is ++ [Call (primFn op)]);
+      Core.CIf c t f -> condition c |> andThen (cc -> expr t |> andThen (ct -> expr f |> map (cf -> cc ++ [If (Result a) ct cf])));
       Core.CMatch s cases -> matchCode s cases expr;
       Core.CField r i -> expr r |> map (cr -> cr ++ [I32Const i, Call WasmRuntime.field]);
       Core.CForce x -> expr x |> map (cx -> cx ++ [Call WasmRuntime.force]);
@@ -185,6 +217,145 @@ WasmCodegen = module where [
       Core.CConcat parts ->
         collect (p -> match p [ Core.PText s -> str s; Core.PExpr x -> expr x |> map (cx -> cx ++ [Call WasmRuntime.showInterp]) ]) parts
           |> map (is -> is ++ [ArrayNewFixed tEnv (List.length parts), Call WasmRuntime.concatParts])
+    ];
+
+  private forcesArgument op i::Int =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True; Core.Div -> True; Core.Mod -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      Core.Append -> i == 0;
+      _ -> False
+    ];
+
+  private strict e::CExpr =
+    match e [
+      Core.CInt _ -> expr e; Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e;
+      _ -> expr e |> map (c -> c ++ [Call WasmRuntime.force])
+    ];
+
+  private condition e::CExpr =
+    match e [
+      Core.CBool v -> ret [I32Const (if v then 1 else 0)];
+      Core.CPrim op [x, y] -> match comparison op [
+        Just check -> strict x |> andThen (cx -> strict y |> map (cy -> cx ++ cy ++ check));
+        Nothing -> truth e
+      ];
+      Core.CIf c t f -> condition c |> andThen (cc -> condition t |> andThen (ct -> condition f |> map (cf -> cc ++ [If (Result I32) ct cf])));
+      _ -> truth e
+    ];
+
+  private truth e::CExpr = expr e |> map (c -> c ++ [Call WasmRuntime.isTrue]);
+
+  private comparison op =
+    match op [
+      Core.Eq -> Just [Call WasmRuntime.equal];
+      Core.Neq -> Just [Call WasmRuntime.equal, I32Eqz];
+      Core.Lt -> Just [Call WasmRuntime.compareFn, I32Const 0, I32LtS];
+      Core.Le -> Just [Call WasmRuntime.compareFn, I32Const 0, I32LeS];
+      Core.Gt -> Just [Call WasmRuntime.compareFn, I32Const 0, I32GtS];
+      Core.Ge -> Just [Call WasmRuntime.compareFn, I32Const 0, I32GeS];
+      _ -> Nothing
+    ];
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f x -> spine f (List.cons x args);
+      f -> Util.pair f args
+    ];
+
+  private application inTail::Bool e::CExpr otherwise =
+    let sp = spine e [] in
+    match sp.first [
+      Core.CLam _ _ -> applied inTail sp.first sp.second;
+      Core.CGlobal n -> get |> andThen (s::Cg ->
+        match Map.get n s.directs [
+          Just d -> if List.length sp.second >= d.directArity then directCall inTail d sp.second else otherwise;
+          Nothing -> otherwise
+        ]);
+      Core.CBuiltin n ->
+        let arity = WasmRuntime.arityOf n in
+        if arity > 0 && List.length sp.second >= arity && String.startsWith "interop:" n == False then
+          builtinGlobal n |> next (callWith inTail arity (WasmRuntime.impl n) (c -> c ++ [ArrayNewFixed tEnv arity]) sp.second)
+        else otherwise;
+      _ -> otherwise
+    ];
+
+  private directCall inTail::Bool d::Direct args::List<CExpr> = callWith inTail d.directArity d.directIndex (c -> c) args;
+
+  private callWith inTail::Bool arity::Int target::Int pack args::List<CExpr> =
+    let rest = Util.drop arity args in
+    collect lazy (List.take arity args) |> map pack |> andThen (now ->
+      if inTail && List.length rest == 0 then ret (now ++ [ReturnCall target])
+      else if inTail then
+        collect (x -> lazy x |> map (cx -> cx ++ [Call WasmRuntime.apply])) (Util.dropLast rest) |> andThen (middle ->
+          tailApply (Util.withDefault (Core.CBool False) (Util.last rest)) |> map (final -> now ++ [Call target] ++ middle ++ final))
+      else collect (x -> lazy x |> map (cx -> cx ++ [Call WasmRuntime.apply])) rest |> map (more -> now ++ [Call target] ++ more));
+
+  private tailApply x::CExpr =
+    newLocal (Wasm.refNull tClosure) |> andThen (closure -> lazy x |> map (cx ->
+      [Call WasmRuntime.force, RefCast (Idx tClosure), LocalTee closure, StructGet tClosure 1] ++ cx
+        ++ [LocalGet closure, StructGet tClosure 0, ReturnCallRef tCode]));
+
+  private applied inTail::Bool f::CExpr args::List<CExpr> =
+    let lam = lambdas f in
+    let n = Util.min (List.length lam.first) (List.length args) in
+    let body = List.foldl (p b -> Core.CLam p b) lam.second (List.reverse (Util.drop n lam.first)) in
+    let rest = List.foldl (x acc -> Core.CApp acc x) body (Util.drop n args) in
+    collect (pa::Util.Pair<Int, CExpr> ->
+        lazy pa.second |> andThen (code -> newLocal a |> andThen (l -> setVar pa.first (Local l) |> next (ret (code ++ [LocalSet l])))))
+        (Util.zip (List.take n lam.first) (List.take n args))
+      |> andThen (binds -> (if inTail then tail rest else expr rest) |> map (b -> binds ++ b));
+
+  private isForced e::CExpr = match e [ Core.CForce _ -> True; _ -> False ];
+
+  private constructed e::CExpr =
+    match e [
+      Core.CCon tag n _ args -> Just (Constructed tag n args);
+      _ ->
+        let sp = spine e [] in
+        match sp.first [
+          Core.CLam _ _ ->
+            let lam = lambdas sp.first in
+            match lam.second [
+              Core.CCon tag n _ fields ->
+                if List.length lam.first == List.length sp.second && sameLocals fields lam.first then Just (Constructed tag n sp.second) else Nothing;
+              _ -> Nothing
+            ];
+          _ -> Nothing
+        ]
+    ];
+
+  Constructed = type | Constructed Int String List<CExpr>;
+
+  private sameLocals fields::List<CExpr> params::List<Int> =
+    match fields [
+      [] -> params == [];
+      [f, ...rest] -> match params [
+        [] -> False;
+        [p, ...ps] -> match f [ Core.CLocal v -> v == p && sameLocals rest ps; _ -> False ]
+      ]
+    ];
+
+  private rebuildsScrutinee p::CPat body::CExpr =
+    match p [
+      Core.CPCon tag n subs -> match constructed body [
+        Just (Constructed tag2 n2 args) -> tag == tag2 && n == n2 && List.length subs == List.length args && Util.all rebuildsField (Util.zip subs args);
+        Nothing -> False
+      ];
+      _ -> False
+    ];
+
+  private rebuildsField sa::Util.Pair<CPat, CExpr> =
+    match sa.first [
+      Core.CPBind v -> match sa.second [ Core.CLocal w -> v == w; _ -> False ];
+      Core.CPBool b -> match sa.second [ Core.CBool c -> b == c; _ -> False ];
+      _ -> False
     ];
 
   private mapC f xs =
@@ -196,11 +367,18 @@ WasmCodegen = module where [
   LetSlot = type slotLocal::Int, slotIndex::Int, slotFree::List<Int>;
 
   private letCode p::Util.Pair<List<Core.Bind>, CExpr> =
+    lazyLets (List.filter (b::Core.Bind -> isForced b.bindValue == False) p.first)
+      |> andThen (code ->
+        collect (b::Core.Bind -> expr b.bindValue |> andThen (c -> newLocal a |> andThen (l -> setVar b.bindVar (Local l) |> next (ret (c ++ [LocalSet l])))))
+            (List.filter (b::Core.Bind -> isForced b.bindValue) p.first)
+          |> map (eager -> code ++ eager));
+
+  private lazyLets binds::List<Core.Bind> =
     mapC (b::Core.Bind ->
         let free = Strictness.freeVars b.bindValue in
         thunkFn free b.bindValue |> andThen (index -> newLocal (Wasm.refNull tThunk) |> andThen (l ->
           setVar b.bindVar (Local l) |> next (ret ({ slotLocal = l, slotIndex = index, slotFree = free } :: LetSlot)))))
-      p.first
+      binds
       |> andThen (slots ->
         collect (t::LetSlot -> refFunc t.slotIndex |> map (r -> [I32Const 0, r, RefNull (Idx tEnv), RefNull Any, StructNew tThunk, LocalSet t.slotLocal])) slots
           |> andThen (create ->
@@ -213,19 +391,16 @@ WasmCodegen = module where [
 
   private matchCode s::CExpr cases::List<Core.Case> body =
     newLocal a |> andThen (value ->
-      collect (c::Core.Case -> testPattern value c.casePattern |> andThen (t -> body c.caseBody |> map (b -> [Block NoResult (t ++ b ++ [Br 1])]))) cases
+      collect (c::Core.Case -> testPattern value c.casePattern |> andThen (t ->
+          (if rebuildsScrutinee c.casePattern c.caseBody then ret [LocalGet value] else body c.caseBody) |> map (b -> [Block NoResult (t ++ b ++ [Br 1])]))) cases
         |> andThen (armCode -> expr s |> andThen (cs ->
           str "Internal error: no branch of a match applied." |> map (msg ->
             cs ++ [Call WasmRuntime.force, LocalSet value, Block (Result a) (armCode ++ msg ++ [Call WasmRuntime.panic, Unreachable])]))));
 
   private tail e::CExpr =
     match e [
-      Core.CApp f x ->
-        newLocal (Wasm.refNull tClosure) |> andThen (closure ->
-          expr f |> andThen (cf -> lazy x |> map (cx ->
-            cf ++ [Call WasmRuntime.force, RefCast (Idx tClosure), LocalTee closure, StructGet tClosure 1] ++ cx
-              ++ [LocalGet closure, StructGet tClosure 0, ReturnCallRef tCode])));
-      Core.CIf c t f -> expr c |> andThen (cc -> tail t |> andThen (ct -> tail f |> map (cf -> cc ++ [Call WasmRuntime.isTrue, If (Result a) ct cf])));
+      Core.CApp f x -> application True e (expr f |> andThen (cf -> tailApply x |> map (ct -> cf ++ ct)));
+      Core.CIf c t f -> condition c |> andThen (cc -> tail t |> andThen (ct -> tail f |> map (cf -> cc ++ [If (Result a) ct cf])));
       Core.CLet binds body ->
         expr (Core.CLet binds (Core.CBool False)) |> andThen (code ->
           match List.reverse code [
@@ -292,8 +467,45 @@ WasmCodegen = module where [
           |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
       ThunkJob owner index free body -> ownedBy owner |> next (
         withFn ({ vars = envVars free, localTypes = [], localCount = 0, params = 1 } :: Fn) (expr body)
-          |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r))
+          |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
+      DirectJob owner index params body ->
+        let vars = List.foldl (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Local iv.first) acc) Map.empty (Util.indexed params) in
+        ownedBy owner |> next (
+          withFn ({ vars = vars, localTypes = [], localCount = 0, params = List.length params } :: Fn) (tail body)
+            |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
+      CurriedJob owner first direct arity i -> ownedBy owner |> next (
+        withFn emptyFn (curriedStep first direct arity i)
+          |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody (first + i - 1) r))
     ];
+
+  private curriedStep first::Int direct::Int arity::Int i::Int =
+    if i == arity then
+      ret (Util.concatMap (j -> [LocalGet 0, I32Const j, ArrayGet tEnv]) (List.range 0 (arity - 2)) ++ [LocalGet 1, ReturnCall direct])
+    else refFunc (first + i) |> map (r ->
+      [r] ++ Util.concatMap (j -> [LocalGet 0, I32Const j, ArrayGet tEnv]) (List.range 0 (i - 2)) ++ [LocalGet 1, ArrayNewFixed tEnv i, StructNew tClosure]);
+
+  private registerDirect g::Core.Global =
+    match (lambdas g.globalExpr).first [
+      [] -> ret [];
+      ps -> declareFn (g.globalName ++ "$direct") (List.map (_ -> a) ps) [a] |> andThen (index ->
+        modify (s::Cg -> { s | directs = Map.insert g.globalName ({ directIndex = index, directArity = List.length ps } :: Direct) s.directs }) |> next (ret []))
+    ];
+
+  private globalInit g::Core.Global =
+    get |> andThen (s::Cg ->
+      match Map.get g.globalName s.directs [
+        Just d ->
+          let lam = lambdas g.globalExpr in
+          enqueue (DirectJob g.globalName d.directIndex lam.first lam.second) |> next (curried g.globalName d);
+        Nothing -> thunkFn [] g.globalExpr |> map ThunkInit
+      ]);
+
+  private curried owner::String d::Direct =
+    mapC (i -> declareTyped (owner ++ "$curried") tCode) (List.range 1 d.directArity) |> andThen (indexes ->
+      match indexes [
+        [first, ..._] -> mapC (i -> enqueue (CurriedJob owner first d.directIndex d.directArity i)) (List.range 1 d.directArity) |> next (ret (ClosureInit first));
+        [] -> ret (ClosureInit 0)
+      ]);
 
   private drain =
     get |> andThen (s::Cg ->
@@ -363,11 +575,12 @@ WasmCodegen = module where [
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
       globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
-      globalNames = Map.empty, front = [], back = [], failure = Nothing, owner = ""
+      globalNames = Map.empty, directs = Map.empty, constants = Map.empty, constantInits = [], front = [], back = [], failure = Nothing, owner = ""
     } :: Cg) in
     let program =
       collect (g::Core.Global -> newGlobal a [RefNull Any] |> andThen (i -> modify (s::Cg -> { s | globalNames = Map.insert g.globalName i s.globalNames }) |> next (ret []))) p.globals
-        |> next (collect (g::Core.Global -> ownedBy g.globalName |> next (thunkFn [] g.globalExpr) |> map (i -> [I32Const i])) p.globals)
+        |> next (collect registerDirect p.globals)
+        |> next (mapC (g::Core.Global -> ownedBy g.globalName |> next (globalInit g)) p.globals)
         |> andThen (bodies -> declareFn "_start" [] [] |> andThen (start -> drain |> next (ret (Util.pair bodies start)))) in
     match run program start0 [
       Out r s1 -> match s1.failure [
@@ -385,7 +598,7 @@ WasmCodegen = module where [
   private resolveDef d::Def rest::List<Def> r::Resolved acc::List<Def> =
     match r.cg [ c -> resolveDefs rest c (List.cons { d | defBody = r.instrs } acc) ];
 
-  private finish p::Core.Program bodies::List<Instr> start::Int s1::Cg =
+  private finish p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
     let runtimeDefs = resolveDefs WasmRuntime.definitions s1 [] in
     let s2 = runtimeDefs.second in
     let initCode =
@@ -395,14 +608,15 @@ WasmCodegen = module where [
              GlobalSet (Util.withDefault 0 (Map.get n s.builtins))]))))
         s2.builtinOrder
         |> andThen (builtinInit ->
-          collect (pi::Util.Pair<Core.Global, Instr> ->
+          collect (pi::Util.Pair<Core.Global, GlobalInit> ->
               match pi.second [
-                I32Const index -> get |> andThen (s::Cg -> refFunc index |> map (r ->
+                ThunkInit index -> get |> andThen (s::Cg -> refFunc index |> map (r ->
                   [I32Const 0, r, RefNull (Idx tEnv), RefNull Any, StructNew tThunk, GlobalSet (Util.withDefault 0 (Map.get pi.first.globalName s.globalNames))]));
-                _ -> ret []
+                ClosureInit index -> get |> andThen (s::Cg -> refFunc index |> map (r ->
+                  [r, RefNull (Idx tEnv), StructNew tClosure, GlobalSet (Util.withDefault 0 (Map.get pi.first.globalName s.globalNames))]))
               ]) (Util.zip p.globals bodies)
             |> andThen (globalInit -> get |> map (s::Cg ->
-              WasmRuntime.init ++ builtinInit ++ globalInit
+              WasmRuntime.init ++ builtinInit ++ Util.concatMap (i -> i) (List.reverse s.constantInits) ++ globalInit
                 ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), GlobalGet WasmRuntime.worldGlobal, Call WasmRuntime.apply, Call WasmRuntime.force, Drop]))) in
     match run initCode s2 [
       Out code s3 ->

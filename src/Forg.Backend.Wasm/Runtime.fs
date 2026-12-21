@@ -242,6 +242,7 @@ type Runtime(b: Builder, jsMode: bool) =
     member _.Impl(name: string) = impls[name]
     member _.StrEq = strEq
     member _.Equal = equal
+    member _.Compare = compare
     member _.CurrentStack = currentStack
 
     member _.Exports: (string * int) list =
@@ -769,10 +770,16 @@ type Runtime(b: Builder, jsMode: bool) =
 
         def showInterp [] [ L 0; forceI; S 0; L 0; RefTest(Idx T.Str); If(Result anyref, [ L 0 ], [ L 0; Call show ]) ]
 
-        def concatParts [ refNull T.Str; I32 ] (
-            [ Seq(b.Str ""); S 1; I32Const 0; S 2
+        def concatParts [ refNull T.Str; I32; I32; I32; refNull T.Str ] (
+            [ I32Const 0; S 3; I32Const 0; S 2
               whileLoop [ L 2; L 0; ArrayLen; I32LtS ] [
-                  L 1; L 0; L 2; ArrayGet T.Env; Call strOf; Call concat2; S 1
+                  L 3; L 0; L 2; ArrayGet T.Env; Call strOf; ArrayLen; I32Add; S 3
+                  L 2; I32Const 1; I32Add; S 2 ]
+              L 3; ArrayNewDefault T.Str; S 1; I32Const 0; S 2; I32Const 0; S 4
+              whileLoop [ L 2; L 0; ArrayLen; I32LtS ] [
+                  L 0; L 2; ArrayGet T.Env; Call strOf; S 5
+                  L 1; L 4; L 5; I32Const 0; L 5; ArrayLen; ArrayCopy(T.Str, T.Str)
+                  L 4; L 5; ArrayLen; I32Add; S 4
                   L 2; I32Const 1; I32Add; S 2 ]
               L 1 ]
         )
@@ -1222,14 +1229,23 @@ type Runtime(b: Builder, jsMode: bool) =
         def "String.toUpper" [ refNull T.Str; refNull T.Str; I32; I32 ] (mapAscii 97 122 -32)
         def "String.toLower" [ refNull T.Str; refNull T.Str; I32; I32 ] (mapAscii 65 90 32)
 
-        def "String.join" [ refNull T.Str; anyref; I32 ] (
-            [ Seq(b.Str ""); S 1 ; Seq(arg 1); S 2; I32Const 1; S 3
-              whileLoop [ L 2; forceI; Tee 2; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] (
-                  [ L 3; I32Eqz; If(NoResult, [ L 1 ; Seq(arg 0); Call strOf; Call concat2; S 1 ], [])
-                    I32Const 0; S 3
-                    L 1; L 2; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; Call strOf; Call concat2; S 1
-                    L 2; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; S 2 ])
-              L 1 ]
+        def "String.join" [ refNull T.Str; anyref; I32; I32; refNull T.Str; I32; refNull T.Str ] (
+            [ Seq(arg 1); S 2; I32Const 0; S 3; I32Const 0; S 4
+              whileLoop [ L 2; forceI; Tee 2; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] [
+                  L 3; L 2; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; Call strOf; ArrayLen; I32Add; S 3
+                  L 4; I32Const 1; I32Add; S 4
+                  L 2; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; S 2 ]
+              L 4; I32Const 1; I32GtS
+              If(NoResult, [ Seq(arg 0); Call strOf; S 1; L 3; L 1; ArrayLen; L 4; I32Const 1; I32Sub; I32Mul; I32Add; S 3 ], [])
+              L 3; ArrayNewDefault T.Str; S 5; I32Const 0; S 6; I32Const 0; S 4; Seq(arg 1); S 2
+              whileLoop [ L 2; forceI; Tee 2; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] [
+                  L 4; If(NoResult, [ L 5; L 6; L 1; I32Const 0; L 1; ArrayLen; ArrayCopy(T.Str, T.Str); L 6; L 1; ArrayLen; I32Add; S 6 ], [])
+                  I32Const 1; S 4
+                  L 2; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; Call strOf; S 7
+                  L 5; L 6; L 7; I32Const 0; L 7; ArrayLen; ArrayCopy(T.Str, T.Str)
+                  L 6; L 7; ArrayLen; I32Add; S 6
+                  L 2; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; S 2 ]
+              L 5 ]
         )
 
         def "String.split" [ refNull T.Str; refNull T.Str; anyref; I32; I32; I32; I32; anyref ] (

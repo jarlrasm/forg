@@ -72,6 +72,57 @@ let private children (e: CExpr) : CExpr list =
             | Choice1Of2 _ -> None)
     | _ -> []
 
+let rec private lambdas (e: CExpr) : VarId list * CExpr =
+    match e with
+    | CLam(v, body) ->
+        let ps, b = lambdas body
+        v :: ps, b
+    | _ -> [], e
+
+let rec private spine (e: CExpr) (args: CExpr list) =
+    match e with
+    | CApp(f, a) -> spine f (a :: args)
+    | f -> f, args
+
+let private constructed (e: CExpr) =
+    match e with
+    | CCon(tag, n, _, args) -> Some(tag, n, args)
+    | _ ->
+        match spine e [] with
+        | (CLam _ as f), args ->
+            match lambdas f with
+            | ps, CCon(tag, n, _, fields) when ps.Length = args.Length && fields = List.map CLocal ps -> Some(tag, n, args)
+            | _ -> None
+        | _ -> None
+
+let private rebuildsScrutinee (pat: CPat) (body: CExpr) =
+    match pat, constructed body with
+    | CPCon(tag, n, subs), Some(tag', n', args) when tag = tag' && n = n' && subs.Length = args.Length ->
+        List.forall2
+            (fun sub arg ->
+                match sub, arg with
+                | CPBind v, CLocal v' -> v = v'
+                | CPBool b, CBool b' -> b = b'
+                | _ -> false)
+            subs
+            args
+    | _ -> false
+
+let private forcesArgument (op: PrimOp) (i: int) =
+    match op with
+    | PrimOp.Add | PrimOp.Sub | PrimOp.Mul | PrimOp.Div | PrimOp.Mod | PrimOp.Eq | PrimOp.Neq | PrimOp.Lt | PrimOp.Le | PrimOp.Gt | PrimOp.Ge -> true
+    | PrimOp.Append -> i = 0
+    | _ -> false
+
+let private isForced (e: CExpr) =
+    match e with
+    | CForce _ -> true
+    | _ -> false
+
+type private GlobalInit =
+    | ThunkInit of int
+    | ClosureInit of int
+
 let rec private collect (pick: CExpr -> string option) (e: CExpr) : string list =
     (pick e |> Option.toList) @ (children e |> List.collect (collect pick))
 
@@ -113,6 +164,28 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
 
     let rt = Runtime(b, jsMode)
     let globals = Dictionary<string, int>()
+    let directs = Dictionary<string, int * int>()
+    let constants = Dictionary<string, int>()
+    let constantInits = List<Instr list>()
+
+    let constant (key: string) (t: ValType) (empty: Instr) (make: unit -> Instr list) =
+        match constants.TryGetValue key with
+        | true, g -> [ GlobalGet g ]
+        | _ ->
+            let init = make ()
+            let g = b.Global(t, [ empty ])
+            constants[key] <- g
+            constantInits.Add(init @ [ GlobalSet g ])
+            [ GlobalGet g ]
+
+    let fieldNames (ns: string list) =
+        constant ("N " + String.concat " " ns) (refNull T.Env) (RefNull(Idx T.Env)) (fun () ->
+            (ns |> List.collect b.Str) @ [ ArrayNewFixed(T.Env, ns.Length) ])
+
+    let namesOf (names: string list option) =
+        match names with
+        | None -> [ RefNull(Idx T.Env) ]
+        | Some ns -> fieldNames ns
     let builtins = Dictionary<string, int>()
     let jsBuiltins = Dictionary<string, int * int>()
     let pending = Queue<unit -> unit>()
@@ -179,7 +252,8 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
         | CLocal v -> loadVar f v
         | CGlobal n -> [ GlobalGet globals[n] ]
         | CBuiltin n -> [ GlobalGet(builtinGlobal n) ]
-        | CInt i when i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) -> [ I64Const(int64 i); StructNew T.Int ]
+        | CInt i when i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) ->
+            constant (sprintf "I %O" i) anyref (RefNull Any) (fun () -> [ I64Const(int64 i); StructNew T.Int ])
         | CInt i ->
             let magnitude = BigInteger.Abs i
             let bytes = magnitude.ToByteArray(isUnsigned = true, isBigEndian = false)
@@ -192,14 +266,19 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
         | CFloat x -> [ F64Const x; StructNew T.Float ]
         | CString s -> b.Str s
         | CBool v -> [ I32Const(if v then 1 else 0); RefI31 ]
-        | CApp(fn, a) -> this.Expr(f, fn) @ this.Lazy(f, a) @ [ Call rt.Apply ]
+        | CApp(fn, a) ->
+            match this.Application(f, e, false) with
+            | Some code -> code
+            | None -> this.Expr(f, fn) @ this.Lazy(f, a) @ [ Call rt.Apply ]
         | CLam(v, body) ->
             let free = freeVars e
             let index = this.Lambda(free, v, body)
             [ b.RefFunc index ] @ envOf f free @ [ StructNew T.Closure ]
         | CLet(binds, body) ->
+            let eager, deferred = binds |> List.partition (snd >> isForced)
+
             let locals =
-                binds
+                deferred
                 |> List.map (fun (v, x) ->
                     let free = freeVars x
                     let index = this.ThunkFn(free, x)
@@ -216,30 +295,37 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
                 locals
                 |> List.collect (fun (l, _, free) -> if free.IsEmpty then [] else [ LocalGet l ] @ envOf f free @ [ StructSet(T.Thunk, 2) ])
 
-            create @ fill @ this.Expr(f, body)
-        | CCon(tag, n, fieldNames, args) ->
-            let fields =
-                match args with
-                | [] -> [ GlobalGet rt.EmptyEnv ]
-                | _ -> (args |> List.collect (fun a -> this.Lazy(f, a))) @ [ ArrayNewFixed(T.Env, args.Length) ]
+            let strict =
+                eager
+                |> List.collect (fun (v, x) ->
+                    let code = this.Expr(f, x)
+                    let l = f.NewLocal anyref
+                    f.Vars[v] <- Local l
+                    code @ [ LocalSet l ])
 
-            let names =
-                match fieldNames with
-                | None -> [ RefNull(Idx T.Env) ]
-                | Some ns -> (ns |> List.collect b.Str) @ [ ArrayNewFixed(T.Env, ns.Length) ]
-
-            [ I32Const tag ] @ b.Str n @ fields @ names @ [ StructNew T.Data ]
+            create @ fill @ strict @ this.Expr(f, body)
+        | CCon(tag, n, names, []) ->
+            constant (sprintf "C %d %s %b" tag n names.IsSome) anyref (RefNull Any) (fun () ->
+                let cn = namesOf names
+                [ I32Const tag ] @ b.Str n @ [ GlobalGet rt.EmptyEnv ] @ cn @ [ StructNew T.Data ])
+        | CCon(tag, n, names, args) ->
+            let fields = args |> List.collect (fun a -> this.Lazy(f, a))
+            let cn = namesOf names
+            [ I32Const tag ] @ b.Str n @ fields @ [ ArrayNewFixed(T.Env, args.Length) ] @ cn @ [ StructNew T.Data ]
         | CPrim(op, args) ->
-            (args |> List.collect (fun a -> this.Lazy(f, a))) @ [ Call(rt.Prim(sprintf "%A" op)) ]
+            (args |> List.mapi (fun i a -> if forcesArgument op i then this.Strict(f, a) else this.Lazy(f, a)) |> List.concat)
+            @ [ Call(rt.Prim(sprintf "%A" op)) ]
         | CIf(c, t, e) ->
-            this.Expr(f, c) @ [ Call rt.IsTrue; If(Result anyref, this.Expr(f, t), this.Expr(f, e)) ]
+            this.Condition(f, c) @ [ If(Result anyref, this.Expr(f, t), this.Expr(f, e)) ]
         | CMatch(s, arms) ->
             let value = f.NewLocal anyref
 
             let armCode =
                 arms
                 |> List.map (fun (pat, body) ->
-                    Block(NoResult, this.Test(f, value, pat) @ this.Expr(f, body) @ [ Br 1 ]))
+                    let test = this.Test(f, value, pat)
+                    let code = if rebuildsScrutinee pat body then [ LocalGet value ] else this.Expr(f, body)
+                    Block(NoResult, test @ code @ [ Br 1 ]))
 
             this.Expr(f, s)
             @ [ Call rt.Force
@@ -260,16 +346,85 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
                  | Choice2Of2 x -> this.Expr(f, x) @ [ Call rt.ShowInterp ]))
             @ [ ArrayNewFixed(T.Env, parts.Length); Call rt.ConcatParts ]
 
+    member this.Strict(f: Fn, e: CExpr) : Instr list =
+        match e with
+        | CInt _
+        | CFloat _
+        | CString _
+        | CBool _ -> this.Expr(f, e)
+        | _ -> this.Expr(f, e) @ [ Call rt.Force ]
+
+    member this.Condition(f: Fn, e: CExpr) : Instr list =
+        let comparison op =
+            match op with
+            | PrimOp.Eq -> Some [ Call rt.Equal ]
+            | PrimOp.Neq -> Some [ Call rt.Equal; I32Eqz ]
+            | PrimOp.Lt -> Some [ Call rt.Compare; I32Const 0; I32LtS ]
+            | PrimOp.Le -> Some [ Call rt.Compare; I32Const 0; I32LeS ]
+            | PrimOp.Gt -> Some [ Call rt.Compare; I32Const 0; I32GtS ]
+            | PrimOp.Ge -> Some [ Call rt.Compare; I32Const 0; I32GeS ]
+            | _ -> None
+
+        match e with
+        | CBool v -> [ I32Const(if v then 1 else 0) ]
+        | CPrim(op, [ x; y ]) when (comparison op).IsSome -> this.Strict(f, x) @ this.Strict(f, y) @ (comparison op).Value
+        | CIf(c, t, e) -> this.Condition(f, c) @ [ If(Result I32, this.Condition(f, t), this.Condition(f, e)) ]
+        | _ -> this.Expr(f, e) @ [ Call rt.IsTrue ]
+
+    member this.TailApply(f: Fn, a: CExpr) : Instr list =
+        let closure = f.NewLocal(refNull T.Closure)
+
+        [ Call rt.Force; RefCast(Idx T.Closure); LocalTee closure; StructGet(T.Closure, 1) ]
+        @ this.Lazy(f, a)
+        @ [ LocalGet closure; StructGet(T.Closure, 0); ReturnCallRef T.Code ]
+
+    member this.Application(f: Fn, e: CExpr, tail: bool) : Instr list option =
+        match spine e [] with
+        | (CLam _ as fn), args ->
+            let ps, body = lambdas fn
+            let n = min ps.Length args.Length
+            let bound, unbound = List.splitAt n ps
+            let given, extra = List.splitAt n args
+
+            let binds =
+                List.zip bound given
+                |> List.collect (fun (p, a) ->
+                    let code = this.Lazy(f, a)
+                    let l = f.NewLocal anyref
+                    f.Vars[p] <- Local l
+                    code @ [ LocalSet l ])
+
+            let rest = List.foldBack (fun p b -> CLam(p, b)) unbound body
+            let applied = List.fold (fun acc a -> CApp(acc, a)) rest extra
+            Some(binds @ (if tail then this.Tail(f, applied) else this.Expr(f, applied)))
+        | CGlobal n, args when directs.ContainsKey n && args.Length >= snd directs[n] ->
+            let index, arity = directs[n]
+            Some(this.CallWith(f, tail, arity, index, id, args))
+        | CBuiltin n, args when not (n.StartsWith "interop:") && builtinArity.ContainsKey n && builtinArity[n] > 0 && args.Length >= builtinArity[n] ->
+            builtinGlobal n |> ignore
+            let arity = builtinArity[n]
+            Some(this.CallWith(f, tail, arity, rt.Impl n, (fun code -> code @ [ ArrayNewFixed(T.Env, arity) ]), args))
+        | _ -> None
+
+    member this.CallWith(f: Fn, tail: bool, arity: int, target: int, pack: Instr list -> Instr list, args: CExpr list) : Instr list =
+        let now, rest = List.splitAt arity args
+        let given = pack (now |> List.collect (fun a -> this.Lazy(f, a)))
+        let apply a = this.Lazy(f, a) @ [ Call rt.Apply ]
+
+        match tail, rest with
+        | true, [] -> given @ [ ReturnCall target ]
+        | true, _ ->
+            let middle = rest |> List.take (rest.Length - 1) |> List.collect apply
+            given @ [ Call target ] @ middle @ this.TailApply(f, List.last rest)
+        | false, _ -> given @ [ Call target ] @ (rest |> List.collect apply)
+
     member this.Tail(f: Fn, e: CExpr) : Instr list =
         match e with
         | CApp(fn, a) ->
-            let closure = f.NewLocal(refNull T.Closure)
-
-            this.Expr(f, fn)
-            @ [ Call rt.Force; RefCast(Idx T.Closure); LocalTee closure; StructGet(T.Closure, 1) ]
-            @ this.Lazy(f, a)
-            @ [ LocalGet closure; StructGet(T.Closure, 0); ReturnCallRef T.Code ]
-        | CIf(c, t, e) -> this.Expr(f, c) @ [ Call rt.IsTrue; If(Result anyref, this.Tail(f, t), this.Tail(f, e)) ]
+            match this.Application(f, e, true) with
+            | Some code -> code
+            | None -> this.Expr(f, fn) @ this.TailApply(f, a)
+        | CIf(c, t, e) -> this.Condition(f, c) @ [ If(Result anyref, this.Tail(f, t), this.Tail(f, e)) ]
         | CLet(binds, body) ->
             match this.Expr(f, CLet(binds, CBool false)) |> List.rev with
             | _ :: _ :: bindsRev -> (List.rev bindsRev) @ this.Tail(f, body)
@@ -278,7 +433,11 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
             let value = f.NewLocal anyref
 
             let armCode =
-                arms |> List.map (fun (pat, body) -> Block(NoResult, this.Test(f, value, pat) @ this.Tail(f, body) @ [ Br 1 ]))
+                arms
+                |> List.map (fun (pat, body) ->
+                    let test = this.Test(f, value, pat)
+                    let code = if rebuildsScrutinee pat body then [ LocalGet value ] else this.Tail(f, body)
+                    Block(NoResult, test @ code @ [ Br 1 ]))
 
             this.Expr(f, s)
             @ [ Call rt.Force
@@ -296,7 +455,7 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
         | CString _
         | CBool _
         | CLam _ -> this.Expr(f, e)
-        | CCon(_, _, _, []) -> this.Expr(f, e)
+        | CCon _ -> this.Expr(f, e)
         | CForce _ -> this.Expr(f, e)
         | _ ->
             let free = freeVars e
@@ -342,6 +501,32 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
 
         index
 
+    member this.Direct(index: int, ps: VarId list, body: CExpr) =
+        pending.Enqueue(fun () ->
+            let vars = Dictionary<VarId, Location>()
+            ps |> List.iteri (fun i v -> vars[v] <- Local i)
+            let f = { Vars = vars; Locals = List(); Params = ps.Length }
+            let code = this.Tail(f, body)
+            b.Define(index, List.ofSeq f.Locals, code))
+
+    member this.Curried(owner: string, direct: int, arity: int) : int =
+        let steps = List.init arity (fun _ -> b.DeclareWithType(owner + "$curried", T.Code))
+        let envSlot j = [ LocalGet 0; I32Const j; ArrayGet T.Env ]
+
+        steps
+        |> List.iteri (fun k index ->
+            let i = k + 1
+
+            let body =
+                if i = arity then
+                    (List.init (arity - 1) envSlot |> List.concat) @ [ LocalGet 1; ReturnCall direct ]
+                else
+                    [ b.RefFunc steps[k + 1] ] @ (List.init (i - 1) envSlot |> List.concat) @ [ LocalGet 1; ArrayNewFixed(T.Env, i); StructNew T.Closure ]
+
+            b.Define(index, [], body))
+
+        steps.Head
+
     member this.ThunkFn(free: VarId list, body: CExpr) : int =
         let index = b.DeclareWithType("thunk", T.ThunkCode)
 
@@ -358,7 +543,20 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
         for n, _ in p.Globals do
             globals[n] <- b.Global(anyref, [ RefNull Any ])
 
-        let bodies = p.Globals |> List.map (fun (n, e) -> n, this.ThunkFn([], e))
+        for n, e in p.Globals do
+            match lambdas e with
+            | [], _ -> ()
+            | ps, _ -> directs[n] <- (b.Declare(n + "$direct", List.map (fun _ -> anyref) ps, [ anyref ]), ps.Length)
+
+        let bodies =
+            p.Globals
+            |> List.map (fun (n, e) ->
+                match directs.TryGetValue n with
+                | true, (index, arity) ->
+                    let ps, body = lambdas e
+                    this.Direct(index, ps, body)
+                    n, ClosureInit(this.Curried(n, index, arity))
+                | _ -> n, ThunkInit(this.ThunkFn([], e)))
         let start = b.Declare("_start", [], [])
 
         while pending.Count > 0 do
@@ -390,14 +588,17 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
 
         let globalInit =
             bodies
-            |> List.collect (fun (n, index) ->
-                [ I32Const 0; b.RefFunc index; RefNull(Idx T.Env); RefNull Any; StructNew T.Thunk; GlobalSet globals[n] ])
+            |> List.collect (fun (n, init) ->
+                match init with
+                | ThunkInit index -> [ I32Const 0; b.RefFunc index; RefNull(Idx T.Env); RefNull Any; StructNew T.Thunk; GlobalSet globals[n] ]
+                | ClosureInit index -> [ b.RefFunc index; RefNull(Idx T.Env); StructNew T.Closure; GlobalSet globals[n] ])
 
         b.Define(
             start,
             [],
             rt.Init
             @ builtinInit
+            @ List.concat constantInits
             @ globalInit
             @ [ GlobalGet globals["main"]; GlobalGet rt.WorldGlobal; Call rt.Apply; Call rt.Force; Drop ]
         )

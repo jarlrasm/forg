@@ -56,6 +56,7 @@ type Instr =
     | Return
     | Call of int
     | CallRef of int
+    | ReturnCall of int
     | ReturnCallRef of int
     | Drop
     | Select
@@ -324,6 +325,9 @@ let rec private instr (w: Writer) (i: Instr) =
     | CallRef t ->
         op 0x14
         w.U32(uint32 t)
+    | ReturnCall f ->
+        op 0x12
+        w.U32(uint32 f)
     | ReturnCallRef t ->
         op 0x15
         w.U32(uint32 t)
