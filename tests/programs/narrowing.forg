@@ -1,0 +1,14 @@
+Narrowing = module where [
+  import dotnet "System.IO" where [
+    StringWriter.new :: StringWriter;
+    TextWriter.Write :: StringWriter -> String -> World;
+    pure StringWriter.ToString :: StringWriter -> String
+  ];
+
+  main world::World =
+    StringWriter.new (r ->
+      match r [
+        Err e -> Console.print e;
+        Ok writer -> TextWriter.Write writer "written through TextWriter" ! Console.print (StringWriter.ToString writer)
+      ]) world
+]

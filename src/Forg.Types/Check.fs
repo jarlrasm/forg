@@ -1624,8 +1624,7 @@ type Checker(m: Module, target: Prelude.Target) =
                                             | _ -> false)
 
                                     if cps.Length = wps.Length && resolve cr = resolve wr && List.forall2 fits cps wps then
-                                        let self = if c.Instance then 1 else 0
-                                        Some { c with ParamTypes = wps |> List.take (c.ParamTypes.Length) |> List.mapi (fun i w -> if i < self then c.ParamTypes[i] else w) }
+                                        Some { c with ParamTypes = wps |> List.take c.ParamTypes.Length }
                                     else
                                         None
 

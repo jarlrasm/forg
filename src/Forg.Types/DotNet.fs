@@ -236,6 +236,7 @@ let candidates (opaque: System.Type -> Type) (t: System.Type) (name: string) : C
             elif t = typeof<uint64> || t = typeof<float32> then 2
             elif t = typeof<decimal> then 3
             elif integers.Contains t then 4
+            elif t = typeof<char> then 5
             else 0
 
         Array.concat [ methods; fields; properties ]
