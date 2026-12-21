@@ -1,0 +1,6 @@
+6 distinct words: Map.fromList [{ key = "a", value = 1 }, { key = "and", value = 2 }, { key = "bird", value = 1 }, { key = "cat", value = 2 }, { key = "dog", value = 1 }, { key = "the", value = 3 }]
+most: { key = "the", value = 3 }
+member the: True, member zebra: False
+vector: length 6, get 1 Just "and", get 99 Nothing, set 0 ["FIRST", "and", "bird", "cat", "dog", "the"]
+removed: False, equal regardless of order: True
+[1, 2, 3] [1, 3] Set.fromList ["{ word = \"x\", count = 1 }"]

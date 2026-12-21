@@ -58,6 +58,7 @@ public static class Builtins
 
         // --- strings ---
         ["show"] = Fn.Of(v => Prims.Show(v)),
+        ["compare"] = Fn.Of((a, b) => new BigInteger(Prims.Compare(a, b))),
         ["String.length"] = Fn.Of(s => new BigInteger(CodePoints(Str(s)).Length)),
         ["String.trim"] = Fn.Of(s => Str(s).Trim()),
         ["String.toUpper"] = Fn.Of(s => Str(s).ToUpperInvariant()),

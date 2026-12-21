@@ -1,0 +1,4 @@
+ImportReserved = module where [
+  import Lib.Map;
+  main world::World = Console.print "hi" world
+]

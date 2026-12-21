@@ -1,9 +1,9 @@
-# A program in several files: Lib/Shapes.forg, which imports Lib/Geometry/Vector.forg.
+# A program in several files: Lib/Shapes.forg, which imports Lib/Geometry/Vec2.forg.
 MultiModule = module where [
   import Lib.Shapes;
-  import Lib.Geometry.Vector exposing [ Vector ];
+  import Lib.Geometry.Vec2 exposing [ Vector ];
 
-  shapes = [Shapes.Circle Vector.origin 1.0, Shapes.Rect { x = 1.0, y = 2.0 } 3.0 4.0];
+  shapes = [Shapes.Circle Vec2.origin 1.0, Shapes.Rect { x = 1.0, y = 2.0 } 3.0 4.0];
 
   # A local name that is also a top-level name in an imported module stays local.
   describe s::Shapes.Shape =
@@ -15,5 +15,5 @@ MultiModule = module where [
 
   main world::World =
     Console.print (String.join ", " (List.map describe shapes)) world
-      ! Console.print "{Shapes.move { x = 1.0, y = 1.0 } (Shapes.Circle Vector.origin 1.0)}"
+      ! Console.print "{Shapes.move { x = 1.0, y = 1.0 } (Shapes.Circle Vec2.origin 1.0)}"
 ]

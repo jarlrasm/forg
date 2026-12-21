@@ -242,9 +242,15 @@ type private Renamer(own: Exports, prefix: string, imported: Map<string, Exports
             | DImport _ -> Some d
             | DModuleImport _ -> None)
 
+/// Where the modules of the prelude live (they are not files on disk).
+let preludePrefix = "<prelude>/"
+
 /// Load a module and every module it imports, and merge them into one program.
-let load (rootFile: string) (rootSource: string) (parse: string -> string -> Result<Module, Diagnostic>) : Result<Loaded, Diagnostic list> =
+/// `prelude` lists modules (name, source) that every module imports, with the type of the same name
+/// exposed (like `Map`): `Map<String, Int>` and `Map.insert`.
+let load (prelude: (string * string) list) (rootFile: string) (rootSource: string) (parse: string -> string -> Result<Module, Diagnostic>) : Result<Loaded, Diagnostic list> =
     let diagnostics = List<Diagnostic>()
+    let virtualFiles = prelude |> List.map (fun (name, source) -> preludePrefix + name + ".forg", source) |> Map.ofList
     let modules = Dictionary<string, string * Module>() // file -> (file, module)
     let order = List<string>()
     let byName = Dictionary<string, string>() // module name -> file
@@ -268,7 +274,12 @@ let load (rootFile: string) (rootSource: string) (parse: string -> string -> Res
                             (Some "Modules cannot import each other. Move what they share into a module that both import.")
                     )
                 elif not (modules.ContainsKey path) then
-                    if not (File.Exists path) then
+                    let source =
+                        match virtualFiles.TryFind path with
+                        | Some s -> Some s
+                        | None -> if File.Exists path then Some(File.ReadAllText path) else None
+
+                    if source.IsNone then
                         let available =
                             let d = if String.IsNullOrEmpty(Path.GetDirectoryName path) then "." else Path.GetDirectoryName path
                             if Directory.Exists d then Directory.GetFiles(d, "*.forg") |> Array.map Path.GetFileNameWithoutExtension else [||]
@@ -284,7 +295,7 @@ let load (rootFile: string) (rootSource: string) (parse: string -> string -> Res
                                 (Some "Imports are relative to the file that imports them: `import Compiler.Lexer;` reads Compiler/Lexer.forg.")
                         )
                     else
-                        match parse path (File.ReadAllText path) with
+                        match parse path source.Value with
                         | Result.Error d -> diagnostics.Add d
                         | Result.Ok imported ->
                             if imported.Name.Text <> imp.ModuleName then
@@ -296,6 +307,13 @@ let load (rootFile: string) (rootSource: string) (parse: string -> string -> Res
                                 )
                             else
                                 match byName.TryGetValue imp.ModuleName with
+                                | true, other when other.StartsWith preludePrefix ->
+                                    diagnostics.Add(
+                                        error "RESERVED MODULE NAME" imported.Name.Span
+                                            (sprintf "%s is the name of a module that every program already has:" (code imp.ModuleName))
+                                            [ Text(sprintf "The built-in %s module is always imported, so another module cannot have that name." (code imp.ModuleName)) ]
+                                            (Some(sprintf "Rename this module (and its file), for example to `My%s`." imp.ModuleName))
+                                    )
                                 | true, other when other <> path ->
                                     diagnostics.Add(
                                         error "DUPLICATE MODULE NAME" imp.Span (sprintf "Two different files define a module called %s:" (code imp.ModuleName))
@@ -307,6 +325,18 @@ let load (rootFile: string) (rootSource: string) (parse: string -> string -> Res
                                     visit path imported (path :: stack)
                                     order.Add path
             | _ -> ()
+
+    // The prelude modules first, so programs can use them without importing them.
+    for name, source in prelude do
+        let path = preludePrefix + name + ".forg"
+
+        if not (modules.ContainsKey path) then
+            match parse path source with
+            | Result.Error d -> diagnostics.Add d
+            | Result.Ok m ->
+                byName[name] <- path
+                visit path m [ path ]
+                order.Add path
 
     match parse rootFile rootSource with
     | Result.Error d -> Result.Error [ d ]
@@ -325,10 +355,21 @@ let load (rootFile: string) (rootSource: string) (parse: string -> string -> Res
                         | DModuleImport i -> Some i
                         | _ -> None)
 
-                let importedHere = imports |> List.map (fun i -> i.ModuleName, exports[i.ModuleName]) |> Map.ofList
+                let isPrelude = file.StartsWith preludePrefix
+                let preludeNames = if isPrelude then [] else prelude |> List.map fst
+
+                let importedHere =
+                    (preludeNames @ (imports |> List.map (fun i -> i.ModuleName)))
+                    |> List.map (fun n -> n, exports[n])
+                    |> Map.ofList
+
                 let exposedValues = Dictionary<string, string>()
                 let exposedTypes = Dictionary<string, string>()
                 let exposedCtors = Dictionary<string, string>()
+
+                // Every module sees the prelude's types by name: `Map<k, v>` is `Map.Map<k, v>`.
+                for n in preludeNames do
+                    if exports[n].Types.Contains n then exposedTypes[n] <- n + "." + n
 
                 for i in imports do
                     let e = exports[i.ModuleName]

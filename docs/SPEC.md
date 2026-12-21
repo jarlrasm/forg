@@ -186,7 +186,7 @@ area s::Shape =
   Aritmetikken gir nøyaktig samme svar ved kompilering, på .NET og på wasm.
 - **Andre:** `Float`, `Bool` og `String` (UTF-8 på begge mål, konvertert ved .NET-grensen).
 - **Samlinger:** `List<a>` er lazy og kan være uendelig; den er hovedverktøyet for strømmer. `Vector<a>`, `Map<k, v>`
-  og `Set<a>` er strikte og persistente (HAMT/RRB) og brukes for data.
+  og `Set<a>` er persistente og brukes for data (se «Forberedelse til self-hosting: samlinger» i §14).
 
 ### 3.4 Totale funksjoner
 Standardbiblioteket har ingen funksjoner som kan krasje:
@@ -851,6 +851,32 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
     ASCII-klasser, så svaret er likt på alle mål.
 - **Strenglitteraler** har fått escapen `\u{hex}`.
 - `tests/programs/strings.forg` sammenligner .NET, wasmtime og Node.
+
+### Forberedelse til self-hosting: samlinger
+- **Alltid tilgjengelig:** `Map<k, v>`, `Set<a>` og `Vector<a>` er moduler som alle programmer importerer, med typen
+  eksponert: `Map<String, Int>`, `Map.insert`, `Set.member`, `Vector.get`. Navnene `Map`, `Set` og `Vector` er
+  reservert for dem.
+- **Skrevet i forg** (`Prelude.modules` i `src/Forg.Types/Prelude.fs`), som AVL-trær. Kart og mengder er ordnet etter
+  `compare`, vektorer etter posisjon. Begge backendene kompilerer den samme koden, og konstruktørene er skjult for
+  programmer.
+- **Funksjoner:**
+  - `Map`: `empty`, `singleton`, `insert`, `get` (gir `Maybe`), `member`, `remove`, `update`, `size`, `isEmpty`,
+    `toList`, `fromList`, `keys`, `values`, `foldl`, `foldr`, `map`, `filter` og `union`.
+    `toList`/`fromList` bruker recorden `Map.Entry` (`{ key, value }`).
+  - `Set`: `empty`, `singleton`, `insert`, `remove`, `member`, `size`, `isEmpty`, `toList`, `fromList`, `union`,
+    `intersect`, `diff`, `filter`, `map` og `foldl`.
+  - `Vector`: `empty`, `length`, `get`, `set`, `push`, `fromList`, `toList`, `foldl`, `foldr`, `isEmpty` og `map`.
+- **`compare :: a -> a -> Int`** er en ny innebygd funksjon. Den gir en total ordning på alle verdier unntatt
+  funksjoner:
+  - tall
+  - strenger etter kodepunkt
+  - `False` før `True`
+  - data etter konstruktør og deretter felt for felt, så lister ordnes leksikografisk
+
+  Svaret er likt på .NET og wasm.
+- **Sammenligning og visning etter innhold:** `==`, `compare` og `show` ser på innholdet i en samling, ikke på formen
+  på treet. Samlingene vises som `Map.fromList [...]`, `Set.fromList [...]` og `Vector.fromList [...]`.
+- **Kostnad:** Modulene kompileres inn i hvert program, og det koster rundt 50 ms per kompilering.
 
 Milepælene:
 

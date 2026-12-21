@@ -334,6 +334,8 @@ type Checker(m: Module, target: Prelude.Target) =
     /// The enclosing `try` expressions: their error type and the local names in scope at the `try`.
     let mutable tries: (Type * Map<string, Scheme>) list = []
     let signatures = Dictionary<string, RecordInfo>()
+    /// Record types declared in the prelude.
+    let preludeRecords = HashSet<string>()
     /// Abstract type members of each signature, in order (they follow the signature's own parameters).
     let sigAbstract = Dictionary<string, string list>()
     /// Type aliases: parameters and the type they stand for.
@@ -535,6 +537,7 @@ type Checker(m: Module, target: Prelude.Target) =
                 match t.Body with
                 | Record fields ->
                     let fs = fields |> List.map (fun (n, te) -> n.Text, convert te)
+                    if t.Span.File.StartsWith Modules.preludePrefix then preludeRecords.Add t.Name.Text |> ignore
 
                     records[t.Name.Text] <-
                         { Name = t.Name.Text
@@ -553,7 +556,9 @@ type Checker(m: Module, target: Prelude.Target) =
                                     (Some "Constructor names must be unique within a module.")
                             )
 
-                        addCtor t.Name.Text i siblings false ids (c.Fields |> List.map (fun f -> convert f.Type)) result)
+                        // The constructors of the prelude's types (Map, Set, Vector) are hidden from programs.
+                        let hidden = t.Span.File.StartsWith Modules.preludePrefix
+                        addCtor t.Name.Text i siblings hidden ids (c.Fields |> List.map (fun f -> convert f.Type)) result)
                 | Alias _ -> ()
             with TypeErr d ->
                 diagnostics.Add d
@@ -643,7 +648,7 @@ type Checker(m: Module, target: Prelude.Target) =
 
     let lookupCtor (n: Name) : CtorInfo =
         match ctors.TryGetValue n.Text with
-        | true, c when not c.Hidden -> c
+        | true, c when not c.Hidden || n.Span.File.StartsWith Modules.preludePrefix -> c
         | _ ->
             let visible = ctors.Values |> Seq.filter (fun c -> not c.Hidden) |> Seq.map (fun c -> c.Name)
             fail (unknownName "constructor" n visible)
@@ -657,6 +662,12 @@ type Checker(m: Module, target: Prelude.Target) =
                 else
                     names |> List.forall (fun n -> List.contains n r.FieldNames))
             |> List.ofSeq
+
+        // A record type of the prelude (Map.Entry) never makes a program's own records ambiguous.
+        let candidates =
+            match candidates |> List.filter (fun r -> not (preludeRecords.Contains r.Name)) with
+            | [] -> candidates
+            | own -> own
 
         match candidates with
         | [ r ] -> r

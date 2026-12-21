@@ -1,5 +1,5 @@
-# A module in a subfolder: imported as `import Lib.Geometry.Vector;`.
-Vector = module where [
+# A module in a subfolder: imported as `import Lib.Geometry.Vec2;`.
+Vec2 = module where [
   Vector = type x::Float, y::Float;
 
   add a::Vector b::Vector = { x = a.x + b.x, y = a.y + b.y };

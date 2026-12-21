@@ -33,6 +33,7 @@ let builtinArity =
       "File.writeText", 3
       "Time.sleep", 2
       "show", 1
+      "compare", 2
       "String.length", 1
       "String.trim", 1
       "String.toUpper", 1
@@ -179,6 +180,10 @@ type Runtime(b: Builder) =
     let cpToByte = fn "str.cpToByte" [ str; I32 ] [ I32 ]
     let find = fn "str.find" [ str; str; I32 ] [ I32 ]
     let clampIndex = fn "str.clamp" [ anyref; I32 ] [ I32 ]
+    // The prelude's collections: which kind a value is (0 none, 1 Map, 2 Set, 3 Vector), and its contents.
+    let treeKind = fn "tree.kind" [ anyref ] [ I32 ]
+    let treeWalk = fn "tree.walk" [ anyref; I32; anyref ] [ anyref ]
+    let treeItems = fn "tree.items" [ anyref ] [ anyref ]
 
     let big = Bignum.Bignum(b, mkInt, concat2, showInt)
     do big.SubstrFn <- substr
@@ -457,6 +462,7 @@ type Runtime(b: Builder) =
               If(NoResult, [ L 0; RefCast I31; I31GetU; L 1; RefCast I31; I31GetU; I32Eq; Return ], [])
               L 0; RefTest(Idx T.Closure)
               If(NoResult, panicWith "Functions cannot be compared.", [])
+              L 0; Call treeKind; If(NoResult, [ L 0; Call treeItems; L 1; Call treeItems; Call equal; Return ], [])
               L 0; RefTest(Idx T.Data)
               If(
                   NoResult,
@@ -476,8 +482,9 @@ type Runtime(b: Builder) =
               L 0; RefCast Eq; L 1; RefCast Eq; RefEq ]
         )
 
-        // compare(a, b): -1, 0 or 1
-        def compare [ F64; F64 ] (
+        // compare(a, b): -1, 0 or 1. A total order, the same as on .NET (see Prims.Compare).
+        // locals: 2 x, 3 y, 4 i, 5 n, 6 c
+        def compare [ F64; F64; I32; I32; I32 ] (
             [ L 0; forceI; S 0; L 1; forceI; S 1
               L 0; RefTest(Idx T.Big); L 1; RefTest(Idx T.Big); I32Or
               If(NoResult, [ L 0; L 1; Call big.Cmp; Return ], [])
@@ -495,12 +502,36 @@ type Runtime(b: Builder) =
               If(
                   NoResult,
                   [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); S 2; L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); S 3
+                    // NaN comes first and equals itself, as in .NET.
+                    L 2; L 2; F64Ne; If(NoResult, [ L 3; L 3; F64Ne; If(Result I32, [ I32Const 0 ], [ I32Const -1 ]); Return ], [])
+                    L 3; L 3; F64Ne; If(NoResult, [ I32Const 1; Return ], [])
                     L 2; L 3; F64Lt; If(NoResult, [ I32Const -1; Return ], [])
                     L 2; L 3; F64Gt; If(NoResult, [ I32Const 1; Return ], [])
                     I32Const 0; Return ],
                   []
               )
-              L 0; RefCast(Idx T.Str); L 1; RefCast(Idx T.Str); Call strCompare ]
+              L 0; RefTest(Idx T.Str); If(NoResult, [ L 0; RefCast(Idx T.Str); L 1; RefCast(Idx T.Str); Call strCompare; Return ], [])
+              L 0; RefTest I31
+              If(
+                  NoResult,
+                  [ L 0; RefCast I31; I31GetU; L 1; RefCast I31; I31GetU; I32LtU; If(NoResult, [ I32Const -1; Return ], [])
+                    L 0; RefCast I31; I31GetU; L 1; RefCast I31; I31GetU; I32GtU; If(NoResult, [ I32Const 1; Return ], [])
+                    I32Const 0; Return ],
+                  []
+              )
+              L 0; RefTest(Idx T.Closure); If(NoResult, panicWith "Functions cannot be compared.", [])
+              L 0; RefTest(Idx T.Data); I32Eqz; If(NoResult, panicWith "These values cannot be compared.", [])
+              // Collections by their contents.
+              L 0; Call treeKind; If(NoResult, [ L 0; Call treeItems; L 1; Call treeItems; Call compare; Return ], [])
+              L 0; RefCast(Idx T.Data); StructGet(T.Data, 0); L 1; RefCast(Idx T.Data); StructGet(T.Data, 0); I32LtS; If(NoResult, [ I32Const -1; Return ], [])
+              L 0; RefCast(Idx T.Data); StructGet(T.Data, 0); L 1; RefCast(Idx T.Data); StructGet(T.Data, 0); I32GtS; If(NoResult, [ I32Const 1; Return ], [])
+              L 0; RefCast(Idx T.Data); StructGet(T.Data, 2); ArrayLen; S 5
+              whileLoop [ L 4; L 5; I32LtS ] [
+                  L 0; RefCast(Idx T.Data); StructGet(T.Data, 2); L 4; ArrayGet T.Env
+                  L 1; RefCast(Idx T.Data); StructGet(T.Data, 2); L 4; ArrayGet T.Env
+                  Call compare; Tee 6; If(NoResult, [ L 6; Return ], [])
+                  L 4; I32Const 1; I32Add; S 4 ]
+              I32Const 0 ]
         )
 
         let boolResult (body: Instr list) = body @ [ RefI31 ]
@@ -589,7 +620,17 @@ type Runtime(b: Builder) =
               L 0; RefTest(Idx T.Closure); If(NoResult, [ Seq(b.Str "<function>"); Return ], [])
               L 0; RefTest(Idx T.World); If(NoResult, [ Seq(b.Str "<world>"); Return ], [])
               L 0; RefTest(Idx T.Ref); If(NoResult, [ Seq(b.Str "<ref>"); Return ], [])
-              L 0; RefCast(Idx T.Data); S 1 ]
+              L 0; RefCast(Idx T.Data); S 1
+              // Collections: Map.fromList [...] and so on.
+              L 0; Call treeKind; S 3
+              L 3
+              If(
+                  NoResult,
+                  [ L 3; I32Const 1; I32Eq
+                    If(Result(refOf T.Str), b.Str "Map.fromList ", [ L 3; I32Const 2; I32Eq; If(Result(refOf T.Str), b.Str "Set.fromList ", b.Str "Vector.fromList ") ])
+                    L 0; Call treeItems; Call show; Call concat2; Return ],
+                  []
+              ) ]
             // Lists
             @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Str "Nil"); Call strEq ]
             @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Str "Cons"); Call strEq; I32Or ]
@@ -633,6 +674,7 @@ type Runtime(b: Builder) =
         def showArg [ refNull T.Str ] (
             [ L 0; Call show; S 1
               L 0; forceI; S 0
+              L 0; Call treeKind; If(NoResult, [ Seq(b.Str "("); L 1; Call concat2; Seq(b.Str ")"); Call concat2; Return ], [])
               L 0; RefTest(Idx T.Data)
               If(
                   NoResult,
@@ -855,6 +897,50 @@ type Runtime(b: Builder) =
             L 2; I64Const 0L; I64LtS; If(NoResult, [ I32Const 0; Return ], [])
             L 2; L 1; I64ExtendI32S; I64GtS; If(NoResult, [ L 1; Return ], [])
             L 2; I32WrapI64 ]
+
+        // ---- the prelude's collections, compared and shown by their contents ----
+        let named (n: string) = [ L 1; Seq(b.Str n); Call strEq ]
+
+        // tree.kind(x) locals: 1 name
+        def treeKind [ refNull T.Str ] (
+            [ L 0; RefTest(Idx T.Data); I32Eqz; If(NoResult, [ I32Const 0; Return ], [])
+              L 0; RefCast(Idx T.Data); StructGet(T.Data, 1); S 1 ]
+            @ named "Map.MapNode" @ named "Map.MapEmpty" @ [ I32Or; If(NoResult, [ I32Const 1; Return ], []) ]
+            @ named "Set.SetOf" @ [ If(NoResult, [ I32Const 2; Return ], []) ]
+            @ named "Vector.VecNode" @ named "Vector.VecEmpty" @ [ I32Or; If(NoResult, [ I32Const 3; Return ], []) ]
+            @ [ I32Const 0 ]
+        )
+
+        // tree.walk(node, keysOnly, acc): the items of the tree, in order, in front of acc:
+        // walk(left, keysOnly, cons(item, walk(right, keysOnly, acc))). locals: 3 d, 4 fields
+        let field i = [ L 4; I32Const i; ArrayGet T.Env ]
+
+        let entry =
+            [ I32Const 0; Seq(b.Str "Entry") ] @ field 1 @ field 2
+            @ [ ArrayNewFixed(T.Env, 2); Seq(b.Str "key"); Seq(b.Str "value"); ArrayNewFixed(T.Env, 2); StructNew T.Data ]
+
+        def treeWalk [ refNull T.Data; refNull T.Env ] (
+            [ L 0; forceI; RefCast(Idx T.Data); S 3; L 3; StructGet(T.Data, 2); S 4
+              L 3; StructGet(T.Data, 1); Seq(b.Str "Map.MapNode"); Call strEq
+              If(
+                  NoResult,
+                  field 0 @ [ L 1; L 1; If(Result anyref, field 1, entry) ] @ field 3 @ [ L 1; L 2; Call treeWalk; Call cons; Call treeWalk; Return ],
+                  []
+              )
+              L 3; StructGet(T.Data, 1); Seq(b.Str "Vector.VecNode"); Call strEq
+              If(NoResult, field 0 @ [ L 1 ] @ field 1 @ field 2 @ [ L 1; L 2; Call treeWalk; Call cons; Call treeWalk; Return ], [])
+              L 2 ]
+        )
+
+        def treeItems [] (
+            [ L 0; forceI; S 0
+              L 0; RefCast(Idx T.Data); StructGet(T.Data, 1); Seq(b.Str "Set.SetOf"); Call strEq
+              If(
+                  Result anyref,
+                  [ L 0; RefCast(Idx T.Data); StructGet(T.Data, 2); I32Const 0; ArrayGet T.Env; I32Const 1; Call nil; Call treeWalk ],
+                  [ L 0; I32Const 0; Call nil; Call treeWalk ]
+              ) ]
+        )
 
         // ---- lazy lists ----
         def applyT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call apply ]
@@ -1318,3 +1404,5 @@ type Runtime(b: Builder) =
         charClass "Char.isAlpha" (range 65 90 @ range 97 122 @ [ I32Or ])
         charClass "Char.isAlphaNum" (range 65 90 @ range 97 122 @ [ I32Or ] @ range 48 57 @ [ I32Or ])
         charClass "Char.isSpace" ([ L 2; I64Const 32L; I64Eq ] @ range 9 13 @ [ I32Or ])
+
+        def "compare" [] ([ Seq(arg 0); Seq(arg 1); Call compare; I64ExtendI32S; Call mkInt ])

@@ -32,6 +32,7 @@ let core =
       "simulate", "List<String> -> (World -> World) -> List<Event>"
       // pure
       "show", "a -> String"
+      "compare", "a -> a -> Int"
       "String.length", "String -> Int"
       "String.trim", "String -> String"
       "String.toUpper", "String -> String"
@@ -142,3 +143,215 @@ let operatorMembers =
       ">=", ("Ord", "compare")
       "++", ("Append", "append") ]
     |> Map.ofList
+
+/// Persistent collections, written in forg. Every module imports them, with the type exposed:
+/// `Map<String, Int>`, `Map.insert`, `Set.member`, `Vector.get`. Their constructors are hidden from programs.
+/// Maps and sets are AVL trees ordered by `compare`; vectors are AVL trees by position.
+let modules =
+    [ "Map",
+      """Map = module where [
+  Map<k, v> = type | MapEmpty | MapNode Map<k, v> k v Map<k, v> Int;
+  Entry<k, v> = type key::k, value::v;
+
+  empty = MapEmpty;
+
+  singleton key value = MapNode MapEmpty key value MapEmpty 1;
+
+  private height m = match m [ MapEmpty -> 0; MapNode _ _ _ _ h -> h ];
+
+  private node l k v r =
+    let hl = height l in
+    let hr = height r in
+    MapNode l k v r (if hl > hr then hl + 1 else hr + 1);
+
+  private balance l k v r =
+    let hl = height l in
+    let hr = height r in
+    if hl > hr + 1 then
+      match l [
+        MapNode ll lk lv lr _ ->
+          if height ll >= height lr then node ll lk lv (node lr k v r)
+          else
+            match lr [
+              MapNode lrl lrk lrv lrr _ -> node (node ll lk lv lrl) lrk lrv (node lrr k v r);
+              MapEmpty -> node l k v r
+            ];
+        MapEmpty -> node l k v r
+      ]
+    else if hr > hl + 1 then
+      match r [
+        MapNode rl rk rv rr _ ->
+          if height rr >= height rl then node (node l k v rl) rk rv rr
+          else
+            match rl [
+              MapNode rll rlk rlv rlr _ -> node (node l k v rll) rlk rlv (node rlr rk rv rr);
+              MapEmpty -> node l k v r
+            ];
+        MapEmpty -> node l k v r
+      ]
+    else node l k v r;
+
+  insert key value m =
+    match m [
+      MapEmpty -> singleton key value;
+      MapNode l k v r h ->
+        let c = compare key k in
+        if c < 0 then balance (insert key value l) k v r
+        else if c > 0 then balance l k v (insert key value r)
+        else MapNode l key value r h
+    ];
+
+  get key m =
+    match m [
+      MapEmpty -> Nothing;
+      MapNode l k v r _ ->
+        let c = compare key k in
+        if c < 0 then get key l else if c > 0 then get key r else Just v
+    ];
+
+  member key m = match get key m [ Just _ -> True; Nothing -> False ];
+
+  private removeMin m =
+    match m [
+      MapNode MapEmpty _ _ r _ -> r;
+      MapNode l k v r _ -> balance (removeMin l) k v r;
+      MapEmpty -> MapEmpty
+    ];
+
+  private leftmost m =
+    match m [
+      MapNode MapEmpty _ _ _ _ -> m;
+      MapNode l _ _ _ _ -> leftmost l;
+      MapEmpty -> m
+    ];
+
+  private join l r =
+    match leftmost r [
+      MapNode _ k v _ _ -> balance l k v (removeMin r);
+      MapEmpty -> l
+    ];
+
+  remove key m =
+    match m [
+      MapEmpty -> MapEmpty;
+      MapNode l k v r _ ->
+        let c = compare key k in
+        if c < 0 then balance (remove key l) k v r
+        else if c > 0 then balance l k v (remove key r)
+        else join l r
+    ];
+
+  update key f m = match f (get key m) [ Just v -> insert key v m; Nothing -> remove key m ];
+
+  foldl f acc m = match m [ MapEmpty -> acc; MapNode l k v r _ -> foldl f (f k v (foldl f acc l)) r ];
+  foldr f acc m = match m [ MapEmpty -> acc; MapNode l k v r _ -> foldr f (f k v (foldr f acc r)) l ];
+
+  size m = foldl (k v n -> n + 1) 0 m;
+  isEmpty m = match m [ MapEmpty -> True; MapNode _ _ _ _ _ -> False ];
+  toList m = foldr (k v rest -> List.cons { key = k, value = v } rest) [] m;
+  fromList entries = List.foldl (e::Entry<k, v> m -> insert e.key e.value m) empty entries;
+  keys m = foldr (k v rest -> List.cons k rest) [] m;
+  values m = foldr (k v rest -> List.cons v rest) [] m;
+  map f m = match m [ MapEmpty -> MapEmpty; MapNode l k v r h -> MapNode (map f l) k (f v) (map f r) h ];
+  filter p m = foldl (k v acc -> if p k v then insert k v acc else acc) empty m;
+  union a b = foldl (k v acc -> insert k v acc) b a
+]"""
+      "Set",
+      """Set = module where [
+  import Map exposing [ Map ];
+
+  Set<a> = type | SetOf Map<a, Bool>;
+
+  empty = SetOf Map.empty;
+  singleton x = SetOf (Map.singleton x True);
+
+  private items s = match s [ SetOf m -> m ];
+
+  insert x s = SetOf (Map.insert x True (items s));
+  remove x s = SetOf (Map.remove x (items s));
+  member x s = Map.member x (items s);
+  size s = Map.size (items s);
+  isEmpty s = Map.isEmpty (items s);
+  toList s = Map.keys (items s);
+  fromList xs = List.foldl insert empty xs;
+  union a b = SetOf (Map.union (items a) (items b));
+  intersect a b = SetOf (Map.filter (k v -> member k b) (items a));
+  diff a b = SetOf (Map.filter (k v -> member k b == False) (items a));
+  filter p s = SetOf (Map.filter (k v -> p k) (items s));
+  map f s = fromList (List.map f (toList s));
+  foldl f acc s = List.foldl f acc (toList s)
+]"""
+      "Vector",
+      """Vector = module where [
+  Vector<a> = type | VecEmpty | VecNode Vector<a> a Vector<a> Int Int;
+
+  empty = VecEmpty;
+
+  length v = match v [ VecEmpty -> 0; VecNode _ _ _ n _ -> n ];
+
+  private height v = match v [ VecEmpty -> 0; VecNode _ _ _ _ h -> h ];
+
+  private node l x r =
+    let hl = height l in
+    let hr = height r in
+    VecNode l x r (length l + length r + 1) (if hl > hr then hl + 1 else hr + 1);
+
+  private balance l x r =
+    let hl = height l in
+    let hr = height r in
+    if hl > hr + 1 then
+      match l [
+        VecNode ll lx lr _ _ ->
+          if height ll >= height lr then node ll lx (node lr x r)
+          else
+            match lr [
+              VecNode lrl lrx lrr _ _ -> node (node ll lx lrl) lrx (node lrr x r);
+              VecEmpty -> node l x r
+            ];
+        VecEmpty -> node l x r
+      ]
+    else if hr > hl + 1 then
+      match r [
+        VecNode rl rx rr _ _ ->
+          if height rr >= height rl then node (node l x rl) rx rr
+          else
+            match rl [
+              VecNode rll rlx rlr _ _ -> node (node l x rll) rlx (node rlr rx rr);
+              VecEmpty -> node l x r
+            ];
+        VecEmpty -> node l x r
+      ]
+    else node l x r;
+
+  get i v =
+    match v [
+      VecEmpty -> Nothing;
+      VecNode l x r _ _ ->
+        let n = length l in
+        if i < n then get i l else if i == n then Just x else get (i - n - 1) r
+    ];
+
+  set i y v =
+    match v [
+      VecEmpty -> VecEmpty;
+      VecNode l x r n h ->
+        let k = length l in
+        if i < k then VecNode (set i y l) x r n h
+        else if i == k then VecNode l y r n h
+        else VecNode l x (set (i - k - 1) y r) n h
+    ];
+
+  push y v =
+    match v [
+      VecEmpty -> VecNode VecEmpty y VecEmpty 1 1;
+      VecNode l x r _ _ -> balance l x (push y r)
+    ];
+
+  foldl f acc v = match v [ VecEmpty -> acc; VecNode l x r _ _ -> foldl f (f x (foldl f acc l)) r ];
+  foldr f acc v = match v [ VecEmpty -> acc; VecNode l x r _ _ -> foldr f (f x (foldr f acc r)) l ];
+
+  fromList xs = List.foldl push empty xs;
+  toList v = foldr List.cons [] v;
+  isEmpty v = length v == 0;
+  map f v = match v [ VecEmpty -> VecEmpty; VecNode l x r n h -> VecNode (map f l) (f x) (map f r) n h ]
+]""" ]

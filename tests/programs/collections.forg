@@ -1,0 +1,34 @@
+# Persistent collections, always available: Map, Set and Vector (written in forg, in the prelude).
+Collections = module where [
+  Word = type word::String, count::Int;
+
+  # Count words: a Map from word to count.
+  countWords text::String =
+    List.foldl (w m -> Map.update w (c -> match c [ Just n -> Just (n + 1); Nothing -> Just 1 ]) m) Map.empty
+      (List.filter (w -> w != "") (String.split " " text));
+
+  main world::World =
+    Console.lines (lines -> report (String.join " " lines)) world;
+
+  report text =
+    let counts = countWords text in
+    let words = Set.fromList (Map.keys counts) in
+    let v = Vector.fromList (Map.keys counts) in
+    Console.print "{Map.size counts} distinct words: {counts}"
+      ! Console.print "most: {List.foldl (e best -> if e.value > best.value then e else best) { key = "", value = 0 } (Map.toList counts)}"
+      ! Console.print "member the: {Set.member "the" words}, member zebra: {Set.member "zebra" words}"
+      ! Console.print "vector: length {Vector.length v}, get 1 {Vector.get 1 v}, get 99 {Vector.get 99 v}, set 0 {Vector.toList (Vector.set 0 "FIRST" v)}"
+      ! Console.print "removed: {Map.toList (Map.remove "the" counts) == Map.toList counts}, equal regardless of order: {Map.fromList (List.reverse (Map.toList counts)) == counts}"
+      ! Console.print "{Set.toList (Set.union (Set.fromList [3, 1]) (Set.fromList [2, 3]))} {Set.toList (Set.diff (Set.fromList [1, 2, 3]) (Set.fromList [2]))} {Set.fromList [show { word = "x", count = 1 }]}";
+
+  test "big map" =
+    let m = List.foldl (i acc -> Map.insert i (i * i) acc) Map.empty (List.range 1 1000) in
+    Map.size m == 1000 && Map.get 500 m == Just 250000 && Map.keys m == List.range 1 1000;
+  test "remove" =
+    let m = List.foldl (i acc -> Map.remove i acc) (Map.fromList (List.map (i -> { key = i, value = i }) (List.range 1 100))) (List.range 1 50) in
+    Map.keys m == List.range 51 100;
+  test "vector" =
+    let v = Vector.fromList (List.range 1 500) in
+    Vector.get 0 v == Just 1 && Vector.get 499 v == Just 500 && Vector.length v == 500
+      && Vector.toList (Vector.map (x -> x * 2) v) == List.map (x -> x * 2) (List.range 1 500)
+]

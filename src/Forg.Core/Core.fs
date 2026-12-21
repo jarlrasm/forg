@@ -80,6 +80,13 @@ let private unqualified (name: string) =
 type private Lowerer(c: Checked) =
     let mutable next = 0
     let globalNames = c.Globals.Keys |> HashSet
+
+    /// Hidden constructors (of Map, Set, Vector) keep their module name at run time, so the runtime can
+    /// recognise them (to show and compare them by their contents); others are shown without it.
+    let runtimeName (ctor: string) =
+        match c.Ctors.TryGetValue ctor with
+        | true, info when info.Hidden -> ctor
+        | _ -> unqualified ctor
     /// The variable holding the unwrapped value of each `?` in the current `try`s.
     let questionVars = refDict<Expr, VarId> ()
 
@@ -265,7 +272,7 @@ type private Lowerer(c: Checked) =
         | _ ->
             let info = c.Ctors[name]
             let vars = List.init info.Arity (fun _ -> fresh ())
-            let body = CCon(info.Tag, unqualified name, None, vars |> List.map CLocal)
+            let body = CCon(info.Tag, runtimeName name, None, vars |> List.map CLocal)
             List.foldBack (fun v acc -> CLam(v, acc)) vars body
 
     and lowerPattern (scope: Map<string, VarId>) (p: Pattern) : CPat * Map<string, VarId> =
@@ -289,7 +296,7 @@ type private Lowerer(c: Checked) =
                         p' :: acc, sc')
                     ([], scope)
 
-            CPCon(info.Tag, unqualified n.Text, List.rev args'), scope'
+            CPCon(info.Tag, runtimeName n.Text, List.rev args'), scope'
         | PList(items, rest, _) ->
             let items', scope' =
                 items

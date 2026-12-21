@@ -124,6 +124,12 @@ type Printer() =
         match prune t with
         | TCon(n, []) -> n
         | TCon(n, args) ->
+            // A type named like its module (the prelude's Map.Map) is shown by its short name.
+            let n =
+                match n.Split('.') with
+                | [| m; t |] when m = t -> t
+                | _ -> n
+
             let shown =
                 match TypeState.VisibleArity.TryGetValue n with
                 | true, k -> List.truncate k args

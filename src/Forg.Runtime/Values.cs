@@ -201,6 +201,49 @@ public static class Prims
         return Data.Cons(xs.Fields[0], new Thunk(_ => AppendList((Data)F(tail), ys), null));
     }
 
+    // The prelude's collections are trees; values with the same contents are equal and are shown alike,
+    // whatever the shape of their trees. (Their constructors keep their module name at run time.)
+    private enum Tree { None, Map, Set, Vector }
+
+    private static Tree TreeKind(object x) => x is Data d
+        ? d.Name switch
+        {
+            "Map.MapEmpty" or "Map.MapNode" => Tree.Map,
+            "Set.SetOf" => Tree.Set,
+            "Vector.VecEmpty" or "Vector.VecNode" => Tree.Vector,
+            _ => Tree.None
+        }
+        : Tree.None;
+
+    /// <summary>The contents of a collection, in order, as a list: entries { key, value } for a map.</summary>
+    private static object TreeItems(object x)
+    {
+        var items = new List<object>();
+
+        void Walk(object node, bool keysOnly)
+        {
+            var d = (Data)F(node);
+            switch (d.Name)
+            {
+                case "Map.MapNode":
+                    Walk(d.Fields[0], keysOnly);
+                    items.Add(keysOnly ? d.Fields[1] : new Data(0, "Entry", [d.Fields[1], d.Fields[2]], ["key", "value"]));
+                    Walk(d.Fields[3], keysOnly);
+                    break;
+                case "Vector.VecNode":
+                    Walk(d.Fields[0], keysOnly);
+                    items.Add(d.Fields[1]);
+                    Walk(d.Fields[2], keysOnly);
+                    break;
+            }
+        }
+
+        var data = (Data)F(x);
+        if (data.Name == "Set.SetOf") Walk(data.Fields[0], true);
+        else Walk(data, false);
+        return Data.FromEnumerable(items);
+    }
+
     public static object Eq(object a, object b) => Equal(a, b);
     public static object Neq(object a, object b) => !Equal(a, b);
 
@@ -208,6 +251,7 @@ public static class Prims
     {
         var x = F(a);
         var y = F(b);
+        if (TreeKind(x) != Tree.None) return Equal(TreeItems(x), TreeItems(y));
         switch (x)
         {
             case Data dx when y is Data dy:
@@ -222,13 +266,51 @@ public static class Prims
         }
     }
 
-    public static int Compare(object a, object b) => (F(a), F(b)) switch
+    /// <summary>
+    /// A total order on values: numbers, strings by code point, False before True, and data by constructor
+    /// and then field by field (so lists compare lexicographically). The same order as on wasm. -1, 0 or 1.
+    /// </summary>
+    public static int Compare(object a, object b)
     {
-        (BigInteger x, BigInteger y) => x.CompareTo(y),
-        (double x, double y) => x.CompareTo(y),
-        (string x, string y) => string.CompareOrdinal(x, y),
-        var (x, y) => throw Bad("compare", x, y)
-    };
+        var x = F(a);
+        var y = F(b);
+        switch (x, y)
+        {
+            case (BigInteger i, BigInteger j): return i.CompareTo(j);
+            case (double d, double e): return Math.Sign(d.CompareTo(e));
+            case (string s, string t): return CompareCodePoints(s, t);
+            case (bool p, bool q): return p.CompareTo(q);
+            case (Data, Data) when TreeKind(x) != Tree.None:
+                return Compare(TreeItems(x), TreeItems(y));
+            case (Data dx, Data dy):
+                if (dx.Tag != dy.Tag) return dx.Tag < dy.Tag ? -1 : 1;
+                for (var i = 0; i < Math.Min(dx.Fields.Length, dy.Fields.Length); i++)
+                {
+                    var c = Compare(dx.Fields[i], dy.Fields[i]);
+                    if (c != 0) return c;
+                }
+                return 0;
+            case (Fn, _):
+                throw new ForgRuntimeException("Functions cannot be compared.");
+            default:
+                throw Bad("compare", x, y);
+        }
+    }
+
+    /// <summary>Strings in code point order (UTF-16 code unit order differs for characters above U+FFFF).</summary>
+    public static int CompareCodePoints(string s, string t)
+    {
+        int i = 0, j = 0;
+        while (i < s.Length && j < t.Length)
+        {
+            System.Text.Rune.DecodeFromUtf16(s.AsSpan(i), out var r, out var n);
+            System.Text.Rune.DecodeFromUtf16(t.AsSpan(j), out var q, out var m);
+            if (r.Value != q.Value) return r.Value < q.Value ? -1 : 1;
+            i += n;
+            j += m;
+        }
+        return i < s.Length ? 1 : j < t.Length ? -1 : 0;
+    }
 
     public static object Lt(object a, object b) => Compare(a, b) < 0;
     public static object Le(object a, object b) => Compare(a, b) <= 0;
@@ -268,6 +350,8 @@ public static class Prims
                 return b ? "True" : "False";
             case Data { Name: "Nil" or "Cons" }:
                 return "[" + string.Join(", ", Data.Enumerate(x).Select(Show)) + "]";
+            case Data when TreeKind(x) != Tree.None:
+                return TreeKind(x) + ".fromList " + Show(TreeItems(x));
             case Data { FieldNames: not null } rec:
                 return "{ " + string.Join(", ", rec.FieldNames.Select((n, i) => $"{n} = {Show(rec.Fields[i])}")) + " }";
             case Data d:
@@ -276,7 +360,8 @@ public static class Prims
                 {
                     var s = Show(f);
                     var fx = F(f);
-                    var needsParens = fx is Data { Fields.Length: > 0, FieldNames: null } fd && fd.Name is not ("Nil" or "Cons")
+                    var needsParens = TreeKind(fx) != Tree.None
+                                      || fx is Data { Fields.Length: > 0, FieldNames: null } fd && fd.Name is not ("Nil" or "Cons")
                                       || (fx is BigInteger bi && bi.Sign < 0) || (fx is double dd && dd < 0);
                     return needsParens ? "(" + s + ")" : s;
                 }));

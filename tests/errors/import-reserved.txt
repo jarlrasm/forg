@@ -1,0 +1,11 @@
+-- RESERVED MODULE NAME ------------------------------- tests/errors/Lib/Map.forg
+
+`Map` is the name of a module that every program already has:
+
+1│ Map = module where [ x = 1 ]
+   ^^^
+
+The built-in `Map` module is always imported, so another module cannot have that
+name.
+
+Hint: Rename this module (and its file), for example to `MyMap`.
