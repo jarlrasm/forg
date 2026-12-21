@@ -258,8 +258,13 @@ Forgc = module where [
   private linesOf sources::Map<String, String> file::String =
     if String.startsWith Modules.preludePrefix file then [] else Util.lines (Util.withDefault "" (Map.get file sources));
 
-  private finish loaded::Loaded world::World =
-    Console.print (dropNewline (String.join "" (List.map (e::Map.Entry<String, Ast.Module> -> Sexp.moduleText e.key e.value) (Map.toList loaded.modules)))) world;
+  private finish loaded::Loaded world::World = printModules (Map.toList loaded.modules) world;
+
+  private printModules entries::List<Map.Entry<String, Ast.Module>> =
+    match entries [
+      [] -> (w -> w);
+      [e, ...rest] -> Console.print (dropNewline (Sexp.moduleText e.key e.value)) before printModules rest
+    ];
 
   private dropNewline text::String =
     if String.endsWith "\n" text then String.slice 0 (String.length text - 1) text else text;
