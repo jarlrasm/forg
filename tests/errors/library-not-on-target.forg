@@ -1,0 +1,6 @@
+# target: wasi
+LibraryNotOnTarget = module where [
+  import Lib.Chat;
+
+  main world::World = Chat.hello world
+]

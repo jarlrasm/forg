@@ -6,6 +6,170 @@ Modules = module where [
 
   preludePrefix = "<prelude>/";
 
+  Platform = type target::String, host::Maybe<String>;
+
+  describePlatform p::Platform = match p.host [ Just h -> p.target ++ " on " ++ h; Nothing -> p.target ];
+
+  targetNames = ["dotnet", "wasi", "browser"];
+
+  concretePlatforms = [
+    ({ target = "dotnet", host = Nothing } :: Platform),
+    ({ target = "wasi", host = Just "wasmtime" } :: Platform),
+    ({ target = "wasi", host = Just "node" } :: Platform),
+    ({ target = "browser", host = Nothing } :: Platform)
+  ];
+
+  describePlatforms ps::List<Platform> =
+    let wasiHosts = List.length (List.filter (p::Platform -> p.target == "wasi") ps) in
+    let names = Util.concatMap (p::Platform ->
+        if p.target == "wasi" then
+          if wasiHosts == 2 then (if p.host == Just "wasmtime" then ["wasi"] else [])
+          else [describePlatform p]
+        else [p.target]) ps in
+    match List.reverse names [
+      [] -> "nothing";
+      [one] -> one;
+      [lastName, ...others] -> String.join ", " (List.reverse others) ++ ", and " ++ lastName
+    ];
+
+  Location = type | SingleFile String | Folder String;
+
+  locationKey l::Location = match l [ SingleFile f -> f; Folder d -> d ++ "/module.forg" ];
+
+  targetFiles folder::String k world::World =
+    File.list folder (r ->
+      k (match r [
+        Ok names -> Util.sortBy (a b -> compare a b < 0) (List.filter isTargetFile names);
+        Err _ -> []
+      ])) world;
+
+  private isTargetFile name::String =
+    String.endsWith ".forg" name && Util.contains (Util.withDefault "" (List.head (String.split "." name))) targetNames;
+
+  Choice = type | Common | Specific String | Missing;
+
+  private chooseTargetFile folder::String p::Platform k world::World =
+    targetFiles folder (files ->
+      let general = p.target ++ ".forg" in
+      let specific = match p.host [ Just h -> Just (p.target ++ "." ++ h ++ ".forg"); Nothing -> Nothing ] in
+      k (match files [
+        [] -> Common;
+        _ -> match specific [
+          Just f -> if Util.contains f files then Specific (folder ++ "/" ++ f) else generalChoice folder general files;
+          Nothing -> generalChoice folder general files
+        ]
+      ])) world;
+
+  private generalChoice folder::String general::String files::List<String> =
+    if Util.contains general files then Specific (folder ++ "/" ++ general) else Missing;
+
+  candidateBases libraries::List<String> from::String imp::Ast.ModuleImport =
+    let relative = String.join "/" (List.map (n::Ast.Name -> n.text) imp.path) in
+    let folder = folderOf from in
+    List.cons (if folder == "" then relative else folder ++ "/" ++ relative) (List.map (d -> d ++ "/" ++ relative) libraries);
+
+  private locateOnDisk bases::List<String> k world::World =
+    match bases [
+      [] -> k Nothing world;
+      [base, ...rest] -> File.readText (base ++ ".forg") (r ->
+        match r [
+          Ok _ -> k (Just (SingleFile (base ++ ".forg")));
+          Err _ -> File.readText (base ++ "/module.forg") (m ->
+            match m [
+              Ok _ -> k (Just (Folder base));
+              Err _ -> locateOnDisk rest k
+            ])
+        ]) world
+    ];
+
+  Import = type importFrom::String, importDecl::Ast.ModuleImport;
+
+  private importsOfFile file::String k world::World =
+    File.readText file (r ->
+      k (match r [
+        Ok text -> match Parse.parseModule file text [
+          Ok m -> Util.concatMap (d -> match d [ Ast.DModuleImport i -> [({ importFrom = file, importDecl = i } :: Import)]; _ -> [] ]) m.decls;
+          Err _ -> []
+        ];
+        Err _ -> []
+      ])) world;
+
+  private importsOfFiles files::List<String> found::List<Import> k world::World =
+    match files [
+      [] -> k found world;
+      [f, ...rest] -> importsOfFile f (xs -> importsOfFiles rest (found ++ xs) k) world
+    ];
+
+  works libraries::List<String> l::Location p::Platform visiting::List<String> k world::World =
+    let check = files -> importsOfFiles files [] (imports -> allWork libraries imports p visiting k) in
+    match l [
+      SingleFile f -> check [f] world;
+      Folder d -> chooseTargetFile d p (choice ->
+        match choice [
+          Missing -> k False;
+          Common -> check [locationKey l];
+          Specific tf -> check [locationKey l, tf]
+        ]) world
+    ];
+
+  private allWork libraries::List<String> imports::List<Import> p::Platform visiting::List<String> k world::World =
+    match imports [
+      [] -> k True world;
+      [i, ...rest] ->
+        let continue = allWork libraries rest p visiting k in
+        locateOnDisk (candidateBases libraries i.importFrom i.importDecl) (found ->
+          match found [
+            Nothing -> continue;
+            Just l ->
+              if Util.contains (locationKey l) visiting then continue
+              else works libraries l p (List.cons (locationKey l) visiting) (ok -> if ok then continue else k False)
+          ]) world
+    ];
+
+  supported libraries::List<String> l::Location k world::World = supportedFrom libraries l concretePlatforms [] k world;
+
+  private supportedFrom libraries::List<String> l::Location ps::List<Platform> found::List<Platform> k world::World =
+    match ps [
+      [] -> k found world;
+      [p, ...rest] -> works libraries l p [locationKey l] (ok -> supportedFrom libraries l rest (if ok then found ++ [p] else found) k) world
+    ];
+
+  typeText t::Ast.TypeExpr =
+    match t [
+      Ast.TName n [] _ -> n.text;
+      Ast.TName n args _ -> n.text ++ "<" ++ String.join ", " (List.map typeText args) ++ ">";
+      Ast.TVar n -> n.text;
+      Ast.TFun a b _ -> match a [
+        Ast.TFun _ _ _ -> "(" ++ typeText a ++ ") -> " ++ typeText b;
+        _ -> typeText a ++ " -> " ++ typeText b
+      ]
+    ];
+
+  Checked = type checkedDecls::List<Ast.Decl>, checkProblems::List<Diagnostic>;
+
+  checkSignature m::Ast.Module s::Span memberFile::String =
+    let sigName = m.moduleName.text ++ "Sig" in
+    let sigs = Util.concatMap (d -> match d [ Ast.DSigDecl x -> if x.sigName.text == sigName then [x] else []; _ -> [] ]) m.decls in
+    match sigs [
+      [] -> ({ checkedDecls = m.decls, checkProblems = [] } :: Checked);
+      [signature, ..._] ->
+        let defined = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) m.decls in
+        let annotated = Util.concatMap (d -> match d [ Ast.DSig n _ _ -> [n.text]; _ -> [] ]) m.decls in
+        let missing = List.filter (x::Ast.Member -> Util.contains x.memberName.text defined == False) signature.members in
+        let injected = Util.concatMap (x::Ast.Member ->
+            if Util.contains x.memberName.text defined && Util.contains x.memberName.text annotated == False
+            then [Ast.DSig x.memberName x.memberType x.memberName.span] else []) signature.members in
+        ({
+          checkedDecls = m.decls ++ injected,
+          checkProblems = match missing [
+            [] -> [];
+            _ -> [Diagnostics.error "MISSING MEMBERS" s "The {code m.moduleName.text} module does not have everything the {code sigName} signature needs:"
+              [Diagnostics.Text "These members are missing:", Diagnostics.Block (String.join "\n" (List.map (x::Ast.Member -> x.memberName.text ++ " :: " ++ typeText x.memberType) missing))]
+              (Just "Add a definition for each of them in {memberFile}.")]
+          ]
+        } :: Checked)
+    ];
+
   Loaded = type program::Ast.Module, files::List<String>, sources::Map<String, String>;
 
   Exports = type
@@ -290,14 +454,14 @@ Modules = module where [
 
   ModuleText = type textName::String, textSource::String;
 
-  load prelude::List<ModuleText> libraries::List<String> rootFile::String rootSource::String k world::World =
+  load prelude::List<ModuleText> libraries::List<String> platform::Platform rootFile::String rootSource::String k world::World =
     let virtualFiles = List.foldl (p::ModuleText acc -> Map.insert (preludePrefix ++ p.textName ++ ".forg") p.textSource acc) Map.empty prelude in
     let empty = ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFiles } :: LoadState) in
     let preludeState = List.foldl (p::ModuleText st -> loadPrelude p st) empty prelude in
     let withRoot = { preludeState | sources = Map.insert rootFile rootSource preludeState.sources } in
     match Parse.parseModule rootFile rootSource [
       Err d -> k (Err (Util.pair [d] withRoot.sources)) world;
-      Ok root -> visit virtualFiles libraries rootFile root [rootFile] withRoot (st -> finish prelude rootFile root st k) world
+      Ok root -> visit (env virtualFiles libraries platform) rootFile root [rootFile] withRoot (st -> finish prelude rootFile root st k) world
     ];
 
   private loadPrelude p::ModuleText st::LoadState =
@@ -309,22 +473,27 @@ Modules = module where [
         { visited | order = visited.order ++ [path] }
     ];
 
-  private visit virtualFiles::Map<String, String> libraries::List<String> file::String m::Ast.Module stack::List<String> st::LoadState k world::World =
-    visitImports virtualFiles libraries file (Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls) stack
+  Env = type virtualFiles::Map<String, String>, libraries::List<String>, platform::Platform;
+
+  private env virtualFiles::Map<String, String> libraries::List<String> platform::Platform =
+    ({ virtualFiles = virtualFiles, libraries = libraries, platform = platform } :: Env);
+
+  private visit e::Env file::String m::Ast.Module stack::List<String> st::LoadState k world::World =
+    visitImports e file (Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls) stack
       { st | modules = Map.insert file m st.modules } k world;
 
-  private visitImports virtualFiles::Map<String, String> libraries::List<String> file::String imports::List<Ast.ModuleImport> stack::List<String> st::LoadState k world::World =
+  Found = type location::Location, foundText::String;
+
+  private visitImports e::Env file::String imports::List<Ast.ModuleImport> stack::List<String> st::LoadState k world::World =
     match imports [
       [] -> k st world;
       [imp, ...rest] ->
-        let continue = st2 -> visitImports virtualFiles libraries file rest stack st2 k in
-        let relative = String.join "/" (List.map (n::Ast.Name -> n.text) imp.path) ++ ".forg" in
-        let folder = folderOf file in
-        let local = if folder == "" then relative else folder ++ "/" ++ relative in
-        let candidates = List.cons local (List.map (d -> d ++ "/" ++ relative) libraries) in
-        locate virtualFiles st candidates (found ->
-          let path = match found [ Just f -> f.first; Nothing -> local ] in
-          let st1 = match found [ Just f -> { st | sources = Map.insert f.first f.second st.sources }; Nothing -> st ] in
+        let continue = st2 -> visitImports e file rest stack st2 k in
+        let bases = candidateBases e.libraries file imp in
+        let candidates = List.map (b -> b ++ ".forg") bases in
+        locate e st bases (found ->
+          let path = match found [ Just f -> locationKey f.location; Nothing -> Util.withDefault "" (List.head candidates) ] in
+          let st1 = match found [ Just f -> { st | sources = Map.insert path f.foundText st.sources }; Nothing -> st ] in
           if Util.contains path stack then
             let cycle = dropUntil path (List.reverse stack) ++ [path] in
             continue (problem st1 (Diagnostics.error "IMPORT CYCLE" imp.moduleImportSpan "These modules import each other in a circle:"
@@ -333,9 +502,20 @@ Modules = module where [
           else if Map.member path st1.modules then continue st1
           else match found [
             Nothing -> notFound imp candidates path st1 continue;
-            Just f -> imported virtualFiles libraries imp path f.second stack st1 continue
+            Just f -> works e.libraries f.location e.platform [path] (ok ->
+              if ok then imported e imp f.location path f.foundText stack st1 continue
+              else notOnTarget e imp f.location st1 continue)
           ]) world
     ];
+
+  private notOnTarget e::Env imp::Ast.ModuleImport l::Location st::LoadState k world::World =
+    supported e.libraries l (ps ->
+      let hostless = e.platform.host == Nothing && Util.any (p::Platform -> p.target == e.platform.target) ps in
+      k (problem st (Diagnostics.error "NOT ON THIS TARGET" imp.moduleImportSpan
+        "The library {code (Ast.moduleName imp)} has no implementation for {describePlatform e.platform}:"
+        [Diagnostics.Text "It supports: {describePlatforms ps}."]
+        (Just (if hostless then "It only works on some {e.platform.target} hosts, so say which one with `--host`."
+          else "Build for a target it supports, or leave {Ast.moduleName imp} out of code meant for {describePlatform e.platform}."))))) world;
 
   private dropUntil x xs::List<String> =
     match xs [
@@ -343,18 +523,26 @@ Modules = module where [
       [y, ...rest] -> if y == x then xs else dropUntil x rest
     ];
 
-  private locate virtualFiles::Map<String, String> st::LoadState candidates::List<String> k world::World =
-    match candidates [
+  private locate e::Env st::LoadState bases::List<String> k world::World =
+    match bases [
       [] -> k Nothing world;
-      [c, ...rest] ->
-        match Map.get c virtualFiles [
-          Just text -> k (Just (Util.pair c text)) world;
+      [base, ...rest] ->
+        let c = base ++ ".forg" in
+        let folderKey = base ++ "/module.forg" in
+        let single = text -> k (Just ({ location = SingleFile c, foundText = text } :: Found)) in
+        let folder = text -> k (Just ({ location = Folder base, foundText = text } :: Found)) in
+        match Map.get c e.virtualFiles [
+          Just text -> single text world;
           Nothing -> match Map.get c st.modules [
-            Just _ -> k (Just (Util.pair c (Util.withDefault "" (Map.get c st.sources)))) world;
+            Just _ -> single (Util.withDefault "" (Map.get c st.sources)) world;
             Nothing -> File.readText c (r ->
               match r [
-                Ok text -> k (Just (Util.pair c text));
-                Err _ -> locate virtualFiles st rest k
+                Ok text -> single text;
+                Err _ -> File.readText folderKey (m ->
+                  match m [
+                    Ok text -> folder text;
+                    Err _ -> locate e st rest k
+                  ])
               ]) world
           ]
         ]
@@ -377,34 +565,66 @@ Modules = module where [
 
   private dropExtension name::String = String.slice 0 (String.length name - 5) name;
 
-  private imported virtualFiles::Map<String, String> libraries::List<String> imp::Ast.ModuleImport path::String text::String stack::List<String> st::LoadState k world::World =
-    let name = Ast.moduleName imp in
+  private parseNamed name::String path::String text::String st::LoadState k world::World =
     match Parse.parseModule path text [
-      Err d -> k (problem st d) world;
+      Err d -> k (problem st d) Nothing world;
       Ok m ->
         if m.moduleName.text != name then
           k (problem st (Diagnostics.error "MODULE NAME MISMATCH" m.moduleName.span
             "This file is imported as {code name}, but the module in it is called {code m.moduleName.text}:"
             [Diagnostics.Text "The name of the module has to match the name of its file."]
-            (Just "Rename the module to {name}, or the file to {m.moduleName.text}.forg."))) world
-        else match Map.get name st.byName [
-          Just other ->
-            if String.startsWith preludePrefix other then
-              k (problem st (Diagnostics.error "RESERVED MODULE NAME" m.moduleName.span
-                "{code name} is the name of a module that every program already has:"
-                [Diagnostics.Text "The built-in {code name} module is always imported, so another module cannot have that name."]
-                (Just "Rename this module (and its file), for example to `My{name}`."))) world
-            else if other != path then
-              k (problem st (Diagnostics.error "DUPLICATE MODULE NAME" imp.moduleImportSpan "Two different files define a module called {code name}:"
-                [Diagnostics.Block (other ++ "\n" ++ path)]
-                (Just "Modules are used by their name, so the names have to be different within one program."))) world
-            else visitNew virtualFiles libraries name path m stack st k world;
-          Nothing -> visitNew virtualFiles libraries name path m stack st k world
-        ]
+            (Just "Rename the module to {name}, or the file to {m.moduleName.text}.forg."))) Nothing world
+        else k st (Just m) world
     ];
 
-  private visitNew virtualFiles::Map<String, String> libraries::List<String> name::String path::String m::Ast.Module stack::List<String> st::LoadState k world::World =
-    visit virtualFiles libraries path m (List.cons path stack) { st | byName = Map.insert name path st.byName } (st2::LoadState -> k { st2 | order = st2.order ++ [path] }) world;
+  private imported e::Env imp::Ast.ModuleImport l::Location path::String text::String stack::List<String> st::LoadState k world::World =
+    let name = Ast.moduleName imp in
+    parseNamed name path text st (st1::LoadState parsed ->
+      match parsed [
+        Nothing -> k st1;
+        Just common -> match l [
+          SingleFile _ -> accept e imp name path common stack st1 k;
+          Folder d -> chooseTargetFile d e.platform (choice ->
+            match choice [
+              Specific targetFile -> File.readText targetFile (r ->
+                match r [
+                  Err _ -> k st1;
+                  Ok targetText ->
+                    let st2 = { st1 | sources = Map.insert targetFile targetText st1.sources } in
+                    parseNamed name targetFile targetText st2 (st3::LoadState specificModule ->
+                      match specificModule [
+                        Nothing -> k st3;
+                        Just specific ->
+                          let merged = { common | decls = common.decls ++ specific.decls } in
+                          let c = checkSignature merged specific.moduleName.span targetFile in
+                          accept e imp name path { merged | decls = c.checkedDecls } stack { st3 | problems = st3.problems ++ c.checkProblems } k
+                    ])
+                ]);
+              _ ->
+                let c = checkSignature common common.moduleName.span path in
+                accept e imp name path { common | decls = c.checkedDecls } stack { st1 | problems = st1.problems ++ c.checkProblems } k
+            ])
+        ]
+      ]) world;
+
+  private accept e::Env imp::Ast.ModuleImport name::String path::String m::Ast.Module stack::List<String> st::LoadState k world::World =
+    match Map.get name st.byName [
+      Just other ->
+        if String.startsWith preludePrefix other then
+          k (problem st (Diagnostics.error "RESERVED MODULE NAME" m.moduleName.span
+            "{code name} is the name of a module that every program already has:"
+            [Diagnostics.Text "The built-in {code name} module is always imported, so another module cannot have that name."]
+            (Just "Rename this module (and its file), for example to `My{name}`."))) world
+        else if other != path then
+          k (problem st (Diagnostics.error "DUPLICATE MODULE NAME" imp.moduleImportSpan "Two different files define a module called {code name}:"
+            [Diagnostics.Block (other ++ "\n" ++ path)]
+            (Just "Modules are used by their name, so the names have to be different within one program."))) world
+        else visitNew e name path m stack st k world;
+      Nothing -> visitNew e name path m stack st k world
+    ];
+
+  private visitNew e::Env name::String path::String m::Ast.Module stack::List<String> st::LoadState k world::World =
+    visit e path m (List.cons path stack) { st | byName = Map.insert name path st.byName } (st2::LoadState -> k { st2 | order = st2.order ++ [path] }) world;
 
   private folderOf path::String = String.join "/" (Util.dropLast (String.split "/" path));
 

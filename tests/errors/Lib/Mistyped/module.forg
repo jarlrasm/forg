@@ -1,0 +1,5 @@
+Mistyped = module where [
+  MistypedSig = sig where [
+    describe :: Int -> String
+  ]
+]

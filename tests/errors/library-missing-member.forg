@@ -1,0 +1,5 @@
+LibraryMissingMember = module where [
+  import Lib.Broken;
+
+  main world::World = Console.print "{Broken.open "x"}" world
+]

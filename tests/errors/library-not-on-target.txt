@@ -1,0 +1,10 @@
+-- NOT ON THIS TARGET ------------------- tests/errors/library-not-on-target.forg
+
+The library `Chat` has no implementation for wasi:
+
+3│   import Lib.Chat;
+     ^^^^^^^^^^^^^^^
+
+It supports: dotnet, and wasi on node.
+
+Hint: It only works on some wasi hosts, so say which one with `--host`.

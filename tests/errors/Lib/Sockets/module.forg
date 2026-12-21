@@ -1,0 +1,7 @@
+Sockets = module where [
+  SocketsSig = sig where [
+    send :: String -> World -> World
+  ];
+
+  greeting name::String = "hello {name}"
+]

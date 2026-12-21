@@ -167,7 +167,8 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
             let input = Path.Combine(dir "programs", name + ".in")
             let stdin = if File.Exists input then Some(File.ReadAllText input) else None
 
-            let goldenFile = Path.Combine(dir "programs", name + ".out")
+            let wasiGolden = Path.Combine(dir "programs", name + ".wasi.out")
+            let goldenFile = if File.Exists wasiGolden then wasiGolden else Path.Combine(dir "programs", name + ".out")
 
             if not (File.Exists goldenFile) then
                 let dll, dotnetWork = build name
@@ -492,7 +493,7 @@ type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
             let lowered = ref Unchecked.defaultof<Core.Program>
             let optimized = ref Unchecked.defaultof<Core.Program>
 
-            let parse = time (fun () -> loaded.Value <- (Modules.load Prelude.modules Driver.libraryDirs forgcSource source Parser.parseModule |> Result.toOption).Value)
+            let parse = time (fun () -> loaded.Value <- (Driver.load Prelude.DotNet None forgcSource source |> Result.toOption).Value)
             let check = time (fun () -> checkedModule.Value <- (Check.check Prelude.DotNet loaded.Value.Program |> Result.toOption).Value)
             let lower = time (fun () -> lowered.Value <- Core.lower checkedModule.Value)
             let optimize = time (fun () -> let p, _, _ = PartialEval.optimize lowered.Value in optimized.Value <- Strictness.annotate p)
