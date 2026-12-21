@@ -142,6 +142,23 @@ Ast = module where [
       EImplicitArg _ s -> s
     ];
 
+  nodeKey kind::String s::Span = "{kind}@{s.file}:{s.start.line}:{s.start.col}-{s.end.line}:{s.end.col}";
+
+  exprKey e::Expr =
+    let kind = match e [
+      EVar _ -> "var";
+      ECon _ -> "var";
+      EField _ _ _ -> "field";
+      ERecord _ _ -> "record";
+      EUpdate _ _ _ -> "update";
+      EModule _ _ -> "module";
+      EBinOp _ _ _ _ -> "op";
+      ENeg _ _ -> "neg";
+      EQuestion _ _ -> "question";
+      _ -> "expr"
+    ] in
+    nodeKey kind (exprSpan e);
+
   declSpan d::Decl =
     match d [
       DValue v -> v.valueSpan;

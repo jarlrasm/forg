@@ -407,6 +407,26 @@ type SelfHostedParser() =
         Assert.Equal(normalize expectedOut, normalize out)
         Assert.Equal(expectedCode, code)
 
+    static member TypeFiles =
+        [ "tests/programs"; "tests/servers"; "tests/errors" ]
+        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
+        |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("TypeFiles")>]
+    member _.``forgc infers the same types and reports the same type errors as the F# compiler``(file: string) =
+        // arrange
+        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "types"; file; "-I"; "lib" ]
+
+        // act
+        let out, err, code, _ = (runForgcWith "dotnet" [ "types"; file; "-I"; "lib" ]).Value
+
+        // assert
+        Assert.Equal(expectedErr, err)
+        Assert.Equal(normalize expectedOut, normalize out)
+        Assert.Equal(expectedCode, code)
+
     static member ParseErrors =
         Directory.GetFiles("tests/errors", "*.txt")
         |> Array.filter (fun f -> File.ReadAllText(f).Contains "PARSE ERROR" || File.ReadAllText(f).Contains "MISSING SEMICOLON")

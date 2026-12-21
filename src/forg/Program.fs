@@ -14,6 +14,7 @@ Usage:
                                           compile to <dir>/<Module>.dll or .wasm (default: ./out)
   forg parse <file.forg>                  print the syntax tree of a file and the files it imports
   forg resolve <file.forg>                print the whole program after imports are resolved
+  forg types <file.forg>                  print the type of every top-level definition
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile and run
 
@@ -89,6 +90,20 @@ let main argv =
                 let passed = if tests > 0 then sprintf " %s passed." (plural tests "test") else ""
                 printfn "No errors in %s.%s" file passed
                 0
+            | Error ds -> report file source ds
+    | [ "types"; file ] ->
+        match readSource file with
+        | None -> 1
+        | Some source ->
+            match Modules.load Prelude.modules Driver.libraryDirs file source Parser.parseModule with
+            | Ok loaded ->
+                match Check.check Prelude.DotNet loaded.Program with
+                | Ok c ->
+                    for KeyValue(n, s) in c.Globals do
+                        printfn "%s :: %s" n (Types.show s.Type)
+
+                    0
+                | Error ds -> report file source ds
             | Error ds -> report file source ds
     | [ "resolve"; file ] ->
         match readSource file with

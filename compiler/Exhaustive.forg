@@ -1,0 +1,99 @@
+Exhaustive = module where [
+  import Ast;
+  import Util;
+
+  Pat = type | Any | Ctor String List<Pat> | Literal String;
+
+  Sibling = type siblingName::String, siblingArity::Int;
+
+  simplify p::Ast.Pattern =
+    match p [
+      Ast.PWild _ -> Any;
+      Ast.PVar _ -> Any;
+      Ast.PInt i _ -> Literal (show i);
+      Ast.PString s _ -> Literal ("\"" ++ s ++ "\"");
+      Ast.PCon n args _ -> Ctor n.text (List.map simplify args);
+      Ast.PList items rest _ ->
+        let tail = match rest [ Just r -> simplify r; Nothing -> Ctor "Nil" [] ] in
+        List.foldl (item acc -> Ctor "Cons" [simplify item, acc]) tail (List.reverse items)
+    ];
+
+  private heads rows::List<List<Pat>> =
+    Util.distinct (Util.concatMap (r -> match r [ [Ctor n _, ..._] -> [n]; _ -> [] ]) rows);
+
+  private missing siblingsOf rows::List<List<Pat>> width::Int =
+    if width == 0 then
+      match rows [ [] -> [[]]; _ -> [] ]
+    else
+      let hs = heads rows in
+      let siblings = match hs [ [n, ..._] -> siblingsOf n; [] -> Nothing ] in
+      let complete = match siblings [
+        Just sibs -> Util.all (s::Sibling -> Util.contains s.siblingName hs) sibs;
+        Nothing -> False
+      ] in
+      let defaultRows = Util.concatMap (r -> match r [ [Any, ...rest] -> [rest]; _ -> [] ]) rows in
+      match siblings [
+        Just sibs -> if complete then Util.concatMap (s::Sibling -> specialize siblingsOf rows width s) sibs else incomplete siblingsOf defaultRows width hs siblings;
+        Nothing -> incomplete siblingsOf defaultRows width hs siblings
+      ];
+
+  private specialize siblingsOf rows::List<List<Pat>> width::Int s::Sibling =
+    let specialized = Util.concatMap (r ->
+      match r [
+        [Ctor n args, ...rest] -> if n == s.siblingName then [args ++ rest] else [];
+        [Any, ...rest] -> [List.repeat s.siblingArity Any ++ rest];
+        _ -> []
+      ]) rows in
+    List.map (w -> List.cons (Ctor s.siblingName (List.take s.siblingArity w)) (Util.drop s.siblingArity w))
+      (missing siblingsOf specialized (s.siblingArity + width - 1));
+
+  private incomplete siblingsOf defaultRows::List<List<Pat>> width::Int hs::List<String> siblings =
+    let rest = missing siblingsOf defaultRows (width - 1) in
+    let examples = match siblings [
+      Just sibs -> match List.filter (s::Sibling -> Util.contains s.siblingName hs == False) sibs [
+        [] -> [Any];
+        unused -> List.map (s::Sibling -> Ctor s.siblingName (List.repeat s.siblingArity Any)) unused
+      ];
+      Nothing -> [Any]
+    ] in
+    Util.concatMap (w -> List.map (ex -> List.cons ex w) examples) rest;
+
+  private isList p::Pat =
+    match p [
+      Ctor "Cons" _ -> True;
+      Ctor "Nil" _ -> True;
+      _ -> False
+    ];
+
+  private atomic p::Pat =
+    match p [
+      Ctor _ [_, ..._] -> if isList p then render p else "(" ++ render p ++ ")";
+      _ -> render p
+    ];
+
+  render p::Pat =
+    match p [
+      Any -> "_";
+      Literal s -> s;
+      Ctor "Nil" [] -> "[]";
+      Ctor "Cons" _ ->
+        let items = listItems p [] in
+        match items.second [
+          Nothing -> "[" ++ String.join ", " items.first ++ "]";
+          Just r -> "[" ++ String.join ", " items.first ++ ", ..." ++ r ++ "]"
+        ];
+      Ctor n [] -> n;
+      Ctor n args -> n ++ " " ++ String.join " " (List.map atomic args)
+    ];
+
+  private listItems p::Pat acc::List<String> =
+    match p [
+      Ctor "Cons" [h, t] -> listItems t (List.cons (render h) acc);
+      Ctor "Nil" [] -> Util.pair (List.reverse acc) Nothing;
+      other -> Util.pair (List.reverse acc) (Just (render other))
+    ];
+
+  check siblingsOf patterns::List<Ast.Pattern> =
+    let rows = List.map (p -> [simplify p]) patterns in
+    List.take 6 (Util.distinct (Util.concatMap (w -> match w [ [p, ..._] -> [render p]; [] -> [] ]) (missing siblingsOf rows 1)))
+]

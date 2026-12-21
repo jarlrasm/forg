@@ -5,6 +5,7 @@ Forgc = module where [
   import Util;
   import Modules;
   import Prelude;
+  import Check;
   import Diagnostics exposing [ Diagnostic ];
 
   Source = type | Source String String;
@@ -29,12 +30,22 @@ Forgc = module where [
     "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports";
 
   private start o::Options world::World =
-    if o.command == "resolve" && o.file != "" then
+    if o.command == "types" && o.file != "" then
       File.readText o.file (r ->
         match r [
           Ok text -> Modules.load preludeModules o.libraries o.file text (result ->
             match result [
-              Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file loaded.program));
+              Ok loaded -> typesOf loaded;
+              Err p -> report p.second p.first
+            ]);
+          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w ! Process.exit 1
+        ]) world
+    else if o.command == "resolve" && o.file != "" then
+      File.readText o.file (r ->
+        match r [
+          Ok text -> Modules.load preludeModules o.libraries o.file text (result ->
+            match result [
+              Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)));
               Err p -> report p.second p.first
             ]);
           Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w ! Process.exit 1
@@ -46,6 +57,14 @@ Forgc = module where [
           Nothing -> w -> Console.printError "forgc: I cannot find the file {o.file}" w ! Process.exit 1
         ]) world
     else Console.print usage world ! Process.exit (if o.command == "" then 0 else 1);
+
+  private programOf loaded::Modules.Loaded = loaded.program;
+
+  private typesOf loaded::Modules.Loaded =
+    match Check.check "dotnet" loaded.program [
+      Ok c -> Console.print (Check.globalTypes c);
+      Err ds -> report loaded.sources ds
+    ];
 
   Loaded = type modules::Map<String, Ast.Module>, sources::Map<String, String>;
 

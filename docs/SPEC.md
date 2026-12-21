@@ -975,6 +975,18 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   - Testene sammenligner begge for alle programmer, alle feiltester og kompilatoren selv.
   - `compiler/Prelude.forg` genereres fra `Forg.Prelude` (innebygde funksjoner, typer, operatorer og kildekoden til
     `Map`, `Set` og `Vector`). En test sjekker at filen er oppdatert; `FORG_UPDATE_GOLDEN=1` skriver den på nytt.
+- **Typesjekkeren (`compiler/Types.forg`, `compiler/Check.forg`, `compiler/Exhaustive.forg`):**
+  - Den følger `Forg.Check` funksjon for funksjon: HM med nivåer, skranker (`Num`, `Ord`, `Eq`, `Append`,
+    `WorldLike`), signaturer, abstrakte typer og forsegling, implisitte moduler, utsatte operatorer, `try`/`?`,
+    uttømmende `match` og de samme Elm-aktige feilmeldingene.
+  - F#-versjonen bruker muterbar union-find og unntak. I forg er det en tilstandsmonade (`Types.Step`): tilstanden
+    har typevariablene (lenke, nivå og skranker), og feil går som verdier (`Failure`).
+  - Tabellene som lowering trenger (felt, records, modulmedlemmer, implisitte argumenter) bruker nøkkelen
+    `Ast.exprKey`, som er sorten til noden pluss posisjonen.
+  - `forg types <fil>` og `forgc types <fil>` skriver typen til hvert globale navn, eller feilene. Testene sammenligner
+    dem for alle programmer og feiltester som ikke importerer fra .NET.
+  - **Gjenstår:** import fra .NET. Det skal komme via en leser for .NET-metadata skrevet i forg, slik at det også
+    virker når `forgc` kjører på wasm.
 - **Rettet feil:** Posisjonen i `Parsec` ble bygget som en kjede av late uttrykk, én per tegn. En lang strengliteral
   tømte stakken på wasmtime. `satisfy` regner nå ut posisjonen med en gang.
 - **Rettet feil:** `Console.print` på wasm mistet alt etter de første 64 kB når stdout var et rør under Node.
