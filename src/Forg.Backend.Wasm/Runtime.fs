@@ -19,6 +19,7 @@ let builtinArity =
     [ "Console.print", 2
       "Console.printError", 2
       "File.writeBytes", 3
+      "File.list", 3
       "Process.args", 2
       "Process.exit", 2
       "Float.toBytes", 1
@@ -82,6 +83,7 @@ type Runtime(b: Builder) =
     let pollOneoff = b.Import("wasi_snapshot_preview1", "poll_oneoff", [ I32; I32; I32; I32 ], [ I32 ])
     let procExit = b.Import("wasi_snapshot_preview1", "proc_exit", [ I32 ], [])
     let argsSizesGet = b.Import("wasi_snapshot_preview1", "args_sizes_get", [ I32; I32 ], [ I32 ])
+    let fdReaddir = b.Import("wasi_snapshot_preview1", "fd_readdir", [ I32; I32; I32; I64; I32 ], [ I32 ])
     let argsGet = b.Import("wasi_snapshot_preview1", "args_get", [ I32; I32 ], [ I32 ])
 
     let a = anyref
@@ -155,6 +157,7 @@ type Runtime(b: Builder) =
     let writeFile = fn "writeFile" [ a; a ] []
     let writeBytes = fn "writeBytes" [ a; a ] []
     let argsList = fn "argsList" [] [ a ]
+    let listFiles = fn "listFiles" [ a ] [ a ]
 
     let mapList = fn "mapList" [ a; a ] [ a ]
     let mapT = b.DeclareWithType("mapT", T.ThunkCode)
@@ -790,6 +793,40 @@ type Runtime(b: Builder) =
               L 3; Call fdClose; Drop ]
         )
 
+        def listFiles [ refNull T.Str; I32; I64; I32; I32; I32; refNull T.Str; I32; anyref; I32 ] (
+            [ L 0; Call strOf; S 1; L 1; I32Const OutBuf; Call copyToMem
+              I32Const 3; I32Const 1; I32Const OutBuf; L 1; ArrayLen; I32Const 2; I64Const 0x4000L; I64Const 0L; I32Const 0; I32Const 8; Call pathOpen
+              If(NoResult, [ Seq(b.Str "Could not find a part of the path '"); L 1; Call concat2 ; Seq(b.Str "'."); Call concat2; Call err; Return ], [])
+              I32Const 8; I32Load 0; S 2
+              Call nil; S 9; I64Const 0L; S 3; I32Const 0; S 10
+              whileLoop [ L 10; I32Eqz ] [
+                  L 2; I32Const FileBuf; I32Const BufSize; L 3; I32Const 12; Call fdReaddir; Drop
+                  I32Const 12; I32Load 0; S 4
+                  L 4; I32Const BufSize; I32LtS; S 10
+                  I32Const 0; S 5
+                  whileLoop [ L 5; I32Const 24; I32Add; L 4; I32LeS ] [
+                      L 5; I32Const(FileBuf + 16); I32Add; I32Load 0; S 6
+                      L 5; I32Const 24; I32Add; L 6; I32Add; L 4; I32GtS
+                      If(
+                          NoResult,
+                          [ L 4; S 5 ],
+                          [ L 5; I32Const FileBuf; I32Add; I64Load 0; S 3
+                            L 5; I32Const(FileBuf + 20); I32Add; I32Load8U 0; I32Const 4; I32Eq
+                            If(
+                                NoResult,
+                                [ L 6; ArrayNewDefault T.Str; S 7; I32Const 0; S 8
+                                  whileLoop [ L 8; L 6; I32LtS ] [
+                                      L 7; L 8; L 5; I32Const(FileBuf + 24); I32Add; L 8; I32Add; I32Load8U 0; ArraySet T.Str
+                                      L 8; I32Const 1; I32Add; S 8 ]
+                                  L 7; L 9; Call cons; S 9 ],
+                                []
+                            )
+                            L 5; I32Const 24; I32Add; L 6; I32Add; S 5 ]
+                      ) ] ]
+              L 2; Call fdClose; Drop
+              L 9; Call ok ]
+        )
+
         def argsList [ I32; I32; I32; I32; refNull T.Str; anyref; I32 ] (
             [ I32Const FileBuf; I32Const(FileBuf + 4); Call argsSizesGet; Drop
               I32Const FileBuf; I32Load 0; S 0
@@ -1011,6 +1048,7 @@ type Runtime(b: Builder) =
 
         def "Console.printError" [] (worldArg 1 @ [ I32Const 2 ; Seq(arg 0); Call strOf; Call writeStr; I32Const 2 ; Seq(b.Str "\n"); Call writeStr ] @ world)
         def "File.writeBytes" [] (worldArg 2 @ arg 0 @ [ Seq(arg 1); Call writeBytes ] @ world)
+        def "File.list" [] (worldArg 2 @ continueWith 1 [ Seq(arg 0); Call listFiles ])
         def "Process.args" [] (worldArg 1 @ continueWith 0 [ Call argsList ])
         def "Process.exit" [] (worldArg 1 @ [ Seq(arg 0); Call intOf; I32WrapI64; Call procExit ] @ world)
 

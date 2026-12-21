@@ -34,6 +34,7 @@ public static class Simulation
     public static object PrintError(string s) => new Data(7, "PrintError", [s]);
     public static object WriteBytes(string path, int count) => new Data(8, "WriteBytes", [path, new System.Numerics.BigInteger(count)]);
     public static object Exit(System.Numerics.BigInteger code) => new Data(9, "Exit", [code]);
+    public static object ListFiles(string path) => new Data(10, "ListFiles", [path]);
 
     public static object Run(object input, object effect)
     {

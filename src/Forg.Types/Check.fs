@@ -412,7 +412,7 @@ type Checker(m: Module, target: Prelude.Target) =
         addCtor "Maybe" 1 [ "Just", 1; "Nothing", 0 ] false [ idOf a ] [] (tMaybe a)
         addCtor "Result" 0 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ a ] (tResult a e)
         addCtor "Result" 1 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ e ] (tResult a e)
-        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1 ]
+        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1; "ListFiles", 1 ]
         let tEvent = TCon("Event", [])
         addCtor "Event" 0 events false [] [ tString ] tEvent
         addCtor "Event" 1 events false [] [] tEvent
@@ -424,6 +424,7 @@ type Checker(m: Module, target: Prelude.Target) =
         addCtor "Event" 7 events false [] [ tString ] tEvent
         addCtor "Event" 8 events false [] [ tString; tInt ] tEvent
         addCtor "Event" 9 events false [] [ tInt ] tEvent
+        addCtor "Event" 10 events false [] [ tString ] tEvent
         addCtor "List" 0 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [] (tList a)
         addCtor "List" 1 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [ a; tList a ] (tList a)
 

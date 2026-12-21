@@ -170,6 +170,22 @@ public static class Builtins
             () => File.WriteAllBytes(Str(path), Bytes(bytes)),
             sim => Simulation.WriteBytes(Str(path), Bytes(bytes).Length))),
 
+        ["File.list"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.list",
+            () =>
+            {
+                try
+                {
+                    return Data.Ok(Data.FromEnumerable(Directory.GetFiles(Str(path)).Select(f => (object)Path.GetFileName(f))));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    return Data.Err(e.Message);
+                }
+            },
+            sim => (Simulation.ListFiles(Str(path)),
+                Data.Ok(Data.FromEnumerable(sim.Files.Keys.Where(f => (Path.GetDirectoryName(f) ?? "") == Str(path)).Select(f => (object)Path.GetFileName(f))))),
+            k)),
+
         ["Process.args"] = Fn.Of((k, w) => Effects.WithResult(w, "Process.args",
             () => Data.FromEnumerable(Environment.GetCommandLineArgs().Skip(1).Select(a => (object)a)),
             sim => (null, Data.Nil),

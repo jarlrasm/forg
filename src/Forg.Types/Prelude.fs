@@ -79,6 +79,7 @@ let targetOnly =
       "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
       "File.writeText", "String -> String -> World -> World", files
       "File.writeBytes", "String -> List<Int> -> World -> World", files
+      "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
       "Process.exit", "Int -> World -> World", processes
       "Http.serve", "Int -> (List<Request> -> World -> World) -> World -> World", server

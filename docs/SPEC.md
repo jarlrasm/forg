@@ -489,7 +489,7 @@ test "hilser med navn" =
 - En test som feiler, er en kompileringsfeil. Er testen en sammenligning (`a == b`), viser feilmeldingen begge sidene.
 - `simulate :: List<String> -> (World -> World) -> List<Event>` kjører en effekt mot en falsk World og returnerer
   effektene som `Event`-verdier: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
-  `PrintError`, `WriteBytes` (sti og antall bytes) og `Exit`. I en simulering er `Process.args` en tom liste.
+  `PrintError`, `WriteBytes` (sti og antall bytes), `Exit` og `ListFiles`. I en simulering er `Process.args` en tom liste.
   - Listen er input til `Console.readLine`. Filsystemet er tomt og simuleres i minnet.
   - Effektene kjøres én om gangen, i den rekkefølgen de legges på World, så resultatet er deterministisk.
   - Det er mulig fordi World bare er en beskrivelse.
@@ -515,11 +515,12 @@ De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelu
 | Innebygd | dotnet | wasi | browser |
 |---|---|---|---|
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
-| `File.readText`, `File.writeText`, `File.writeBytes` | ✓ | ✓ | – |
+| `File.readText`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Http.serve`, `Http.method`, `Http.path`, `Http.body`, `Http.respond` | ✓ | – | – |
 
 En nettside har ikke stdin, filsystem, kommandolinje eller exit-kode og kan ikke lytte på en port.
+`File.list mappe` gir navnene på filene i en mappe (ikke undermapper), i ingen bestemt rekkefølge.
 `Process.args` gir argumentene uten programnavnet. `Process.exit` avslutter med en gang, så den bør komme etter
 en `!`. Nettleser-spesifikke effekter
 (`Dom.*`, `Html.*`, `fetch`) havner i den andre gruppen når de kommer.

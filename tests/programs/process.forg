@@ -6,8 +6,16 @@ Process = module where [
         ! Console.print "bytes of 1.5: {Float.toBytes 1.5}"
         ! File.writeBytes "bytes.txt" [104, 105, 33]
         ! File.readText "bytes.txt" (r -> Console.print "read back: {r}")
+        ! File.writeText "two.lst" "2"
+        ! File.writeText "one.lst" "1"
+        ! File.list "." (r -> Console.print "listed: {sorted r}")
+        ! File.list "no-such-folder" (r -> Console.print "missing folder: {isErr r}")
         ! Process.exit 0
         ! Console.print "never printed") world;
+
+  sorted r = match r [ Ok names -> Set.toList (Set.fromList (List.filter (String.endsWith ".lst") names)); Err e -> [e] ];
+
+  isErr r = match r [ Ok _ -> False; Err _ -> True ];
 
   test "float bytes" = Float.toBytes 0.0 == [0, 0, 0, 0, 0, 0, 0, 0] && Float.toBytes (-2.0) == [0, 0, 0, 0, 0, 0, 0, 192];
 

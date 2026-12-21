@@ -269,7 +269,7 @@ let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile:
                     if source.IsNone then
                         let available =
                             let d = if String.IsNullOrEmpty(Path.GetDirectoryName path) then "." else Path.GetDirectoryName path
-                            if Directory.Exists d then Directory.GetFiles(d, "*.forg") |> Array.map Path.GetFileNameWithoutExtension else [||]
+                            if Directory.Exists d then Directory.GetFiles(d, "*.forg") |> Array.map Path.GetFileNameWithoutExtension |> Array.sort else [||]
 
                         let close = suggestions imp.ModuleName available
 
