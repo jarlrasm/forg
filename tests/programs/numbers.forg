@@ -1,0 +1,23 @@
+# Big integers and exact float formatting: the output must be the same on .NET and wasm.
+# The numbers come from the input, so they are computed when the program runs, not while compiling.
+Nums = module where [
+  main world::World =
+    Console.lines (lines -> run lines) world;
+
+  run lines = match lines [
+    [] -> (w -> w);
+    [line, ...rest] -> Console.print (describe line) ! run rest
+  ];
+
+  describe line = match String.toInt line [
+    Just n -> ints n;
+    Nothing -> "?"
+  ];
+
+  ints n =
+    let big = n * 1000000000000 * 1000000000000 in
+    let f = Int.toFloat n in
+    "{n} {n + 9223372036854775807} {n - 9223372036854775807 - 10} {big} {big / 7} {big % 7} {-big / 7} {-big % 7} {big * big} {big == n * 1000000000000000000000000} {big > n} {-big < n} {if n < 200 then pow 3 n else 0} {f / 7.0} {f * 1e300} {f / 1e10} {f * 0.1} {f * 1e15} {f * 1e16} {f * 1e17} {Float.round (f * 1e20)} {Int.toFloat big} {String.toInt "123456789012345678901234567890"}";
+
+  pow b e = if e <= 0 then 1 else b * pow b (e - 1)
+]

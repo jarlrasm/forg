@@ -34,6 +34,10 @@ module T =
     let Impl = 11
     /// struct (impl, arity, args): a partly applied built-in
     let Partial = 12
+    /// array (mut i32): the magnitude of a big integer, 32-bit limbs, least significant first, no leading zeros
+    let Limbs = 13
+    /// struct (sign, magnitude): an Int that does not fit in 64 bits. sign 1 = negative
+    let Big = 14
 
 let private baseTypes: CompType list =
     [ ArrayT(mutField anyref)
@@ -48,7 +52,9 @@ let private baseTypes: CompType list =
       StructT [ field I32 ]
       StructT [ mutField anyref ]
       FuncT([ refOf T.Env ], [ anyref ])
-      StructT [ field (refOf T.Impl); field I32; field (refOf T.Env) ] ]
+      StructT [ field (refOf T.Impl); field I32; field (refOf T.Env) ]
+      ArrayT(mutField I32)
+      StructT [ field I32; field (refOf T.Limbs) ] ]
 
 type Builder() =
     let types = List<CompType>(baseTypes)

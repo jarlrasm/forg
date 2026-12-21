@@ -122,7 +122,6 @@ type Runtime(b: Builder) =
     let update = fn "update" [ a; I32; a ] [ a ]
 
     let showInt = fn "showInt" [ I64 ] [ refOf T.Str ]
-    let showFloat = fn "showFloat" [ F64 ] [ refOf T.Str ]
     let showString = fn "showString" [ str ] [ refOf T.Str ]
     let show = fn "show" [ a ] [ refOf T.Str ]
     let showArg = fn "showArg" [ a ] [ refOf T.Str ]
@@ -153,6 +152,9 @@ type Runtime(b: Builder) =
     let takeList = fn "takeList" [ a; a ] [ a ]
     let takeT = b.DeclareWithType("takeT", T.ThunkCode)
     let linesT = b.DeclareWithType("linesT", T.ThunkCode)
+
+    let big = Bignum.Bignum(b, mkInt, concat2, showInt)
+    do big.SubstrFn <- substr
 
     let impls = Dictionary<string, int>()
 
@@ -277,7 +279,12 @@ type Runtime(b: Builder) =
         )
 
         def strOf [] [ L 0; forceI; RefCast(Idx T.Str) ]
-        def intOf [] [ L 0; forceI; RefCast(Idx T.Int); StructGet(T.Int, 0) ]
+        def intOf [] (
+            [ L 0; forceI; S 0
+              L 0; RefTest(Idx T.Big)
+              If(NoResult, panicWith "This number is too large here: it has to fit in 64 bits.", [])
+              L 0; RefCast(Idx T.Int); StructGet(T.Int, 0) ]
+        )
         def floatOf [] [ L 0; forceI; RefCast(Idx T.Float); StructGet(T.Float, 0) ]
         def isTrue [] [ L 0; forceI; RefCast I31; I31GetU ]
         def mkInt [] [ L 0; StructNew T.Int ]
@@ -324,89 +331,97 @@ type Runtime(b: Builder) =
         )
 
         // ---- arithmetic ----
-        let intOrFloat (intOp: Instr list) (floatOp: Instr list) =
-            // locals: 2 x (i64), 3 y (i64), 4 r (i64)
-            [ L 0; forceI; S 0; L 1; forceI; S 1
-              L 0; RefTest(Idx T.Int)
+        // Ints are i64 while they fit; on overflow (or when an operand is already big) the bignum library
+        // takes over. locals: 2 x, 3 y, 4 r
+        let floatCase (op: Instr) =
+            [ L 0; RefTest(Idx T.Float)
+              If(NoResult, [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); op; Call mkFloat; Return ], []) ]
+
+        let intCase (compute: Instr list) (overflows: Instr list) =
+            [ L 0; RefTest(Idx T.Int); L 1; RefTest(Idx T.Int); I32And
               If(
-                  Result anyref,
+                  NoResult,
                   [ L 0; RefCast(Idx T.Int); StructGet(T.Int, 0); S 2
                     L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); S 3 ]
-                  @ intOp,
-                  [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); L 1; RefCast(Idx T.Float); StructGet(T.Float, 0) ] @ floatOp
+                  @ compute
+                  @ overflows
+                  @ [ I32Eqz; If(NoResult, [ L 4; Call mkInt; Return ], []) ],
+                  []
               ) ]
 
-        let overflow = panicWith "Int overflow: Int has 64 bits on wasm (arbitrary precision is not implemented there yet)."
+        let arith (op: Instr) (compute: Instr list) (overflows: Instr list) (bigOp: int) =
+            [ L 0; forceI; S 0; L 1; forceI; S 1 ] @ floatCase op @ intCase compute overflows @ [ L 0; L 1; Call bigOp ]
 
         def add [ I64; I64; I64 ] (
-            intOrFloat
-                [ L 2; L 3; I64Add; S 4
-                  L 2; L 4; I64Xor; L 3; L 4; I64Xor; I64And; I64Const 0L; I64LtS; If(NoResult, overflow, [])
-                  L 4; Call mkInt ]
-                [ F64Add; Call mkFloat ]
+            arith F64Add [ L 2; L 3; I64Add; S 4 ] [ L 2; L 4; I64Xor; L 3; L 4; I64Xor; I64And; I64Const 0L; I64LtS ] big.Add
         )
 
         def sub [ I64; I64; I64 ] (
-            intOrFloat
-                [ L 2; L 3; I64Sub; S 4
-                  L 2; L 3; I64Xor; L 2; L 4; I64Xor; I64And; I64Const 0L; I64LtS; If(NoResult, overflow, [])
-                  L 4; Call mkInt ]
-                [ F64Sub; Call mkFloat ]
+            arith F64Sub [ L 2; L 3; I64Sub; S 4 ] [ L 2; L 3; I64Xor; L 2; L 4; I64Xor; I64And; I64Const 0L; I64LtS ] big.Sub
         )
 
+        // x * y overflows unless x is 0, or (x is not -1 and r / x == y), or (x is -1 and y is not MinValue).
         def mul [ I64; I64; I64 ] (
-            intOrFloat
-                [ L 2; L 3; I64Mul; S 4
-                  L 2; I64Eqz; I32Eqz
+            arith
+                F64Mul
+                [ L 2; L 3; I64Mul; S 4 ]
+                [ L 2; I64Eqz
                   If(
-                      NoResult,
+                      Result I32,
+                      [ I32Const 0 ],
                       [ L 2; I64Const -1L; I64Eq
-                        If(
-                            NoResult,
-                            [ L 3; I64Const System.Int64.MinValue; I64Eq; If(NoResult, overflow, []) ],
-                            [ L 4; L 2; I64DivS; L 3; I64Ne; If(NoResult, overflow, []) ]
-                        ) ],
-                      []
-                  )
-                  L 4; Call mkInt ]
-                [ F64Mul; Call mkFloat ]
+                        If(Result I32, [ L 3; I64Const System.Int64.MinValue; I64Eq ], [ L 4; L 2; I64DivS; L 3; I64Ne ]) ]
+                  ) ]
+                big.Mul
         )
 
-        let divLike (intOp: Instr) (floatOp: Instr list) =
+        // Division and remainder give a Result: Err for division by zero.
+        let divLike (intOp: Instr) (floatOp: Instr list) (bigOp: int) =
             [ L 0; forceI; S 0; L 1; forceI; S 1
-              L 0; RefTest(Idx T.Int)
+              L 0; RefTest(Idx T.Float)
               If(
-                  Result anyref,
+                  NoResult,
+                  [ L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); F64Const 0.0; F64Eq
+                    If(NoResult, b.Str "division by zero" @ [ Call err; Return ], [])
+                    L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); L 1; RefCast(Idx T.Float); StructGet(T.Float, 0) ]
+                  @ floatOp
+                  @ [ Call mkFloat; Call ok; Return ],
+                  []
+              )
+              L 1; RefTest(Idx T.Int)
+              If(
+                  NoResult,
+                  [ L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); I64Eqz
+                    If(NoResult, b.Str "division by zero" @ [ Call err; Return ], []) ],
+                  []
+              )
+              L 0; RefTest(Idx T.Int); L 1; RefTest(Idx T.Int); I32And
+              If(
+                  NoResult,
                   [ L 0; RefCast(Idx T.Int); StructGet(T.Int, 0); S 2
                     L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); S 3
-                    L 3; I64Eqz
-                    If(
-                        Result anyref,
-                        [ Seq(b.Str "division by zero"); Call err ],
-                        [ L 2; I64Const System.Int64.MinValue; I64Eq; L 3; I64Const -1L; I64Eq; I32And; If(NoResult, overflow, [])
-                          L 2; L 3; intOp; Call mkInt; Call ok ]
-                    ) ],
-                  [ L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); F64Const 0.0; F64Eq
-                    If(
-                        Result anyref,
-                        [ Seq(b.Str "division by zero"); Call err ],
-                        [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); L 1; RefCast(Idx T.Float); StructGet(T.Float, 0) ]
-                        @ floatOp
-                        @ [ Call mkFloat; Call ok ]
-                    ) ]
-              ) ]
+                    L 2; I64Const System.Int64.MinValue; I64Eq; L 3; I64Const -1L; I64Eq; I32And; I32Eqz
+                    If(NoResult, [ L 2; L 3; intOp; Call mkInt; Call ok; Return ], []) ],
+                  []
+              )
+              L 0; L 1; Call bigOp; Call ok ]
 
-        def div [ I64; I64 ] (divLike I64DivS [ F64Div ])
+        def div [ I64; I64 ] (divLike I64DivS [ F64Div ] big.Div)
         // x % y for floats: x - y * trunc(x / y), which keeps the sign of x like .NET.
         def rem [ I64; I64; F64; F64 ] (
-            divLike I64RemS [ S 5; S 4; L 4; L 4; L 5; F64Div; F64Trunc; L 5; F64Mul; F64Sub ]
+            divLike I64RemS [ S 5; S 4; L 4; L 4; L 5; F64Div; F64Trunc; L 5; F64Mul; F64Sub ] big.Mod
         )
 
         // equal(a, b) locals: 2 i, 3 n, 4 fa, 5 fb
         def equal [ I32; I32; refNull T.Env; refNull T.Env ] (
             [ L 0; forceI; S 0; L 1; forceI; S 1
+              // Ints and bigs are normalized, so an Int never equals a big.
+              L 0; RefTest(Idx T.Int); L 1; RefTest(Idx T.Big); I32And; L 0; RefTest(Idx T.Big); L 1; RefTest(Idx T.Int); I32And; I32Or
+              If(NoResult, [ I32Const 0; Return ], [])
               L 0; RefTest(Idx T.Int)
               If(NoResult, [ L 0; RefCast(Idx T.Int); StructGet(T.Int, 0); L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); I64Eq; Return ], [])
+              L 0; RefTest(Idx T.Big)
+              If(NoResult, [ L 0; L 1; Call big.Cmp; I32Eqz; Return ], [])
               L 0; RefTest(Idx T.Float)
               If(NoResult, [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); F64Eq; Return ], [])
               L 0; RefTest(Idx T.Str)
@@ -437,6 +452,8 @@ type Runtime(b: Builder) =
         // compare(a, b): -1, 0 or 1
         def compare [ F64; F64 ] (
             [ L 0; forceI; S 0; L 1; forceI; S 1
+              L 0; RefTest(Idx T.Big); L 1; RefTest(Idx T.Big); I32Or
+              If(NoResult, [ L 0; L 1; Call big.Cmp; Return ], [])
               L 0; RefTest(Idx T.Int)
               If(
                   NoResult,
@@ -521,51 +538,6 @@ type Runtime(b: Builder) =
                 L 1; L 2; I32Const 20; L 2; I32Sub; Call substr ]
         )
 
-        // showFloat: integral values print like "12.0"; others with up to 15 significant digits.
-        // locals: 1 mantissa (i64), 2 exponent (i32), 3 x (f64), 4 digits string, 5 sign string, 6 n, 7 point
-        def showFloat [ I64; I32; F64; refNull T.Str; refNull T.Str; I32; I32 ] (
-            [ L 0; L 0; F64Ne; If(NoResult, [ Seq(b.Str "NaN"); Return ], [])
-              L 0; F64Const System.Double.PositiveInfinity; F64Eq; If(NoResult, [ Seq(b.Str "∞"); Return ], [])
-              L 0; F64Const System.Double.NegativeInfinity; F64Eq; If(NoResult, [ Seq(b.Str "-∞"); Return ], [])
-              L 0; F64Const 0.0; F64Eq; If(NoResult, [ Seq(b.Str "0.0"); Return ], []) ; Seq(b.Str ""); S 5 ]
-            @ [ L 0; F64Const 0.0; F64Lt; If(NoResult, [ Seq(b.Str "-"); S 5; L 0; F64Neg; S 0 ], [])
-                // Whole numbers below 2^53.
-                L 0; L 0; F64Trunc; F64Eq; L 0; F64Const 9007199254740992.0; F64Lt; I32And
-                If(NoResult, [ L 5; L 0; I64TruncF64S; Call showInt; Call concat2 ; Seq(b.Str ".0"); Call concat2; Return ], [])
-                // Scale into [1, 10) and take 15 digits.
-                L 0; S 3; I32Const 0; S 2
-                whileLoop [ L 3; F64Const 10.0; F64Ge ] [ L 3; F64Const 10.0; F64Div; S 3; L 2; I32Const 1; I32Add; S 2 ]
-                whileLoop [ L 3; F64Const 1.0; F64Lt ] [ L 3; F64Const 10.0; F64Mul; S 3; L 2; I32Const 1; I32Sub; S 2 ]
-                L 3; F64Const 1e14; F64Mul; F64Nearest; I64TruncF64S; S 1
-                L 1; I64Const 1000000000000000L; I64GeS; If(NoResult, [ L 1; I64Const 10L; I64DivS; S 1; L 2; I32Const 1; I32Add; S 2 ], [])
-                // Drop trailing zeros.
-                I32Const 15; S 6
-                whileLoop [ L 1; I64Const 10L; I64RemS; I64Eqz; L 6; I32Const 1; I32GtS; I32And ] [ L 1; I64Const 10L; I64DivS; S 1; L 6; I32Const 1; I32Sub; S 6 ]
-                L 1; Call showInt; S 4
-                // The decimal point goes after (exponent + 1) digits.
-                L 2; I32Const 1; I32Add; S 7
-                L 7; I32Const 0; I32LeS
-                If(
-                    NoResult,
-                    // 0.000ddd
-                    [ L 5; Seq(b.Str "0."); Call concat2; S 5
-                      whileLoop [ L 7; I32Const 0; I32LtS ] ([ L 5; Seq(b.Str "0"); Call concat2; S 5; L 7; I32Const 1; I32Add; S 7 ])
-                      L 5; L 4; Call concat2; Return ],
-                    []
-                )
-                L 7; L 6; I32GeS
-                If(
-                    NoResult,
-                    // ddd000.0
-                    [ whileLoop [ L 6; L 7; I32LtS ] ([ L 4 ; Seq(b.Str "0"); Call concat2; S 4; L 6; I32Const 1; I32Add; S 6 ])
-                      L 5; L 4; Call concat2 ; Seq(b.Str ".0"); Call concat2; Return ],
-                    []
-                )
-                // ddd.ddd
-                L 5; L 4; I32Const 0; L 7; Call substr; Call concat2 ; Seq(b.Str "."); Call concat2
-                L 4; L 7; L 6; L 7; I32Sub; Call substr; Call concat2 ]
-        )
-
         // showString: quoted, with \ and " escaped. locals: 1 out, 2 i, 3 c
         def showString [ refNull T.Str; I32; I32 ] (
             [ Seq(b.Str "\""); S 1; I32Const 0; S 2
@@ -583,7 +555,8 @@ type Runtime(b: Builder) =
             [ L 0; forceI; S 0
               L 0; RefTest(Idx T.Str); If(NoResult, [ L 0; RefCast(Idx T.Str); Call showString; Return ], [])
               L 0; RefTest(Idx T.Int); If(NoResult, [ L 0; RefCast(Idx T.Int); StructGet(T.Int, 0); Call showInt; Return ], [])
-              L 0; RefTest(Idx T.Float); If(NoResult, [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); Call showFloat; Return ], [])
+              L 0; RefTest(Idx T.Big); If(NoResult, [ L 0; Call big.Show; Return ], [])
+              L 0; RefTest(Idx T.Float); If(NoResult, [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); Call big.ShowFloat; Return ], [])
               L 0; RefTest I31
               If(NoResult, [ L 0; RefCast I31; I31GetU; If(Result(refOf T.Str), b.Str "True", b.Str "False"); Return ], [])
               L 0; RefTest(Idx T.Closure); If(NoResult, [ Seq(b.Str "<function>"); Return ], [])
@@ -643,7 +616,7 @@ type Runtime(b: Builder) =
                   []
               )
               L 1; I32Const 0; ArrayGetU T.Str; I32Const 45; I32Eq
-              L 0; RefTest(Idx T.Int); L 0; RefTest(Idx T.Float); I32Or; I32And
+              L 0; RefTest(Idx T.Int); L 0; RefTest(Idx T.Float); I32Or; L 0; RefTest(Idx T.Big); I32Or; I32And
               If(NoResult, [ Seq(b.Str "("); L 1; Call concat2 ; Seq(b.Str ")"); Call concat2; Return ], [])
               L 1; RefAsNonNull ]
         )
@@ -851,6 +824,7 @@ type Runtime(b: Builder) =
               If(Result anyref, [ Call nil ], [ L 1 ] @ thunk linesT [ RefNull(Idx T.Env) ] @ [ Call cons ]) ]
         )
 
+        big.Define()
         this.DefineBuiltins()
 
     member private this.DefineBuiltins() =
@@ -897,8 +871,8 @@ type Runtime(b: Builder) =
 
         def "String.trim" [ refNull T.Str; I32; I32 ] (
             [ Seq(arg 0); Call strOf; S 1; I32Const 0; S 2; L 1; ArrayLen; S 3
-              whileLoop ([ L 2; L 3; I32LtS ] @ isSpace [ L 1; L 2; ArrayGetU T.Str ] @ [ I32And ]) [ L 2; I32Const 1; I32Add; S 2 ]
-              whileLoop ([ L 3; L 2; I32GtS ] @ isSpace [ L 1; L 3; I32Const 1; I32Sub; ArrayGetU T.Str ] @ [ I32And ]) [ L 3; I32Const 1; I32Sub; S 3 ]
+              whileLoop (Bignum.andThen [ L 2; L 3; I32LtS ] (isSpace [ L 1; L 2; ArrayGetU T.Str ])) [ L 2; I32Const 1; I32Add; S 2 ]
+              whileLoop (Bignum.andThen [ L 3; L 2; I32GtS ] (isSpace [ L 1; L 3; I32Const 1; I32Sub; ArrayGetU T.Str ])) [ L 3; I32Const 1; I32Sub; S 3 ]
               L 1; L 2; L 3; L 2; I32Sub; Call substr ]
         )
 
@@ -952,39 +926,38 @@ type Runtime(b: Builder) =
               L 8 ]
         )
 
-        // toInt: optional sign and digits, with surrounding whitespace. locals: 1 s, 2 i, 3 n (i64), 4 neg, 5 c, 6 digits
-        def "String.toInt" [ refNull T.Str; I32; I64; I32; I32; I32 ] (
+        // toInt: optional sign and digits, with surrounding whitespace; any size.
+        // locals: 1 s, 2 i, 3 mag, 4 neg, 5 c, 6 digits
+        def "String.toInt" [ refNull T.Str; I32; refNull T.Limbs; I32; I32; I32 ] (
             [ Seq(arg 0); Call env1; Call(impls["String.trim"]); RefCast(Idx T.Str); S 1
-              I32Const 0; S 2; I64Const 0L; S 3; I32Const 0; S 4; I32Const 0; S 6
+              I32Const 0; S 2; I32Const 0; ArrayNewDefault T.Limbs; S 3; I32Const 0; S 4; I32Const 0; S 6
               L 1; ArrayLen; I32Eqz; If(NoResult, [ Call nothing; Return ], [])
               L 1; I32Const 0; ArrayGetU T.Str; I32Const 45; I32Eq; If(NoResult, [ I32Const 1; S 4; I32Const 1; S 2 ], [])
               L 1; I32Const 0; ArrayGetU T.Str; I32Const 43; I32Eq; If(NoResult, [ I32Const 1; S 2 ], [])
               whileLoop [ L 2; L 1; ArrayLen; I32LtS ] [
                   L 1; L 2; ArrayGetU T.Str; I32Const 48; I32Sub; S 5
                   L 5; I32Const 10; I32GeU; If(NoResult, [ Call nothing; Return ], [])
-                  L 3; I64Const 922337203685477580L; I64GtS; If(NoResult, [ Call nothing; Return ], [])
-                  L 3; I64Const 10L; I64Mul; L 5; I64ExtendI32U; I64Add; S 3
-                  L 3; I64Const 0L; I64LtS; If(NoResult, [ Call nothing; Return ], [])
+                  L 3; I64Const 10L; L 5; I64ExtendI32U; Call big.MulSmall; S 3
                   L 6; I32Const 1; I32Add; S 6; L 2; I32Const 1; I32Add; S 2 ]
               L 6; I32Eqz; If(NoResult, [ Call nothing; Return ], [])
-              L 4; If(NoResult, [ I64Const 0L; L 3; I64Sub; S 3 ], [])
-              L 3; Call mkInt; Call just ]
+              L 4; L 3; RefAsNonNull; Call big.Normalize; Call just ]
         )
 
-        def "String.fromInt" [] ([ Seq(arg 0); Call intOf; Call showInt ])
-        def "Int.toFloat" [] ([ Seq(arg 0); Call intOf; F64ConvertI64S; Call mkFloat ])
-        def "Float.round" [] ([ Seq(arg 0); Call floatOf; F64Nearest; I64TruncF64S; Call mkInt ])
+        def "String.fromInt" [] ([ Seq(arg 0); Call show ])
+
+        def "Int.toFloat" [ anyref ] (
+            [ Seq(arg 0); forceI; S 1
+              L 1; RefTest(Idx T.Big)
+              If(Result F64, [ L 1; Call big.ToFloat ], [ L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); F64ConvertI64S ])
+              Call mkFloat ]
+        )
+
+        def "Float.round" [] ([ Seq(arg 0); Call floatOf; F64Nearest; Call big.OfFloat ])
 
         def "negate" [ anyref ] (
             [ Seq(arg 0); forceI; S 1
-              L 1; RefTest(Idx T.Int)
-              If(
-                  Result anyref,
-                  [ L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); I64Const System.Int64.MinValue; I64Eq
-                    If(NoResult, panicWith "Int overflow: Int has 64 bits on wasm.", [])
-                    I64Const 0L; L 1; RefCast(Idx T.Int); StructGet(T.Int, 0); I64Sub; Call mkInt ],
-                  [ L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); F64Neg; Call mkFloat ]
-              ) ]
+              L 1; RefTest(Idx T.Float)
+              If(Result anyref, [ L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); F64Neg; Call mkFloat ], [ I64Const 0L; Call mkInt; L 1; Call sub ]) ]
         )
 
         // locals: 1 cur, 2 n

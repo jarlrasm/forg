@@ -73,7 +73,16 @@ type private Compiler(name: string) =
         | CGlobal n -> [ GlobalGet globals[n] ]
         | CBuiltin n -> [ GlobalGet(builtinGlobal n) ]
         | CInt i when i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) -> [ I64Const(int64 i); StructNew T.Int ]
-        | CInt i -> raise (NotOnWasm(sprintf "The number %O is too large: Int has 64 bits on wasm." i, None))
+        | CInt i ->
+            // A big literal: sign and 32-bit limbs, least significant first.
+            let magnitude = BigInteger.Abs i
+            let bytes = magnitude.ToByteArray(isUnsigned = true, isBigEndian = false)
+            let padded = Array.append bytes (Array.zeroCreate ((4 - bytes.Length % 4) % 4))
+            let limbs = [ for k in 0 .. padded.Length / 4 - 1 -> System.BitConverter.ToInt32(padded, k * 4) ]
+
+            [ I32Const(if i.Sign < 0 then 1 else 0) ]
+            @ (limbs |> List.map I32Const)
+            @ [ ArrayNewFixed(T.Limbs, limbs.Length); StructNew T.Big ]
         | CFloat x -> [ F64Const x; StructNew T.Float ]
         | CString s -> b.Str s
         | CBool v -> [ I32Const(if v then 1 else 0); RefI31 ]

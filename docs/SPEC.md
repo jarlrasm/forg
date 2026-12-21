@@ -790,11 +790,19 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Tester:** Alle golden-programmene, unntatt .NET-importen, gir identisk utskrift på .NET, wasmtime og Node.
   Testsuiten kjører dem på begge vertene.
 
+- **Heltall med vilkårlig presisjon** (`Bignum.fs`): `Int` er i64 så lenge tallet får plass. Ved overflyt, og for
+  store literaler, tar et bignum-bibliotek i wasm over. Hvert resultat gjøres så lite som mulig, så like tall alltid
+  har samme representasjon.
+  - Deling avkorter mot null, og resten har samme fortegn som dividenden, som i .NET.
+- **Eksakt formatering av desimaltall:** korteste form som leses tilbake til samme verdi (Burger & Dybvig), med .NETs
+  regler for vitenskapelig notasjon.
+  - Fast notasjon brukes når eksponenten er mellom −4 og 16, ellers formen `1E+17` eller `2.5E-05`.
+  - Spesialverdiene skrives `Infinity`, `-Infinity`, `NaN` og `-0.0`.
+- **`Int.toFloat` er korrekt avrundet på begge mål.** .NETs egen konvertering fra `BigInteger` til `double` avkorter, så
+  .NET-runtime-en avrunder nå selv.
+- Programmet `tests/programs/numbers.forg` sammenligner grensetilfellene på alle tre vertene.
+
 ### Avvik på wasm
-- **`Int` er 64-bit.** Overflyt gir en kjørefeil, siden heltall med vilkårlig presisjon ikke er implementert på wasm ennå.
-  Tall i koden som er større enn 64 bit, gir en kompileringsfeil.
-- **Desimaltall:** `show` gir hele tall som `12.0` og andre med opptil 15 signifikante sifre, mens .NET gir korteste
-  eksakte form. Eksempel: `0.3` på wasm mot `0.30000000000000004` på .NET.
 - **Strenger:** `String.toUpper` og `String.toLower` endrer bare ASCII, `String.trim` fjerner bare ASCII-mellomrom,
   og `String.length` teller kodepunkter, ikke grafemer.
 - **Ingen overlapp:** Effekter overlapper ikke ennå, heller ikke asynkron I/O.

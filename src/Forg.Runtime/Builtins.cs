@@ -69,7 +69,14 @@ public static class Builtins
         ["String.fromInt"] = Fn.Of(i => Int(i).ToString(System.Globalization.CultureInfo.InvariantCulture)),
 
         // --- numbers ---
-        ["Int.toFloat"] = Fn.Of(i => (double)Int(i)),
+        // Correctly rounded (the explicit BigInteger -> double conversion truncates large values).
+        ["Int.toFloat"] = Fn.Of(i =>
+        {
+            var b = Int(i);
+            return b >= long.MinValue && b <= long.MaxValue
+                ? (double)(long)b
+                : double.Parse(b.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+        }),
         ["Float.round"] = Fn.Of(d => new BigInteger(Math.Round((double)F(d)))),
         ["negate"] = Fn.Of(x => F(x) switch
         {

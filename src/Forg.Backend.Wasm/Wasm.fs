@@ -90,6 +90,7 @@ type Instr =
     | I64Const of int64
     | F64Const of float
     | I32Eqz
+    | I32Clz
     | I32Eq
     | I32Ne
     | I32LtS
@@ -104,9 +105,13 @@ type Instr =
     | I64Eq
     | I64Ne
     | I64LtS
+    | I64LtU
     | I64GtS
+    | I64GtU
     | I64LeS
+    | I64LeU
     | I64GeS
+    | I64GeU
     | F64Eq
     | F64Ne
     | F64Lt
@@ -152,6 +157,7 @@ type Instr =
     | I64ExtendI32U
     | I64TruncF64S
     | F64ConvertI64S
+    | F64ConvertI64U
     | I64ReinterpretF64
     | F64ReinterpretI64
     // references
@@ -396,6 +402,7 @@ let rec private instr (w: Writer) (i: Instr) =
         op 0x44
         w.Bytes(BitConverter.GetBytes v)
     | I32Eqz -> op 0x45
+    | I32Clz -> op 0x67
     | I32Eq -> op 0x46
     | I32Ne -> op 0x47
     | I32LtS -> op 0x48
@@ -410,9 +417,13 @@ let rec private instr (w: Writer) (i: Instr) =
     | I64Eq -> op 0x51
     | I64Ne -> op 0x52
     | I64LtS -> op 0x53
+    | I64LtU -> op 0x54
     | I64GtS -> op 0x55
+    | I64GtU -> op 0x56
     | I64LeS -> op 0x57
+    | I64LeU -> op 0x58
     | I64GeS -> op 0x59
+    | I64GeU -> op 0x5A
     | F64Eq -> op 0x61
     | F64Ne -> op 0x62
     | F64Lt -> op 0x63
@@ -458,6 +469,7 @@ let rec private instr (w: Writer) (i: Instr) =
     | I64ExtendI32U -> op 0xAD
     | I64TruncF64S -> op 0xB0
     | F64ConvertI64S -> op 0xB9
+    | F64ConvertI64U -> op 0xBA
     | I64ReinterpretF64 -> op 0xBD
     | F64ReinterpretI64 -> op 0xBF
     | RefNull h ->
@@ -639,5 +651,22 @@ let encode (m: Module) : byte[] =
             w.Byte 0x01uy
             w.Len d.Length
             w.Bytes d)
+
+    // A "name" custom section with function names, so stack traces in hosts are readable.
+    section out 0uy (fun w ->
+        w.Name "name"
+        let names = Writer()
+        let all = (m.Imports |> List.map (fun i -> i.Name)) @ (m.Functions |> List.map (fun f -> f.Name))
+        names.Len all.Length
+
+        all
+        |> List.iteri (fun i n ->
+            names.U32(uint32 i)
+            names.Name n)
+
+        let bytes = names.ToArray()
+        w.Byte 1uy
+        w.Len bytes.Length
+        w.Bytes bytes)
 
     out.ToArray()
