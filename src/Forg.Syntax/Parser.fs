@@ -537,8 +537,24 @@ let private importDecl: P<Decl> =
                         DImport
                             { Kind = "dotnet"
                               Namespace = ns
+                              Alias = None
                               Entries = entries
                               Span = sp }
+
+        let jsImport =
+            attempt (lexeme (pstring "js") .>> notFollowedBy (pchar '.'))
+            >>. (lexeme (pchar '"' >>. stringChars .>> pchar '"') <?> "a module in quotes, like \"node:http\"")
+            >>= fun spec ->
+                (keyword "as" >>. upperIdent <?> sprintf "`as` and a name for \"%s\", like `as NodeHttp`" spec) >>= fun alias ->
+                    (keyword "where" >>. bracketBlock entry <??> sprintf "the import of \"%s\"" spec) >>= fun entries ->
+                        spanFrom start
+                        |>> fun sp ->
+                            DImport
+                                { Kind = "js"
+                                  Namespace = spec
+                                  Alias = Some alias
+                                  Entries = entries
+                                  Span = sp }
 
         let exposed = (lowerIdent <|> upperIdent) <?> "a name to expose"
 
@@ -552,7 +568,7 @@ let private importDecl: P<Decl> =
                           Exposing = defaultArg exposing []
                           Span = sp }
 
-        keyword "import" >>. (dotnetImport <|> moduleImport <?> "a module name like `Shapes`, or `dotnet`")
+        keyword "import" >>. (dotnetImport <|> jsImport <|> moduleImport <?> "a module name like `Shapes`, `dotnet` or `js`")
 
 do
     declRef.Value <-

@@ -478,7 +478,15 @@ Parse = module where [
       |> next (lexeme quoted |> label "a namespace in quotes, like \"System\"")
       |> andThen (ns ->
         (keyword "where" |> next (bracketBlock entry)) |> context "the import of \"{ns}\"" |> andThen (es ->
-          spanFrom start |> map (sp -> Ast.DImport ({ namespace = ns, entries = es, importSpan = sp } :: Ast.DotnetImport))));
+          spanFrom start |> map (sp -> Ast.DImport ({ kind = "dotnet", namespace = ns, alias = Nothing, entries = es, importSpan = sp } :: Ast.DotnetImport))));
+
+  private jsImport start::Parsec.Pos =
+    attempt (lexeme (string "js") |> skip (notFollowedBy "" (char ".")))
+      |> next (lexeme quoted |> label "a module in quotes, like \"node:http\"")
+      |> andThen (spec ->
+        (keyword "as" |> next upperIdent |> label "`as` and a name for \"{spec}\", like `as NodeHttp`") |> andThen (alias ->
+          (keyword "where" |> next (bracketBlock entry)) |> context "the import of \"{spec}\"" |> andThen (es ->
+            spanFrom start |> map (sp -> Ast.DImport ({ kind = "js", namespace = spec, alias = Just alias, entries = es, importSpan = sp } :: Ast.DotnetImport)))));
 
   private moduleImport start::Parsec.Pos =
     map2 (p e -> pair p e)
@@ -490,7 +498,7 @@ Parse = module where [
 
   private importDecl =
     position |> andThen (start ->
-      keyword "import" |> next (dotnetImport start |> orElse (moduleImport start) |> label "a module name like `Shapes`, or `dotnet`"));
+      keyword "import" |> next (dotnetImport start |> orElse (jsImport start) |> orElse (moduleImport start) |> label "a module name like `Shapes`, `dotnet` or `js`"));
 
   private testDecl =
     position |> andThen (start ->

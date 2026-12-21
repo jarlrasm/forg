@@ -11,6 +11,7 @@ open Forg.Runtime
 type GaveUpReason =
     | TooManySteps of int64
     | TooDeep of int
+    | NeedsHost
 
 exception private OutOfBudget of GaveUpReason
 
@@ -48,6 +49,7 @@ let rec private eval (ctx: Ctx) (env: Map<VarId, obj>) (e: CExpr) : obj =
         match e with
         | CLocal v -> env[v]
         | CGlobal n -> ctx.Globals[n]
+        | CBuiltin n when n.StartsWith "interop:js:" -> raise (OutOfBudget NeedsHost)
         | CBuiltin n -> Builtins.Get n
         | CInt i -> box i
         | CFloat f -> box f
@@ -245,6 +247,7 @@ let private gaveUpText reason =
     match reason with
     | TooManySteps n -> sprintf "after %s steps" (number n)
     | TooDeep d -> sprintf "because the recursion went more than %s calls deep" (number (int64 d))
+    | NeedsHost -> "because it calls JavaScript, which only runs on the host"
 
 let private testFailure (ctx: Ctx) (name: string) (span: Span) (body: CExpr) : Diagnostic =
     let show (e: CExpr) =
@@ -295,6 +298,7 @@ let optimize (p: Program) : Program * Diagnostic list * Diagnostic list =
                         match attempt ctx globalBudget (fun () -> reify (ref maxNodes) ctx.Globals[name]) with
                         | Done(Some c) -> name, c
                         | _ -> name, foldClosed ctx e
+                    | GaveUp NeedsHost -> name, e
                     | GaveUp reason ->
                         warnings.Add
                             { (error "GAVE UP AT COMPILE TIME" p.Spans[name]

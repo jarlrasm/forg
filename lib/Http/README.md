@@ -1,7 +1,8 @@
 # Http
 
-> Status: `module.forg` og `dotnet.forg` virker (ASP.NET Core). `wasi.node.forg` mangler, fordi det krever JS-import og
-> asynkrone effekter på wasm. Avvik fra skissene under står i SPEC §14 («Avvik fra designet for Http og Json»).
+> Status: `module.forg`, `dotnet.forg` (ASP.NET Core) og `wasi.node.forg` (`node:http`) virker, med samme tester på
+> begge. Avvik fra skissene under står i SPEC §14 («Avvik fra designet for Http og Json» og «JS-import, JSPI og Http på
+> Node»).
 
 Http-tjenester med **samme API på ASP.NET Core og Node**. Biblioteket er skrevet i forg. Det eneste som trengs
 fra runtime, er den generelle callback-regelen i SPEC §9.2.
@@ -120,34 +121,48 @@ Http = module where [
   headere og kropp skrives derfor i riktig rekkefølge uten `!`.
 - `Microsoft.AspNetCore.App` kommer bare inn i `runtimeconfig.json` når modulen importeres.
 
-### `wasi.node.forg` (skisse)
+### `wasi.node.forg`
 
 ```
-import js "node:http" as NodeHttp;
-
 Http = module where [
-  serveWith cfg handler world =
-    NodeHttp.createServer (req res -> onRequest handler req res) (server ->
-      NodeHttp.Server.listen server cfg.port) world;
+  import js "node:http" as NodeHttp where [
+    NodeHttp.createServer :: (IncomingMessage -> ServerResponse -> World -> World) -> Server;
+    Server.listen :: Server -> Int -> String -> World;
+    pure IncomingMessage.get_url :: IncomingMessage -> String;
+    ServerResponse.end :: ServerResponse -> String -> World;
+    …
+  ];
+  import js "node:stream/consumers" as NodeConsumers where [
+    NodeConsumers.text :: IncomingMessage -> String
+  ];
 
-  private onRequest handler req res =
-    try handler (toRequest req)? (resp -> writeResponse res resp)
-    catch (e -> writeResponse res (text 500 "{e}"));
+  serveWith cfg handler world =
+    NodeEvents.set_captureRejections True world
+      ! NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
+        Server.on server "error" (e -> Console.printError "Http.serve: {e}" ! Process.exit 1)
+          ! Server.listen server cfg.port cfg.address
+          ! NodeEvents.once server "close"));
   …
-] :: HttpSig;
+]
 ```
 
-- `(req, res) => …` er en JS-callback. Samme callback-regel gjelder, og et `Promise` blir et løfte, som `Task`.
-- Dette krever at wasm-runtime kan vente på JS asynkront (JSPI) og la effekter overlappe. SPEC §14 lister det
-  som gjenstående i milepæl 5.
-- Node kjører JS på én tråd, men for brukeren er oppførselen den samme. Effektene er asynkrone, og forespørsler
-  overlapper i tid.
+- `(req, res) => …` er en JS-callback etter callback-regelen i SPEC §9.2. Hver forespørsel får sin egen World-gren,
+  og `Promise`-en som callbacken gir tilbake, er ferdig når grenen er ferdig.
+- `NodeConsumers.text` gir et `Promise<string>`. Effekten venter på det med JSPI uten å blokkere, så andre
+  forespørsler kjører mens kroppen leses.
+- `NodeEvents.once server "close"` er et løfte som først blir ferdig når serveren stopper. `main` venter på det, som
+  `RunAsync` på .NET.
+- **500 ved krasj:** `EventEmitter.captureRejections` gjør at `node:http` svarer 500 når callbacken feiler, slik
+  ASP.NET gjør når `RequestDelegate`-en feiler. En handler som aldri svarer, gir 500 med samme tekst som på .NET.
+- **Stier:** Node gir den rå stien. Biblioteket dekoder `%25` før resten, så `req.path` blir det samme som på Kestrel.
+- **Port i bruk:** Serveren skriver `Http.serve: Error: listen EADDRINUSE …` og avslutter med kode 1.
 
 ### Lik oppførsel på begge mål
 
 - Typesjekkeren sjekker `dotnet.forg` og `wasi.node.forg` mot `HttpSig`.
-- `tests.forg` sender ekte forespørsler: oppstart, ruting, 404, 500, `respond` som aldri kalles, headere og UTF-8
-  i kroppen. Testene kjøres på .NET og Node, på samme måte som golden-programmene kjøres på flere mål i dag.
+- `tests/servers/http.forg` sender ekte forespørsler: oppstart, ruting, 404, 500, `respond` som aldri kalles, en handler
+  som krasjer, headere, query, UTF-8 i kroppen, JSON (`HttpJson`) og en port som er i bruk. Den samme testen kjøres på
+  .NET og på Node (`Servers` i testene).
 
 ## Veikart mot produksjon
 

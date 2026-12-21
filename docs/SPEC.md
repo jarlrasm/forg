@@ -588,8 +588,30 @@ HttpClient.GetStringAsync :: HttpClient -> String
 - `null` blir `Maybe`.
 - .NET-interfaces og WIT-interfaces blir signaturer. WIT-`resource` og .NET-klasser blir moduler med abstrakte typer.
 - Forg-moduler kan eksporteres med `export`.
-- JS-moduler importeres med `import js "node:http" as NodeHttp;` når verten er Node eller nettleseren. Et
+- JS-moduler importeres med `import js "node:http" as NodeHttp where [ … ];` når verten er Node eller nettleseren. Et
   `Promise` blir et løfte, som `Task<T>`.
+
+**JS-import.** JavaScript har ingen typer å lese, så hvert medlem må ha en type. Formen er den samme som for .NET:
+
+```
+import js "node:http" as NodeHttp where [
+  NodeHttp.createServer :: (IncomingMessage -> ServerResponse -> World -> World) -> Server;
+  Server.listen :: Server -> Int -> String -> World;
+  pure IncomingMessage.get_url :: IncomingMessage -> String;
+  ServerResponse.set_statusCode :: ServerResponse -> Int -> World
+];
+```
+
+- `<Alias>.navn` er noe i selve modulen. `Type.navn` er en metode på et objekt av typen, og objektet er første
+  parameter. `get_x` og `set_x` leser og setter egenskapen `x`, og `Type.new` kaller `new Type(…)` fra modulen.
+- Store navn i typene som ikke er forg-typer (`Server`, `IncomingMessage`), blir ugjennomsiktige JS-typer.
+- Typen leses som for .NET: `… -> World` er en effekt uten verdi, `… -> R` er en effekt som gir
+  `Result<R, String>` til en fortsettelse, og `pure` er en ren funksjon. Kaster JS, eller avvises et `Promise`, gir
+  effekten `Err` med meldingen. En effekt uten verdi som feiler, får grenen til å feile.
+- På grensen blir `String`, `Int`, `Float` og `Bool` til `string`, `number`, `number` og `boolean`. `List` blir en
+  array, `Maybe` blir verdien eller `undefined`, og en JS-type sendes som den er. (`Int` er `number` her, ikke `bigint`
+  som i §9.7, fordi JS-API-er venter tall.)
+- `"globalThis"` er det globale objektet, for `setTimeout`, `Math` og lignende.
 
 **Callbacks** er speilbildet av at `Task<T>` blir et løfte. Der .NET eller JS venter en funksjon, sendes en
 forg-effekt:
@@ -989,10 +1011,11 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 
 ### Avvik på wasm
 - **Strenger:** `String.toUpper` og `String.toLower` endrer bare ASCII, og `String.trim` fjerner bare ASCII-mellomrom.
-- **Ingen overlapp:** Effekter overlapper ikke ennå, heller ikke asynkron I/O.
+- **Ingen overlapp på wasmtime:** Effekter overlapper ikke der, heller ikke asynkron I/O. På Node, se «JS-import,
+  JSPI og Http på Node».
 - **Ikke tilgjengelig på wasm:** `import dotnet`, `simulate` og `simulateValue` når programmet kjører. Compile-time-tester
   med `simulate` virker, fordi de kjøres av kompilatoren. Kompilatoren peker på stedet i koden.
-- **Ikke implementert ennå:** WIT-import, `export`, DOM og JSPI.
+- **Ikke implementert ennå:** WIT-import, `export` og DOM.
 
 ### Forberedelse til self-hosting: programmer over flere filer
 - **Imports:** `import X;`, `import A.B.X;` og `exposing`, som beskrevet i §4.1b.
@@ -1274,14 +1297,53 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Stier og query:** `req.path` er URL-dekodet, også `%2F`. Kestrel dekoder `%25` før resten, så `%252F` blir også
   `/`; biblioteket ser ikke den rå stien, fordi `IHttpRequestFeature.RawTarget` krever en generisk metode.
   I query er `+` et mellomrom. `Http.simulate` dekoder på samme måte, og testene sjekker begge.
-- **Tester:** Http-testene ligger i `tests/servers/http.forg` og ikke i `lib/Http/tests.forg`, siden bare .NET finnes ennå.
+- **Tester:** Http-testene ligger i `tests/servers/http.forg` og ikke i `lib/Http/tests.forg`. Testene i C# starter den
+  samme serveren på .NET og på Node og sender de samme forespørslene.
 - **Implicits:** Implisitte parametre velges før typen er kjent. `HttpJson.read req (r -> …)` er derfor tvetydig til
   fortsettelsen annoteres, som `(r::Result<List<Int>, Http.HttpError> -> …)`.
 - **Json** har i tillegg `pair`, `describe`, `toValue`, `fromValue` og hjelperne `string`, `float`, `int`, `bool`, `list`,
   `andThen` og `map` for `FromJson`-instanser. `JsonError` er `SyntaxError String | Expected String Value |
   MissingField String`. Heltall skrives uten desimaler, og `NaN` og uendelig blir `null`. Et surrogat uten partner
   i en `\u`-escape blir U+FFFD.
-- **Node:** `wasi.node.forg` mangler. Det krever JS-import og asynkrone effekter på wasm (milepæl 5).
+- **Node:** Se «JS-import, JSPI og Http på Node» under.
+
+### JS-import, JSPI og Http på Node (milepæl 5)
+- **`import js "modul" as Alias where [ … ]`** (§9.2) virker på wasm når verten er Node (`--target wasm --host node`).
+  Begge parserne leser formen, og testene sammenligner trærne. `forgc` typesjekker den ikke ennå, som med
+  `import dotnet`. På .NET gir den `NOT ON THIS TARGET`, og på wasm uten `--host node` gir den `NOT AVAILABLE ON WASM`.
+- **Lim i `.mjs`:** Med `--host node` lager kompilatoren en `.mjs` som laster JS-modulene, gjør om verdier på grensen
+  og starter programmet. Wasm-modulen eksporterer små hjelpere (strenger via lineært minne, tall, lister, `Maybe`,
+  `Result`, `apply` og å kjøre en gren). Uten `--host node` er `.wasm` og `.mjs` som før og kjører på begge vertene.
+- **JSPI:** `_start` og hver callback kalles med `WebAssembly.promising`, og effekter fra JS er
+  `WebAssembly.Suspending`. Gir JS et `Promise`, venter bare den grenen. Node fortsetter med andre hendelser, og andre
+  grener (callbacks, som forespørsler) kjører i mellomtiden. `Time.sleep` venter også uten å blokkere på Node.
+- **Callbacks (§9.2) fra JS:** En parameter med typen `A -> World -> World` blir en JS-funksjon som starter en ny
+  World-gren og gir et `Promise<void>`. `A -> (B -> World -> World) -> World -> World` gir et `Promise<B>`, som avvises
+  hvis fortsettelsen aldri kalles. Feiler grenen, avvises løftet, og meldingen skrives som `forg: …` på stderr.
+- **Thunks på flere stakker:** Når én gren venter, kan en annen tvinge en thunk som den første er midt i. Da venter den
+  andre til verdien er klar, i stedet for å rapportere en løkke. En løkke på samme stakk gir fortsatt
+  «This value depends on itself».
+- **Krasj:** På Node kaster en krasj i forg-kode en JS-feil i stedet for å avslutte prosessen. Skjer det i `main`, skrives
+  `forg: …` og koden er 1, som før. Skjer det i en callback, feiler bare den grenen.
+- **Bare det som brukes, kompileres:** Wasm-backenden tar nå bare med globale verdier som `main` når. `Http.simulate`
+  (som bruker `simulateValue`) hindrer derfor ikke en server i å bygge for wasm.
+- **`lib/Http/wasi.node.forg`** implementerer `HttpSig` med `node:http`, `node:events` og `node:stream/consumers`.
+  `tests/servers/http.forg` bruker ikke lenger `Int32.Parse` for å krasje, men en verdi som avhenger av seg selv, så
+  den samme filen bygger for begge mål. `Servers` i testene kjører den på .NET og på Node, også `HttpJson`.
+- **Testprogram:** `tests/node/jsimport.forg` viser løfter, callbacks, `Eff<B>`-callbacks, `pure` med `Result` og
+  konstanter på Node, og sammenlignes med en golden-fil.
+
+### Avvik i JS-import og Http på Node
+- **Typer kreves** på hvert JS-medlem, siden det ikke finnes metadata. TypeScript-deklarasjoner leses ikke.
+- **`Int` er `number`** på grensen for JS-import, ikke `bigint` som for `export` i §9.7.
+- **Overlapp** skjer mellom grener og mens en gren venter på JS. Effekter i samme gren kjører fortsatt én om gangen, i
+  den rekkefølgen de legges på World, og `&` kjører sidene etter hverandre. `Console.readLine` og filer blokkerer
+  fortsatt, fordi de går gjennom WASI preview 1.
+- **Nettleseren:** Limet bruker `node:wasi` og finnes bare for Node. Formen på importen er den samme for nettleseren.
+- **Port i bruk:** .NET skriver `forg: WebApplication.RunAsync failed: …`, Node skriver `Http.serve: Error: listen
+  EADDRINUSE …`. Begge avslutter med kode 1.
+- **500 ved krasj** har teksten «Internal Server Error» på Node og tom kropp på .NET.
+- **En callback som feiler** der JS ikke ser på løftet (som `setTimeout`), merkes bare som `forg: …` på stderr.
 
 Milepælene:
 
@@ -1291,7 +1353,7 @@ Milepælene:
 3. Moduler som verdier, signaturer, abstrakte typer, implicits og `try`/`?`.
 4. .NET-import fra metadata, `export`, `Ref` og hendelseslister, callbacks (§9.2), biblioteker med målfiler (§9.6),
    `lib/Json` og `lib/Http` for `dotnet`.
-5. Wasm-backend (WasmGC + WASI). Første del er gjort. Gjenstår: heltall med vilkårlig presisjon og eksakt
-   formatering av desimaltall, asynkron overlapp av effekter (JSPI/WASI 0.3), WIT-import, JS-import, `export`,
-   DOM og `lib/Http` på Node.
+5. Wasm-backend (WasmGC + WASI). Gjort: første del, heltall med vilkårlig presisjon, eksakt formatering av
+   desimaltall, JS-import, overlapp mellom grener med JSPI på Node og `lib/Http` på Node. Gjenstår: overlapp innenfor
+   en gren og på wasmtime (WASI 0.3), WIT-import, `export` og DOM.
 6. Verktøy (LSP, grafvisualisering, REPL, formatter) og self-hosting.

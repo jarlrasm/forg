@@ -1,0 +1,8 @@
+# target: wasm
+JsWithoutType = module where [
+  import js "node:os" as Os where [
+    Os.hostname
+  ];
+
+  main world::World = world
+]

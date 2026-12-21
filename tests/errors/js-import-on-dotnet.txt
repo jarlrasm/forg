@@ -1,0 +1,9 @@
+-- NOT ON THIS TARGET --------------------- tests/errors/js-import-on-dotnet.forg
+
+`node:os` is a JavaScript module, so it is not available on .NET:
+
+2│>   import js "node:os" as Os where [
+3│>     Os.hostname :: String
+4│>   ];
+
+Hint: JavaScript imports work on wasm on Node: `--target wasm --host node`.

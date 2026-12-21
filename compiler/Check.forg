@@ -1526,7 +1526,7 @@ Check = module where [
   private declareImports decls::List<Ast.Decl> =
     Types.each (d -> match d [
       Ast.DImport imp -> Types.each (entry::Ast.Entry ->
-          report (error "NOT SUPPORTED YET" entry.entryName.span "forgc cannot import from .NET yet:" [] Nothing)
+          report (error "NOT SUPPORTED YET" entry.entryName.span (if imp.kind == "js" then "forgc cannot import from JavaScript yet:" else "forgc cannot import from .NET yet:") [] Nothing)
             |> Types.next (modify (x::St -> { x | builtins = Map.insert entry.entryName.text (Types.mono Types.Unknown) x.builtins, builtinOrder = x.builtinOrder ++ [entry.entryName.text] })))
         imp.entries;
       _ -> ret True

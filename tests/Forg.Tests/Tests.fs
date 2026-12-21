@@ -181,6 +181,28 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
                 Assert.True((code = 0), sprintf "%s on %s exited with %d:\n%s" name host code err)
                 Assert.Equal(normalize (File.ReadAllText goldenFile), normalize out)
 
+    static member NodeNames = sources "node"
+
+    [<Theory>]
+    [<MemberData("NodeNames")>]
+    member _.``program output on Node with JavaScript imports matches golden file``(name: string) =
+        // arrange
+        let file = Path.Combine(dir "node", name + ".forg")
+        let source = File.ReadAllText file
+
+        let wasm =
+            match Driver.buildWasmOn (Some "node") (relative file) source (Path.Combine(workDir (name + "-node"), "bin")) with
+            | Ok(wasm, _) -> wasm
+            | Error ds -> failwithf "%s did not compile for Node:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
+
+        // act
+        match runWasm "node" wasm None with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some(out, err, code) ->
+            // assert
+            Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
+            golden (Path.Combine(dir "node", name + ".out")) out
+
     static member ErrorNames = sources "errors-wasm"
 
     [<Theory>]
@@ -225,11 +247,105 @@ type CallbackRule() =
         // assert
         Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
 
+let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
+    // arrange
+    let startInfo () =
+        let psi = serverProcess ()
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        psi
+
+    use server = Process.Start(startInfo ())
+
+    try
+        use client = new System.Net.Http.HttpClient()
+        let url (path: string) = "http://localhost:18766" + path
+
+        let send (request: System.Net.Http.HttpRequestMessage) =
+            let response = client.Send request
+            int response.StatusCode, response.Content.ReadAsStringAsync().Result, response
+
+        let get (path: string) = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path))
+
+        let rec first attempts =
+            try
+                get "/"
+            with _ when attempts > 0 ->
+                Threading.Thread.Sleep 200
+                first (attempts - 1)
+
+        // act
+        let root = first 50
+        let visits = [ get "/visits"; get "/visits" ]
+        let user = get "/users/42"
+        let query = get "/query?a=1&b=x%20y"
+        let decoded = [ "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c"; "/query?q=a+b&r=%2B&s=x%2Fy" ] |> List.map get
+
+        let header =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
+            r.Headers.Add("X-Name", "Ada")
+            send r
+
+        let echo =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/echo")
+            r.Content <- new System.Net.Http.StringContent("hæ 😀")
+            send r
+
+        let json (text: string) =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/double")
+            r.Content <- new System.Net.Http.StringContent(text)
+            send r
+
+        let doubled = json "[1, 2, 3]"
+        let notJson = json "[1, "
+        let missing = get "/no/such/page"
+        let silent = get "/silent"
+        let crash = get "/crash"
+        let afterCrash = get "/"
+
+        let second =
+            use p = Process.Start(startInfo ())
+            let err = p.StandardError.ReadToEndAsync()
+            let exited = p.WaitForExit 20000
+            if not exited then p.Kill()
+            exited, (if exited then p.ExitCode else 0), err.Result
+
+        // assert
+        let status (s, _, _) = s
+        let body (_, b, _) = b
+        Assert.Equal((200, "Hei fra forg"), (status root, body root))
+        Assert.Equal<string list>([ "visitor 1"; "visitor 2" ], visits |> List.map body)
+        Assert.Equal("user 42", body user)
+        let _, _, userResponse = user
+        Assert.Equal("application/json", userResponse.Content.Headers.ContentType.MediaType)
+        Assert.Equal<string seq>([ "yes" ], userResponse.Headers.GetValues "X-Forg")
+        Assert.Equal("a=1,b=x y", body query)
+        Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
+        Assert.Equal("Ada", body header)
+        Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
+        Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
+        let _, _, doubledResponse = doubled
+        Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
+        Assert.Equal(400, status notJson)
+        Assert.StartsWith("InvalidBody", body notJson)
+        Assert.Equal(404, status missing)
+        Assert.Equal((500, "The handler did not respond."), (status silent, body silent))
+        Assert.Equal(500, status crash)
+        Assert.Equal(200, status afterCrash)
+        let exited, code, err = second
+        Assert.True(exited, "a second server on the same port should stop")
+        Assert.NotEqual(0, code)
+        Assert.Contains("address already in use", err)
+    finally
+        server.Kill()
+
+let private httpServerSource = Path.Combine(dir "servers", "http.forg")
+
 type Servers() =
     [<Fact>]
     member _.``lib/Http serves real requests on ASP.NET Core``() =
-        // arrange
-        let file = Path.Combine(dir "servers", "http.forg")
+        let file = httpServerSource
         let work = workDir "http-server"
 
         let dll =
@@ -237,99 +353,31 @@ type Servers() =
             | Ok(dll, _) -> dll
             | Error ds -> failwithf "http.forg did not compile:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
 
-        let psi = ProcessStartInfo("dotnet")
-        psi.ArgumentList.Add dll
-        psi.UseShellExecute <- false
-        psi.RedirectStandardOutput <- true
-        psi.RedirectStandardError <- true
-        use server = Process.Start psi
+        exerciseHttpServer (fun () ->
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add dll
+            psi)
 
-        try
-            use client = new System.Net.Http.HttpClient()
-            let url (path: string) = "http://localhost:18766" + path
+    [<Fact>]
+    member _.``lib/Http serves the same requests on Node``() =
+        let file = httpServerSource
+        let work = workDir "http-server-node"
 
-            let send (request: System.Net.Http.HttpRequestMessage) =
-                let response = client.Send request
-                int response.StatusCode, response.Content.ReadAsStringAsync().Result, response
+        let wasm =
+            match Driver.buildWasmOn (Some "node") (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
+            | Ok(wasm, _) -> wasm
+            | Error ds -> failwithf "http.forg did not compile for Node:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
 
-            let get (path: string) = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path))
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            exerciseHttpServer (fun () ->
+                let psi = ProcessStartInfo(node)
 
-            let rec first attempts =
-                try
-                    get "/"
-                with _ when attempts > 0 ->
-                    Threading.Thread.Sleep 200
-                    first (attempts - 1)
+                for a in snd (Driver.wasmCommand "node" wasm) do
+                    psi.ArgumentList.Add a
 
-            // act
-            let root = first 50
-            let visits = [ get "/visits"; get "/visits" ]
-            let user = get "/users/42"
-            let query = get "/query?a=1&b=x%20y"
-            let decoded = [ "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c"; "/query?q=a+b&r=%2B&s=x%2Fy" ] |> List.map get
-
-            let header =
-                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
-                r.Headers.Add("X-Name", "Ada")
-                send r
-
-            let echo =
-                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/echo")
-                r.Content <- new System.Net.Http.StringContent("hæ 😀")
-                send r
-
-            let json (text: string) =
-                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/double")
-                r.Content <- new System.Net.Http.StringContent(text)
-                send r
-
-            let doubled = json "[1, 2, 3]"
-            let notJson = json "[1, "
-            let missing = get "/no/such/page"
-            let silent = get "/silent"
-            let crash = get "/crash"
-            let afterCrash = get "/"
-
-            let second =
-                let psi2 = ProcessStartInfo("dotnet")
-                psi2.ArgumentList.Add dll
-                psi2.UseShellExecute <- false
-                psi2.RedirectStandardOutput <- true
-                psi2.RedirectStandardError <- true
-                use p = Process.Start psi2
-                let err = p.StandardError.ReadToEndAsync()
-                let exited = p.WaitForExit 20000
-                if not exited then p.Kill()
-                exited, (if exited then p.ExitCode else 0), err.Result
-
-            // assert
-            let status (s, _, _) = s
-            let body (_, b, _) = b
-            Assert.Equal((200, "Hei fra forg"), (status root, body root))
-            Assert.Equal<string list>([ "visitor 1"; "visitor 2" ], visits |> List.map body)
-            Assert.Equal("user 42", body user)
-            let _, _, userResponse = user
-            Assert.Equal("application/json", userResponse.Content.Headers.ContentType.MediaType)
-            Assert.Equal<string seq>([ "yes" ], userResponse.Headers.GetValues "X-Forg")
-            Assert.Equal("a=1,b=x y", body query)
-            Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
-            Assert.Equal("Ada", body header)
-            Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
-            Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
-            let _, _, doubledResponse = doubled
-            Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
-            Assert.Equal(400, status notJson)
-            Assert.StartsWith("InvalidBody", body notJson)
-            Assert.Equal(404, status missing)
-            Assert.Equal((500, "The handler did not respond."), (status silent, body silent))
-            Assert.Equal(500, status crash)
-            Assert.Equal(200, status afterCrash)
-            let exited, code, err = second
-            Assert.True(exited, "a second server on the same port should stop")
-            Assert.NotEqual(0, code)
-            Assert.Contains("forg:", err)
-        finally
-            server.Kill()
+                psi)
 
     [<Fact>]
     member _.``a nullable callback argument becomes a Maybe``() =
@@ -489,9 +537,13 @@ let private fsharpParse (file: string) =
     | Error ds -> failwithf "%s does not parse:\n%s" file (Driver.renderDiagnostics false file (File.ReadAllText file) ds)
 
 let private parseCases =
-    [ "tests/programs"; "tests/servers"; "compiler"; "lib" ]
+    [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib" ]
     |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
     |> List.map (fun f -> f.Replace('\\', '/'))
+
+let private importsHostModules (file: string) =
+    let text = File.ReadAllText file
+    text.Contains "import dotnet" || text.Contains "import js" || text.Contains "import Http;"
 
 type SelfHostedParser() =
     static member Files = parseCases |> List.map (fun f -> [| box f |])
@@ -544,7 +596,7 @@ type SelfHostedParser() =
     static member TypeFiles =
         [ "tests/programs"; "tests/servers"; "tests/errors" ]
         |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
-        |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> List.filter (not << importsHostModules)
         |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
 
     [<Theory>]
@@ -564,7 +616,7 @@ type SelfHostedParser() =
     static member CoreFiles =
         ([ "tests/programs"; "tests/servers" ]
          |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
-         |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet")))
+         |> List.filter (not << importsHostModules))
         @ [ forgcSource ]
         |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
 
@@ -660,7 +712,7 @@ type ForgcErrors() =
     static member Files =
         Directory.GetFiles("tests/errors", "*.forg")
         |> Array.sort
-        |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> Array.filter (not << importsHostModules)
         |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
 
     [<Theory>]

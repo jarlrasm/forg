@@ -325,6 +325,7 @@ type Checker(m: Module, target: Prelude.Target) =
     let opaqueTypes = Dictionary<string, Type>()
     let imports = Dictionary<string, string>()
     let dotnetTypes = Dictionary<string, System.Type>()
+    let jsTypes = HashSet<string>()
     let memberAccess = refDict<Expr, string * int> ()
     let moduleOf = refDict<Expr, RecordInfo> ()
     let pending = List<Pending>()
@@ -1546,7 +1547,137 @@ type Checker(m: Module, target: Prelude.Target) =
 
         env
 
-    member _.DeclareImports() =
+    member private _.DeclareJsImport(imp: ImportDecl) =
+        let alias = imp.Alias |> Option.map (fun a -> a.Text) |> Option.defaultValue ""
+
+        let rec opaqueNames (te: TypeExpr) =
+            match te with
+            | TName(n, [], _) when not (typeArity.ContainsKey n.Text) && System.Char.IsUpper n.Text[0] ->
+                typeArity[n.Text] <- 0
+                opaqueTypes[n.Text] <- TCon(n.Text, [])
+                jsTypes.Add n.Text |> ignore
+            | TName(_, args, _) -> List.iter opaqueNames args
+            | TFun(a, b, _) ->
+                opaqueNames a
+                opaqueNames b
+            | _ -> ()
+
+        let quoteJson (text: string) = System.Text.Json.JsonSerializer.Serialize text
+
+        let rec describe (span: Span) (t: Type) : string =
+            let unsupported () =
+                fail (
+                    error "NOT A JAVASCRIPT TYPE" span (sprintf "forg cannot pass this type to or from JavaScript:" ) [ Block((Printer()).Print t) ]
+                        (Some "Use String, Int, Float, Bool, List, Maybe, a JavaScript object type like `Server`, or a callback that ends in `World -> World`.")
+                )
+
+            match resolve t with
+            | TCon("String", []) -> "\"s\""
+            | TCon("Int", []) -> "\"i\""
+            | TCon("Float", []) -> "\"f\""
+            | TCon("Bool", []) -> "\"b\""
+            | TCon("List", [ x ]) -> sprintf "[\"l\",%s]" (describe span x)
+            | TCon("Maybe", [ x ]) -> sprintf "[\"m\",%s]" (describe span x)
+            | TCon(n, []) when jsTypes.Contains n -> "\"o\""
+            | TFn _ as f ->
+                match arrows f with
+                | ps, TCon("World", []) when not ps.IsEmpty && resolve (List.last ps) = tWorld ->
+                    let ps = ps |> List.take (ps.Length - 1)
+
+                    match List.rev ps with
+                    | k :: before ->
+                        match arrows k with
+                        | [ b; w ], TCon("World", []) when resolve w = tWorld ->
+                            sprintf "[\"e\",[%s],%s]" (List.rev before |> List.map (describe span) |> String.concat ",") (describe span b)
+                        | _ -> sprintf "[\"c\",[%s]]" (ps |> List.map (describe span) |> String.concat ",")
+                    | [] -> "[\"c\",[]]"
+                | _ -> unsupported ()
+            | _ -> unsupported ()
+
+        if target = Prelude.DotNet then
+            diagnostics.Add(
+                error "NOT ON THIS TARGET" imp.Span (sprintf "%s is a JavaScript module, so it is not available on .NET:" (code imp.Namespace)) []
+                    (Some "JavaScript imports work on wasm on Node: `--target wasm --host node`.")
+            )
+
+            for entry in imp.Entries do
+                builtins[entry.Name.Text] <- mono TError
+        else
+
+        for entry in imp.Entries do
+            try
+                let owner, memberName =
+                    let i = entry.Name.Text.IndexOf '.'
+                    entry.Name.Text.Substring(0, i), entry.Name.Text.Substring(i + 1)
+
+                let te =
+                    match entry.Type with
+                    | Some te -> te
+                    | None ->
+                        fail (
+                            error "MISSING TYPE" entry.Name.Span (sprintf "JavaScript has no types, so %s needs one:" (code entry.Name.Text)) []
+                                (Some(sprintf "Write the type after `::`, like `%s :: String -> World`." entry.Name.Text))
+                        )
+
+                opaqueNames te
+                let wanted = flexible (Dictionary()) te
+                let ps, r = arrows wanted
+                let onModule = owner = alias
+
+                let access =
+                    if memberName = "new" then "new"
+                    elif memberName.StartsWith "get_" then "get"
+                    elif memberName.StartsWith "set_" then "set"
+                    else "call"
+
+                let propertyName = if access = "get" || access = "set" then memberName.Substring 4 else memberName
+
+                let expectedReceiver =
+                    match access, onModule, ps with
+                    | "new", _, _ -> None
+                    | _, true, _ -> None
+                    | _, false, p :: _ when resolve p = TCon(owner, []) -> None
+                    | _ -> Some(sprintf "The first parameter of %s has to be the object it is called on, a %s." (code entry.Name.Text) (code owner))
+
+                match expectedReceiver with
+                | Some message -> fail (error "NOT A JAVASCRIPT MEMBER" te.Span message [] (Some(sprintf "Write it like `%s :: %s -> ...`, or use `%s.%s` for something in the module itself." entry.Name.Text owner alias memberName)))
+                | None -> ()
+
+                let isWorld (t: Type) = resolve t = tWorld
+
+                let wrapped, result =
+                    match entry.Pure, resolve r with
+                    | true, TCon("Result", [ ok; TCon("String", []) ]) -> true, ok
+                    | _ -> false, r
+
+                if entry.Pure && isWorld result then
+                    fail (
+                        error "PURE WITHOUT RESULT" entry.Span (sprintf "%s does not return anything, so it cannot be `pure`:" (code entry.Name.Text))
+                            [ Text "A pure function is only useful for its result. Something that returns nothing is only useful for its effect." ]
+                            (Some "Remove `pure`, so that it becomes an effect that runs when the World does.")
+                    )
+
+                let form, arity, forgType =
+                    if entry.Pure then
+                        "p", ps.Length, List.foldBack (fun a acc -> TFn(a, acc)) ps (if wrapped then tResult result tString else result)
+                    elif isWorld result then
+                        "v", ps.Length + 1, List.foldBack (fun a acc -> TFn(a, acc)) ps tEffect
+                    else
+                        "e", ps.Length + 2, List.foldBack (fun a acc -> TFn(a, acc)) ps (TFn(TFn(tResult result tString, tEffect), tEffect))
+
+                let json =
+                    sprintf "{\"module\":%s,\"owner\":%s,\"name\":%s,\"access\":\"%s\",\"onModule\":%b,\"wrap\":%b,\"params\":[%s],\"result\":%s}"
+                        (quoteJson imp.Namespace) (quoteJson owner) (quoteJson propertyName) access onModule wrapped
+                        (ps |> List.map (describe te.Span) |> String.concat ",")
+                        (if isWorld result then "\"w\"" else describe te.Span result)
+
+                builtins[entry.Name.Text] <- mono forgType
+                imports[entry.Name.Text] <- sprintf "js:%d:%s:%s" arity form json
+            with TypeErr d ->
+                diagnostics.Add d
+                builtins[entry.Name.Text] <- mono TError
+
+    member this.DeclareImports() =
         let opaque (t: System.Type) : Type =
             let name = t.Name
 
@@ -1562,6 +1693,7 @@ type Checker(m: Module, target: Prelude.Target) =
 
         for d in m.Decls do
             match d with
+            | DImport imp when imp.Kind = "js" -> this.DeclareJsImport imp
             | DImport imp ->
                 for entry in imp.Entries do
                     try

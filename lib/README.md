@@ -1,6 +1,6 @@
 # Biblioteker (`lib/`)
 
-> Status: `Parsec`, `Json`, `HttpJson` og `Http` på .NET virker. `Http` på Node mangler. Se
+> Status: `Parsec`, `Json`, `HttpJson` og `Http` virker, `Http` og `HttpJson` på .NET og Node. Se
 > [SPEC §9.6](../docs/SPEC.md#96-biblioteker-og-mål) og avvikene i SPEC §14.
 
 `lib/` inneholder forg-biblioteker som ikke hører til kjernen. Kjernen er de innebygde funksjonene: `Console`,
@@ -72,8 +72,8 @@ lib/
 | Bibliotek | dotnet | wasi (wasmtime) | wasi (node) | browser | Status |
 |---|---|---|---|---|---|
 | `Parsec` | ✓ | ✓ | ✓ | ✓ | virker |
-| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | (`node:http`) | – | virker på .NET, Node er design |
+| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | virker |
 | [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | virker (ren forg) |
-| `HttpJson` | ✓ | – | (✓) | – | virker (snittet av Http og Json) |
+| `HttpJson` | ✓ | – | ✓ | – | virker (snittet av Http og Json) |
 
 Tabellen skal etter hvert genereres av kompilatoren fra filene og avhengighetene.

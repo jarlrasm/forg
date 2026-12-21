@@ -70,7 +70,7 @@ Ast = module where [
 
   Entry = type isPure::Bool, entryName::Name, entryType::Maybe<TypeExpr>, entrySpan::Span;
 
-  DotnetImport = type namespace::String, entries::List<Entry>, importSpan::Span;
+  DotnetImport = type kind::String, namespace::String, alias::Maybe<Name>, entries::List<Entry>, importSpan::Span;
 
   ModuleImport = type path::List<Name>, exposed::List<Name>, moduleImportSpan::Span;
 
