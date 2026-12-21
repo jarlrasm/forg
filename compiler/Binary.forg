@@ -1,0 +1,50 @@
+Binary = module where [
+  import Util;
+
+  Bytes = type | Bytes (List<Int> -> List<Int>);
+
+  private emit b::Bytes rest::List<Int> = match b [ Bytes f -> f rest ];
+
+  toList b::Bytes = emit b [];
+
+  none = Bytes (rest -> rest);
+  byte x::Int = Bytes (rest -> List.cons x rest);
+  raw xs::List<Int> = Bytes (rest -> xs ++ rest);
+  join a::Bytes b::Bytes = Bytes (rest -> emit a (emit b rest));
+  all bs::List<Bytes> = List.foldl (b acc -> join acc b) none bs;
+
+  zeros n::Int = if n > 0 then raw (List.repeat n 0) else none;
+
+  padding size::Int alignment::Int = Util.floorMod (0 - size) alignment;
+
+  align alignment::Int size::Int = size + padding size alignment;
+
+  private power256 n::Int = if n == 0 then 1 else 256 * power256 (n - 1);
+
+  private littleFrom n::Int v::Int = if n == 0 then none else join (byte (Util.floorMod v 256)) (littleFrom (n - 1) (Util.floorDiv v 256));
+
+  littleEndian n::Int v::Int = littleFrom n (Util.floorMod v (power256 n));
+
+  u16 v::Int = littleEndian 2 v;
+  u32 v::Int = littleEndian 4 v;
+  u64 v::Int = littleEndian 8 v;
+
+  bigEndian n::Int v::Int = raw (List.reverse (toList (littleEndian n v)));
+
+  utf8 s::String = Util.concatMap utf8Of (String.codePoints s);
+
+  private utf8Of c::Int =
+    let m = n::Int -> 128 + Util.floorMod n 64 in
+    if c < 128 then [c]
+    else if c < 2048 then [192 + Util.floorDiv c 64, m c]
+    else if c < 65536 then [224 + Util.floorDiv c 4096, m (Util.floorDiv c 64), m c]
+    else [240 + Util.floorDiv c 262144, m (Util.floorDiv c 4096), m (Util.floorDiv c 64), m c];
+
+  utf16 s::String = Util.concatMap utf16Of (String.codePoints s);
+
+  private utf16Of c::Int =
+    if c < 65536 then [c]
+    else
+      let v = c - 65536 in
+      [55296 + Util.floorDiv v 1024, 56320 + Util.floorMod v 1024]
+]

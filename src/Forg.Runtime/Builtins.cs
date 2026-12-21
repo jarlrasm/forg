@@ -160,6 +160,23 @@ public static class Builtins
             sim => (Simulation.ReadFile(Str(path)),
                 sim.Files.TryGetValue(Str(path), out var text) ? Data.Ok(text) : Data.Err($"Could not find file '{Str(path)}'.")),
             k)),
+        ["File.readBytes"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.readBytes",
+            () =>
+            {
+                try
+                {
+                    return Data.Ok(ByteList(File.ReadAllBytes(Str(path))));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return Data.Err(e.Message);
+                }
+            },
+            sim => (Simulation.ReadFile(Str(path)),
+                sim.Files.TryGetValue(Str(path), out var text)
+                    ? Data.Ok(ByteList(System.Text.Encoding.UTF8.GetBytes(text)))
+                    : Data.Err($"Could not find file '{Str(path)}'.")),
+            k)),
         ["File.writeText"] = Fn.Of((path, text, w) => Effects.Do(w, "File.writeText",
             () => File.WriteAllText(Str(path), Str(text)),
             sim =>
@@ -200,6 +217,13 @@ public static class Builtins
             },
             sim => Simulation.Exit(Int(code)))),
     };
+
+    private static object ByteList(byte[] bytes)
+    {
+        object list = Data.Nil;
+        for (var i = bytes.Length - 1; i >= 0; i--) list = Data.Cons(new System.Numerics.BigInteger(bytes[i]), list);
+        return list;
+    }
 
     private static byte[] Bytes(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
 

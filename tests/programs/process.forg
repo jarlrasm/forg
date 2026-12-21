@@ -6,6 +6,9 @@ Process = module where [
         ! Console.print "bytes of 1.5: {Float.toBytes 1.5}"
         ! File.writeBytes "bytes.txt" [104, 105, 33]
         ! File.readText "bytes.txt" (r -> Console.print "read back: {r}")
+        ! File.writeBytes "high.bin" [0, 128, 200, 255]
+        ! File.readBytes "high.bin" (r -> Console.print "bytes back: {r}")
+        ! File.readBytes "no-such-file.bin" (r -> Console.print "missing file: {isErr r}")
         ! File.writeText "two.lst" "2"
         ! File.writeText "one.lst" "1"
         ! File.list "." (r -> Console.print "listed: {sorted r}")

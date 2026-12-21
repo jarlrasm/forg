@@ -1,0 +1,158 @@
+Cil = module where [
+  import Util;
+  import Binary exposing [ Bytes ];
+
+  Instr = type
+    | Simple Int Int
+    | WithToken Int Int Int
+    | Ldftn Int
+    | LdcI4 Int
+    | LdcI8 Int
+    | LdcR8 Float
+    | Ldloc Int
+    | Stloc Int
+    | Branch Int Int Int
+    | Label Int
+    | TailPrefix
+    | Ret
+    | Throw;
+
+  ldarg0 = Simple 2 1;
+  ldarg1 = Simple 3 1;
+  ldnull = Simple 20 1;
+  dup = Simple 37 1;
+  ldelemRef = Simple 154 (-1);
+  stelemRef = Simple 162 (-3);
+
+  ldstr token::Int = WithToken 114 token 1;
+  call token::Int delta::Int = WithToken 40 token delta;
+  callvirt token::Int delta::Int = WithToken 111 token delta;
+  newobj token::Int delta::Int = WithToken 115 token delta;
+  ldsfld token::Int = WithToken 126 token 1;
+  stsfld token::Int = WithToken 128 token (-1);
+  ldfld token::Int = WithToken 123 token 0;
+  stfld token::Int = WithToken 125 token (-2);
+  box token::Int = WithToken 140 token 0;
+  unboxAny token::Int = WithToken 165 token 0;
+  castclass token::Int = WithToken 116 token 0;
+  isinst token::Int = WithToken 117 token 0;
+  newarr token::Int = WithToken 141 token 0;
+
+  br label::Int = Branch 56 label 0;
+  brfalse label::Int = Branch 57 label (-1);
+  brtrue label::Int = Branch 58 label (-1);
+  bneUn label::Int = Branch 64 label (-2);
+
+  private isUnconditional i::Instr =
+    match i [
+      Branch 56 _ _ -> True;
+      Ret -> True;
+      Throw -> True;
+      _ -> False
+    ];
+
+  private size i::Instr =
+    match i [
+      Simple _ _ -> 1;
+      WithToken _ _ _ -> 5;
+      Ldftn _ -> 6;
+      LdcI4 v -> if v >= -1 && v <= 8 then 1 else if v >= -128 && v <= 127 then 2 else 5;
+      LdcI8 _ -> 9;
+      LdcR8 _ -> 9;
+      Ldloc n -> localSize n;
+      Stloc n -> localSize n;
+      Branch _ _ _ -> 5;
+      Label _ -> 0;
+      TailPrefix -> 2;
+      Ret -> 1;
+      Throw -> 1
+    ];
+
+  private localSize n::Int = if n < 4 then 1 else if n < 256 then 2 else 4;
+
+  private delta i::Instr =
+    match i [
+      Simple _ d -> d;
+      WithToken _ _ d -> d;
+      Ldftn _ -> 1;
+      LdcI4 _ -> 1;
+      LdcI8 _ -> 1;
+      LdcR8 _ -> 1;
+      Ldloc _ -> 1;
+      Stloc _ -> -1;
+      Branch _ _ d -> d;
+      Ret -> -1;
+      Throw -> -1;
+      _ -> 0
+    ];
+
+  private layout is::List<Instr> offset::Int labels::Map<Int, Int> =
+    match is [
+      [] -> labels;
+      [Label l, ...rest] -> match Map.insert l offset labels [ next -> layout rest offset next ];
+      [i, ...rest] -> match offset + size i [ next -> layout rest next labels ]
+    ];
+
+  maxStack is::List<Instr> = deepest is 0 0 Map.empty True;
+
+  private deepest is::List<Instr> depth::Int most::Int atLabel::Map<Int, Int> reachable::Bool =
+    match is [
+      [] -> most;
+      [Label l, ...rest] ->
+        let d = if reachable then depth else Util.withDefault 0 (Map.get l atLabel) in
+        deepest rest d most atLabel True;
+      [i, ...rest] ->
+        match depth + delta i [
+          d -> match Util.max most (Util.max d depth) [
+            m -> match (match i [ Branch _ l _ -> Map.insert l d atLabel; _ -> atLabel ]) [
+              marked -> deepest rest d m marked (isUnconditional i == False)
+            ]
+          ]
+        ]
+    ];
+
+  private encodeOne labels::Map<Int, Int> offset::Int i::Instr =
+    match i [
+      Simple op _ -> Binary.byte op;
+      WithToken op token _ -> Binary.join (Binary.byte op) (Binary.u32 token);
+      Ldftn token -> Binary.all [Binary.byte 254, Binary.byte 6, Binary.u32 token];
+      LdcI4 v ->
+        if v >= -1 && v <= 8 then Binary.byte (22 + v)
+        else if v >= -128 && v <= 127 then Binary.join (Binary.byte 31) (Binary.littleEndian 1 v)
+        else Binary.join (Binary.byte 32) (Binary.u32 v);
+      LdcI8 v -> Binary.join (Binary.byte 33) (Binary.u64 v);
+      LdcR8 v -> Binary.join (Binary.byte 35) (Binary.raw (Float.toBytes v));
+      Ldloc n -> local n 6 17 12;
+      Stloc n -> local n 10 19 14;
+      Branch op l _ -> Binary.join (Binary.byte op) (Binary.u32 (Util.withDefault 0 (Map.get l labels) - (offset + 5)));
+      Label _ -> Binary.none;
+      TailPrefix -> Binary.join (Binary.byte 254) (Binary.byte 20);
+      Ret -> Binary.byte 42;
+      Throw -> Binary.byte 122
+    ];
+
+  private local n::Int short::Int byteForm::Int wide::Int =
+    if n < 4 then Binary.byte (short + n)
+    else if n < 256 then Binary.join (Binary.byte byteForm) (Binary.byte n)
+    else Binary.all [Binary.byte 254, Binary.byte wide, Binary.u16 n];
+
+  private encode is::List<Instr> labels::Map<Int, Int> at::Int parts::List<Bytes> =
+    match is [
+      [] -> Binary.all (List.reverse parts);
+      [i, ...rest] -> match encodeOne labels at i [ b -> match at + size i [ next -> encode rest labels next (List.cons b parts) ] ]
+    ];
+
+  methodBody is::List<Instr> localsToken::Int =
+    let labels = layout is 0 Map.empty in
+    let code = Binary.toList (encode is labels 0 []) in
+    let codeSize = List.length code in
+    let stack = maxStack is in
+    if codeSize < 64 && stack <= 8 && localsToken == 0 then List.cons (codeSize * 4 + 2) code
+    else Binary.toList (Binary.all [
+      Binary.u16 (if localsToken == 0 then 12291 else 12307),
+      Binary.u16 stack,
+      Binary.u32 codeSize,
+      Binary.u32 localsToken,
+      Binary.raw code
+    ])
+]

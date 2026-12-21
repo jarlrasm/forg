@@ -1,5 +1,6 @@
 Eval = module where [
   import Util;
+  import Binary;
   import Core exposing [ CExpr; CPat ];
 
   Value = type
@@ -716,6 +717,11 @@ Eval = module where [
       "File.readText" -> withResult c b (sim::Sim -> str a |> map (path ->
         Util.pair (Util.pair (Just (event 2 "ReadFile" [VStr path])) (match Map.get path sim.files [
           Just t -> ok (VStr t);
+          Nothing -> err (VStr "Could not find file '{path}'.")
+        ])) sim));
+      "File.readBytes" -> withResult c b (sim::Sim -> str a |> map (path ->
+        Util.pair (Util.pair (Just (event 2 "ReadFile" [VStr path])) (match Map.get path sim.files [
+          Just t -> ok (fromList (List.map VInt (Binary.utf8 t)));
           Nothing -> err (VStr "Could not find file '{path}'.")
         ])) sim));
       "File.writeText" -> effect c (sim::Sim -> str a |> andThen (path -> str b |> map (t ->

@@ -110,28 +110,6 @@ WasmCodegen = module where [
             modify (x::Cg -> { x | builtins = Map.insert n g x.builtins, builtinOrder = x.builtinOrder ++ [n] }) |> next (ret g))
       ]);
 
-  freeVars e::CExpr = freeIn Set.empty e [] |> List.reverse |> Util.distinct;
-
-  private freeIn bound::Set<Int> e::CExpr acc::List<Int> =
-    let all = xs acc0 -> List.foldl (x acc1 -> freeIn bound x acc1) acc0 xs in
-    match e [
-      Core.CLocal v -> if Set.member v bound then acc else List.cons v acc;
-      Core.CApp f x -> freeIn bound x (freeIn bound f acc);
-      Core.CLam v b -> freeIn (Set.insert v bound) b acc;
-      Core.CLet binds body ->
-        let inner = List.foldl (b::Core.Bind s -> Set.insert b.bindVar s) bound binds in
-        freeIn inner body (List.foldl (b::Core.Bind acc1 -> freeIn inner b.bindValue acc1) acc binds);
-      Core.CCon _ _ _ args -> all args acc;
-      Core.CPrim _ args -> all args acc;
-      Core.CIf x y z -> freeIn bound z (freeIn bound y (freeIn bound x acc));
-      Core.CMatch s cases -> List.foldl (c::Core.Case acc1 -> freeIn (List.foldl (v s2 -> Set.insert v s2) bound (Strictness.patBinds c.casePattern)) c.caseBody acc1) (freeIn bound s acc) cases;
-      Core.CField x _ -> freeIn bound x acc;
-      Core.CForce x -> freeIn bound x acc;
-      Core.CUpdate x sets -> List.foldl (u::Core.FieldSet acc1 -> freeIn bound u.setValue acc1) (freeIn bound x acc) sets;
-      Core.CConcat parts -> all (Util.concatMap (p -> match p [ Core.PExpr x -> [x]; _ -> [] ]) parts) acc;
-      _ -> acc
-    ];
-
   private loadVar v::Int =
     get |> map (s::Cg -> match Map.get v s.fn.vars [
       Just Arg -> [LocalGet 1];
@@ -178,7 +156,7 @@ WasmCodegen = module where [
       Core.CBool v -> ret [I32Const (if v then 1 else 0), RefI31];
       Core.CApp f x -> expr f |> andThen (cf -> lazy x |> map (cx -> cf ++ cx ++ [Call WasmRuntime.apply]));
       Core.CLam v body ->
-        let free = freeVars e in
+        let free = Strictness.freeVars e in
         lambda free v body |> andThen (index -> refFunc index |> andThen (r -> envOf free |> map (env -> [r] ++ env ++ [StructNew tClosure])));
       Core.CLet binds body ->
         Util.pair binds body |> letCode |> andThen (code -> expr body |> map (b -> code ++ b));
@@ -214,7 +192,7 @@ WasmCodegen = module where [
 
   private letCode p::Util.Pair<List<Core.Bind>, CExpr> =
     mapC (b::Core.Bind ->
-        let free = freeVars b.bindValue in
+        let free = Strictness.freeVars b.bindValue in
         thunkFn free b.bindValue |> andThen (index -> newLocal (Wasm.refNull tThunk) |> andThen (l ->
           setVar b.bindVar (Local l) |> next (ret ({ slotLocal = l, slotIndex = index, slotFree = free } :: LetSlot)))))
       p.first
@@ -260,7 +238,7 @@ WasmCodegen = module where [
       Core.CCon _ _ _ [] -> expr e;
       Core.CForce _ -> expr e;
       _ ->
-        let free = freeVars e in
+        let free = Strictness.freeVars e in
         thunkFn free e |> andThen (index -> refFunc index |> andThen (r -> envOf free |> map (env -> [r] ++ env ++ [Call WasmRuntime.mkThunk])))
     ];
 

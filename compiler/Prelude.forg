@@ -61,6 +61,7 @@ Prelude = module where [
     ({ name = "Console.readLine", signature = "(String -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Console.lines", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.readText", signature = "String -> (Result<String, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
+    ({ name = "File.readBytes", signature = "String -> (Result<List<Int>, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.writeText", signature = "String -> String -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.writeBytes", signature = "String -> List<Int> -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.list", signature = "String -> (Result<List<String>, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),

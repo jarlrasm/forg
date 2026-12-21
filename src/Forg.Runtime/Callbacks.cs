@@ -72,18 +72,11 @@ public static class Callbacks
         return f;
     }
 
-    private static Task RunBranch(object function, Func<object?, object>[] fromNet, object?[] args)
-    {
-        try
-        {
-            var world = (World)Thunk.Force(Fn.Call(Apply(function, fromNet, args), World.Initial()));
-            return world.Completion;
-        }
-        catch (Exception e)
-        {
-            return Task.FromException(e);
-        }
-    }
+    private static Task RunBranch(object function, Func<object?, object>[] fromNet, object?[] args) =>
+        BigStack.Run(() => (World)Thunk.Force(Fn.Call(Apply(function, fromNet, args), World.Initial())))
+            .ContinueWith(t => t.Result.Completion, CancellationToken.None, TaskContinuationOptions.DenyChildAttach,
+                TaskScheduler.Default)
+            .Unwrap();
 
     private static Task<T> RunBranchWithResult<T>(object function, Func<object?, object>[] fromNet, object?[] args)
     {
@@ -94,19 +87,15 @@ public static class Callbacks
             return world;
         });
 
-        try
-        {
-            var world = (World)Thunk.Force(Fn.Call(Fn.Call(Apply(function, fromNet, args), continuation), World.Initial()));
-            world.Completion.ContinueWith(t =>
+        BigStack.Run(() => (World)Thunk.Force(Fn.Call(Fn.Call(Apply(function, fromNet, args), continuation), World.Initial())))
+            .ContinueWith(t => t.Result.Completion, CancellationToken.None, TaskContinuationOptions.DenyChildAttach,
+                TaskScheduler.Default)
+            .Unwrap()
+            .ContinueWith(t =>
             {
                 if (t.Exception is { } e) answer.TrySetException(e.InnerExceptions);
                 else answer.TrySetException(new ForgRuntimeException("The callback finished without giving a result."));
             }, TaskScheduler.Default);
-        }
-        catch (Exception e)
-        {
-            answer.TrySetException(e);
-        }
 
         return answer.Task;
     }
