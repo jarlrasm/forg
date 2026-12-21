@@ -37,6 +37,10 @@ type RecordInfo =
         | TCon(_, t :: fields) -> t, List.zip (r.FieldNames) fields
         | _ -> failwith "unreachable"
 
+/// A module filled in for an implicit parameter: an implicit module or implicit parameter by name,
+/// applied to the modules for its own implicit parameters (`DescribeList(DescribeInt)`).
+type ImplicitArg = { Name: string; Args: ImplicitArg list }
+
 /// What the checker found out, for the later phases.
 type Checked =
     { Module: Module
@@ -53,6 +57,6 @@ type Checked =
       /// For each `EModule`, its signature (which gives the order of its members).
       ModuleOf: Dictionary<Expr, RecordInfo>
       /// For each reference to a function with implicit parameters, the modules the compiler filled in.
-      ImplicitArgs: Dictionary<Expr, string list> }
+      ImplicitArgs: Dictionary<Expr, ImplicitArg list> }
 
 let refDict<'k, 'v when 'k: not struct> () = Dictionary<'k, 'v>(HashIdentity.Reference)

@@ -1,0 +1,41 @@
+AbstractTypeLeak = module where [
+  Compare<a> = sig where [ compare :: a -> a -> Int ];
+
+  Set<a> = sig where [
+    T :: type;
+    empty :: T;
+    add :: a -> T -> T;
+    member :: a -> T -> Bool;
+    toList :: T -> List<a>
+  ];
+
+  Tree<a> = type | Leaf | Node Tree<a> a Tree<a>;
+
+  MakeSet {C::Compare<a>} = module where [
+    T = type Tree<a>;
+    empty = Leaf;
+    add x t =
+      match t [
+        Leaf -> Node Leaf x Leaf;
+        Node l v r ->
+          if C.compare x v < 0 then Node (add x l) v r
+          else if C.compare x v > 0 then Node l v (add x r)
+          else t
+      ];
+    member x t =
+      match t [
+        Leaf -> False;
+        Node l v r -> if C.compare x v < 0 then member x l else if C.compare x v > 0 then member x r else True
+      ];
+    toList t = match t [ Leaf -> []; Node l v r -> toList l ++ [v] ++ toList r ]
+  ] :: Set<a>;
+
+  implicit CompareInt = module where [ compare a b = a - b ] :: Compare<Int>;
+  Backwards = module where [ compare a b = b - a ] :: Compare<Int>;
+
+  IntSet = MakeSet :: Set<Int>;
+  ReverseSet = MakeSet {Backwards};
+
+  bad = IntSet.empty == Leaf;
+  main world::World = Console.print "{bad}" world
+]

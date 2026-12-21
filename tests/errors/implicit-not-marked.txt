@@ -1,0 +1,12 @@
+-- NO IMPLICIT FOUND ---------------------- tests/errors/implicit-not-marked.forg
+
+`addAll` needs an implicit `Set<Int>` module, but I cannot find one:
+
+40│   numbers = addAll [1, 2] IntSet.empty;
+                ^^^^^^
+
+There is no module marked `implicit` with this signature in scope, and no
+implicit parameter for it.
+
+Hint: `IntSet` has this signature, but it is not marked `implicit`. Pass it
+explicitly, like `addAll {IntSet} ...`.

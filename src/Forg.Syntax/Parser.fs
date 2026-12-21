@@ -97,7 +97,11 @@ let private typeAtom: P<TypeExpr> =
     let named =
         getPosition
         >>= fun start ->
-            upperIdent .>>. opt (attempt typeArgs) >>= fun (n, args) ->
+            let qualified =
+                withSpan (lexeme (attempt (upperRaw .>>. (pchar '.' >>. upperRaw))))
+                |>> fun ((m, t), sp) -> { Text = m + "." + t; Span = sp }
+
+            (qualified <|> upperIdent) .>>. opt (attempt typeArgs) >>= fun (n, args) ->
                 spanFrom start |>> fun sp -> TName(n, defaultArg args [], sp)
 
     choice
@@ -467,7 +471,7 @@ let private typeDecl: P<Decl> =
             sepBy1 (lowerIdent .>> colons .>>. typeExpr) comma |>> Record <?> "a record field like `name::String`"
 
         attempt (upperIdent .>>. opt tparams .>> equals .>> keyword "type") >>= fun (name, tps) ->
-            ((sum <|> record) <??> sprintf "the type `%s`" name.Text) >>= fun body ->
+            ((sum <|> attempt record <|> (typeExpr |>> Alias)) <??> sprintf "the type `%s`" name.Text) >>= fun body ->
                 spanFrom start
                 |>> fun sp ->
                     DType
@@ -488,7 +492,10 @@ let private sigDecl: P<Decl> =
     getPosition
     >>= fun start ->
         let tparams = lexeme (pchar '<') >>. sepBy1 lowerIdent comma .>> lexeme (pchar '>')
-        let memberDecl = lowerIdent .>> colons .>>. typeExpr <?> "a member like `show :: a -> String`"
+        let memberDecl =
+            (attempt (upperIdent .>> colons .>> keyword "type") |>> Choice2Of2)
+            <|> (lowerIdent .>> colons .>>. typeExpr |>> Choice1Of2)
+            <?> "a member like `show :: a -> String` or `T :: type`"
 
         attempt (upperIdent .>>. opt tparams .>> equals .>> keyword "sig") >>= fun (name, tps) ->
             (keyword "where" >>. bracketBlock memberDecl <??> sprintf "the signature `%s`" name.Text) >>= fun members ->
@@ -497,7 +504,16 @@ let private sigDecl: P<Decl> =
                     DSigDecl
                         { Name = name
                           TParams = defaultArg tps []
-                          Members = members
+                          Members =
+                            members
+                            |> List.choose (function
+                                | Choice1Of2 m -> Some m
+                                | _ -> None)
+                          Abstract =
+                            members
+                            |> List.choose (function
+                                | Choice2Of2 t -> Some t
+                                | _ -> None)
                           Span = sp }
 
 do

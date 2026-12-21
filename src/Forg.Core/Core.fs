@@ -227,8 +227,11 @@ type private Lowerer(c: Checked) =
             | true, (m, index) -> CField(name scope m, index)
             | _ -> name scope n
 
+        let rec implicitArg (a: ImplicitArg) =
+            a.Args |> List.fold (fun acc x -> CApp(acc, implicitArg x)) (name scope a.Name)
+
         match c.ImplicitArgs.TryGetValue e with
-        | true, args -> args |> List.fold (fun acc a -> CApp(acc, name scope a)) target
+        | true, args -> args |> List.fold (fun acc a -> CApp(acc, implicitArg a)) target
         | _ -> target
 
     /// A constructor used as a value: a curried function building the data.

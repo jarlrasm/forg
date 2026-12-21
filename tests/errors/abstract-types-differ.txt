@@ -1,0 +1,18 @@
+-- TYPE MISMATCH ------------------------ tests/errors/abstract-types-differ.forg
+
+The 2nd argument to `addAll` is not what I expect:
+
+40│   mixed = addAll {ReverseSet} [1, 2] IntSet.empty;
+                                         ^^^^^^^^^^^^
+
+This argument is:
+
+    IntSet.T
+
+But `addAll` needs the 2nd argument to be:
+
+    ReverseSet.T
+
+Hint: These are the abstract types of two different modules, `ReverseSet` and
+`IntSet`, so their values cannot be mixed, even if the modules were made the
+same way.

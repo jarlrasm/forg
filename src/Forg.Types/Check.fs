@@ -23,6 +23,16 @@ let private hintFor (expected: Type) (actual: Type) : string option =
         Some "This looks like an effect that still needs a `World`. Did you forget to pass the world along as the last argument?"
     | TFn(TCon("World", []), TCon("World", [])), TCon("World", []) ->
         Some "This is already a `World`, but an effect (a function that still takes the `World`) is needed here. Try leaving out the world argument."
+    | TCon(a, []), TCon(b, []) when a.Contains "." && b.Contains "." ->
+        let ma = a.Substring(0, a.IndexOf '.')
+        let mb = b.Substring(0, b.IndexOf '.')
+        Some(sprintf "These are the abstract types of two different modules, `%s` and `%s`, so their values cannot be mixed, even if the modules were made the same way." ma mb)
+    | TCon(n, []), _ when n.Contains "." ->
+        let m = n.Substring(0, n.IndexOf '.')
+        Some(sprintf "`%s` is abstract: outside `%s`, only the functions in `%s` can create values of this type or look inside them." n m m)
+    | _, TCon(n, []) when n.Contains "." ->
+        let m = n.Substring(0, n.IndexOf '.')
+        Some(sprintf "`%s` is abstract: outside `%s`, only the functions in `%s` can create values of this type or look inside them." n m m)
     | TCon("Float", []), TCon("Int", []) ->
         Some "Forg never converts numbers on its own. Use `Int.toFloat` to turn an `Int` into a `Float`."
     | TCon("Int", []), TCon("Float", []) ->
@@ -260,7 +270,7 @@ type private Pending =
       Function: string
       Span: Span
       LocalCandidates: (string * Type) list
-      mutable Chosen: string option }
+      mutable Chosen: ImplicitArg option }
 
 /// Could these two types be made equal? (No side effects; type variables match anything.)
 let rec private couldMatch (a: Type) (b: Type) =
@@ -295,12 +305,18 @@ type Checker(m: Module) =
     /// The enclosing `try` expressions: their error type and the local names in scope at the `try`.
     let mutable tries: (Type * Map<string, Scheme>) list = []
     let signatures = Dictionary<string, RecordInfo>()
+    /// Abstract type members of each signature, in order (they follow the signature's own parameters).
+    let sigAbstract = Dictionary<string, string list>()
+    /// Type aliases: parameters and the type they stand for.
+    let aliases = Dictionary<string, Name list * TypeExpr>()
+    /// Abstract types of sealed modules, like `IntSet.T`.
+    let opaqueTypes = Dictionary<string, Type>()
     let memberAccess = refDict<Expr, string * int> ()
     let moduleOf = refDict<Expr, RecordInfo> ()
     let pending = List<Pending>()
     let implicitSlots = refDict<Expr, Pending list> ()
-    /// Top-level modules marked `implicit`.
-    let implicitModules = List<string * Scheme * Span>()
+    /// Modules marked `implicit`, with their number of implicit parameters.
+    let implicitModules = List<string * Scheme * int>()
 
     // ---- types ------------------------------------------------------------
 
@@ -314,9 +330,25 @@ type Checker(m: Module) =
                 vars[n.Text] <- v
                 v
         | TypeExpr.TFun(a, b, _) -> TFn(convertType vars makeVar a, convertType vars makeVar b)
+        | TypeExpr.TName(n, [], _) when vars.ContainsKey n.Text -> vars[n.Text]
+        | TypeExpr.TName(n, [], _) when opaqueTypes.ContainsKey n.Text -> opaqueTypes[n.Text]
+        | TypeExpr.TName(n, args, _) when aliases.ContainsKey n.Text && (fst aliases[n.Text]).Length = args.Length ->
+            let ps, target = aliases[n.Text]
+            let aliasVars = Dictionary<string, Type>()
+
+            for p, a in List.zip ps args do
+                aliasVars[p.Text] <- convertType vars makeVar a
+
+            convertType aliasVars makeVar target
         | TypeExpr.TName(n, args, sp) ->
             match typeArity.TryGetValue n.Text with
-            | true, arity when arity = args.Length -> TCon(n.Text, args |> List.map (convertType vars makeVar))
+            | true, arity when arity = args.Length ->
+                let hidden =
+                    match sigAbstract.TryGetValue n.Text with
+                    | true, members -> members |> List.map (fun m -> makeVar (n.Text + "." + m))
+                    | _ -> []
+
+                TCon(n.Text, (args |> List.map (convertType vars makeVar)) @ hidden)
             | true, arity ->
                 fail (
                     error "BAD TYPE ARGUMENTS" sp
@@ -387,6 +419,10 @@ type Checker(m: Module) =
 
         // First register all names, so types can refer to each other.
         for t in typeDecls do
+            match t.Body with
+            | Alias target -> aliases[t.Name.Text] <- (t.TParams, target)
+            | _ -> ()
+
             if typeArity.ContainsKey t.Name.Text then
                 diagnostics.Add(
                     error "DUPLICATE TYPE" t.Name.Span (sprintf "There are multiple types named %s:" (code t.Name.Text)) []
@@ -415,6 +451,7 @@ type Checker(m: Module) =
                 currentLevel <- 1
                 let vars = Dictionary<string, Type>()
                 let paramVars = s.TParams |> List.map (fun p -> let v = freshVar () in vars[p.Text] <- v; v)
+                let abstractVars = s.Abstract |> List.map (fun a -> let v = freshVar () in vars[a.Text] <- v; v)
 
                 let members =
                     s.Members
@@ -430,8 +467,12 @@ type Checker(m: Module) =
                 signatures[s.Name.Text] <-
                     { Name = s.Name.Text
                       Fields = members
-                      Params = paramVars |> List.map idOf
-                      Type = TCon(s.Name.Text, paramVars) }
+                      Params = (paramVars @ abstractVars) |> List.map idOf
+                      Type = TCon(s.Name.Text, paramVars @ abstractVars) }
+
+                if not s.Abstract.IsEmpty then
+                    sigAbstract[s.Name.Text] <- s.Abstract |> List.map (fun a -> a.Text)
+                    visibleArity[s.Name.Text] <- s.TParams.Length
             with TypeErr d ->
                 diagnostics.Add d
 
@@ -473,6 +514,7 @@ type Checker(m: Module) =
                             )
 
                         addCtor t.Name.Text i siblings false ids (c.Fields |> List.map (fun f -> convert f.Type)) result)
+                | Alias _ -> ()
             with TypeErr d ->
                 diagnostics.Add d
 
@@ -788,7 +830,35 @@ type Checker(m: Module) =
                 let info = signatures[sigName]
                 let st, members = info.Instantiate()
                 unifyRaw st t
-                let env' = inferGroup env decls
+
+                // Abstract type members: inside the module they are known (`T = type Tree<a>`).
+                let abstractNames = sigAbstract.TryGetValue sigName |> function | true, ns -> ns | _ -> []
+
+                let slots =
+                    match prune st with
+                    | TCon(_, args) -> args |> List.skip (args.Length - abstractNames.Length)
+                    | _ -> []
+
+                for n, slot in List.zip abstractNames slots do
+                    vars[n] <- slot
+
+                for d in decls do
+                    match d with
+                    | DType { Name = n; TParams = []; Body = Alias target } when List.contains n.Text abstractNames ->
+                        unify (Generic target.Span) vars[n.Text] (flexible vars target)
+                    | DType td ->
+                        fail (
+                            error "TYPE IN MODULE" td.Name.Span
+                                (sprintf "%s is not an abstract type member of the %s signature:" (code td.Name.Text) (code sigName))
+                                [ Text "Inside a module, `T = type ...` defines one of the abstract types the signature declares with `T :: type`." ]
+                                (Some "Declare other types at the top level of the file.")
+                        )
+                    | _ -> ()
+
+                let moduleEnv =
+                    { env with TypeVars = vars |> Seq.fold (fun acc kv -> Map.add kv.Key kv.Value acc) env.TypeVars }
+
+                let env' = inferGroup moduleEnv decls
 
                 let defined =
                     decls
@@ -1087,10 +1157,21 @@ type Checker(m: Module) =
         let pts =
             d.Params
             |> List.map (fun p ->
-                p.Name.Text,
-                match p.Type with
-                | Some t -> flexible vars t
-                | None -> freshVar ())
+                let t =
+                    match p.Type with
+                    | Some t -> flexible vars t
+                    | None -> freshVar ()
+
+                // `{S::Set<a>}` makes the abstract types of S available as `S.T`.
+                match prune t with
+                | TCon(sigName, args) when sigAbstract.ContainsKey sigName ->
+                    let names = sigAbstract[sigName]
+
+                    for n, slot in List.zip names (args |> List.skip (args.Length - names.Length)) do
+                        vars[p.Name.Text + "." + n] <- slot
+                | _ -> ()
+
+                p.Name.Text, t)
 
         let locals = pts |> List.fold (fun acc (n, t) -> Map.add n (mono t) acc) env.Locals
 
@@ -1299,14 +1380,46 @@ type Checker(m: Module) =
                         | Some(_, _, flex) -> generalize flex
                         | None -> generalize placeholders[d.Name.Text]
 
+                // Seal named modules: outside, their abstract types are opaque (`IntSet.T`).
+                let scheme =
+                    match prune scheme.Type with
+                    | TCon(sigName, args) when sigAbstract.ContainsKey sigName && System.Char.IsUpper d.Name.Text[0] ->
+                        let names = sigAbstract[sigName]
+                        let visible = List.take (args.Length - names.Length) args
+                        let slots = List.skip (args.Length - names.Length) args
+
+                        let rec closed t =
+                            match prune t with
+                            | TVar _ -> false
+                            | TCon(_, xs) -> List.forall closed xs
+                            | TFn(a, b) -> closed a && closed b
+                            | _ -> true
+
+                        let sealedSlots =
+                            List.zip names slots
+                            |> List.map (fun (n, slot) ->
+                                if closed slot then
+                                    let opaque = TCon(d.Name.Text + "." + n, [])
+                                    opaqueTypes[d.Name.Text + "." + n] <- opaque
+                                    opaque
+                                else
+                                    slot)
+
+                        { scheme with Type = TCon(sigName, visible @ sealedSlots) }
+                    | _ -> scheme
+
                 env <-
                     { env with
                         Locals = Map.add d.Name.Text scheme env.Locals
                         ImplicitCounts = Map.add d.Name.Text (implicitCountOf d) env.ImplicitCounts }
 
                 if d.Implicit && not (failed.Contains d.Name.Text) then
-                    match prune scheme.Type with
-                    | TCon(sigName, _) when signatures.ContainsKey sigName -> implicitModules.Add(d.Name.Text, scheme, d.Name.Span)
+                    let count = implicitCountOf d
+                    let ps, result = arrows scheme.Type
+
+                    match prune result with
+                    | TCon(sigName, _) when signatures.ContainsKey sigName && ps.Length = count ->
+                        implicitModules.Add(d.Name.Text, scheme, count)
                     | other ->
                         diagnostics.Add(
                             error "IMPLICIT NOT A MODULE" d.Name.Span (sprintf "Only modules can be implicit, but %s is not one:" (code d.Name.Text))
@@ -1347,60 +1460,104 @@ type Checker(m: Module) =
             | _ -> ()
 
         // Fill in implicit parameters, now that all types are known.
-        for p in pending do
-            let req = p.Required
-            let printer = Printer()
+        let printer = Printer()
 
-            let exactLocal =
-                p.LocalCandidates
-                |> List.tryFind (fun (_, t) -> resolve t = resolve req)
+        /// Find the module for `req`. Implicit modules with implicit parameters of their own are
+        /// applied to modules found the same way.
+        let rec resolveImplicit (p: Pending) (req: Type) (depth: int) : Result<ImplicitArg, Diagnostic> =
+            let sigText = printer.Print req
+
+            let exactLocal = p.LocalCandidates |> List.tryFind (fun (_, t) -> resolve t = resolve req)
 
             match exactLocal with
-            | Some(name, _) -> p.Chosen <- Some name
+            | Some(name, _) -> Result.Ok { Name = name; Args = [] }
+            | None when depth > 8 ->
+                Result.Error(
+                    error "IMPLICIT TOO DEEP" p.Span (sprintf "I gave up looking for a %s module for %s:" (code sigText) (code p.Function))
+                        [ Text "Implicit modules kept needing other implicit modules, more than 8 levels deep." ]
+                        None
+                )
             | None ->
                 let candidates =
-                    (p.LocalCandidates |> List.map (fun (n, t) -> n, t))
-                    @ (implicitModules |> Seq.map (fun (n, s, _) -> n, instantiate s) |> List.ofSeq)
-                    |> List.filter (fun (_, t) -> couldMatch req t)
+                    (p.LocalCandidates |> List.map (fun (n, t) -> n, [], t))
+                    @ (implicitModules
+                       |> Seq.map (fun (n, s, count) ->
+                           let ps, result = arrows (instantiate s)
+                           n, List.take count ps, result)
+                       |> List.ofSeq)
+                    |> List.filter (fun (_, _, t) -> couldMatch req t)
 
                 match candidates with
-                | [ (name, t) ] when not (hasGenericVar req) ->
+                | [ (name, needs, t) ] when not (hasGenericVar req) ->
                     unifyRaw req t
-                    p.Chosen <- Some name
-                | [] ->
-                    let sigText = printer.Print req
 
+                    let args = needs |> List.map (fun n -> resolveImplicit p n (depth + 1))
+
+                    match args |> List.tryPick (function
+                                     | Result.Error d -> Some d
+                                     | _ -> None) with
+                    | Some d -> Result.Error d
+                    | None ->
+                        Result.Ok
+                            { Name = name
+                              Args =
+                                args
+                                |> List.map (function
+                                    | Result.Ok a -> a
+                                    | Result.Error _ -> failwith "unreachable") }
+                | [] ->
                     let sigName =
                         match prune req with
                         | TCon(n, _) -> n
                         | _ -> sigText
 
-                    diagnostics.Add(
-                        error "NO IMPLICIT FOUND" p.Span (sprintf "%s needs an implicit %s module, but I cannot find one:" (code p.Function) (code sigText))
+                    let intro =
+                        if depth = 0 then
+                            sprintf "%s needs an implicit %s module, but I cannot find one:" (code p.Function) (code sigText)
+                        else
+                            sprintf "%s needs an implicit module, and to build it I need a %s module, but I cannot find one:" (code p.Function) (code sigText)
+
+                    // Modules with the right signature that are not marked `implicit`.
+                    let explicitOnly =
+                        globals
+                        |> Seq.filter (fun kv -> System.Char.IsUpper kv.Key[0] && couldMatch req (instantiate kv.Value))
+                        |> Seq.map (fun kv -> kv.Key)
+                        |> List.ofSeq
+
+                    let hint =
+                        match explicitOnly with
+                        | m :: _ ->
+                            sprintf "%s has this signature, but it is not marked `implicit`. Pass it explicitly, like `%s {%s} ...`." (code m) p.Function m
+                        | [] ->
+                            sprintf "Define one like `implicit My%s = module where [ ... ] :: %s`, or pass a module explicitly like `%s {MyModule} ...`." sigName sigText p.Function
+
+                    Result.Error(
+                        error "NO IMPLICIT FOUND" p.Span intro
                             [ Text "There is no module marked `implicit` with this signature in scope, and no implicit parameter for it." ]
-                            (Some(sprintf "Define one like `implicit My%s = module where [ ... ] :: %s`, or pass a module explicitly like `%s {MyModule} ...`." sigName sigText p.Function))
+                            (Some hint)
                     )
                 | [ _ ] ->
-                    let sigText = printer.Print req
-
-                    diagnostics.Add(
+                    Result.Error(
                         error "AMBIGUOUS IMPLICIT" p.Span (sprintf "I cannot tell which %s module to use for %s:" (code sigText) (code p.Function))
                             [ Text "This code works for many types, so the module has to come from the caller." ]
                             (Some(sprintf "Add an implicit parameter like `{S::%s}` to the function this code is in." sigText))
                     )
                 | many ->
-                    let sigText = printer.Print req
-
-                    diagnostics.Add(
+                    Result.Error(
                         error "AMBIGUOUS IMPLICIT" p.Span (sprintf "There are several implicit modules that could be used for %s here:" (code p.Function))
-                            [ Text(sprintf "These all match %s:" (code sigText)); Block(many |> List.map fst |> String.concat "\n") ]
-                            (Some(sprintf "Pass one explicitly, like `%s {%s} ...`." p.Function (fst many.Head)))
+                            [ Text(sprintf "These all match %s:" (code sigText)); Block(many |> List.map (fun (n, _, _) -> n) |> String.concat "\n") ]
+                            (Some(sprintf "Pass one explicitly, like `%s {%s} ...`." p.Function (many.Head |> fun (n, _, _) -> n)))
                     )
 
-        let implicitArgs = refDict<Expr, string list> ()
+        for p in pending do
+            match resolveImplicit p p.Required 0 with
+            | Result.Ok arg -> p.Chosen <- Some arg
+            | Result.Error d -> diagnostics.Add d
+
+        let implicitArgs = refDict<Expr, ImplicitArg list> ()
 
         for KeyValue(e, slots) in implicitSlots do
-            implicitArgs[e] <- slots |> List.map (fun s -> defaultArg s.Chosen "?")
+            implicitArgs[e] <- slots |> List.map (fun s -> defaultArg s.Chosen { Name = "?"; Args = [] })
 
         match globals.TryGetValue "main" with
         | true, s ->

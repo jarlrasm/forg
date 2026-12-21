@@ -84,6 +84,10 @@ let rec resolve t =
 // ---------------------------------------------------------------------------
 // Printing
 
+/// Signatures with abstract type members carry them as extra, hidden type arguments.
+/// This records how many arguments the user sees, so they are printed the way they were written.
+let visibleArity = Dictionary<string, int>()
+
 /// Prints types with stable names for type variables (a, b, c ...) within one message.
 type Printer() =
     let names = Dictionary<int, string>()
@@ -102,7 +106,13 @@ type Printer() =
     member private this.Go(t: Type, inArrowLeft: bool) : string =
         match prune t with
         | TCon(n, []) -> n
-        | TCon(n, args) -> sprintf "%s<%s>" n (args |> List.map this.Print |> String.concat ", ")
+        | TCon(n, args) ->
+            let shown =
+                match visibleArity.TryGetValue n with
+                | true, k -> List.truncate k args
+                | _ -> args
+
+            if shown.IsEmpty then n else sprintf "%s<%s>" n (shown |> List.map this.Print |> String.concat ", ")
         | TFn(a, b) ->
             let s = sprintf "%s -> %s" (this.Go(a, true)) (this.Go(b, false))
             if inArrowLeft then "(" + s + ")" else s

@@ -1,0 +1,17 @@
+-- TYPE MISMATCH --------------------------- tests/errors/abstract-type-leak.forg
+
+The right side of (==) is not what I expect:
+
+39│   bad = IntSet.empty == Leaf;
+                            ^^^^
+
+It is:
+
+    Tree<a>
+
+But (==) needs the right side to be:
+
+    IntSet.T
+
+Hint: `IntSet.T` is abstract: outside `IntSet`, only the functions in `IntSet`
+can create values of this type or look inside them.

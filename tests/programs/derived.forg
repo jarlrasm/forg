@@ -1,0 +1,25 @@
+# Implicit modules with implicit parameters: Describe<List<a>> is built from Describe<a>,
+# so the compiler can find modules for List<Int>, List<List<Int>> and Maybe<List<Int>>.
+Derived = module where [
+  Describe<a> = sig where [ describe :: a -> String ];
+
+  implicit DescribeInt = module where [ describe n = "#{n}" ] :: Describe<Int>;
+
+  implicit DescribeList {D::Describe<a>} = module where [
+    describe xs = "[" ++ String.join " " (List.map D.describe xs) ++ "]"
+  ] :: Describe<List<a>>;
+
+  implicit DescribeMaybe {D::Describe<a>} = module where [
+    describe m = match m [ Just x -> "just " ++ D.describe x; Nothing -> "nothing" ]
+  ] :: Describe<Maybe<a>>;
+
+  say {D::Describe<a>} x::a = D.describe x;
+
+  test "nested" = say [[1, 2], [3]] == "[[#1 #2] [#3]]";
+
+  main world::World =
+    Console.print (say [1, 2, 3]) world
+      ! Console.print (say [[1, 2], [3]])
+      ! Console.print (say (Just [4, 5]))
+      ! Console.print (say [Nothing, Just 6])
+]

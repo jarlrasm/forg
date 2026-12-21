@@ -126,6 +126,8 @@ and Ctor = { Name: Name; Fields: CtorField list }
 and TypeBody =
     | Record of (Name * TypeExpr) list
     | Sum of Ctor list
+    /// `T = type Tree<a>`: another name for a type (used for abstract type members of modules)
+    | Alias of TypeExpr
 
 and TypeDecl =
     { Name: Name
@@ -137,6 +139,8 @@ and SigDecl =
     { Name: Name
       TParams: Name list
       Members: (Name * TypeExpr) list
+      /// Abstract type members: `T :: type`
+      Abstract: Name list
       Span: Span }
 
 and Decl =
