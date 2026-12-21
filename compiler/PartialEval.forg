@@ -1,0 +1,119 @@
+PartialEval = module where [
+  import Util;
+  import Core exposing [ CExpr ];
+  import Eval exposing [ Value; E; St; Res; Reason ];
+  import Diagnostics exposing [ Diagnostic; Span ];
+
+  globalBudget = 2000000;
+  subexpressionBudget = 100000;
+  testBudget = 50000000;
+  maxNodes = 2000;
+
+  Outcome<a> = type | Done a | GaveUp Reason | Crashed String;
+
+  private restore heap::Map<Int, Eval.Cell> =
+    Map.map (c -> match c [ Eval.Busy original -> original; other -> other ]) heap;
+
+  private attempt limit::Int m::E<a> s::St =
+    match Eval.runE m { s | steps = 0, limit = limit, depth = 0 } [
+      Eval.Fine x s2 -> Util.pair (Done x) s2;
+      Eval.Stop r s2 -> Util.pair (match r [ Eval.Crash message -> Crashed message; other -> GaveUp other ]) { s2 | heap = restore s2.heap }
+    ];
+
+  private thousands n::Int =
+    let digits = show n in
+    let count = String.length digits in
+    String.fromCodePoints (Util.concatMap (ic::Util.Pair<Int, Int> ->
+      if ic.first > 0 && Util.floorMod (count - ic.first) 3 == 0 then [44, ic.second] else [ic.second]) (Util.indexed (String.codePoints digits)));
+
+  private gaveUpText r::Reason =
+    match r [
+      Eval.TooManySteps n -> "after {thousands n} steps";
+      Eval.TooDeep d -> "because the recursion went more than {thousands d} calls deep";
+      Eval.Crash m -> m
+    ];
+
+  private code t::String = "`" ++ t ++ "`";
+
+  Optimized = type program::Core.Program, warnings::List<Diagnostic>, errors::List<Diagnostic>;
+
+  private warning title::String s::Span intro::String details::List<Diagnostics.Para> hint::Maybe<String> =
+    Diagnostics.warning title s intro details hint;
+
+  optimize p::Core.Program =
+    let base = List.length p.globals in
+    let start = ({
+      heap = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc) Map.empty (Util.indexed p.globals),
+      next = base, steps = 0, limit = 0, depth = 0, sims = Map.empty, refs = Map.empty,
+      globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc) Map.empty (Util.indexed p.globals)
+    } :: St) in
+    let globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> -> globalStep p ig acc) (Util.pair (Util.pair [] []) start) (Util.indexed p.globals) in
+    let tests = List.foldl (t::Core.Test acc::Util.Pair<List<Diagnostic>, St> -> testStep t acc) (Util.pair [] globals.second) p.tests in
+    ({ program = { p | globals = List.reverse globals.first.first }, warnings = List.reverse globals.first.second, errors = List.reverse tests.first } :: Optimized);
+
+  private globalStep p::Core.Program ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> =
+    let g = ig.second in
+    let keep = gl::Core.Global ws::List<Diagnostic> s::St -> Util.pair (Util.pair (List.cons gl acc.first.first) (ws ++ acc.first.second)) s in
+    match g.globalExpr [
+      Core.CLam _ _ -> keep g [] acc.second;
+      _ ->
+        let span = Util.withDefault Diagnostics.noSpan (Map.get g.globalName p.spans) in
+        let value = Eval.VThunk (ig.first + 1) in
+        let forced = attempt globalBudget (Eval.whnf value) acc.second in
+        match forced.first [
+          Done _ ->
+            let reified = attempt globalBudget (Eval.reify maxNodes value) forced.second in
+            match reified.first [
+              Done r -> match r.first [
+                Eval.Reified c -> keep { g | globalExpr = c } [] reified.second;
+                Eval.NotReified -> keep g [] reified.second
+              ];
+              _ -> keep g [] reified.second
+            ];
+          GaveUp r -> keep g [warning "GAVE UP AT COMPILE TIME" span
+            "I tried to compute {code g.globalName} while compiling, but gave up {gaveUpText r}:"
+            [Diagnostics.Text "It will be computed when the program runs instead."]
+            (Just "If it should finish quickly, check for a recursion that never reaches its base case.")] forced.second;
+          Crashed message -> keep g [warning "CRASH AT COMPILE TIME" span "Computing {code g.globalName} fails:"
+            [Diagnostics.Text message, Diagnostics.Text "The program will fail the same way if it uses this value when it runs."]
+            Nothing] forced.second
+        ]
+    ];
+
+  private showOrGiveUp e::CExpr s::St =
+    let r = attempt subexpressionBudget (Eval.evalIn Map.empty e |> Eval.andThen Eval.showValue) s in
+    match r.first [
+      Done t -> Util.pair t r.second;
+      _ -> Util.pair "(I could not compute this value)" r.second
+    ];
+
+  private testStep t::Core.Test acc::Util.Pair<List<Diagnostic>, St> =
+    let r = attempt testBudget (Eval.evalIn Map.empty t.testExpr |> Eval.andThen Eval.whnf) acc.second in
+    let add = d::Diagnostic s::St -> Util.pair (List.cons d acc.first) s in
+    match r.first [
+      Done v -> if v == Eval.VBool True then Util.pair acc.first r.second else failure t r.second |> (f::Util.Pair<Diagnostic, St> -> add f.first f.second);
+      GaveUp reason -> add (Diagnostics.error "TEST DID NOT FINISH" t.testSpan "The test \"{t.testName}\" did not finish:"
+        [Diagnostics.Text "I gave up {gaveUpText reason}."]
+        (Just "Check for a recursion that never reaches its base case, or an infinite list that is used in full.")) r.second;
+      Crashed message -> add (Diagnostics.error "TEST CRASHED" t.testSpan "The test \"{t.testName}\" crashed:" [Diagnostics.Text message] Nothing) r.second
+    ];
+
+  private failure t::Core.Test s::St =
+    match t.testExpr [
+      Core.CPrim Core.Eq [l, r] ->
+        let left = showOrGiveUp l s in
+        let right = showOrGiveUp r left.second in
+        Util.pair (testFailed t [
+          Diagnostics.Text "I expected these two values to be equal, but they are not. The left side is:",
+          Diagnostics.Block left.first,
+          Diagnostics.Text "And the right side is:",
+          Diagnostics.Block right.first]) right.second;
+      Core.CPrim Core.Neq [l, _] ->
+        let left = showOrGiveUp l s in
+        Util.pair (testFailed t [Diagnostics.Text "I expected these two values to be different, but both are:", Diagnostics.Block left.first]) left.second;
+      _ -> Util.pair (testFailed t [Diagnostics.Text "The test evaluated to `False`."]) s
+    ];
+
+  private testFailed t::Core.Test details::List<Diagnostics.Para> =
+    Diagnostics.error "TEST FAILED" t.testSpan "The test \"{t.testName}\" failed:" details Nothing
+]

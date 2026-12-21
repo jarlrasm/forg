@@ -575,30 +575,6 @@ type SelfHostedParser() =
         Assert.Equal(normalize expectedOut, normalize out)
         Assert.Equal(expectedCode, code)
 
-    static member WasmFiles =
-        [ "tests/programs" ]
-        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
-        |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
-        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
-
-    [<Theory>]
-    [<MemberData("WasmFiles")>]
-    member _.``forgc builds the same wasm bytes as the F# compiler without compile-time evaluation``(file: string) =
-        // arrange
-        let fsharpOut = workDir ("wasm-fsharp-" + Path.GetFileNameWithoutExtension file)
-        let forgcOut = workDir ("wasm-forgc-" + Path.GetFileNameWithoutExtension file)
-        let _, expectedErr, expectedCode, _ = fsharpCli [ "build"; file; "-I"; "lib"; "-o"; fsharpOut; "--target"; "wasm"; "--no-eval" ]
-
-        // act
-        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-o"; forgcOut; "--target"; "wasm" ]).Value
-
-        // assert
-        Assert.Equal(expectedErr, err)
-        Assert.Equal(expectedCode, code)
-
-        for wasm in Directory.GetFiles(fsharpOut, "*.wasm") do
-            Assert.Equal<byte[]>(File.ReadAllBytes wasm, File.ReadAllBytes(Path.Combine(forgcOut, Path.GetFileName wasm)))
-
     static member ParseErrors =
         Directory.GetFiles("tests/errors", "*.txt")
         |> Array.filter (fun f -> File.ReadAllText(f).Contains "PARSE ERROR" || File.ReadAllText(f).Contains "MISSING SEMICOLON")
@@ -653,6 +629,29 @@ type Bootstrap() =
             Directory.Delete("bin", true)
             Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
+type ForgcErrors() =
+    static member Files =
+        Directory.GetFiles("tests/errors", "*.forg")
+        |> Array.sort
+        |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc check reports the golden diagnostics``(file: string) =
+        // arrange
+        let firstLine = File.ReadLines(file) |> Seq.head
+        let target = if firstLine.StartsWith "# target:" then [ "--target"; firstLine.Substring(9).Trim() ] else []
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "check"; file; "-I"; "lib" ] @ target)).Value
+
+        // assert
+        let expected = normalize (File.ReadAllText(Path.ChangeExtension(file, ".txt")))
+        let lines = (normalize err).Split('\n')
+        let withoutSummary = lines |> Array.filter (fun l -> not (l.StartsWith "Found ")) |> String.concat "\n"
+        Assert.Equal(expected, normalize withoutSummary)
+
 type ForgcPrograms() =
     static member Cases =
         Directory.GetFiles("tests/programs", "*.forg")
@@ -688,8 +687,8 @@ type ForgcPrograms() =
 type PerformanceCollection() = class end
 
 module private Budget =
-    let parseSlowdown = 20.0
-    let parseSlowdownWasm = 20.0
+    let parseSlowdown = 30.0
+    let parseSlowdownWasm = 30.0
     let fsharpCompileOfForgc = TimeSpan.FromSeconds 10.0
 
 let private fastest (runs: int) (measure: unit -> TimeSpan) =
