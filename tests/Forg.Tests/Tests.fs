@@ -709,7 +709,7 @@ type ForgcPrograms() =
             // assert
             Assert.True((runCode = 0), runErr)
             let wasiGolden = Path.ChangeExtension(file, ".wasi.out")
-            let golden = if File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
+            let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
             Assert.Equal(normalize (File.ReadAllText golden), normalize output)
 
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
