@@ -1,0 +1,536 @@
+DotNet = module where [
+  import Util;
+  import Binary;
+  import Metadata exposing [ Assembly ];
+
+  Universe = type loaded::Map<String, Assembly>;
+
+  empty = ({ loaded = Map.empty } :: Universe);
+
+  universe assemblies::List<Assembly> = ({ loaded = List.foldl (a::Assembly acc -> Map.insert a.assemblyName a acc) Map.empty assemblies } :: Universe);
+
+  searchOrder ns::String = ["System.Private.CoreLib", ns, "System.Runtime", "System.Console", "System.Collections", "System.Net.Http", "System.Text.Json"];
+
+  NetType = type
+    | Named String String String Bool
+    | Inst NetType List<NetType>
+    | SzArray NetType
+    | ByRef NetType
+    | Unusable;
+
+  TypeAt = type atAssembly::Assembly, atRow::Int;
+
+  private coreLib = "System.Private.CoreLib";
+
+  private system name::String isValue::Bool = Named coreLib ("System." ++ name) name isValue;
+
+  private primitive code::Int =
+    match code [
+      1 -> system "Void" True;
+      2 -> system "Boolean" True;
+      3 -> system "Char" True;
+      4 -> system "SByte" True;
+      5 -> system "Byte" True;
+      6 -> system "Int16" True;
+      7 -> system "UInt16" True;
+      8 -> system "Int32" True;
+      9 -> system "UInt32" True;
+      10 -> system "Int64" True;
+      11 -> system "UInt64" True;
+      12 -> system "Single" True;
+      13 -> system "Double" True;
+      14 -> system "String" False;
+      24 -> system "IntPtr" True;
+      25 -> system "UIntPtr" True;
+      28 -> system "Object" False;
+      _ -> Unusable
+    ];
+
+  Decoded = type decodedType::NetType, decodedEnd::Int;
+
+  private decoded t::NetType at::Int = ({ decodedType = t, decodedEnd = at } :: Decoded);
+
+  private u8 a::Assembly at::Int = Metadata.u8 a.asmBytes at;
+
+  private compressedAt a::Assembly at::Int = Metadata.compressed a.asmBytes at;
+
+  decodeType a::Assembly at::Int =
+    let code = u8 a at in
+    match code [
+      15 -> let inner = decodeType a (at + 1) in decoded Unusable inner.decodedEnd;
+      16 -> let inner = decodeType a (at + 1) in decoded (ByRef inner.decodedType) inner.decodedEnd;
+      17 -> let c = compressedAt a (at + 1) in decoded (encodedType a c.first True) c.second;
+      18 -> let c = compressedAt a (at + 1) in decoded (encodedType a c.first False) c.second;
+      19 -> decoded Unusable (compressedAt a (at + 1)).second;
+      30 -> decoded Unusable (compressedAt a (at + 1)).second;
+      20 -> decoded Unusable (skipArrayShape a (decodeType a (at + 1)).decodedEnd);
+      21 ->
+        let isValue = u8 a (at + 1) == 17 in
+        let c = compressedAt a (at + 2) in
+        let count = compressedAt a c.second in
+        let args = decodeMany a count.first count.second [] in
+        decoded (Inst (encodedType a c.first isValue) args.first) args.second;
+      27 -> decoded Unusable (skipMethod a (at + 1));
+      29 -> let inner = decodeType a (at + 1) in decoded (SzArray inner.decodedType) inner.decodedEnd;
+      31 -> decodeType a (compressedAt a (at + 1)).second;
+      32 -> decodeType a (compressedAt a (at + 1)).second;
+      65 -> decodeType a (at + 1);
+      69 -> decodeType a (at + 1);
+      22 -> decoded Unusable (at + 1);
+      _ -> decoded (primitive code) (at + 1)
+    ];
+
+  private decodeMany a::Assembly n::Int at::Int acc::List<NetType> =
+    if n == 0 then Util.pair (List.reverse acc) at
+    else let d = decodeType a at in decodeMany a (n - 1) d.decodedEnd (List.cons d.decodedType acc);
+
+  private skipCompressed a::Assembly n::Int at::Int = if n == 0 then at else skipCompressed a (n - 1) (compressedAt a at).second;
+
+  private skipArrayShape a::Assembly at::Int =
+    let rank = compressedAt a at in
+    let sizes = compressedAt a rank.second in
+    let afterSizes = skipCompressed a sizes.first sizes.second in
+    let bounds = compressedAt a afterSizes in
+    skipCompressed a bounds.first bounds.second;
+
+  private skipMethod a::Assembly at::Int = (methodSig a at).sigEnd;
+
+  MethodSig = type hasThis::Bool, isGeneric::Bool, sigReturns::NetType, sigParams::List<NetType>, sigEnd::Int;
+
+  methodSig a::Assembly at::Int =
+    let conv = u8 a at in
+    let generic = Util.floorMod (Util.floorDiv conv 16) 2 == 1 in
+    let countAt = if generic then (compressedAt a (at + 1)).second else at + 1 in
+    let count = compressedAt a countAt in
+    let r = decodeType a count.second in
+    let ps = decodeMany a count.first r.decodedEnd [] in
+    ({ hasThis = Util.floorMod (Util.floorDiv conv 32) 2 == 1, isGeneric = generic, sigReturns = r.decodedType, sigParams = ps.first, sigEnd = ps.second } :: MethodSig);
+
+  private encodedType a::Assembly value::Int isValue::Bool =
+    let table = match Util.floorMod value 4 [ 0 -> Metadata.typeDef; 1 -> Metadata.typeRef; _ -> Metadata.typeSpec ] in
+    handleType a table (Util.floorDiv value 4) isValue;
+
+  handleType a::Assembly table::Int row::Int isValue::Bool =
+    if table == Metadata.typeDef then Named a.assemblyName (defFullName a row) (Metadata.string a (Metadata.cell a Metadata.typeDef row 1)) isValue
+    else if table == Metadata.typeRef then refType a row isValue
+    else if table == Metadata.typeSpec then
+      let b = Metadata.blob a (Metadata.cell a Metadata.typeSpec row 0) in
+      (decodeType a b.blobStart).decodedType
+    else Unusable;
+
+  private refType a::Assembly row::Int isValue::Bool =
+    let name = Metadata.string a (Metadata.cell a Metadata.typeRef row 1) in
+    let ns = Metadata.string a (Metadata.cell a Metadata.typeRef row 2) in
+    let scope = Metadata.decode Metadata.resolutionScope (Metadata.cell a Metadata.typeRef row 0) in
+    if scope.codedTable == Metadata.typeRef then
+      match refType a scope.codedRow False [
+        Named asm full _ _ -> Named asm (full ++ "+" ++ name) name isValue;
+        _ -> Unusable
+      ]
+    else
+      let asm = if scope.codedTable == Metadata.assemblyRef then Metadata.string a (Metadata.cell a Metadata.assemblyRef scope.codedRow 6) else a.assemblyName in
+      Named asm (qualified ns name) name isValue;
+
+  private qualified ns::String name::String = if ns == "" then name else ns ++ "." ++ name;
+
+  defFullName a::Assembly row::Int =
+    let name = Metadata.string a (Metadata.cell a Metadata.typeDef row 1) in
+    match Metadata.findSorted a Metadata.nestedClass 0 row [
+      [nested, ..._] -> defFullName a (Metadata.cell a Metadata.nestedClass nested 1) ++ "+" ++ name;
+      [] -> qualified (Metadata.string a (Metadata.cell a Metadata.typeDef row 2)) name
+    ];
+
+  private findIn u::Universe asm::String ns::String name::String depth::Int =
+    match Map.get asm u.loaded [
+      Nothing -> Nothing;
+      Just a ->
+        let nsBytes = Binary.utf8 ns in
+        let nameBytes = Binary.utf8 name in
+        match defRow a nsBytes nameBytes 1 [
+          Just row -> Just ({ atAssembly = a, atRow = row } :: TypeAt);
+          Nothing -> if depth > 4 then Nothing else match exportedTarget a nsBytes nameBytes 1 [
+            Just target -> findIn u target ns name (depth + 1);
+            Nothing -> Nothing
+          ]
+        ]
+    ];
+
+  private defRow a::Assembly ns::List<Int> name::List<Int> row::Int =
+    if row > Metadata.rows a Metadata.typeDef then Nothing
+    else if Metadata.stringIs a (Metadata.cell a Metadata.typeDef row 1) name && Metadata.stringIs a (Metadata.cell a Metadata.typeDef row 2) ns && isNested a row == False then Just row
+    else defRow a ns name (row + 1);
+
+  private isNested a::Assembly row::Int = Util.floorMod (Metadata.cell a Metadata.typeDef row 0) 8 >= 2;
+
+  private exportedTarget a::Assembly ns::List<Int> name::List<Int> row::Int =
+    if row > Metadata.rows a Metadata.exportedType then Nothing
+    else if Metadata.stringIs a (Metadata.cell a Metadata.exportedType row 2) name && Metadata.stringIs a (Metadata.cell a Metadata.exportedType row 3) ns then
+      let impl = Metadata.decode Metadata.implementation (Metadata.cell a Metadata.exportedType row 4) in
+      if impl.codedTable == Metadata.assemblyRef then Just (Metadata.string a (Metadata.cell a Metadata.assemblyRef impl.codedRow 6)) else Nothing
+    else exportedTarget a ns name (row + 1);
+
+  findType u::Universe ns::String name::String =
+    firstJust (List.map (asm -> _ -> findIn u asm ns name 0) (searchOrder ns));
+
+  private firstJust fs =
+    match fs [
+      [] -> Nothing;
+      [f, ...rest] -> match f 0 [
+        Just x -> Just x;
+        Nothing -> firstJust rest
+      ]
+    ];
+
+  private resolveNamed u::Universe t::NetType =
+    match t [
+      Named asm full _ _ ->
+        if String.contains "+" full then Nothing
+        else
+          let dot = Util.lastIndexOf 46 full in
+          let ns = if dot < 0 then "" else String.slice 0 dot full in
+          let name = String.slice (dot + 1) (String.length full) full in
+          match findIn u asm ns name 0 [
+            Just at -> Just at;
+            Nothing -> firstJust (List.map (other -> _ -> findIn u other ns name 0) (searchOrder ns))
+          ];
+      Inst g _ -> resolveNamed u g;
+      _ -> Nothing
+    ];
+
+  baseOf u::Universe t::TypeAt =
+    let a = t.atAssembly in
+    let extends = Metadata.decode Metadata.typeDefOrRef (Metadata.cell a Metadata.typeDef t.atRow 3) in
+    if extends.codedRow == 0 then Nothing
+    else if extends.codedTable == Metadata.typeDef then Just ({ atAssembly = a, atRow = extends.codedRow } :: TypeAt)
+    else resolveNamed u (handleType a extends.codedTable extends.codedRow False);
+
+  isValueTypeDef u::Universe t::TypeAt =
+    match baseOf u t [
+      Just b -> let full = defFullName b.atAssembly b.atRow in full == "System.ValueType" || full == "System.Enum";
+      Nothing -> False
+    ];
+
+  Kind = type | KMethod | KCtor | KField | KProperty;
+
+  Member = type
+    netKind::Kind,
+    netName::String,
+    netRow::Int,
+    netOwner::TypeAt,
+    isInstance::Bool,
+    netParams::List<NetType>,
+    declaredType::NetType,
+    getterRow::Int;
+
+  private methodRange a::Assembly row::Int = range (Metadata.cell a Metadata.typeDef row 5) (Metadata.listEnd a Metadata.typeDef row 5 Metadata.methodDef);
+
+  private fieldRange a::Assembly row::Int = range (Metadata.cell a Metadata.typeDef row 4) (Metadata.listEnd a Metadata.typeDef row 4 Metadata.field);
+
+  private range from::Int to::Int = if from < to then List.range from (to - 1) else [];
+
+  private isPublic flags::Int = Util.floorMod flags 8 == 6;
+
+  private hasFlag flags::Int bit::Int = Util.floorMod (Util.floorDiv flags bit) 2 == 1;
+
+  private methodMember t::TypeAt kind::Kind m::Int =
+    let a = t.atAssembly in
+    let s = Metadata.blob a (Metadata.cell a Metadata.methodDef m 4) in
+    let signature = methodSig a s.blobStart in
+    let isCtor = kind == KCtor in
+    ({
+      netKind = kind,
+      netName = Metadata.string a (Metadata.cell a Metadata.methodDef m 3),
+      netRow = m,
+      netOwner = t,
+      isInstance = signature.hasThis && isCtor == False,
+      netParams = signature.sigParams,
+      declaredType = if isCtor then Unusable else signature.sigReturns,
+      getterRow = 0
+    } :: Member);
+
+  private methods t::TypeAt name::String =
+    let a = t.atAssembly in
+    let nameBytes = Binary.utf8 name in
+    Util.concatMap (m ->
+      let flags = Metadata.cell a Metadata.methodDef m 2 in
+      if isPublic flags && hasFlag flags 2048 == False && Metadata.stringIs a (Metadata.cell a Metadata.methodDef m 3) nameBytes then
+        let mm = methodMember t KMethod m in
+        if isGenericMethod a m then [] else [mm]
+      else []) (methodRange a t.atRow);
+
+  private isGenericMethod a::Assembly m::Int =
+    let s = Metadata.blob a (Metadata.cell a Metadata.methodDef m 4) in
+    hasFlag (u8 a s.blobStart) 16;
+
+  private constructors t::TypeAt =
+    let a = t.atAssembly in
+    let ctor = Binary.utf8 ".ctor" in
+    Util.concatMap (m ->
+      let flags = Metadata.cell a Metadata.methodDef m 2 in
+      if isPublic flags && hasFlag flags 16 == False && Metadata.stringIs a (Metadata.cell a Metadata.methodDef m 3) ctor then [methodMember t KCtor m] else []) (methodRange a t.atRow);
+
+  private fields t::TypeAt name::String =
+    let a = t.atAssembly in
+    let nameBytes = Binary.utf8 name in
+    Util.concatMap (f ->
+      let flags = Metadata.cell a Metadata.field f 0 in
+      if isPublic flags && Metadata.stringIs a (Metadata.cell a Metadata.field f 1) nameBytes then
+        let s = Metadata.blob a (Metadata.cell a Metadata.field f 2) in
+        [({
+          netKind = KField, netName = name, netRow = f, netOwner = t, isInstance = hasFlag flags 16 == False,
+          netParams = [], declaredType = (decodeType a (s.blobStart + 1)).decodedType, getterRow = 0
+        } :: Member)]
+      else []) (fieldRange a t.atRow);
+
+  private propertyRange a::Assembly typeRow::Int =
+    match Util.find (r -> Metadata.cell a Metadata.propertyMap r 0 == typeRow) (range 1 (Metadata.rows a Metadata.propertyMap + 1)) [
+      Just r -> range (Metadata.cell a Metadata.propertyMap r 1) (Metadata.listEnd a Metadata.propertyMap r 1 Metadata.property);
+      Nothing -> []
+    ];
+
+  private getterOf a::Assembly p::Int =
+    let association = Metadata.encode [20, Metadata.property] Metadata.property p in
+    match Util.find (s -> Util.floorMod (Metadata.cell a Metadata.methodSemantics s 0) 4 >= 2) (Metadata.findSorted a Metadata.methodSemantics 2 association) [
+      Just s -> Metadata.cell a Metadata.methodSemantics s 1;
+      Nothing -> 0
+    ];
+
+  private properties t::TypeAt name::String =
+    let a = t.atAssembly in
+    let nameBytes = Binary.utf8 name in
+    Util.concatMap (p ->
+      if Metadata.stringIs a (Metadata.cell a Metadata.property p 1) nameBytes then
+        let s = Metadata.blob a (Metadata.cell a Metadata.property p 2) in
+        let count = compressedAt a (s.blobStart + 1) in
+        let getter = getterOf a p in
+        if count.first == 0 && getter > 0 && isPublic (Metadata.cell a Metadata.methodDef getter 2) then
+          [({
+            netKind = KProperty, netName = name, netRow = p, netOwner = t,
+            isInstance = hasFlag (Metadata.cell a Metadata.methodDef getter 2) 16 == False,
+            netParams = [], declaredType = (decodeType a count.second).decodedType, getterRow = getter
+          } :: Member)]
+        else []
+      else []) (propertyRange a t.atRow);
+
+  private hierarchy u::Universe t::TypeAt depth::Int =
+    if depth > 30 then [t]
+    else match baseOf u t [
+      Just b -> List.cons t (hierarchy u b (depth + 1));
+      Nothing -> [t]
+    ];
+
+  private withInherited u::Universe t::TypeAt collect =
+    let levels = hierarchy u t 0 in
+    let declared = match levels [ [first, ..._] -> collect first; [] -> [] ] in
+    let inherited = Util.concatMap (b -> List.filter (m::Member -> m.isInstance) (collect b)) (Util.drop 1 levels) in
+    dedupe (declared ++ inherited) Set.empty [];
+
+  private memberKey m::Member = m.netName ++ "(" ++ String.join "," (List.map typeName m.netParams) ++ ")";
+
+  private dedupe ms::List<Member> seen::Set<String> acc::List<Member> =
+    match ms [
+      [] -> List.reverse acc;
+      [m, ...rest] -> let key = memberKey m in if Set.member key seen then dedupe rest seen acc else dedupe rest (Set.insert key seen) (List.cons m acc)
+    ];
+
+  Candidate = type
+    candidateKind::Kind,
+    candidateMember::Member,
+    candidateParams::List<NetType>,
+    candidateResult::Maybe<NetType>,
+    isMaybe::Bool;
+
+  integers = ["System.Int32", "System.Int64", "System.Int16", "System.Byte", "System.SByte", "System.UInt32", "System.UInt16", "System.UInt64", "System.Numerics.BigInteger"];
+  floats = ["System.Double", "System.Single", "System.Decimal"];
+  private listLike = [
+    "System.Collections.Generic.List`1", "System.Collections.Generic.IEnumerable`1", "System.Collections.Generic.IReadOnlyList`1",
+    "System.Collections.Generic.IList`1", "System.Collections.Generic.ICollection`1", "System.Collections.Generic.IReadOnlyCollection`1"
+  ];
+
+  Mapped = type | MInt | MFloat | MString | MBool | MList Mapped | MOpaque String String;
+
+  fullOf t::NetType = match t [ Named _ full _ _ -> full; Inst g _ -> fullOf g; _ -> "" ];
+
+  mapType t::NetType =
+    match t [
+      Inst (Named _ "System.Nullable`1" _ _) [x] -> mapType x;
+      Inst g [x] -> if Util.contains (fullOf g) listLike then mapMaybe MList (mapType x) else Nothing;
+      Inst _ _ -> Nothing;
+      SzArray x -> mapMaybe MList (mapType x);
+      Named _ full name _ ->
+        if Util.contains full integers then Just MInt
+        else if Util.contains full floats then Just MFloat
+        else if full == "System.String" || full == "System.Char" then Just MString
+        else if full == "System.Boolean" then Just MBool
+        else if full == "System.Void" || full == "System.Object" || full == "System.Threading.Tasks.Task" then Nothing
+        else Just (MOpaque name full);
+      _ -> Nothing
+    ];
+
+  private mapMaybe f m = match m [ Just x -> Just (f x); Nothing -> Nothing ];
+
+  private isValue t::NetType = match t [ Named _ _ _ v -> v; Inst g _ -> isValue g; _ -> False ];
+
+  private isGeneric t::NetType = match t [ Inst _ _ -> True; _ -> False ];
+
+  ReturnInfo = type | NoReturn | Returns NetType Bool | Unmappable;
+
+  private returnInfo u::Universe m::Member =
+    let declared = m.declaredType in
+    let inner = match declared [
+      Named _ "System.Void" _ _ -> Nothing;
+      Named _ "System.Threading.Tasks.Task" _ _ -> Nothing;
+      Inst (Named _ "System.Threading.Tasks.Task`1" _ _) [x] -> Just x;
+      other -> Just other
+    ] in
+    match inner [
+      Nothing -> NoReturn;
+      Just r -> match mapType r [
+        Nothing -> Unmappable;
+        Just _ -> Returns r (isValue r == False && isGeneric declared == False && nullable u m)
+      ]
+    ];
+
+  private nullable u::Universe m::Member =
+    let a = m.netOwner.atAssembly in
+    let own = match m.netKind [
+      KMethod -> returnParamState a m.netRow;
+      KField -> attributeState a (Metadata.encode Metadata.hasCustomAttribute Metadata.field m.netRow) "NullableAttribute";
+      KProperty -> attributeState a (Metadata.encode Metadata.hasCustomAttribute Metadata.property m.netRow) "NullableAttribute";
+      KCtor -> Nothing
+    ] in
+    let methodContext = _ -> match m.netKind [
+      KMethod -> attributeState a (Metadata.encode Metadata.hasCustomAttribute Metadata.methodDef m.netRow) "NullableContextAttribute";
+      _ -> Nothing
+    ] in
+    firstJust [_ -> own, methodContext, _ -> typeContext a m.netOwner.atRow 0] == Just 2;
+
+  private returnParamState a::Assembly method::Int =
+    let ps = range (Metadata.cell a Metadata.methodDef method 5) (Metadata.listEnd a Metadata.methodDef method 5 Metadata.param) in
+    match Util.find (p -> Metadata.cell a Metadata.param p 1 == 0) ps [
+      Just p -> attributeState a (Metadata.encode Metadata.hasCustomAttribute Metadata.param p) "NullableAttribute";
+      Nothing -> Nothing
+    ];
+
+  private typeContext a::Assembly row::Int depth::Int =
+    match attributeState a (Metadata.encode Metadata.hasCustomAttribute Metadata.typeDef row) "NullableContextAttribute" [
+      Just state -> Just state;
+      Nothing -> if depth > 8 then Nothing else match Metadata.findSorted a Metadata.nestedClass 0 row [
+        [nested, ..._] -> typeContext a (Metadata.cell a Metadata.nestedClass nested 1) (depth + 1);
+        [] -> Nothing
+      ]
+    ];
+
+  private attributeState a::Assembly parent::Int wanted::String =
+    let attributes = Metadata.findSorted a Metadata.customAttribute 0 parent in
+    let named = List.map (ca -> Util.pair (attributeName a ca) ca) attributes in
+    if Util.any (p::Util.Pair<String, Int> -> p.first == "MaybeNullAttribute") named && wanted == "NullableAttribute" then Just 2
+    else match Util.find (p::Util.Pair<String, Int> -> p.first == wanted) named [
+      Just p -> Just (firstFlag a p.second);
+      Nothing -> Nothing
+    ];
+
+  private firstFlag a::Assembly ca::Int =
+    let b = Metadata.blob a (Metadata.cell a Metadata.customAttribute ca 2) in
+    if b.blobLength <= 5 then u8 a (b.blobStart + 2)
+    else if b.blobLength > 8 then u8 a (b.blobStart + 6)
+    else 0;
+
+  private attributeName a::Assembly ca::Int =
+    let ctor = Metadata.decode Metadata.customAttributeType (Metadata.cell a Metadata.customAttribute ca 1) in
+    if ctor.codedTable == Metadata.methodDef then Metadata.string a (Metadata.cell a Metadata.typeDef (Metadata.ownerOf a 5 ctor.codedRow) 1)
+    else if ctor.codedTable == Metadata.memberRef then
+      let parent = Metadata.decode Metadata.memberRefParent (Metadata.cell a Metadata.memberRef ctor.codedRow 0) in
+      if parent.codedTable == Metadata.typeRef then Metadata.string a (Metadata.cell a Metadata.typeRef parent.codedRow 1)
+      else if parent.codedTable == Metadata.typeDef then Metadata.string a (Metadata.cell a Metadata.typeDef parent.codedRow 1)
+      else ""
+    else "";
+
+  candidates u::Universe t::TypeAt name::String =
+    let self = Named t.atAssembly.assemblyName (defFullName t.atAssembly t.atRow) (Metadata.string t.atAssembly (Metadata.cell t.atAssembly Metadata.typeDef t.atRow 1)) (isValueTypeDef u t) in
+    let all = if name == "new" then List.map (m::Member -> { m | declaredType = self }) (constructors t)
+      else withInherited u t (b -> methods b name) ++ withInherited u t (b -> fields b name) ++ withInherited u t (b -> properties b name) in
+    let usable = Util.concatMap (m::Member ->
+        let paramsOk = Util.all (p -> match p [ ByRef _ -> False; other -> Util.isJust (mapType other) ]) m.netParams in
+        match (if name == "new" then Returns self False else returnInfo u m) [
+          Unmappable -> [];
+          NoReturn -> if paramsOk then [candidate m Nothing False self] else [];
+          Returns r maybe -> if paramsOk then [candidate m (Just r) maybe self] else []
+        ]) all in
+    Util.sortBy (x::Candidate y::Candidate -> rankOf x < rankOf y) usable;
+
+  private candidate m::Member r::Maybe<NetType> maybe::Bool self::NetType =
+    ({
+      candidateKind = m.netKind,
+      candidateMember = m,
+      candidateParams = (if m.isInstance then [self] else []) ++ m.netParams,
+      candidateResult = r,
+      isMaybe = maybe
+    } :: Candidate);
+
+  private rankOf c::Candidate = List.sum (List.map rank c.candidateMember.netParams);
+
+  private rank t::NetType =
+    let full = match t [ Named _ f _ _ -> f; _ -> "" ] in
+    if full == "System.Numerics.BigInteger" || full == "System.Int64" || full == "System.Double" then 0
+    else if full == "System.Int32" then 1
+    else if full == "System.UInt64" || full == "System.Single" then 2
+    else if full == "System.Decimal" then 3
+    else if Util.contains full integers then 4
+    else 0;
+
+  memberNames u::Universe t::TypeAt =
+    let levels = hierarchy u t 0 in
+    let declaredNames = match levels [ [first, ..._] -> namesOf first False; [] -> [] ] in
+    let inheritedNames = Util.concatMap (b -> namesOf b True) (Util.drop 1 levels) in
+    Util.distinct (List.filter (n -> (String.startsWith "get_" n || String.startsWith "set_" n || String.startsWith "op_" n || String.startsWith "add_" n || String.startsWith "remove_" n) == False) (declaredNames ++ inheritedNames));
+
+  private namesOf t::TypeAt instanceOnly::Bool =
+    let a = t.atAssembly in
+    let ok = flags::Int -> isPublic flags && (instanceOnly == False || hasFlag flags 16 == False) in
+    let ms = Util.concatMap (m ->
+        let flags = Metadata.cell a Metadata.methodDef m 2 in
+        if ok flags then
+          let n = Metadata.string a (Metadata.cell a Metadata.methodDef m 3) in
+          [if n == ".ctor" then "new" else n]
+        else []) (methodRange a t.atRow) in
+    let fs = Util.concatMap (f -> if ok (Metadata.cell a Metadata.field f 0) then [Metadata.string a (Metadata.cell a Metadata.field f 1)] else []) (fieldRange a t.atRow) in
+    let ps = Util.concatMap (p -> [Metadata.string a (Metadata.cell a Metadata.property p 1)]) (propertyRange a t.atRow) in
+    List.filter (n -> n != ".cctor") ms ++ fs ++ ps;
+
+  typeName t::NetType =
+    match t [
+      Named _ full _ _ -> full;
+      SzArray e -> typeName e ++ "[]";
+      Inst g args -> typeName g ++ "[" ++ String.join "," (List.map (x -> "[" ++ qualifiedName x ++ "]") args) ++ "]";
+      ByRef e -> typeName e ++ "&";
+      Unusable -> "?"
+    ];
+
+  private assemblyOf t::NetType =
+    match t [
+      Named asm _ _ _ -> asm;
+      SzArray e -> assemblyOf e;
+      Inst g _ -> assemblyOf g;
+      ByRef e -> assemblyOf e;
+      Unusable -> coreLib
+    ];
+
+  qualifiedName t::NetType = typeName t ++ ", " ++ assemblyOf t;
+
+  spec u::Universe c::Candidate isPure::Bool wrapResult::Bool =
+    let m = c.candidateMember in
+    let owner = m.netOwner in
+    let ownerType = Named owner.atAssembly.assemblyName (defFullName owner.atAssembly owner.atRow) "" False in
+    let full = defFullName owner.atAssembly owner.atRow in
+    let flags = String.join "" (Util.concatMap (p::Util.Pair<Bool, String> -> if p.first then [p.second] else []) [
+      Util.pair isPure "p",
+      Util.pair m.isInstance "i",
+      Util.pair c.isMaybe "m",
+      Util.pair wrapResult "r",
+      Util.pair (m.isInstance && isValueTypeDef u owner == False && full != "System.String") "s"
+    ]) in
+    let kind = match m.netKind [ KMethod -> "M"; KCtor -> "C"; KField -> "F"; KProperty -> "P" ] in
+    let name = if m.netKind == KCtor then ".ctor" else m.netName in
+    "{kind};{qualifiedName ownerType};{name};{String.join "|" (List.map qualifiedName m.netParams)};{flags}"
+]

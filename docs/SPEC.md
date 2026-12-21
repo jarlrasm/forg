@@ -1173,6 +1173,26 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
     `<navn>.runtimeconfig.json`.
   - Tilstanden i kodegeneratoren oppdateres gjennom `match`, som tvinger den gamle verdien. Ellers holder hver nye
     thunk på hele den forrige tilstanden, og det å bygge `forgc` brukte 5 minutter og 6 GB i stedet for ett minutt.
+- **Import fra .NET i `forgc` (`compiler/Metadata.forg`, `DotNet.forg`, `declareImports` i `Check.forg`):**
+  - `forgc` leser .NET-metadata selv, fra dll-ene i den delte .NET-runtimen. Det virker derfor også når `forgc`
+    kjører på wasm.
+  - **Hvor:** `--dotnet <mappe>` peker på mappen med dll-ene (for eksempel
+    `/usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16`). Uten flagget prøver `forgc` `10.0.60` ned til `10.0.0`
+    under de vanlige installasjonsmappene, siden `File.list` ikke viser mapper.
+  - **Hvilke dll-er:** bare når programmet har `import dotnet`, og da i rekkefølgen F#-kompilatoren bruker:
+    `System.Private.CoreLib`, navnerommet selv, `System.Runtime`, `System.Console`, `System.Collections`,
+    `System.Net.Http` og `System.Text.Json`.
+    - Typer som er videresendt (`ExportedType`), følges til assemblyen der de er definert.
+  - Semantikken er den samme som i `DotNet.fs`:
+    - Arvede instansmedlemmer er med, og et medlem som overstyres, telles bare én gang.
+    - Overloads sorteres stabilt etter den samme rangeringen, i metadata-rekkefølge.
+    - `Maybe` kommer fra `NullableAttribute`, `NullableContextAttribute` og `MaybeNullAttribute`.
+  - Runtimen binder medlemmet med en spec-streng som `Interop.cs` leser. Typene står der med enkle assemblynavn
+    (`System.Math, System.Private.CoreLib`), som `Type.GetType` godtar.
+  - **Ved kompilering** kan ikke `forgc` kalle .NET. En global som trenger det, regnes ut når programmet kjører. En
+    test som trenger det, blir ikke kjørt, og `forgc` gir advarselen `TEST NOT RUN`.
+  - Wasm-runtimen løser nå opp absolutte stier mot mappene som er forhåndsåpnet. Med `wasmtime --dir /usr/lib/dotnet`
+    kan `forgc.wasm` dermed lese runtimen. Node-runneren åpner bare `.`.
 - **Bootstrap på .NET:** `forgc` kompilert av F#-kompilatoren bygger `forgc` (stage 2), og stage 2 bygger stage 3.
   Stage 2 og stage 3 er like. Hvert steg tar rundt ett minutt.
 - **Runtime:** Fortsettelser etter en effekt og selve effektene kjører nå på egne tråder med 256 MB stakk

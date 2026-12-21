@@ -36,9 +36,9 @@ Pe = module where [
       [y, ...rest] -> if x == y then i else indexOf x rest (i + 1)
     ];
 
-  private power2 n::Int = if n == 0 then 1 else 2 * power2 (n - 1);
+  power2 n::Int = if n == 0 then 1 else 2 * power2 (n - 1);
 
-  private tagBits tables::List<Int> = bitsFor (List.length tables - 1) 0;
+  tagBits tables::List<Int> = bitsFor (List.length tables - 1) 0;
 
   private bitsFor n::Int bits::Int = if n == 0 then bits else bitsFor (Util.floorDiv n 2) (bits + 1);
 
@@ -117,7 +117,7 @@ Pe = module where [
 
   private rowsOf s::Sizes t::Int = Util.withDefault 0 (Map.get t s.rowCounts);
 
-  private columnSize s::Sizes c::Column =
+  columnSize s::Sizes c::Column =
     match c [
       U16 -> 2;
       U32 -> 4;

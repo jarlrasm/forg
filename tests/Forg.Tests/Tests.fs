@@ -660,7 +660,6 @@ type ForgcErrors() =
     static member Files =
         Directory.GetFiles("tests/errors", "*.forg")
         |> Array.sort
-        |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
         |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
 
     [<Theory>]
@@ -683,7 +682,6 @@ type ForgcPrograms() =
     static member Cases =
         Directory.GetFiles("tests/programs", "*.forg")
         |> Array.sort
-        |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
         |> Array.collect (fun f ->
             let file = f.Replace('\\', '/')
             [| [| box file; box "dotnet" |]; [| box file; box "wasmtime" |]; [| box file; box "node" |] |])
@@ -696,7 +694,8 @@ type ForgcPrograms() =
         let out = workDir ("forgc-program-" + name + "-" + host)
         let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm" ]
         let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
-        Assert.True((code = 0), err)
+        let notOnWasm = host <> "dotnet" && err.Contains "NOT AVAILABLE ON WASM"
+        Assert.True((code = 0 || notOnWasm), err)
         let input = Path.ChangeExtension(file, ".in")
         let stdin = if File.Exists input then Some(File.ReadAllText input) else None
 
@@ -709,7 +708,7 @@ type ForgcPrograms() =
                 runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
 
         // act
-        match runBuilt () with
+        match (if notOnWasm then None else runBuilt ()) with
         | None -> ()
         | Some(output, runErr, runCode) ->
             // assert

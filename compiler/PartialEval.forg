@@ -30,7 +30,8 @@ PartialEval = module where [
     match r [
       Eval.TooManySteps n -> "after {thousands n} steps";
       Eval.TooDeep d -> "because the recursion went more than {thousands d} calls deep";
-      Eval.Crash m -> m
+      Eval.Crash m -> m;
+      Eval.Foreign _ -> "because it calls .NET, which I cannot do while compiling"
     ];
 
   private code t::String = "`" ++ t ++ "`";
@@ -49,7 +50,12 @@ PartialEval = module where [
     } :: St) in
     let globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> -> globalStep p ig acc) (Util.pair (Util.pair [] []) start) (Util.indexed p.globals) in
     let tests = List.foldl (t::Core.Test acc::Util.Pair<List<Diagnostic>, St> -> testStep t acc) (Util.pair [] globals.second) p.tests in
-    ({ program = { p | globals = List.reverse globals.first.first }, warnings = List.reverse globals.first.second, errors = List.reverse tests.first } :: Optimized);
+    let testDiagnostics = List.reverse tests.first in
+    ({
+      program = { p | globals = List.reverse globals.first.first },
+      warnings = List.reverse globals.first.second ++ List.filter (d -> Diagnostics.isError d == False) testDiagnostics,
+      errors = List.filter Diagnostics.isError testDiagnostics
+    } :: Optimized);
 
   private globalStep p::Core.Program ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> =
     let g = ig.second in
@@ -70,6 +76,7 @@ PartialEval = module where [
               ];
               _ -> keep g [] reified.second
             ];
+          GaveUp (Eval.Foreign _) -> keep g [] forced.second;
           GaveUp r -> keep g [warning "GAVE UP AT COMPILE TIME" span
             "I tried to compute {code g.globalName} while compiling, but gave up {gaveUpText r}:"
             [Diagnostics.Text "It will be computed when the program runs instead."]
@@ -92,6 +99,8 @@ PartialEval = module where [
     let add = d::Diagnostic s::St -> Util.pair (List.cons d acc.first) s in
     match r.first [
       Done v -> if v == Eval.VBool True then Util.pair acc.first r.second else failure t r.second |> (f::Util.Pair<Diagnostic, St> -> add f.first f.second);
+      GaveUp (Eval.Foreign _) -> add (warning "TEST NOT RUN" t.testSpan "The test \"{t.testName}\" was not run:"
+        [Diagnostics.Text "It calls .NET, and forgc cannot do that while compiling."] Nothing) r.second;
       GaveUp reason -> add (Diagnostics.error "TEST DID NOT FINISH" t.testSpan "The test \"{t.testName}\" did not finish:"
         [Diagnostics.Text "I gave up {gaveUpText reason}."]
         (Just "Check for a recursion that never reaches its base case, or an infinite list that is used in full.")) r.second;
