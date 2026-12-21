@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Concurrent;
+using System.Linq.Expressions;
 using System.Numerics;
 using System.Reflection;
 
@@ -33,74 +34,62 @@ public static class Interop
             wrap = flags.Contains('r'), serialize = flags.Contains('s');
         var label = type.Name + "." + name;
 
-        Func<object?, object?[], object?> invoke;
-        Type returnType;
-        switch (kind)
+        // Everything that can be decided once is decided here: a compiled delegate calls the member
+        // directly (no MethodInfo.Invoke), and each argument and the result get their own converter.
+        MemberInfo member = kind switch
         {
-            case "M":
-                var method = type.GetMethod(name, paramTypes)
-                             ?? throw new ForgRuntimeException($"Internal error: cannot find {label}");
-                invoke = (self, args) => method.Invoke(self, args);
-                returnType = method.ReturnType;
-                break;
-            case "C":
-                var ctor = type.GetConstructor(paramTypes)
-                           ?? throw new ForgRuntimeException($"Internal error: cannot find a constructor for {type.Name}");
-                invoke = (_, args) => ctor.Invoke(args);
-                returnType = type;
-                break;
-            case "F":
-                var field = type.GetField(name)!;
-                invoke = (self, _) => field.GetValue(self);
-                returnType = field.FieldType;
-                break;
-            default:
-                var property = type.GetProperty(name)!;
-                invoke = (self, _) => property.GetValue(self);
-                returnType = property.PropertyType;
-                break;
-        }
+            "M" => type.GetMethod(name, paramTypes)
+                   ?? throw new ForgRuntimeException($"Internal error: cannot find {label}"),
+            "C" => type.GetConstructor(paramTypes)
+                   ?? throw new ForgRuntimeException($"Internal error: cannot find a constructor for {type.Name}"),
+            "F" => type.GetField(name)!,
+            _ => type.GetProperty(name)!
+        };
+        var returnType = member switch
+        {
+            MethodInfo m => m.ReturnType,
+            ConstructorInfo => type,
+            FieldInfo f => f.FieldType,
+            PropertyInfo p => p.PropertyType,
+            _ => typeof(void)
+        };
+        var invoke = CompileInvoker(member, type, paramTypes, instance);
+        var toNet = paramTypes.Select(ToNetConverter).ToArray();
+        var offset = instance ? 1 : 0;
+
+        var taskResult = returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(Task<>)
+            ? CompileTaskResult(returnType)
+            : null;
+        var resultType = taskResult is not null ? returnType.GetGenericArguments()[0] : returnType;
+        var noResult = resultType == typeof(void) || resultType == typeof(Task);
+        var fromNet = noResult ? null : FromNetConverter(resultType, maybe, label);
 
         // Calls the member with forg arguments, waits for tasks, and converts the result.
         object Call(object[] forgArgs)
         {
             var self = instance ? F(forgArgs[0]) : null;
-            var args = forgArgs.Skip(instance ? 1 : 0).Select((a, i) => ToNet(F(a), paramTypes[i])).ToArray();
+            var args = new object?[toNet.Length];
             object? raw;
             try
             {
+                for (var i = 0; i < args.Length; i++) args[i] = toNet[i](F(forgArgs[i + offset]));
                 raw = invoke(self, args);
-            }
-            catch (TargetInvocationException e) when (e.InnerException is not null)
-            {
-                throw new ForgRuntimeException($"{label} failed: {e.InnerException.Message}");
-            }
-
-            var resultType = returnType;
-            if (raw is Task task)
-            {
-                try
+                if (raw is Task task)
                 {
                     task.GetAwaiter().GetResult();
-                }
-                catch (Exception e)
-                {
-                    throw new ForgRuntimeException($"{label} failed: {e.Message}");
-                }
-
-                if (returnType.IsGenericType)
-                {
-                    resultType = returnType.GetGenericArguments()[0];
-                    raw = returnType.GetProperty("Result")!.GetValue(task);
-                }
-                else
-                {
-                    return Unit;
+                    raw = taskResult?.Invoke(task);
                 }
             }
+            catch (ForgRuntimeException)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                throw new ForgRuntimeException($"{label} failed: {e.Message}");
+            }
 
-            if (resultType == typeof(void)) return Unit;
-            return FromNet(raw, resultType, maybe, label);
+            return fromNet is null ? Unit : fromNet(raw);
         }
 
         static object Attempt(Func<object> f)
@@ -116,7 +105,7 @@ public static class Interop
         }
 
         var arity = paramTypes.Length + (instance ? 1 : 0);
-        var returnsNothing = returnType == typeof(void) || returnType == typeof(Task);
+        var returnsNothing = noResult;
 
         if (pure)
         {
@@ -140,6 +129,13 @@ public static class Interop
 
     private static object Curry(int n, Func<object[], object> f)
     {
+        switch (n)
+        {
+            case 1: return Fn.Of(a => f([a]));
+            case 2: return Fn.Of((a, b) => f([a, b]));
+            case 3: return Fn.Of((a, b, c) => f([a, b, c]));
+        }
+
         Fn Collect(object[] sofar) => Fn.Of(arg =>
         {
             var next = sofar.Append(arg).ToArray();
@@ -148,7 +144,73 @@ public static class Interop
         return Collect([]);
     }
 
-    private static readonly NullabilityInfoContext Nullability = new();
+    /// <summary>A delegate that calls the member directly: (this, arguments) => result.</summary>
+    private static Func<object?, object?[], object?> CompileInvoker(MemberInfo member, Type type, Type[] paramTypes,
+        bool instance)
+    {
+        var self = Expression.Parameter(typeof(object), "self");
+        var args = Expression.Parameter(typeof(object[]), "args");
+        var argExprs = paramTypes
+            .Select((p, i) => (Expression)Expression.Convert(Expression.ArrayIndex(args, Expression.Constant(i)), p))
+            .ToArray();
+        var target = instance ? Expression.Convert(self, type) : null;
+
+        Expression call = member switch
+        {
+            ConstructorInfo c => Expression.New(c, argExprs),
+            MethodInfo m => Expression.Call(target, m, argExprs),
+            FieldInfo f => Expression.Field(target, f),
+            PropertyInfo p => Expression.Property(target, p),
+            _ => throw new ForgRuntimeException("Internal error: unsupported member")
+        };
+
+        var body = call.Type == typeof(void)
+            ? Expression.Block(call, Expression.Constant(null, typeof(object)))
+            : (Expression)Expression.Convert(call, typeof(object));
+        return Expression.Lambda<Func<object?, object?[], object?>>(body, self, args).Compile();
+    }
+
+    /// <summary>A delegate that reads the result of a finished Task&lt;T&gt;.</summary>
+    private static Func<Task, object?> CompileTaskResult(Type taskType)
+    {
+        var task = Expression.Parameter(typeof(Task), "task");
+        var result = Expression.Property(Expression.Convert(task, taskType), "Result");
+        return Expression.Lambda<Func<Task, object?>>(Expression.Convert(result, typeof(object)), task).Compile();
+    }
+
+    /// <summary>The conversion from a forg value (already forced) to a .NET parameter type, chosen once.</summary>
+    private static Func<object, object?> ToNetConverter(Type t)
+    {
+        var u = Nullable.GetUnderlyingType(t) ?? t;
+        if (u == typeof(string) || u == typeof(bool) || u == typeof(BigInteger) || u == typeof(double))
+            return v => v;
+        if (u == typeof(char)) return v => ((string)v)[0];
+        if (u == typeof(long)) return v => (long)(BigInteger)v;
+        if (u == typeof(int)) return v => (int)(BigInteger)v;
+        if (u == typeof(short)) return v => (short)(BigInteger)v;
+        if (u == typeof(byte)) return v => (byte)(BigInteger)v;
+        if (u == typeof(uint)) return v => (uint)(BigInteger)v;
+        if (u == typeof(ulong)) return v => (ulong)(BigInteger)v;
+        if (u == typeof(float)) return v => (float)(double)v;
+        if (u == typeof(decimal)) return v => (decimal)(double)v;
+        return v => ToNet(v, t);
+    }
+
+    /// <summary>The conversion from a .NET result to a forg value, chosen once.</summary>
+    private static Func<object?, object> FromNetConverter(Type t, bool maybe, string label)
+    {
+        var u = Nullable.GetUnderlyingType(t) ?? t;
+        Func<object, object> plain;
+        if (u == typeof(string) || u == typeof(bool) || u == typeof(BigInteger) || u == typeof(double))
+            plain = v => v;
+        else if (u == typeof(long)) plain = v => new BigInteger((long)v);
+        else if (u == typeof(int)) plain = v => new BigInteger((int)v);
+        else if (u == typeof(char)) plain = v => ((char)v).ToString();
+        else plain = v => FromNet(v, t, false, label);
+
+        if (maybe) return v => v is null ? Data.Nothing : Data.Just(plain(v));
+        return v => v is null ? throw new ForgRuntimeException($"{label} returned null.") : plain(v);
+    }
 
     /// <summary>Convert a forg value (already forced) to the .NET type a member expects.</summary>
     public static object? ToNet(object v, Type t)

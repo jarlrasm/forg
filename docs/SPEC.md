@@ -751,7 +751,9 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Ikke implementert ennå:** WIT-import og `export`. Det kommer med wasm-backenden.
 - **Feiltype:** Feil fra .NET er `String`, ikke en egen `DotNetError`-type.
 - **Unntak i rene kall:** Et unntak i et `pure`-kall uten `Result`-annotasjon er en kjørefeil.
-- **Ytelse:** Kall går via refleksjon.
+- **Ytelse:** Hvert importert medlem får en kompilert delegat (expression trees) og ferdigvalgte konverteringer,
+  så kall går ikke via `MethodInfo.Invoke`. Et kall koster likevel rundt 0,2 µs ekstra, fordi argumentene
+  konverteres og pakkes inn i objekter. Direkte `call` i den genererte koden ville fjerne det meste av resten.
 - **`Http.serve`:** lytter bare på `localhost` og svarer med tekst.
 
 Milepælene:
