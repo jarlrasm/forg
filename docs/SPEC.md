@@ -545,7 +545,7 @@ De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelu
 | Innebygd | dotnet | wasi | browser |
 |---|---|---|---|
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
-| `File.readText`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
+| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Http.serve`, `Http.method`, `Http.path`, `Http.body`, `Http.respond` | ✓ | – | – |
 
@@ -1148,6 +1148,25 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   - Mappen `-o` må finnes fra før.
 - **Bootstrap på wasm:** `forgc`, kompilert av seg selv til wasm og kjørt på wasmtime, kompilerer seg selv til
   nøyaktig de samme bytene. Testen `Bootstrap` sjekker fikspunktet: stage 2 og stage 3 skal være like.
+- **CIL-backenden (`compiler/Binary.forg`, `Cil.forg`, `Pe.forg`, `CilCodegen.forg`):**
+  - `forgc build <fil> [-o mappe] [--runtime Forg.Runtime.dll]` lager en .NET-assembly uten Reflection.Emit.
+    `Pe.forg` skriver PE-filen og ECMA-335-metadataene selv: tabeller, heaps (`#~`, `#Strings`, `#US`, `#GUID`,
+    `#Blob`) og metodekropper.
+  - Koden er den samme som fra `src/Forg.Backend.Cil/Cil.fs`: én statisk metode per lambda og per thunk,
+    `Forg.Runtime` for verdier og primitiver, og `tail.`-kall i haleposisjon. Bytene er ikke de samme som fra F#.
+  - Filen har én seksjon (`.text`) og ingen import-stub. `dotnet` trenger ikke stuben for en IL-only-assembly.
+  - Assemblyen refererer til `System.Runtime`, `System.Runtime.Numerics` og `Forg.Runtime`. `forgc` kopierer
+    `Forg.Runtime.dll` fra stien i `--runtime` (standard: `Forg.Runtime.dll` i arbeidsmappen) og skriver
+    `<navn>.runtimeconfig.json`.
+  - Tilstanden i kodegeneratoren oppdateres gjennom `match`, som tvinger den gamle verdien. Ellers holder hver nye
+    thunk på hele den forrige tilstanden, og det å bygge `forgc` brukte 5 minutter og 6 GB i stedet for ett minutt.
+- **Bootstrap på .NET:** `forgc` kompilert av F#-kompilatoren bygger `forgc` (stage 2), og stage 2 bygger stage 3.
+  Stage 2 og stage 3 er like. Hvert steg tar rundt ett minutt.
+- **Runtime:** Fortsettelser etter en effekt og selve effektene kjører nå på egne tråder med 256 MB stakk
+  (`BigStack` i `Forg.Runtime`), som hovedtråden. Før kjørte de på trådpoolen med vanlig stakk, og lange late
+  kjeder ga stack overflow.
+- **`File.readBytes`:** `String -> (Result<List<Int>, String> -> World -> World) -> World -> World`, på `dotnet`
+  og `wasi`. `forgc` bruker den til å kopiere runtimen, og den trengs senere til å lese .NET-metadata.
 - **Evaluering ved kompilering (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
   - En lat tolk for Core, bygget som en abstrakt maskin (CEK) der fortsettelsen er en liste av rammer. Rekursjon i
     programmet bruker derfor ikke stakken til `forgc`.
@@ -1167,8 +1186,8 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   optimaliseringer og backender skrives bare i `forgc`.
   - Testene som sammenligner med F#-utskriften (`SelfHostedParser`), var et verktøy mens kompilatoren ble oversatt.
     De fjernes når de står i veien.
-  - `ForgcPrograms` bygger alle programmene med `forgc`, kjører dem på wasmtime og Node og sjekker utskriften mot
-    golden-filene. Disse testene og fikspunktet er de som skal bestå videre.
+  - `ForgcPrograms` bygger alle programmene med `forgc`, kjører dem på .NET, wasmtime og Node og sjekker
+    utskriften mot golden-filene. Disse testene og fikspunktene er de som skal bestå videre.
   - wasmtime kjøres med `max-wasm-stack=268435456`, fordi `forgc` ennå har lange kjeder av late uttrykk.
 - **Rettet feil:** Posisjonen i `Parsec` ble bygget som en kjede av late uttrykk, én per tegn. En lang strengliteral
   tømte stakken på wasmtime. `satisfy` regner nå ut posisjonen med en gang.

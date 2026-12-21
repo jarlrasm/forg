@@ -77,6 +77,7 @@ let targetOnly =
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
       "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
+      "File.readBytes", "String -> (Result<List<Int>, String> -> World -> World) -> World -> World", files
       "File.writeText", "String -> String -> World -> World", files
       "File.writeBytes", "String -> List<Int> -> World -> World", files
       "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files

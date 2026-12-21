@@ -24,7 +24,7 @@ public static class Effects
 
     private static Task<object> After(Node barrier, Func<object> action) =>
         barrier.Task.ContinueWith(_ => action(), CancellationToken.None,
-            TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
+            TaskContinuationOptions.DenyChildAttach, BigStack.Scheduler);
 
     private sealed class Chain
     {
@@ -40,7 +40,7 @@ public static class Effects
         lock (chain)
         {
             var task = Task.WhenAll(barrier.Task, chain.Last).ContinueWith(_ => action(), CancellationToken.None,
-                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
+                TaskContinuationOptions.DenyChildAttach, BigStack.Scheduler);
             chain.Last = task;
             return task;
         }
@@ -82,7 +82,7 @@ public static class Effects
         var w1 = w.Add(node);
         var promise = Thunk.FromTask(task);
 
-        var build = Task.Run(() => W(Fn.Call(Fn.Call(continuation, promise), w1)));
+        var build = BigStack.Run(() => W(Fn.Call(Fn.Call(continuation, promise), w1)));
         var barrier = new Node("continuation", build.ContinueWith(t => t.Result.Barrier.Task).Unwrap());
         var rest = new Node("continuation", build.ContinueWith(t => t.Result.Completion).Unwrap());
         return new World(barrier, w1.Pending.Add(rest));
@@ -127,7 +127,7 @@ public static class Effects
                 foreach (var message in Messages(e)) Console.Error.WriteLine($"forg: {message}");
                 exit = 1;
             }
-        }, 256 * 1024 * 1024);
+        }, BigStack.StackSize);
         thread.Start();
         thread.Join();
         Console.Out.Flush();

@@ -10,21 +10,23 @@ Forgc = module where [
   import CoreText;
   import Strictness;
   import WasmCodegen;
+  import CilCodegen;
   import PartialEval;
   import Diagnostics exposing [ Diagnostic ];
 
   Source = type | Source String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "dotnet" } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "dotnet", runtime = "Forg.Runtime.dll" } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
       ["-I", dir, ...rest] -> optionsFrom rest { o | libraries = o.libraries ++ [dir] };
       ["-o", dir, ...rest] -> optionsFrom rest { o | outDir = dir };
+      ["--runtime", file, ...rest] -> optionsFrom rest { o | runtime = file };
       ["--target", t, ...rest] -> optionsFrom rest { o | target = if t == "wasm" then "wasi" else t };
       [a, ...rest] ->
         if String.startsWith "--" a then optionsFrom rest { o | flags = o.flags ++ [a] }
@@ -35,7 +37,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports\n  forgc check <file.forg> [-I <folder>]   type-check a program and run its tests\n  forgc build <file.forg> [-I <folder>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm";
 
   private start o::Options world::World =
     if (o.command == "types" || o.command == "core" || o.command == "build" || o.command == "check") && o.file != "" then
@@ -105,18 +107,34 @@ Forgc = module where [
     ];
 
   private buildOf o::Options loaded::Modules.Loaded =
-    if o.target != "wasi" then w -> Console.printError "forgc: only `--target wasm` can be built so far." w ! Process.exit 1
+    if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w ! Process.exit 1
     else match compileProgram o loaded [
-      Compiled program warnings -> w -> printWarnings loaded.sources warnings w ! emitWasm o loaded program;
+      Compiled program warnings -> w -> printWarnings loaded.sources warnings w ! emitProgram o loaded program;
       Failed ds -> report loaded.sources ds
     ];
 
+  private emitProgram o::Options loaded::Modules.Loaded program::Core.Program =
+    if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then
+      report loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+        "This module has no `main` definition, so there is nothing to run." []
+        (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
+    else if o.target == "wasi" then emitWasm o loaded program
+    else emitDotnet o program;
+
+  private emitDotnet o::Options program::Core.Program =
+    File.readBytes o.runtime (r ->
+      match r [
+        Ok runtime ->
+          let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
+          File.writeBytes dll (CilCodegen.compile program)
+            ! File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") CilCodegen.runtimeConfig
+            ! File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") runtime
+            ! Console.print "Built {dll}";
+        Err _ -> w -> Console.printError "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`." w ! Process.exit 1
+      ]);
+
   private emitWasm o::Options loaded::Modules.Loaded program::Core.Program =
-        if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then
-          report loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-            "This module has no `main` definition, so there is nothing to run." []
-            (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
-        else match WasmCodegen.compile program [
+        match WasmCodegen.compile program [
           WasmCodegen.Compiled bytes ->
             let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
             File.writeBytes wasm bytes

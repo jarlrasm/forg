@@ -326,6 +326,7 @@ let private buildForgc (wasm: bool) =
     | Error ds -> failwithf "forgc did not compile:\n%s" (Driver.renderDiagnostics false forgcSource source ds)
 
 let private forgcDll = lazy (buildForgc false)
+let private runtimeDll = typeof<Forg.Runtime.Thunk>.Assembly.Location
 let private forgcWasm = lazy (buildForgc true)
 
 let private forgcCommand (host: string) =
@@ -502,6 +503,26 @@ type Bootstrap() =
             Directory.Delete("bin", true)
             Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
+    [<Fact>]
+    member _.``forgc compiled by itself on .NET reaches a fixpoint``() =
+        // arrange
+        let stage2 = workDir "bootstrap-dotnet-stage2"
+        let stage3 = workDir "bootstrap-dotnet-stage3"
+
+        let buildWith (compiler: string) (outDir: string) =
+            runIn repoRoot "dotnet" [ compiler; "build"; forgcSource; "-I"; "lib"; "-o"; outDir; "--runtime"; runtimeDll ] ""
+
+        // act
+        let _, err2, code2, _ = buildWith (forgcDll.Force()) stage2
+        let _, err3, code3, _ = buildWith (Path.Combine(stage2, "Forgc.dll")) stage3
+
+        // assert
+        Assert.True((code2 = 0), err2)
+        Assert.True((code3 = 0), err3)
+        let stage2Bytes = File.ReadAllBytes(Path.Combine(stage2, "Forgc.dll"))
+        let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.dll"))
+        Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
+
 type ForgcErrors() =
     static member Files =
         Directory.GetFiles("tests/errors", "*.forg")
@@ -532,7 +553,7 @@ type ForgcPrograms() =
         |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
         |> Array.collect (fun f ->
             let file = f.Replace('\\', '/')
-            [| [| box file; box "wasmtime" |]; [| box file; box "node" |] |])
+            [| [| box file; box "dotnet" |]; [| box file; box "wasmtime" |]; [| box file; box "node" |] |])
 
     [<Theory>]
     [<MemberData("Cases")>]
@@ -540,14 +561,22 @@ type ForgcPrograms() =
         // arrange
         let name = Path.GetFileNameWithoutExtension file
         let out = workDir ("forgc-program-" + name + "-" + host)
-        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-o"; out; "--target"; "wasm" ]).Value
+        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm" ]
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
         Assert.True((code = 0), err)
-        let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne
         let input = Path.ChangeExtension(file, ".in")
         let stdin = if File.Exists input then Some(File.ReadAllText input) else None
 
+        let runBuilt () =
+            if host = "dotnet" then
+                let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+                let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] (defaultArg stdin "")
+                Some(output, runErr, runCode)
+            else
+                runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
+
         // act
-        match runWasm host wasm stdin with
+        match runBuilt () with
         | None -> ()
         | Some(output, runErr, runCode) ->
             // assert

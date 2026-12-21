@@ -1,0 +1,273 @@
+Pe = module where [
+  import Util;
+  import Binary exposing [ Bytes ];
+
+  Column = type | U16 | U32 | StrIdx | GuidIdx | BlobIdx | TableIdx Int | CodedIdx List<Int>;
+
+  Cell = type | Num Int | Text String | Blob List<Int> | Guid List<Int> | BodyRva Int;
+
+  Table = type tableId::Int, columns::List<Column>, rows::List<List<Cell>>;
+
+  Image = type tables::List<Table>, userStrings::List<Int>, bodies::List<List<Int>>, entryPoint::Int;
+
+  module_ = 0;
+  typeRef = 1;
+  typeDef = 2;
+  field = 4;
+  methodDef = 6;
+  param = 8;
+  memberRef = 10;
+  standAloneSig = 17;
+  typeSpec = 27;
+  assembly = 32;
+  assemblyRef = 35;
+
+  typeDefOrRef = [typeDef, typeRef, typeSpec];
+  resolutionScope = [module_, 26, assemblyRef, typeRef];
+  memberRefParent = [typeDef, typeRef, 26, methodDef, typeSpec];
+
+  token table::Int row::Int = table * 16777216 + row;
+
+  coded tables::List<Int> table::Int row::Int = row * power2 (tagBits tables) + indexOf table tables 0;
+
+  private indexOf x::Int xs::List<Int> i::Int =
+    match xs [
+      [] -> 0;
+      [y, ...rest] -> if x == y then i else indexOf x rest (i + 1)
+    ];
+
+  private power2 n::Int = if n == 0 then 1 else 2 * power2 (n - 1);
+
+  private tagBits tables::List<Int> = bitsFor (List.length tables - 1) 0;
+
+  private bitsFor n::Int bits::Int = if n == 0 then bits else bitsFor (Util.floorDiv n 2) (bits + 1);
+
+  compressed n::Int =
+    if n < 128 then [n]
+    else if n < 16384 then Binary.toList (Binary.bigEndian 2 (32768 + n))
+    else Binary.toList (Binary.bigEndian 4 (3221225472 + n));
+
+  Heap = type entries::Map<String, Int>, chunks::List<List<Int>>, size::Int;
+
+  Heaps = type stringHeap::Heap, blobHeap::Heap, guidHeap::Heap;
+
+  private heap first::List<Int> = ({ entries = Map.empty, chunks = [first], size = List.length first } :: Heap);
+
+  private emptyHeaps = ({ stringHeap = heap [0], blobHeap = heap [0], guidHeap = heap [] } :: Heaps);
+
+  private add key::String bytes::List<Int> h::Heap =
+    match h.size [
+      offset -> match Map.insert key offset h.entries [
+        entries -> match List.cons bytes h.chunks [
+          chunks -> Util.pair offset ({ entries = entries, chunks = chunks, size = offset + List.length bytes } :: Heap)
+        ]
+      ]
+    ];
+
+  private find key::String bytes::List<Int> h::Heap =
+    match Map.get key h.entries [
+      Just offset -> Util.pair offset h;
+      Nothing -> add key bytes h
+    ];
+
+  private blobKey bytes::List<Int> = String.join "," (List.map String.fromInt bytes);
+
+  Interned = type value::Int, heaps::Heaps;
+
+  private interned value::Int heaps::Heaps = ({ value = value, heaps = heaps } :: Interned);
+
+  private intern rvas::Map<Int, Int> h::Heaps c::Cell =
+    match c [
+      Num n -> interned n h;
+      BodyRva i -> interned (Util.withDefault 0 (Map.get i rvas)) h;
+      Text "" -> interned 0 h;
+      Text s -> match find s (Binary.utf8 s ++ [0]) h.stringHeap [ r -> interned r.first { h | stringHeap = r.second } ];
+      Blob [] -> interned 0 h;
+      Blob bytes -> match find (blobKey bytes) (compressed (List.length bytes) ++ bytes) h.blobHeap [ r -> interned r.first { h | blobHeap = r.second } ];
+      Guid bytes -> match add (String.fromInt h.guidHeap.size) bytes h.guidHeap [ r -> interned (Util.floorDiv r.first 16 + 1) { h | guidHeap = r.second } ]
+    ];
+
+  private resolveCells rvas::Map<Int, Int> h::Heaps cells::List<Cell> done::List<Int> =
+    match cells [
+      [] -> Util.pair (List.reverse done) h;
+      [c, ...rest] -> match intern rvas h c [
+        i -> match i.value [ v -> match i.heaps [ next -> resolveCells rvas next rest (List.cons v done) ] ]
+      ]
+    ];
+
+  private resolveRows rvas::Map<Int, Int> h::Heaps rows::List<List<Cell>> done::List<List<Int>> =
+    match rows [
+      [] -> Util.pair (List.reverse done) h;
+      [row, ...rest] -> match (resolveCells rvas h row []) [
+        r -> match r.first [ values -> match r.second [ next -> resolveRows rvas next rest (List.cons values done) ] ]
+      ]
+    ];
+
+  ResolvedTable = type table::Table, values::List<List<Int>>;
+
+  private resolveTables rvas::Map<Int, Int> h::Heaps tables::List<Table> done::List<ResolvedTable> =
+    match tables [
+      [] -> Util.pair (List.reverse done) h;
+      [t, ...rest] -> match (resolveRows rvas h t.rows []) [
+        r -> match r.second [ next -> resolveTables rvas next rest (List.cons ({ table = t, values = r.first } :: ResolvedTable) done) ]
+      ]
+    ];
+
+  Sizes = type rowCounts::Map<Int, Int>, wideStrings::Bool, wideGuids::Bool, wideBlobs::Bool;
+
+  private rowsOf s::Sizes t::Int = Util.withDefault 0 (Map.get t s.rowCounts);
+
+  private columnSize s::Sizes c::Column =
+    match c [
+      U16 -> 2;
+      U32 -> 4;
+      StrIdx -> if s.wideStrings then 4 else 2;
+      GuidIdx -> if s.wideGuids then 4 else 2;
+      BlobIdx -> if s.wideBlobs then 4 else 2;
+      TableIdx t -> if rowsOf s t < 65536 then 2 else 4;
+      CodedIdx ts ->
+        let most = List.foldl (t acc -> Util.max acc (rowsOf s t)) 0 ts in
+        if most < power2 (16 - tagBits ts) then 2 else 4
+    ];
+
+  private rowBytes s::Sizes columns::List<Column> values::List<Int> =
+    Binary.all (List.map (p::Util.Pair<Column, Int> -> Binary.littleEndian (columnSize s p.first) p.second) (Util.zip columns values));
+
+  private sortedMask = 24190111578624;
+
+  private tablesStream s::Sizes resolved::List<ResolvedTable> =
+    let present = List.filter (r::ResolvedTable -> List.length r.values > 0) resolved in
+    let valid = List.foldl (r::ResolvedTable acc -> acc + power2 r.table.tableId) 0 present in
+    let heapSizes = (if s.wideStrings then 1 else 0) + (if s.wideGuids then 2 else 0) + (if s.wideBlobs then 4 else 0) in
+    Binary.all [
+      Binary.u32 0,
+      Binary.byte 2, Binary.byte 0,
+      Binary.byte heapSizes, Binary.byte 1,
+      Binary.u64 valid,
+      Binary.u64 sortedMask,
+      Binary.all (List.map (r::ResolvedTable -> Binary.u32 (List.length r.values)) present),
+      Binary.all (List.map (r::ResolvedTable -> Binary.all (List.map (rowBytes s r.table.columns) r.values)) present)
+    ];
+
+  private chunks cs::List<List<Int>> = Binary.all (List.map Binary.raw (List.reverse cs));
+
+  private padded b::Bytes =
+    let bytes = Binary.toList b in
+    Util.pair (List.length bytes + Binary.padding (List.length bytes) 4) (Binary.join (Binary.raw bytes) (Binary.zeros (Binary.padding (List.length bytes) 4)));
+
+  StreamData = type streamName::String, streamSize::Int, streamBytes::Bytes;
+
+  private stream n::String b::Bytes = let p = padded b in ({ streamName = n, streamSize = p.first, streamBytes = p.second } :: StreamData);
+
+  private streamHeaderSize st::StreamData = 8 + Binary.align 4 (String.length st.streamName + 1);
+
+  private metadata rvas::Map<Int, Int> tables::List<Table> userStrings::List<Int> =
+    let r = resolveTables rvas emptyHeaps (Util.sortBy (a::Table b::Table -> a.tableId < b.tableId) tables) [] in
+    let h = r.second in
+    let sizes = ({
+      rowCounts = List.foldl (t::Table acc -> Map.insert t.tableId (List.length t.rows) acc) Map.empty tables,
+      wideStrings = h.stringHeap.size >= 65536,
+      wideGuids = Util.floorDiv h.guidHeap.size 16 >= 65536,
+      wideBlobs = h.blobHeap.size >= 65536
+    } :: Sizes) in
+    let streams = [
+      stream "#~" (tablesStream sizes r.first),
+      stream "#Strings" (chunks h.stringHeap.chunks),
+      stream "#US" (Binary.raw userStrings),
+      stream "#GUID" (chunks h.guidHeap.chunks),
+      stream "#Blob" (chunks h.blobHeap.chunks)
+    ] in
+    let version = Binary.utf8 "v4.0.30319" in
+    let versionLength = Binary.align 4 (List.length version + 1) in
+    let headerSize = 20 + versionLength + List.foldl (st acc -> acc + streamHeaderSize st) 0 streams in
+    let offsets = List.foldl (st::StreamData acc::Util.Pair<Int, List<Int>> -> Util.pair (acc.first + st.streamSize) (List.cons acc.first acc.second)) (Util.pair headerSize []) streams in
+    Binary.toList (Binary.all [
+      Binary.u32 1112167234,
+      Binary.u16 1, Binary.u16 1,
+      Binary.u32 0,
+      Binary.u32 versionLength,
+      Binary.raw version, Binary.zeros (versionLength - List.length version),
+      Binary.u16 0,
+      Binary.u16 (List.length streams),
+      Binary.all (List.map (p::Util.Pair<Int, StreamData> ->
+          let nameBytes = Binary.utf8 p.second.streamName in
+          Binary.all [Binary.u32 p.first, Binary.u32 p.second.streamSize, Binary.raw nameBytes, Binary.zeros (Binary.align 4 (List.length nameBytes + 1) - List.length nameBytes)])
+        (Util.zip (List.reverse offsets.second) streams)),
+      Binary.all (List.map (st::StreamData -> st.streamBytes) streams)
+    ]);
+
+  private textRva = 8192;
+  private fileAlignment = 512;
+  private sectionAlignment = 8192;
+  private cliHeaderSize = 72;
+
+  BodyLayout = type bodyOffsets::Map<Int, Int>, nextOffset::Int, bodyBytes::Bytes;
+
+  private layoutBodies bodies::List<List<Int>> offset::Int index::Int offsets::Map<Int, Int> parts::List<Bytes> =
+    match bodies [
+      [] -> ({ bodyOffsets = offsets, nextOffset = offset, bodyBytes = Binary.all (List.reverse parts) } :: BodyLayout);
+      [b, ...rest] -> match Binary.align 4 offset [
+        start -> match Map.insert index (textRva + cliHeaderSize + start) offsets [
+          marked -> layoutBodies rest (start + List.length b) (index + 1) marked (List.cons (Binary.raw b) (List.cons (Binary.zeros (start - offset)) parts))
+        ]
+      ]
+    ];
+
+  write image::Image =
+    let il = layoutBodies image.bodies 0 0 Map.empty [] in
+    let ilSize = Binary.align 4 il.nextOffset in
+    let meta = metadata il.bodyOffsets image.tables image.userStrings in
+    let metaRva = textRva + cliHeaderSize + ilSize in
+    let textSize = cliHeaderSize + ilSize + List.length meta in
+    let rawSize = Binary.align fileAlignment textSize in
+    let cliHeader = Binary.all [
+      Binary.u32 cliHeaderSize,
+      Binary.u16 2, Binary.u16 5,
+      Binary.u32 metaRva, Binary.u32 (List.length meta),
+      Binary.u32 1,
+      Binary.u32 image.entryPoint,
+      Binary.zeros 48
+    ] in
+    let dataDirectories = Binary.all [Binary.zeros (14 * 8), Binary.u32 textRva, Binary.u32 cliHeaderSize, Binary.zeros 8] in
+    let optionalHeader = Binary.all [
+      Binary.u16 267, Binary.byte 48, Binary.byte 0,
+      Binary.u32 rawSize, Binary.u32 0, Binary.u32 0,
+      Binary.u32 0,
+      Binary.u32 textRva, Binary.u32 0,
+      Binary.u32 4194304,
+      Binary.u32 sectionAlignment, Binary.u32 fileAlignment,
+      Binary.u16 4, Binary.u16 0, Binary.u16 0, Binary.u16 0, Binary.u16 4, Binary.u16 0,
+      Binary.u32 0,
+      Binary.u32 (textRva + Binary.align sectionAlignment textSize),
+      Binary.u32 fileAlignment,
+      Binary.u32 0,
+      Binary.u16 3,
+      Binary.u16 34112,
+      Binary.u32 1048576, Binary.u32 4096, Binary.u32 1048576, Binary.u32 4096,
+      Binary.u32 0,
+      Binary.u32 16,
+      dataDirectories
+    ] in
+    let sectionHeader = Binary.all [
+      Binary.raw (Binary.utf8 ".text"), Binary.zeros 3,
+      Binary.u32 textSize, Binary.u32 textRva,
+      Binary.u32 rawSize, Binary.u32 fileAlignment,
+      Binary.u32 0, Binary.u32 0, Binary.u16 0, Binary.u16 0,
+      Binary.u32 1610612768
+    ] in
+    let headers = Binary.all [
+      Binary.raw [77, 90], Binary.zeros 58, Binary.u32 128, Binary.zeros 64,
+      Binary.raw [80, 69, 0, 0],
+      Binary.u16 332, Binary.u16 1, Binary.u32 0, Binary.u32 0, Binary.u32 0, Binary.u16 224, Binary.u16 34,
+      optionalHeader,
+      sectionHeader
+    ] in
+    let headerBytes = Binary.toList headers in
+    Binary.toList (Binary.all [
+      Binary.raw headerBytes, Binary.zeros (fileAlignment - List.length headerBytes),
+      cliHeader,
+      il.bodyBytes, Binary.zeros (ilSize - il.nextOffset),
+      Binary.raw meta,
+      Binary.zeros (rawSize - textSize)
+    ])
+]
