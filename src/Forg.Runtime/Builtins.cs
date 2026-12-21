@@ -1,0 +1,119 @@
+using System.Numerics;
+
+namespace Forg.Runtime;
+
+/// <summary>
+/// The standard library functions implemented in the runtime. Their types are declared in the
+/// compiler's prelude (Forg.Types/Prelude.fs); the two lists must agree.
+/// </summary>
+public static class Builtins
+{
+    private static object F(object o) => Thunk.Force(o);
+    private static string Str(object o) => (string)F(o);
+    private static BigInteger Int(object o) => (BigInteger)F(o);
+
+    private static readonly Dictionary<string, object> Table = new()
+    {
+        // --- effects ---
+        ["Console.print"] = Fn.Of((s, w) => Effects.Do(w, "Console.print", () => Console.Out.WriteLine(Str(s)))),
+        ["Console.readLine"] = Fn.Of((k, w) =>
+            Effects.WithResult(w, "Console.readLine", () => Console.In.ReadLine() ?? "", k)),
+        ["File.readText"] = Fn.Of((path, k, w) =>
+            Effects.WithResult(w, "File.readText", () =>
+            {
+                try
+                {
+                    return Data.Ok(File.ReadAllText(Str(path)));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return Data.Err(e.Message);
+                }
+            }, k)),
+        ["File.writeText"] = Fn.Of((path, text, w) =>
+            Effects.Do(w, "File.writeText", () => File.WriteAllText(Str(path), Str(text)))),
+        ["Time.sleep"] = Fn.Of((ms, w) => Effects.Do(w, "Time.sleep", () => Thread.Sleep((int)Int(ms)))),
+
+        // --- strings ---
+        ["show"] = Fn.Of(v => Prims.Show(v)),
+        ["String.length"] = Fn.Of(s => new BigInteger(System.Globalization.StringInfo.ParseCombiningCharacters(Str(s)).Length)),
+        ["String.trim"] = Fn.Of(s => Str(s).Trim()),
+        ["String.toUpper"] = Fn.Of(s => Str(s).ToUpperInvariant()),
+        ["String.toLower"] = Fn.Of(s => Str(s).ToLowerInvariant()),
+        ["String.join"] = Fn.Of((sep, xs) => string.Join(Str(sep), Data.Enumerate(xs).Select(Str))),
+        ["String.split"] = Fn.Of((sep, s) => Data.FromEnumerable(Str(s).Split(Str(sep)))),
+        ["String.toInt"] = Fn.Of(s => BigInteger.TryParse(Str(s).Trim(), System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out var i) ? Data.Just(i) : Data.Nothing),
+        ["String.fromInt"] = Fn.Of(i => Int(i).ToString()),
+
+        // --- numbers ---
+        ["Int.toFloat"] = Fn.Of(i => (double)Int(i)),
+        ["Float.round"] = Fn.Of(d => new BigInteger(Math.Round((double)F(d)))),
+        ["negate"] = Fn.Of(x => F(x) switch
+        {
+            BigInteger i => -i,
+            double d => -d,
+            var o => throw new ForgRuntimeException($"Internal error: cannot negate {o.GetType().Name}")
+        }),
+
+        // --- lists (lazy) ---
+        ["List.length"] = Fn.Of(xs => new BigInteger(Data.Enumerate(xs).Count())),
+        ["List.head"] = Fn.Of(xs => F(xs) is Data { Tag: 1 } d ? Data.Just(d.Fields[0]) : Data.Nothing),
+        ["List.map"] = Fn.Of((f, xs) => Map(f, xs)),
+        ["List.filter"] = Fn.Of((p, xs) => Filter(p, xs)),
+        ["List.foldl"] = Fn.Of((f, acc, xs) =>
+        {
+            var a = acc;
+            foreach (var x in Data.Enumerate(xs)) a = F(Fn.Call(Fn.Call(f, x), a));
+            return a;
+        }),
+        ["List.range"] = Fn.Of((from, to) => Range(Int(from), Int(to))),
+        ["List.repeat"] = Fn.Of((n, x) => Data.FromEnumerable(Enumerable.Repeat(x, (int)Int(n)))),
+        ["List.reverse"] = Fn.Of(xs => Data.FromEnumerable(Data.Enumerate(xs).Reverse())),
+        ["List.take"] = Fn.Of((n, xs) => Take(Int(n), xs)),
+        ["List.cons"] = Fn.Of((x, xs) => Data.Cons(x, xs)),
+        ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate((object)BigInteger.Zero, Prims.Add)),
+    };
+
+    private static object Map(object f, object xs)
+    {
+        var d = (Data)F(xs);
+        if (d.Tag == 0) return Data.Nil;
+        var head = d.Fields[0];
+        var tail = d.Fields[1];
+        return Data.Cons(new Thunk(_ => Fn.Call(f, head), null), new Thunk(_ => Map(f, tail), null));
+    }
+
+    private static object Filter(object p, object xs)
+    {
+        var d = (Data)F(xs);
+        while (d.Tag == 1)
+        {
+            var head = d.Fields[0];
+            var tail = d.Fields[1];
+            if (Prims.IsTrue(Fn.Call(p, head)))
+                return Data.Cons(head, new Thunk(_ => Filter(p, tail), null));
+            d = (Data)F(tail);
+        }
+        return Data.Nil;
+    }
+
+    private static object Range(BigInteger from, BigInteger to) =>
+        from > to ? Data.Nil : Data.Cons(from, new Thunk(_ => Range(from + 1, to), null));
+
+    private static object Take(BigInteger n, object xs)
+    {
+        if (n <= 0) return Data.Nil;
+        var d = (Data)F(xs);
+        if (d.Tag == 0) return Data.Nil;
+        var tail = d.Fields[1];
+        return Data.Cons(d.Fields[0], new Thunk(_ => Take(n - 1, tail), null));
+    }
+
+    public static object Get(string name) =>
+        Table.TryGetValue(name, out var v) ? v : throw new ForgRuntimeException($"Internal error: unknown builtin {name}");
+
+    public static IEnumerable<string> Names => Table.Keys;
+
+    public static object ParseInt(string digits) => BigInteger.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
+}

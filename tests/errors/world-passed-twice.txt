@@ -1,0 +1,17 @@
+-- TYPE MISMATCH --------------------------- tests/errors/world-passed-twice.forg
+
+The right side of (!) is not what I expect:
+
+3│     Console.print "a" world ! Console.print "b" world
+                                 ^^^^^^^^^^^^^^^^^^^^^^^
+
+It is:
+
+    World
+
+But (!) needs the right side to be:
+
+    World -> World
+
+Hint: This is already a `World`, but an effect (a function that still takes the
+`World`) is needed here. Try leaving out the world argument.

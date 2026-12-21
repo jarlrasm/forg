@@ -1,0 +1,4 @@
+IfBranches = module where [
+  label n::Int = if n > 0 then "positive" else n;
+  main world::World = Console.print (label 3) world
+]

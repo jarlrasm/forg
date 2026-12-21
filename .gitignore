@@ -18,3 +18,7 @@ packages
 *.*.iml
 
 # End of https://www.gitignore.io/api/fsharp
+
+# forg
+out/
+*.tmp

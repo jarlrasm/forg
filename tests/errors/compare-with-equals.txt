@@ -1,0 +1,10 @@
+-- PARSE ERROR ---------------------------- tests/errors/compare-with-equals.forg
+
+I got stuck while parsing an `if` expression:
+
+2│   check n::Int = if n = 0 then "zero" else "other";
+                         ^
+
+I was expecting to see a `then` here.
+
+Hint: To compare two values, use `==`. A single `=` is only used in definitions.

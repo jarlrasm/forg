@@ -1,0 +1,4 @@
+IntFloat = module where [
+  half n::Int = n * 0.5;
+  main world::World = Console.print "{half 4}" world
+]

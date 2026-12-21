@@ -1,0 +1,3 @@
+WorldNotPassed = module where [
+  main world::World = Console.print "Hello"
+]

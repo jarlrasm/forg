@@ -1,0 +1,4 @@
+Unknown = module where [
+  greeting = "Hello";
+  main world::World = Console.prnt greting world
+]

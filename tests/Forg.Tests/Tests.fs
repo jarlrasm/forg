@@ -1,0 +1,130 @@
+﻿module Forg.Tests
+
+open System
+open System.IO
+open System.Diagnostics
+open Xunit
+open Forg
+
+/// Golden files are regenerated instead of compared when FORG_UPDATE_GOLDEN=1.
+let private updateGolden = Environment.GetEnvironmentVariable "FORG_UPDATE_GOLDEN" = "1"
+
+let private repoRoot =
+    let rec up (dir: DirectoryInfo) =
+        if File.Exists(Path.Combine(dir.FullName, "Forg.sln")) then dir.FullName
+        elif isNull dir.Parent then failwith "Cannot find the repository root (Forg.sln)"
+        else up dir.Parent
+
+    up (DirectoryInfo AppContext.BaseDirectory)
+
+let private dir name = Path.Combine(repoRoot, "tests", name)
+
+let private sources name =
+    Directory.GetFiles(dir name, "*.forg")
+    |> Array.sort
+    |> Array.map (fun f -> [| box (Path.GetFileNameWithoutExtension f) |])
+
+let private normalize (s: string) = s.Replace("\r\n", "\n").TrimEnd() + "\n"
+
+let private golden (path: string) (actual: string) =
+    let actual = normalize actual
+
+    if updateGolden || not (File.Exists path) then
+        File.WriteAllText(path, actual)
+
+    Assert.Equal(normalize (File.ReadAllText path), actual)
+
+/// A fresh directory for one test's build output and working files.
+let private workDir (name: string) =
+    let d = Path.Combine(Path.GetTempPath(), "forg-tests", name + "-" + string Environment.ProcessId)
+    if Directory.Exists d then Directory.Delete(d, true)
+    Directory.CreateDirectory d |> ignore
+    d
+
+let private relative (path: string) = Path.GetRelativePath(repoRoot, path).Replace('\\', '/')
+
+let private build (name: string) =
+    let file = Path.Combine(dir "programs", name + ".forg")
+    let source = File.ReadAllText file
+    let work = workDir name
+
+    match Driver.build (relative file) source (Path.Combine(work, "bin")) with
+    | Ok dll -> dll, work
+    | Error ds -> failwithf "%s did not compile:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
+
+/// Run a compiled program; returns (stdout, stderr, exit code, elapsed time).
+let private run (dll: string) (work: string) (stdin: string option) (dumpGraph: bool) =
+    let psi = ProcessStartInfo("dotnet")
+    psi.ArgumentList.Add dll
+    psi.WorkingDirectory <- work
+    psi.UseShellExecute <- false
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    psi.RedirectStandardInput <- true
+    if dumpGraph then psi.Environment["FORG_DUMP_GRAPH"] <- "1"
+    let sw = Stopwatch.StartNew()
+    use p = Process.Start psi
+
+    match stdin with
+    | Some text -> p.StandardInput.Write text
+    | None -> ()
+
+    p.StandardInput.Close()
+    let out = p.StandardOutput.ReadToEndAsync()
+    let err = p.StandardError.ReadToEndAsync()
+    p.WaitForExit()
+    sw.Stop()
+    out.Result, err.Result, p.ExitCode, sw.Elapsed
+
+type Programs() =
+    static member Names = sources "programs"
+
+    /// Compile and run every program in tests/programs, comparing stdout with <name>.out.
+    [<Theory>]
+    [<MemberData("Names")>]
+    member _.``program output matches golden file``(name: string) =
+        let dll, work = build name
+        let input = Path.Combine(dir "programs", name + ".in")
+        let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+        let out, err, code, _ = run dll work stdin false
+        Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
+        golden (Path.Combine(dir "programs", name + ".out")) out
+
+    [<Fact>]
+    member _.``independent effects run in parallel``() =
+        // Three 500 ms sleeps with no dependencies between them.
+        let dll, work = build "parallel"
+        let _, _, _, warmup = run dll work None false
+        let _, _, code, elapsed = run dll work None false
+        Assert.Equal(0, code)
+        Assert.True(elapsed.TotalMilliseconds < 1400.0, sprintf "took %.0f ms (warm-up run %.0f ms), so the sleeps did not overlap" elapsed.TotalMilliseconds warmup.TotalMilliseconds)
+
+    [<Fact>]
+    member _.``continuations do not wait for each other``() =
+        let dll, work = build "continuations"
+        let _, graph, code, _ = run dll work None true
+        Assert.Equal(0, code)
+
+        let reads =
+            graph.Split('\n')
+            |> Array.filter (fun l -> l.Contains "File.readText")
+            |> Array.map (fun l -> l.Substring(l.IndexOf "<-").Trim())
+
+        // Both reads depend on the same barrier only, not on each other.
+        Assert.Equal(2, reads.Length)
+        Assert.Equal(reads[0], reads[1])
+
+type Errors() =
+    static member Names = sources "errors"
+
+    /// Check every file in tests/errors and compare the rendered messages with <name>.txt.
+    [<Theory>]
+    [<MemberData("Names")>]
+    member _.``error message matches golden file``(name: string) =
+        let file = Path.Combine(dir "errors", name + ".forg")
+        let source = File.ReadAllText file
+        let rel = relative file
+
+        match Driver.check rel source with
+        | Ok _ -> failwithf "%s was expected to fail" name
+        | Error ds -> golden (Path.Combine(dir "errors", name + ".txt")) (Driver.renderDiagnostics false rel source ds)

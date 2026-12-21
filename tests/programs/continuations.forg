@@ -1,0 +1,15 @@
+# The two reads are independent and run in parallel; the print needs both results.
+Continuations = module where [
+  main world::World =
+    (File.writeText "a.tmp" "Hello, " world & File.writeText "b.tmp" "world!" world)!
+      |> File.readText "a.tmp" (a ->
+         File.readText "b.tmp" (b ->
+         Console.print (both a b)))
+    where [
+      both a b =
+        match a [
+          Err e -> "error: {e}";
+          Ok x -> match b [ Err e -> "error: {e}"; Ok y -> x ++ y ]
+        ]
+    ]
+]

@@ -1,0 +1,17 @@
+-- TYPE MISMATCH ---------------------------------- tests/errors/if-branches.forg
+
+The two branches of this `if` produce different types of values.
+
+2│   label n::Int = if n > 0 then "positive" else n;
+                                                  ^
+
+The `then` branch has type:
+
+    String
+
+But the `else` branch is:
+
+    Int
+
+Hint: Use `show` or string interpolation like "{x}" to turn an `Int` into a
+`String`.

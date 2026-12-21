@@ -1,0 +1,8 @@
+# `!` makes each print wait for the ones before it.
+Barrier = module where [
+  main world::World =
+    Console.print "one" world ! Console.print "two" ! Console.print "three" ! countdown 3;
+
+  countdown n::Int =
+    if n == 0 then Console.print "liftoff" else Console.print "{n}" ! countdown (n - 1)
+]

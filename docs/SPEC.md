@@ -620,7 +620,45 @@ Prioritert tidlig:
 
 ## 14. Implementasjonsstatus
 
-Bootstrap-kompilatoren er skrevet i F# (.NET 10) med FParsec. Milepælene:
+Bootstrap-kompilatoren er skrevet i F# (.NET 10) med FParsec.
+
+```
+src/Forg.Diagnostics   feilmeldinger i Elm-stil
+src/Forg.Syntax        AST og FParsec-parser
+src/Forg.Types         HM-typesjekker, exhaustiveness, prelude
+src/Forg.Core          kjerne-IR og nedsenking fra AST
+src/Forg.Backend.Cil   CIL via PersistedAssemblyBuilder
+src/Forg.Runtime       (C#) thunks, closures, World-graf, scheduler, innebygde funksjoner
+src/forg               CLI: forg check | build | run [--dump-graph]
+tests/                 golden-tester: programs/*.forg (+ .out/.in) og errors/*.forg (+ .txt)
+```
+
+Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOLDEN=1 dotnet test`.
+
+### Milepæl 1: hva som virker
+- Records, sumtyper, generics, `match` med exhaustiveness-sjekk, `if`, `let`/`where`, lambdaer, currying og
+  strenginterpolasjon.
+- HM-inferens med signaturer og let-polymorfi.
+- World med `!` (postfix og infiks), `&`, fortsettelser som kalles med en gang med lazy løfter, og en parallell
+  scheduler på trådpoolen.
+- Innebygde funksjoner: `Console.print`, `Console.readLine`, `File.readText`, `File.writeText` og `Time.sleep`,
+  pluss et lite utvalg fra `String`, `List`, `Int` og `Float` (se `src/Forg.Types/Prelude.fs`).
+- Elm-aktige feilmeldinger for parsefeil, typefeil, ukjente navn og felt (med forslag), manglende mønstre,
+  World-feil, for mange argumenter, `=` brukt i stedet for `==` og manglende `;`.
+
+### Midlertidige avvik fra designet
+- **Operatorer uten traits:** Operatorene bruker innebygde typebegrensninger (`Num`, `Ord`, `Eq`, `Append`, `WorldLike`)
+  i stedet for implicit-moduler (§4.3). De oppløses dynamisk i runtime.
+- **Strenger:** De bruker .NETs UTF-16-strenger internt. `String.length` teller grafemer.
+- **Feiltyper:** `/` og `%` gir `Result<a, String>`, og `File.readText` gir `Result<String, String>`.
+  Egne feiltyper kommer senere.
+- **EOF:** `Console.readLine` gir `""` ved slutten av input, ikke `Maybe`.
+- **Uferdige konstruksjoner:** Moduler som verdier, signaturer, `implicit`, `try`/`?`, `test`, `import`, `export`,
+  `private`-sjekk og turbofish er ikke implementert ennå.
+- **Ingen halekall:** Kompilatoren lager ikke halekall ennå, så veldig dyp rekursjon i ren kode kan gå tom for stack.
+  Løkker gjennom effekter er trygge.
+
+Milepælene:
 
 1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med
    parallell scheduler og Elm-aktige feilmeldinger.

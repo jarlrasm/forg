@@ -1,0 +1,10 @@
+# Reads names until an empty line. The loop only continues once each line has been read,
+# because the `if` needs the value.
+ReadLine = module where [
+  main world::World =
+    Console.print "Who is there?" world ! greetAll;
+
+  greetAll world::World =
+    Console.readLine (name ->
+      if name == "" then (w -> w) else Console.print "Hello, {name}!" ! greetAll) world
+]

@@ -1,0 +1,21 @@
+-- TYPE MISMATCH ----------------------------- tests/errors/result-unhandled.forg
+
+The 2nd argument to `File.readText` is not what I expect:
+
+3│     File.readText "a.txt" (text -> Console.print text) world
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+This argument is:
+
+    String -> World -> World
+
+But `File.readText` needs the 2nd argument to be:
+
+    Result<String, String> -> World -> World
+
+The difference is that one has `Result<String, String>` where the other has
+`String`.
+
+Hint: This function is given a `Result`, because the operation might fail. Use
+`match` on it to handle both `Ok` and `Err`, like `r -> match r [ Ok text ->
+...; Err e -> ... ]`.

@@ -1,0 +1,4 @@
+Ola is 41
+areas: 12.0 and 7.0
+zero, positive, negative
+show: { name = "Ola", age = 41 } Just [1, 2, 3]

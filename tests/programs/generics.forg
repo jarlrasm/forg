@@ -1,0 +1,31 @@
+# Generic types and functions, lazy lists and higher-order functions.
+Generics = module where [
+  Pair<a, b> = type first::a, second::b;
+  Tree<a> = type | Leaf | Node Tree<a> a Tree<a>;
+
+  swap p = { first = p.second, second = p.first };
+
+  insert x t =
+    match t [
+      Leaf -> Node Leaf x Leaf;
+      Node l v r -> if x < v then Node (insert x l) v r else Node l v (insert x r)
+    ];
+
+  toList t =
+    match t [
+      Leaf -> [];
+      Node l v r -> toList l ++ [v] ++ toList r
+    ];
+
+  naturals = from 1 where [ from n = List.cons n (from (n + 1)) ];
+
+  len xs = match xs [ [] -> 0; [_, ...rest] -> 1 + len rest ];
+
+  firstOr d xs = match List.head xs [ Just x -> x; Nothing -> d ];
+
+  main world::World =
+    Console.print "{swap { first = 1, second = "one" }}" world
+      ! Console.print "{toList (List.foldl insert Leaf [5, 3, 8, 1, 4])}"
+      ! Console.print "{List.take 5 naturals} {len [1, 2, 3]} {firstOr 0 []}"
+      ! Console.print "{List.map (x -> x * x) (List.range 1 5) |> List.sum}"
+]

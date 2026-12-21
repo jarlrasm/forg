@@ -1,0 +1,10 @@
+-- UNKNOWN NAME ---------------------------------- tests/errors/unknown-name.forg
+
+The `Console` module does not have a `prnt` variable:
+
+3│   main world::World = Console.prnt greting world
+                         ^^^^^^^^^^^^
+
+These names seem close though:
+
+    Console.print

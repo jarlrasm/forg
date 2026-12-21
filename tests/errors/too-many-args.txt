@@ -1,0 +1,13 @@
+-- TOO MANY ARGS -------------------------------- tests/errors/too-many-args.forg
+
+The `Console.print` function expects 2 arguments, but it got 3 instead.
+
+2│   main world::World = Console.print "a" world world
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+After 2 arguments, the result has type:
+
+    World
+
+Hint: The result is already a `World`. Maybe some arguments ended up in the
+wrong place, or you need `&` or `!` to combine effects?

@@ -1,0 +1,5 @@
+WrongArgument = module where [
+  add a::Int b::Int = a + b;
+  total = add 1 "2";
+  main world::World = Console.print "{total}" world
+]

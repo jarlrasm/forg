@@ -1,0 +1,7 @@
+HelloWorld = module where [
+  main world::World =
+    Console.print helloWorld world
+    where [
+      helloWorld = "Hello world!"
+    ]
+]

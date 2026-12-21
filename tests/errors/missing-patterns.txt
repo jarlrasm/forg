@@ -1,0 +1,28 @@
+-- MISSING PATTERNS -------------------------- tests/errors/missing-patterns.forg
+
+This `match` does not have branches for all possibilities:
+
+3│   area s::Shape = match s [ Circle r -> r * r * 3.14 ];
+                     ^^^^^^^
+
+Missing possibilities include:
+
+    Rect _ _
+    Triangle _ _ _
+
+Hint: Forg functions never crash, so every possibility needs a branch. Add
+branches for these, or use `_` to cover the rest.
+
+-- MISSING PATTERNS -------------------------- tests/errors/missing-patterns.forg
+
+This `match` does not have branches for all possibilities:
+
+4│   first xs = match xs [ [x, ...rest] -> x ];
+                ^^^^^^^^
+
+Missing possibilities include:
+
+    []
+
+Hint: Forg functions never crash, so every possibility needs a branch. Add
+branches for these, or use `_` to cover the rest.

@@ -1,0 +1,28 @@
+# Records, sum types, pattern matching and string interpolation.
+Records = module where [
+  Person = type name::String, age::Int;
+  Shape = type | Circle radius::Float | Rect w::Float h::Float;
+
+  older p::Person = { p | age = p.age + 1 };
+
+  area s::Shape =
+    match s [
+      Circle r -> 3.0 * r * r;
+      Rect w h -> w * h
+    ];
+
+  describe n::Int =
+    match n [
+      0 -> "zero";
+      x -> if x > 0 then "positive" else "negative"
+    ];
+
+  main world::World =
+    Console.print "{ola.name} is {(older ola).age}" world
+      ! Console.print "areas: {area (Circle 2.0)} and {area (Rect 2.0 3.5)}"
+      ! Console.print "{describe 0}, {describe 7}, {describe (-3)}"
+      ! Console.print "show: {older ola} {Just [1, 2, 3]}"
+    where [
+      ola = { name = "Ola", age = 40 }
+    ]
+]

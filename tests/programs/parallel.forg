@@ -1,0 +1,7 @@
+# Three sleeps on the same world have no dependencies, so they run at the same time.
+# The barrier makes "done" wait for all of them.
+Parallel = module where [
+  main world::World =
+    (Time.sleep 500 world & Time.sleep 500 world & Time.sleep 500 world)!
+      |> Console.print "done"
+]

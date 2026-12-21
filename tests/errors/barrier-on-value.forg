@@ -1,0 +1,4 @@
+BarrierOnValue = module where [
+  greeting = "Hello"!;
+  main world::World = Console.print greeting world
+]

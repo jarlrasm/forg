@@ -1,0 +1,5 @@
+RecordField = module where [
+  Person = type name::String, age::Int;
+  ola = { name = "Ola", age = 40 };
+  main world::World = Console.print ola.nmae world
+]

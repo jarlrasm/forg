@@ -1,0 +1,11 @@
+-- UNKNOWN FIELD --------------------------------- tests/errors/record-field.forg
+
+This `Person` record does not have a `nmae` field:
+
+4│   main world::World = Console.print ola.nmae world
+                                           ^^^^
+
+It has these fields:
+
+    name
+    age

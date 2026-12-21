@@ -1,0 +1,4 @@
+ResultUnhandled = module where [
+  main world::World =
+    File.readText "a.txt" (text -> Console.print text) world
+]

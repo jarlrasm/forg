@@ -1,0 +1,17 @@
+-- TYPE MISMATCH ------------------------------------ tests/errors/int-float.forg
+
+The right side of (*) is not what I expect:
+
+2│   half n::Int = n * 0.5;
+                       ^^^
+
+It is:
+
+    Float
+
+But (*) needs the right side to be:
+
+    Int
+
+Hint: Forg never converts numbers on its own. Use `Float.round` to turn a
+`Float` into an `Int`.

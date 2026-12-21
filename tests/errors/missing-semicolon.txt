@@ -1,0 +1,11 @@
+-- MISSING SEMICOLON ------------------------ tests/errors/missing-semicolon.forg
+
+It looks like this definition is missing a `;` at the end:
+
+2│   greeting = "Hello"
+                       ^
+
+Definitions inside `[ ]` are separated by `;`, so without it I read the next
+line as part of this definition.
+
+Hint: Add a `;` at the end of this line.

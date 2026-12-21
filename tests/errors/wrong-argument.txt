@@ -1,0 +1,14 @@
+-- TYPE MISMATCH ------------------------------- tests/errors/wrong-argument.forg
+
+The 2nd argument to `add` is not what I expect:
+
+3│   total = add 1 "2";
+                   ^^^
+
+This argument is:
+
+    String
+
+But `add` needs the 2nd argument to be:
+
+    Int

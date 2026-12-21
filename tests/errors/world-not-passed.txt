@@ -1,0 +1,19 @@
+-- TYPE MISMATCH ----------------------------- tests/errors/world-not-passed.forg
+
+The `main` definition has the wrong type:
+
+2│   main world::World = Console.print "Hello"
+     ^^^^
+
+It is:
+
+    World -> World -> World
+
+But `main` must take the `World` and return it:
+
+    World -> World
+
+The difference is that one has `World` where the other has `World -> World`.
+
+Hint: This looks like an effect that still needs a `World`. Did you forget to
+pass the world along as the last argument?

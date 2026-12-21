@@ -1,0 +1,4 @@
+CompareWithEquals = module where [
+  check n::Int = if n = 0 then "zero" else "other";
+  main world::World = Console.print (check 1) world
+]

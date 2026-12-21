@@ -1,0 +1,6 @@
+MissingPatterns = module where [
+  Shape = type | Circle r::Float | Rect w::Float h::Float | Triangle a::Float b::Float c::Float;
+  area s::Shape = match s [ Circle r -> r * r * 3.14 ];
+  first xs = match xs [ [x, ...rest] -> x ];
+  main world::World = Console.print "{area (Circle 1.0)} {first [1]}" world
+]
