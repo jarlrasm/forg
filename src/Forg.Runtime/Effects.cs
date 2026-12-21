@@ -54,24 +54,30 @@ public static class Effects
         }
 
         return barrier.Task.ContinueWith(_ =>
-        {
-            Task[] earlier;
-            lock (chain)
-                earlier = chain.Waiting.Where(e => e.Order < entry.Order && e.Barrier.IsCompleted)
-                    .Select(e => (Task)e.Done.Task).ToArray();
-            Task.WaitAll(earlier);
-            chain.Running.Wait();
-            try
             {
-                return action();
-            }
-            finally
+                Task[] earlier;
+                lock (chain)
+                    earlier = chain.Waiting.Where(e => e.Order < entry.Order && e.Barrier.IsCompleted)
+                        .Select(e => (Task)e.Done.Task).ToArray();
+                return Task.WhenAll(earlier);
+            }, CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default)
+            .Unwrap()
+            .ContinueWith(_ => chain.Running.WaitAsync(), CancellationToken.None,
+                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default)
+            .Unwrap()
+            .ContinueWith(_ =>
             {
-                chain.Running.Release();
-                lock (chain) chain.Waiting.Remove(entry);
-                entry.Done.SetResult();
-            }
-        }, CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
+                try
+                {
+                    return action();
+                }
+                finally
+                {
+                    chain.Running.Release();
+                    lock (chain) chain.Waiting.Remove(entry);
+                    entry.Done.SetResult();
+                }
+            }, CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
     }
 
     public static World Do(object world, string label, Action action, Func<SimulationState, object?> simulate,
