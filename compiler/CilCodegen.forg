@@ -357,7 +357,7 @@ CilCodegen = module where [
     match e [
       Core.CLocal _ -> expr e; Core.CGlobal _ -> expr e; Core.CBuiltin _ -> expr e; Core.CInt _ -> expr e;
       Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e; Core.CLam _ _ -> expr e;
-      Core.CCon _ _ _ [] -> expr e;
+      Core.CCon _ _ _ _ -> expr e;
       Core.CForce _ -> expr e;
       _ ->
         let free = Strictness.freeVars e in

@@ -81,8 +81,10 @@ Parsec = module where [
         Failed consumed e -> Failed consumed e;
         Done x s1 c1 e1 ->
           match run (next x) s1 [
-            Done y s2 c2 e2 -> Done y s2 (c1 || c2) (if c2 then e2 else merge e1 e2);
-            Failed c2 e2 -> Failed (c1 || c2) (if c2 then e2 else merge e1 e2)
+            Done y s2 True e2 -> Done y s2 True e2;
+            Done y s2 False e2 -> Done y s2 c1 (merge e1 e2);
+            Failed True e2 -> Failed True e2;
+            Failed False e2 -> Failed c1 (merge e1 e2)
           ]
       ]);
 
@@ -101,8 +103,10 @@ Parsec = module where [
       match run p s [
         Failed False e1 ->
           match run q s [
-            Done x rest c e2 -> Done x rest c (if c then e2 else merge e1 e2);
-            Failed c e2 -> Failed c (if c then e2 else merge e1 e2)
+            Done x rest True e2 -> Done x rest True e2;
+            Done x rest False e2 -> Done x rest False (merge e1 e2);
+            Failed True e2 -> Failed True e2;
+            Failed False e2 -> Failed False (merge e1 e2)
           ];
         reply -> reply
       ]);
