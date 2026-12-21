@@ -1,0 +1,19 @@
+-- TYPE MISMATCH -------------------------- tests/errors/Lib/Mistyped/dotnet.forg
+
+Something is off with the body of the `Mistyped.describe` definition:
+
+2│   describe n::Int = n + 1
+                       ^^^^^
+
+The body is:
+
+    Int -> Int
+
+But the type annotation on `Mistyped.describe` says it should be:
+
+    Int -> String
+
+The difference is that one has `String` where the other has `Int`.
+
+Hint: Use `show` or string interpolation like "{x}" to turn an `Int` into a
+`String`.

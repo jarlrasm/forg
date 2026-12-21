@@ -1,0 +1,12 @@
+-- MISSING MEMBERS --------------------------- tests/errors/Lib/Store/dotnet.forg
+
+The `Store` module does not have everything the `StoreSig` signature needs:
+
+1│ Store = module where [
+   ^^^^^
+
+These members are missing:
+
+    T :: type
+
+Hint: Add a definition for each of them in tests/errors/Lib/Store/dotnet.forg.

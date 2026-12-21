@@ -1,0 +1,5 @@
+LibraryWrongType = module where [
+  import Lib.Mistyped;
+
+  main world::World = Console.print (Mistyped.describe 1) world
+]

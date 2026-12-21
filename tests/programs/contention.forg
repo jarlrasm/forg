@@ -1,0 +1,8 @@
+Contention = module where [
+  main world::World =
+    Ref.new 0 (counter -> w -> bump counter 2000 w ! Ref.read counter (n -> Console.print "counter = {n}")) world;
+
+  bump counter n::Int =
+    if n == 0 then (w -> w)
+    else Ref.modify counter (x -> x + 1) (_ -> w -> w) & bump counter (n - 1)
+]

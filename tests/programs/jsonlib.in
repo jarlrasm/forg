@@ -1,0 +1,11 @@
+{"name": "forg", "lazy": true, "version": 0.5, "targets": ["dotnet", "wasm"], "tags": {}}
+[1, 2.5e3, -0.25, 1e300, "tab\tand \"quotes\" æ 😀", null]
+  { "b": 2, "a": 1 }
+{"name": "Ada", "age": 36, "tags": ["math", "engines"]}
+{"name": "Ada", "age": 36.5, "tags": []}
+{"name": "Ada", "tags": []}
+"control \u0001 \u001f"
+{"a": 1,}
+[1 2]
+"unterminated
+"\ud83dA \ude00 \ud83d"

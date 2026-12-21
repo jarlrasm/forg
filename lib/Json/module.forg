@@ -1,0 +1,213 @@
+Json = module where [
+  import Parsec;
+
+  Value = type | JNull | JBool Bool | JNumber Float | JString String | JArray List<Value> | JObject List<Field>;
+
+  Field = type name::String, value::Value;
+
+  JsonError = type | SyntaxError String | Expected String Value | MissingField String;
+
+  ToJson<a> = sig where [ toJson :: a -> Value ];
+
+  FromJson<a> = sig where [ fromJson :: Value -> Result<a, JsonError> ];
+
+  pair name::String v::Value = ({ name = name, value = v } :: Field);
+
+  parse text::String =
+    match Parsec.parse document text [
+      Ok v -> Ok v;
+      Err problem -> Err (SyntaxError (Parsec.describe problem))
+    ];
+
+  render v::Value =
+    match v [
+      JNull -> "null";
+      JBool b -> if b then "true" else "false";
+      JNumber n -> renderNumber n;
+      JString s -> quote s;
+      JArray items -> "[" ++ String.join "," (List.map render items) ++ "]";
+      JObject fields -> "\{" ++ String.join "," (List.map (f::Field -> quote f.name ++ ":" ++ render f.value) fields) ++ "}"
+    ];
+
+  encode {T::ToJson<a>} x::a = render (T.toJson x);
+
+  decode {F::FromJson<a>} text::String = andThen F.fromJson (parse text);
+
+  toValue {T::ToJson<a>} x::a = T.toJson x;
+
+  fromValue {F::FromJson<a>} v::Value = F.fromJson v;
+
+  describe e::JsonError =
+    match e [
+      SyntaxError message -> message;
+      Expected what v -> "expected {what}, but got {render v}";
+      MissingField name -> "the field \"{name}\" is missing"
+    ];
+
+  field name::String v::Value =
+    match v [
+      JObject fields -> match List.head (List.filter (f::Field -> f.name == name) fields) [
+        Just f -> Ok f.value;
+        Nothing -> Err (MissingField name)
+      ];
+      _ -> Err (Expected "an object" v)
+    ];
+
+  string v::Value = match v [ JString s -> Ok s; _ -> Err (Expected "a string" v) ];
+
+  float v::Value = match v [ JNumber n -> Ok n; _ -> Err (Expected "a number" v) ];
+
+  int v::Value =
+    match v [
+      JNumber n -> if Int.toFloat (Float.round n) == n then Ok (Float.round n) else Err (Expected "a whole number" v);
+      _ -> Err (Expected "a whole number" v)
+    ];
+
+  bool v::Value = match v [ JBool b -> Ok b; _ -> Err (Expected "true or false" v) ];
+
+  list item v::Value =
+    match v [
+      JArray items -> all item items [];
+      _ -> Err (Expected "an array" v)
+    ];
+
+  private all item values::List<Value> done =
+    match values [
+      [] -> Ok (List.reverse done);
+      [v, ...rest] -> match item v [
+        Ok x -> all item rest (List.cons x done);
+        Err e -> Err e
+      ]
+    ];
+
+  andThen f r =
+    match r [
+      Ok x -> f x;
+      Err e -> Err e
+    ];
+
+  map f r =
+    match r [
+      Ok x -> Ok (f x);
+      Err e -> Err e
+    ];
+
+  implicit ValueJson = module where [ toJson v::Value = v ] :: ToJson<Value>;
+  implicit StringJson = module where [ toJson s::String = JString s ] :: ToJson<String>;
+  implicit IntJson = module where [ toJson n::Int = JNumber (Int.toFloat n) ] :: ToJson<Int>;
+  implicit FloatJson = module where [ toJson n::Float = JNumber n ] :: ToJson<Float>;
+  implicit BoolJson = module where [ toJson b::Bool = JBool b ] :: ToJson<Bool>;
+  implicit ListJson {T::ToJson<a>} = module where [ toJson xs::List<a> = JArray (List.map T.toJson xs) ] :: ToJson<List<a>>;
+
+  implicit ValueFromJson = module where [ fromJson v::Value = Ok v ] :: FromJson<Value>;
+  implicit StringFromJson = module where [ fromJson v::Value = string v ] :: FromJson<String>;
+  implicit IntFromJson = module where [ fromJson v::Value = int v ] :: FromJson<Int>;
+  implicit FloatFromJson = module where [ fromJson v::Value = float v ] :: FromJson<Float>;
+  implicit BoolFromJson = module where [ fromJson v::Value = bool v ] :: FromJson<Bool>;
+  implicit ListFromJson {F::FromJson<a>} = module where [ fromJson v::Value = list F.fromJson v ] :: FromJson<List<a>>;
+
+  private renderNumber n::Float =
+    if n - n != 0.0 then "null"
+    else if Int.toFloat (Float.round n) == n && n < 1000000000000000.0 && n > -1000000000000000.0 then "{Float.round n}"
+    else "{n}";
+
+  private quote s::String = "\"" ++ String.join "" (List.map escapeChar (String.codePoints s)) ++ "\"";
+
+  private escapeChar c::Int =
+    if c == 34 then "\\\""
+    else if c == 92 then "\\\\"
+    else if c == 10 then "\\n"
+    else if c == 13 then "\\r"
+    else if c == 9 then "\\t"
+    else if c == 8 then "\\b"
+    else if c == 12 then "\\f"
+    else if c < 16 then "\\u000" ++ hexDigit c
+    else if c < 32 then "\\u001" ++ hexDigit (c - 16)
+    else String.fromCodePoints [c];
+
+  private hexDigit n::Int = String.slice n (n + 1) "0123456789abcdef";
+
+  private token p = p |> Parsec.skip Parsec.spaces;
+
+  private symbol s::String = token (Parsec.string s);
+
+  private value = token (Parsec.choice [
+    Parsec.map (_ -> JNull) (Parsec.string "null"),
+    Parsec.map (_ -> JBool True) (Parsec.string "true"),
+    Parsec.map (_ -> JBool False) (Parsec.string "false"),
+    Parsec.map JNumber Parsec.float,
+    Parsec.map JString text,
+    Parsec.map JArray (Parsec.between (symbol "[") (symbol "]") (Parsec.sepBy value (symbol ","))),
+    Parsec.map JObject (Parsec.between (symbol "\{") (symbol "}") (Parsec.sepBy member (symbol ",")))
+  ]) |> Parsec.label "a JSON value";
+
+  private member = Parsec.map2 pair (token text |> Parsec.skip (symbol ":")) value;
+
+  private text = Parsec.between (Parsec.char "\"") (Parsec.char "\"") (Parsec.map (parts -> String.join "" parts) (Parsec.many character)) |> Parsec.label "a string";
+
+  private character = Parsec.choice [
+    Parsec.char "\\" |> Parsec.next escape,
+    Parsec.map (c -> String.fromCodePoints [c]) (Parsec.satisfy "a character" (c -> c != 34 && c != 92 && c >= 32))
+  ];
+
+  private escape = Parsec.choice [
+    Parsec.map (_ -> "\"") (Parsec.char "\""),
+    Parsec.map (_ -> "\\") (Parsec.char "\\"),
+    Parsec.map (_ -> "/") (Parsec.char "/"),
+    Parsec.map (_ -> "\n") (Parsec.char "n"),
+    Parsec.map (_ -> "\r") (Parsec.char "r"),
+    Parsec.map (_ -> "\t") (Parsec.char "t"),
+    Parsec.map (_ -> String.fromCodePoints [8]) (Parsec.char "b"),
+    Parsec.map (_ -> String.fromCodePoints [12]) (Parsec.char "f"),
+    Parsec.char "u" |> Parsec.next unicode
+  ] |> Parsec.label "an escape like \\n";
+
+  private unicode = hex4 |> Parsec.andThen (c ->
+    if isHigh c then lowAfter c |> Parsec.attempt |> Parsec.orElse (Parsec.succeed replacement)
+    else if isLow c then Parsec.succeed replacement
+    else Parsec.succeed (String.fromCodePoints [c]));
+
+  private lowAfter high::Int =
+    Parsec.string "\\u" |> Parsec.next hex4 |> Parsec.andThen (low ->
+      if isLow low then Parsec.succeed (String.fromCodePoints [65536 + (high - 55296) * 1024 + (low - 56320)])
+      else Parsec.problem "a low surrogate");
+
+  private isHigh c::Int = c >= 55296 && c < 56320;
+
+  private isLow c::Int = c >= 56320 && c < 57344;
+
+  private replacement = String.fromCodePoints [65533];
+
+  private hex4 = Parsec.map2 (a b -> a * 256 + b) hex2 hex2;
+
+  private hex2 = Parsec.map2 (a b -> a * 16 + b) hex hex;
+
+  private hex = Parsec.satisfy "a hex digit" isHex |> Parsec.map hexValue;
+
+  private isHex c::Int = Char.isDigit c || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+
+  private hexValue c::Int = if c <= 57 then c - 48 else if c >= 97 then c - 87 else c - 55;
+
+  private document = Parsec.succeed (v -> v) |> Parsec.skip Parsec.spaces |> Parsec.keep value |> Parsec.skip Parsec.eof;
+
+  test "parse and render keep the order of fields" =
+    map render (parse "\{ \"b\": 2, \"a\": [1, 2.5, true, null] }") == Ok "\{\"b\":2,\"a\":[1,2.5,true,null]}";
+
+  test "strings are escaped" = render (JString "a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"";
+
+  test "unicode escapes" = parse "\"\\u00e6\\ud83d\\ude00\"" == Ok (JString "\u{e6}\u{1F600}");
+
+  test "a surrogate without its pair becomes U+FFFD" =
+    List.map parse ["\"\\ud83d\\u0041\"", "\"\\ud83dx\"", "\"\\ude00\""]
+      == [Ok (JString "\u{FFFD}A"), Ok (JString "\u{FFFD}x"), Ok (JString "\u{FFFD}")];
+
+  test "syntax errors say where" = parse "[1 2]" == Err (SyntaxError "line 1, column 4: expected `,` or `]`");
+
+  test "encode uses the implicit instances" = encode [1, 2, 3] == "[1,2,3]";
+
+  test "decode a list of strings" = decode "[\"a\", \"b\"]" == Ok ["a", "b"];
+
+  test "decode reports the wrong type" = (decode "[1]" :: Result<List<String>, JsonError>) == Err (Expected "a string" (JNumber 1.0));
+
+  test "field" = andThen (field "x") (parse "\{\"x\": 1}") == Ok (JNumber 1.0)
+]

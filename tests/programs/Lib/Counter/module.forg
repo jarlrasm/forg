@@ -1,0 +1,10 @@
+Counter = module where [
+  CounterSig = sig where [
+    T :: type;
+    zero :: T;
+    next :: T -> T;
+    describe :: T -> String
+  ];
+
+  twice c::T = next (next c)
+]

@@ -1,0 +1,5 @@
+TargetFiles = module where [
+  import Lib.Greeter;
+
+  main world::World = Greeter.greet "Ada" world
+]

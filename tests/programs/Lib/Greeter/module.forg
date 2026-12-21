@@ -1,0 +1,8 @@
+Greeter = module where [
+  GreeterSig = sig where [
+    platform :: String;
+    greet :: String -> World -> World
+  ];
+
+  greeting name::String = "Hello {name} from {platform}"
+]

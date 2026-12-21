@@ -16,6 +16,7 @@ Prelude = module where [
     ({ name = "Ref.write", signature = "Ref<a> -> a -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.modify", signature = "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "simulate", signature = "List<String> -> (World -> World) -> List<Event>", targets = [] } :: Builtin),
+    ({ name = "simulateValue", signature = "List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>", targets = [] } :: Builtin),
     ({ name = "show", signature = "a -> String", targets = [] } :: Builtin),
     ({ name = "compare", signature = "a -> a -> Int", targets = [] } :: Builtin),
     ({ name = "String.length", signature = "String -> Int", targets = [] } :: Builtin),
@@ -69,12 +70,7 @@ Prelude = module where [
     ({ name = "File.writeBytes", signature = "String -> List<Int> -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.list", signature = "String -> (Result<List<String>, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Process.args", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
-    ({ name = "Process.exit", signature = "Int -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
-    ({ name = "Http.serve", signature = "Int -> (List<Request> -> World -> World) -> World -> World", targets = ["dotnet"] } :: Builtin),
-    ({ name = "Http.method", signature = "Request -> String", targets = ["dotnet"] } :: Builtin),
-    ({ name = "Http.path", signature = "Request -> String", targets = ["dotnet"] } :: Builtin),
-    ({ name = "Http.body", signature = "Request -> String", targets = ["dotnet"] } :: Builtin),
-    ({ name = "Http.respond", signature = "Request -> Int -> String -> World -> World", targets = ["dotnet"] } :: Builtin)
+    ({ name = "Process.exit", signature = "Int -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin)
   ];
 
   builtinTypes = [
@@ -88,7 +84,6 @@ Prelude = module where [
     ({ typeName = "Result", arity = 2 } :: BuiltinType),
     ({ typeName = "Event", arity = 0 } :: BuiltinType),
     ({ typeName = "Ref", arity = 1 } :: BuiltinType),
-    ({ typeName = "Request", arity = 0 } :: BuiltinType),
     ({ typeName = "Bytes", arity = 0 } :: BuiltinType)
   ];
 

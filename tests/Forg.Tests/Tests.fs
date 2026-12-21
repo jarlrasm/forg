@@ -167,7 +167,8 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
             let input = Path.Combine(dir "programs", name + ".in")
             let stdin = if File.Exists input then Some(File.ReadAllText input) else None
 
-            let goldenFile = Path.Combine(dir "programs", name + ".out")
+            let wasiGolden = Path.Combine(dir "programs", name + ".wasi.out")
+            let goldenFile = if File.Exists wasiGolden then wasiGolden else Path.Combine(dir "programs", name + ".out")
 
             if not (File.Exists goldenFile) then
                 let dll, dotnetWork = build name
@@ -193,16 +194,48 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
         | Ok _ -> failwithf "%s was expected to fail on wasm" name
         | Error ds -> golden (Path.Combine(dir "errors-wasm", name + ".txt")) (Driver.renderDiagnostics false rel source ds)
 
+type CallbackRule() =
+    let shout =
+        Forg.Runtime.Fn.Of(
+            Func<obj, obj, obj>(fun text k ->
+                box (Forg.Runtime.Fn.Of(Func<obj, obj>(fun w -> Forg.Runtime.Fn.Call(Forg.Runtime.Fn.Call(k, box ((text :?> string) + "!")), w)))))
+        )
+
+    let silent = Forg.Runtime.Fn.Of(Func<obj, obj, obj>(fun _ _ -> box (Forg.Runtime.Fn.Of(Func<obj, obj>(fun w -> w)))))
+
+    [<Fact>]
+    member _.``an Eff<B> passed as Func<A, Task<B>> completes the task with the value given to the continuation``() =
+        // arrange
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<string, Threading.Tasks.Task<string>>>, shout) :?> Func<string, Threading.Tasks.Task<string>>
+
+        // act
+        let result = callback.Invoke("hei").Result
+
+        // assert
+        Assert.Equal("hei!", result)
+
+    [<Fact>]
+    member _.``an Eff<B> that never calls its continuation fails the task``() =
+        // arrange
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<string, Threading.Tasks.Task<string>>>, silent) :?> Func<string, Threading.Tasks.Task<string>>
+
+        // act
+        let task = callback.Invoke("hei")
+
+        // assert
+        Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
+
 type Servers() =
     [<Fact>]
-    member _.``requests arrive as a lazy list and are answered``() =
-        let file = Path.Combine(dir "servers", "counter.forg")
-        let work = workDir "counter"
+    member _.``lib/Http serves real requests on ASP.NET Core``() =
+        // arrange
+        let file = Path.Combine(dir "servers", "http.forg")
+        let work = workDir "http-server"
 
         let dll =
             match Driver.build (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
             | Ok(dll, _) -> dll
-            | Error _ -> failwith "counter.forg did not compile"
+            | Error ds -> failwithf "http.forg did not compile:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
 
         let psi = ProcessStartInfo("dotnet")
         psi.ArgumentList.Add dll
@@ -213,21 +246,115 @@ type Servers() =
 
         try
             use client = new System.Net.Http.HttpClient()
-            let url (path: string) = "http://localhost:18765" + path
+            let url (path: string) = "http://localhost:18766" + path
+
+            let send (request: System.Net.Http.HttpRequestMessage) =
+                let response = client.Send request
+                int response.StatusCode, response.Content.ReadAsStringAsync().Result, response
+
+            let get (path: string) = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path))
 
             let rec first attempts =
                 try
-                    client.GetStringAsync(url "/a").Result
+                    get "/"
                 with _ when attempts > 0 ->
                     Threading.Thread.Sleep 200
                     first (attempts - 1)
 
-            Assert.Equal("GET /a visitor 1", first 50)
-            let post = client.PostAsync(url "/b", new System.Net.Http.StringContent("hi")).Result
-            Assert.Equal("POST /b visitor 2", post.Content.ReadAsStringAsync().Result)
-            Assert.Equal("GET /c visitor 3", client.GetStringAsync(url "/c").Result)
+            // act
+            let root = first 50
+            let visits = [ get "/visits"; get "/visits" ]
+            let user = get "/users/42"
+            let query = get "/query?a=1&b=x%20y"
+            let decoded = [ "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c"; "/query?q=a+b&r=%2B&s=x%2Fy" ] |> List.map get
+
+            let header =
+                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
+                r.Headers.Add("X-Name", "Ada")
+                send r
+
+            let echo =
+                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/echo")
+                r.Content <- new System.Net.Http.StringContent("hæ 😀")
+                send r
+
+            let json (text: string) =
+                let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/double")
+                r.Content <- new System.Net.Http.StringContent(text)
+                send r
+
+            let doubled = json "[1, 2, 3]"
+            let notJson = json "[1, "
+            let missing = get "/no/such/page"
+            let silent = get "/silent"
+            let crash = get "/crash"
+            let afterCrash = get "/"
+
+            let second =
+                let psi2 = ProcessStartInfo("dotnet")
+                psi2.ArgumentList.Add dll
+                psi2.UseShellExecute <- false
+                psi2.RedirectStandardOutput <- true
+                psi2.RedirectStandardError <- true
+                use p = Process.Start psi2
+                let err = p.StandardError.ReadToEndAsync()
+                let exited = p.WaitForExit 20000
+                if not exited then p.Kill()
+                exited, (if exited then p.ExitCode else 0), err.Result
+
+            // assert
+            let status (s, _, _) = s
+            let body (_, b, _) = b
+            Assert.Equal((200, "Hei fra forg"), (status root, body root))
+            Assert.Equal<string list>([ "visitor 1"; "visitor 2" ], visits |> List.map body)
+            Assert.Equal("user 42", body user)
+            let _, _, userResponse = user
+            Assert.Equal("application/json", userResponse.Content.Headers.ContentType.MediaType)
+            Assert.Equal<string seq>([ "yes" ], userResponse.Headers.GetValues "X-Forg")
+            Assert.Equal("a=1,b=x y", body query)
+            Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
+            Assert.Equal("Ada", body header)
+            Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
+            Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
+            let _, _, doubledResponse = doubled
+            Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
+            Assert.Equal(400, status notJson)
+            Assert.StartsWith("InvalidBody", body notJson)
+            Assert.Equal(404, status missing)
+            Assert.Equal((500, "The handler did not respond."), (status silent, body silent))
+            Assert.Equal(500, status crash)
+            Assert.Equal(200, status afterCrash)
+            let exited, code, err = second
+            Assert.True(exited, "a second server on the same port should stop")
+            Assert.NotEqual(0, code)
+            Assert.Contains("forg:", err)
         finally
             server.Kill()
+
+    [<Fact>]
+    member _.``a nullable callback argument becomes a Maybe``() =
+        // arrange
+        let seen = ref null
+        let remember = Forg.Runtime.Fn.Of(Func<obj, obj, obj>(fun v w -> seen.Value <- Forg.Runtime.Thunk.Force v; w))
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<Nullable<int>, Threading.Tasks.Task>>, remember) :?> Func<Nullable<int>, Threading.Tasks.Task>
+
+        // act
+        callback.Invoke(Nullable()).Wait()
+
+        // assert
+        Assert.Equal(box Forg.Runtime.Data.Nothing, seen.Value)
+
+    [<Fact>]
+    member _.``null for a callback argument that cannot be null fails the task with a clear message``() =
+        // arrange
+        let ignoreIt = Forg.Runtime.Fn.Of(Func<obj, obj, obj>(fun _ w -> w))
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<string, Threading.Tasks.Task>>, ignoreIt) :?> Func<string, Threading.Tasks.Task>
+
+        // act
+        let error = Assert.ThrowsAny<exn>(fun () -> callback.Invoke(null).Wait())
+
+        // assert
+        Assert.Contains("was null", error.InnerException.Message)
 
 type CompileTime() =
     let compile name =
@@ -587,7 +714,9 @@ type ForgcPrograms() =
         | Some(output, runErr, runCode) ->
             // assert
             Assert.True((runCode = 0), runErr)
-            Assert.Equal(normalize (File.ReadAllText(Path.ChangeExtension(file, ".out"))), normalize output)
+            let wasiGolden = Path.ChangeExtension(file, ".wasi.out")
+            let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
+            Assert.Equal(normalize (File.ReadAllText golden), normalize output)
 
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end
@@ -655,7 +784,7 @@ type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
             let lowered = ref Unchecked.defaultof<Core.Program>
             let optimized = ref Unchecked.defaultof<Core.Program>
 
-            let parse = time (fun () -> loaded.Value <- (Modules.load Prelude.modules Driver.libraryDirs forgcSource source Parser.parseModule |> Result.toOption).Value)
+            let parse = time (fun () -> loaded.Value <- (Driver.load Prelude.DotNet None forgcSource source |> Result.toOption).Value)
             let check = time (fun () -> checkedModule.Value <- (Check.check Prelude.DotNet loaded.Value.Program |> Result.toOption).Value)
             let lower = time (fun () -> lowered.Value <- Core.lower checkedModule.Value)
             let optimize = time (fun () -> let p, _, _ = PartialEval.optimize lowered.Value in optimized.Value <- Strictness.annotate p)

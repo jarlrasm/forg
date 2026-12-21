@@ -16,11 +16,11 @@ Forgc = module where [
 
   Source = type | Source String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "dotnet", runtime = "Forg.Runtime.dll" } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "dotnet", runtime = "Forg.Runtime.dll", host = Nothing } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -28,6 +28,7 @@ Forgc = module where [
       ["-o", dir, ...rest] -> optionsFrom rest { o | outDir = dir };
       ["--runtime", file, ...rest] -> optionsFrom rest { o | runtime = file };
       ["--target", t, ...rest] -> optionsFrom rest { o | target = if t == "wasm" then "wasi" else t };
+      ["--host", h, ...rest] -> optionsFrom rest { o | host = Just h };
       [a, ...rest] ->
         if String.startsWith "--" a then optionsFrom rest { o | flags = o.flags ++ [a] }
         else if o.command == "" then optionsFrom rest { o | command = a }
@@ -43,7 +44,7 @@ Forgc = module where [
     if (o.command == "types" || o.command == "core" || o.command == "build" || o.command == "check") && o.file != "" then
       File.readText o.file (r ->
         match r [
-          Ok text -> Modules.load preludeModules o.libraries o.file text (result ->
+          Ok text -> Modules.load preludeModules o.libraries (platformOf o) o.file text (result ->
             match result [
               Ok loaded -> if o.command == "core" then coreOf o loaded else if o.command == "build" then buildOf o loaded else if o.command == "check" then checkOf o loaded else typesOf loaded;
               Err p -> report p.second p.first
@@ -53,7 +54,7 @@ Forgc = module where [
     else if o.command == "resolve" && o.file != "" then
       File.readText o.file (r ->
         match r [
-          Ok text -> Modules.load preludeModules o.libraries o.file text (result ->
+          Ok text -> Modules.load preludeModules o.libraries (platformOf o) o.file text (result ->
             match result [
               Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)));
               Err p -> report p.second p.first
@@ -153,6 +154,8 @@ Forgc = module where [
 
   Loaded = type modules::Map<String, Ast.Module>, sources::Map<String, String>;
 
+  private platformOf o::Options = ({ target = o.target, host = o.host } :: Modules.Platform);
+
   private preludeModules = List.map (m::Prelude.ModuleSource -> ({ textName = m.moduleName, textSource = m.text } :: Modules.ModuleText)) Prelude.modules;
 
   private linesOf sources::Map<String, String> file::String =
@@ -181,33 +184,43 @@ Forgc = module where [
         if Map.member path done then load libraries rest done sources k world
         else match Parse.parseModule path text [
           Ok m ->
-            findAll (List.map (candidates libraries path) (importsOf m)) [] (found ->
+            findAll (List.map (Modules.candidateBases libraries path) (importsOf m)) [] (found ->
               load libraries (rest ++ found) (Map.insert path m done) (Map.insert path text sources) k) world;
           Err d -> report (Map.insert path text sources) [d] world
         ]
     ];
 
   private importsOf m::Ast.Module =
-    List.foldl (d acc ->
-      match d [
-        Ast.DModuleImport i -> acc ++ [String.join "/" (List.map (n::Ast.Name -> n.text) i.path) ++ ".forg"];
-        _ -> acc
-      ]) [] m.decls;
-
-  private candidates libraries::List<String> from::String relative::String =
-    List.cons (inFolder (folderOf from) relative) (List.map (d -> d ++ "/" ++ relative) libraries);
-
-  private inFolder folder::String relative::String = if folder == "" then relative else folder ++ "/" ++ relative;
-
-  private folderOf path::String = String.join "/" (Util.dropLast (String.split "/" path));
+    Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls;
 
   private findAll pending::List<List<String>> found::List<Source> k world::World =
     match pending [
       [] -> k found world;
-      [paths, ...rest] -> readFirst paths (r ->
+      [bases, ...rest] -> readImport bases (sources -> findAll rest (found ++ sources) k) world
+    ];
+
+  private readImport bases::List<String> k world::World =
+    match bases [
+      [] -> k [] world;
+      [base, ...rest] -> File.readText (base ++ ".forg") (r ->
         match r [
-          Just source -> findAll rest (found ++ [source]) k;
-          Nothing -> findAll rest found k
+          Ok text -> k [Source (base ++ ".forg") text];
+          Err _ -> File.readText (base ++ "/module.forg") (m ->
+            match m [
+              Ok text -> Modules.targetFiles base (files ->
+                readAll (List.map (f -> base ++ "/" ++ f) files) [Source (base ++ "/module.forg") text] k);
+              Err _ -> readImport rest k
+            ])
+        ]) world
+    ];
+
+  private readAll paths::List<String> found::List<Source> k world::World =
+    match paths [
+      [] -> k found world;
+      [path, ...rest] -> File.readText path (r ->
+        match r [
+          Ok text -> readAll rest (found ++ [Source path text]) k;
+          Err _ -> readAll rest found k
         ]) world
     ];
 

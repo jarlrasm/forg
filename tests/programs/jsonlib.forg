@@ -1,0 +1,43 @@
+JsonLib = module where [
+  import Json;
+
+  Person = type name::String, age::Int, tags::List<String>;
+
+  implicit PersonJson = module where [
+    toJson p::Person = Json.JObject [
+      Json.pair "name" (Json.JString p.name),
+      Json.pair "age" (Json.JNumber (Int.toFloat p.age)),
+      Json.pair "tags" (Json.JArray (List.map Json.JString p.tags))
+    ]
+  ] :: Json.ToJson<Person>;
+
+  implicit PersonFromJson = module where [
+    fromJson v::Json.Value =
+      try Ok ({ name = (Json.field "name" v |> Json.andThen Json.string)?,
+                age = (Json.field "age" v |> Json.andThen Json.int)?,
+                tags = (Json.field "tags" v |> Json.andThen (Json.list Json.string))? } :: Person)
+      catch (e -> Err e)
+  ] :: Json.FromJson<Person>;
+
+  test "person to json" =
+    Json.encode ({ name = "Ola", age = 40, tags = [] } :: Person) == "\{\"name\":\"Ola\",\"age\":40,\"tags\":[]}";
+
+  main world::World = Console.lines (lines -> each lines) world;
+
+  each lines = match lines [
+    [] -> (w -> w);
+    [line, ...rest] -> Console.print (describe line) ! each rest
+  ];
+
+  describe line::String =
+    match Json.parse line [
+      Err e -> "error: " ++ Json.describe e;
+      Ok v -> Json.render v ++ "  " ++ person v
+    ];
+
+  person v::Json.Value =
+    match (Json.fromValue v :: Result<Person, Json.JsonError>) [
+      Ok p -> "person {p.name}, {p.age}: {Json.encode p}";
+      Err e -> "not a person: " ++ Json.describe e
+    ]
+]

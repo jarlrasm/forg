@@ -51,8 +51,7 @@ public sealed class World
 
         if (Pending.IsEmpty) return this;
         var all = Pending.Add(Barrier);
-        var node = new Node("barrier", Task.WhenAll(all.Select(n => n.Task)).ContinueWith(_ => { },
-            TaskContinuationOptions.ExecuteSynchronously));
+        var node = new Node("barrier", Task.WhenAll(all.Select(n => n.Task)));
         Graph.Record(node, all);
         return new World(node, ImmutableList<Node>.Empty);
     }
@@ -63,8 +62,7 @@ public sealed class World
         var pending = a.Pending.AddRange(b.Pending.Where(n => !a.Pending.Contains(n)));
         if (ReferenceEquals(a.Barrier, b.Barrier)) return new World(a.Barrier, pending);
         var both = ImmutableList.Create(a.Barrier, b.Barrier);
-        var node = new Node("join", Task.WhenAll(a.Barrier.Task, b.Barrier.Task).ContinueWith(_ => { },
-            TaskContinuationOptions.ExecuteSynchronously));
+        var node = new Node("join", Task.WhenAll(a.Barrier.Task, b.Barrier.Task));
         Graph.Record(node, both);
         return new World(node, pending);
     }

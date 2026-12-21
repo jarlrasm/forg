@@ -1,0 +1,5 @@
+Chat = module where [
+  import Sockets;
+
+  hello world::World = Sockets.send (Sockets.greeting "chat") world
+]

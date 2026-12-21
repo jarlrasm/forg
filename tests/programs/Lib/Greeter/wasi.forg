@@ -1,0 +1,5 @@
+Greeter = module where [
+  platform = "wasi";
+
+  greet name::String world::World = Console.print (greeting name) world
+]

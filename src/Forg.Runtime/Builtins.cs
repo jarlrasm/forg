@@ -20,6 +20,7 @@ public static class Builtins
             () => Thread.Sleep((int)Int(ms)),
             sim => Simulation.Sleep(Int(ms)))),
         ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
+        ["simulateValue"] = Fn.Of((input, effect) => Simulation.RunValue(input, effect)),
 
         ["Ref.new"] = Fn.Of((value, k, w) => Effects.WithResult(w, "Ref.new",
             () => new Ref(value),
@@ -226,20 +227,6 @@ public static class Builtins
                 Environment.Exit((int)Int(code));
             },
             sim => Simulation.Exit(Int(code)))),
-
-        ["Http.serve"] = Fn.Of((port, k, w) => Effects.WithResult(w, "Http.serve",
-            () => Http.Serve((int)Int(port)),
-            sim => (null, Data.Nil),
-            k)),
-        ["Http.method"] = Fn.Of(r => ((Request)F(r)).Method),
-        ["Http.path"] = Fn.Of(r => ((Request)F(r)).Path),
-        ["Http.body"] = Fn.Of(r => ((Request)F(r)).Body),
-        ["Http.respond"] = Fn.Of((r, status, text, w) =>
-        {
-            var req = (Request)F(r);
-            return Effects.Do(w, "Http.respond", () => req.Respond((int)Int(status), Str(text)),
-                sim => Simulation.DotNet("Http.respond"), req);
-        }),
     };
 
     private static byte[] ByteArray(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();

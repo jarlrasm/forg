@@ -1,0 +1,9 @@
+Counter = module where [
+  T = type count::Int;
+
+  zero = ({ count = 0 } :: T);
+
+  next c::T = { c | count = c.count + 1 };
+
+  describe c::T = "count {c.count}"
+]

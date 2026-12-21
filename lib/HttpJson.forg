@@ -1,0 +1,25 @@
+HttpJson = module where [
+  import Http;
+  import Json;
+
+  ok {T::Json.ToJson<a>} status::Int x::a = Http.text status (Json.encode x) |> Http.withContentType "application/json";
+
+  read {F::Json.FromJson<a>} req::Http.Request k world::World =
+    Http.readText req (r ->
+      match r [
+        Ok text -> match Json.andThen F.fromJson (Json.parse text) [
+          Ok x -> k (Ok x);
+          Err e -> k (Err (Http.InvalidBody (Json.describe e)))
+        ];
+        Err e -> k (Err e)
+      ]) world;
+
+  test "ok renders json" = (ok 201 [1, 2]).body == Http.Text "[1,2]";
+
+  test "read decodes the body" =
+    (Http.simulate [] (req respond -> read req (r::Result<List<Int>, Http.HttpError> ->
+      match r [
+        Ok xs -> respond (ok 200 (List.map (n::Int -> n * 2) xs));
+        Err e -> respond (Http.text 400 "{e}")
+      ])) (Http.post "/" "[1, 2, 3]")).body == Http.Text "[2,4,6]"
+]

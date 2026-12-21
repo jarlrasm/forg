@@ -178,6 +178,7 @@ public static class Interop
         if (u == typeof(ulong)) return v => (ulong)(BigInteger)v;
         if (u == typeof(float)) return v => (float)(double)v;
         if (u == typeof(decimal)) return v => (decimal)(double)v;
+        if (Callbacks.IsCallback(u)) return v => Callbacks.Create(u, v);
         return v => ToNet(v, t);
     }
 
@@ -212,6 +213,7 @@ public static class Interop
         if (t == typeof(double)) return (double)v;
         if (t == typeof(float)) return (float)(double)v;
         if (t == typeof(decimal)) return (decimal)(double)v;
+        if (Callbacks.IsCallback(t)) return Callbacks.Create(t, v);
         if (t.IsArray)
         {
             var element = t.GetElementType()!;

@@ -229,12 +229,230 @@ type private Renamer(own: Exports, prefix: string, imported: Map<string, Exports
 
 let preludePrefix = "<prelude>/"
 
-let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile: string) (rootSource: string) (parse: string -> string -> Result<Module, Diagnostic>) : Result<Loaded, Diagnostic list> =
+type Platform =
+    { Target: string
+      Host: string option }
+
+    member p.Describe =
+        match p.Host with
+        | Some h -> p.Target + " on " + h
+        | None -> p.Target
+
+let targetNames = [ "dotnet"; "wasi"; "browser" ]
+
+let concretePlatforms =
+    [ { Target = "dotnet"; Host = None }
+      { Target = "wasi"; Host = Some "wasmtime" }
+      { Target = "wasi"; Host = Some "node" }
+      { Target = "browser"; Host = None } ]
+
+let describePlatforms (ps: Platform list) =
+    let wasiHosts = ps |> List.filter (fun p -> p.Target = "wasi")
+
+    let names =
+        ps
+        |> List.choose (fun p ->
+            if p.Target = "wasi" then
+                if wasiHosts.Length = 2 then
+                    if p.Host = Some "wasmtime" then Some "wasi" else None
+                else
+                    Some p.Describe
+            else
+                Some p.Target)
+
+    match names with
+    | [] -> "nothing"
+    | [ one ] -> one
+    | _ -> String.Join(", ", List.take (names.Length - 1) names) + ", and " + List.last names
+
+type Location =
+    | SingleFile of string
+    | Folder of string
+
+    member l.Key =
+        match l with
+        | SingleFile f -> f
+        | Folder d -> Path.Combine(d, "module.forg")
+
+let targetFiles (folder: string) =
+    if Directory.Exists folder then
+        Directory.GetFiles(folder, "*.forg")
+        |> Array.map Path.GetFileName
+        |> Array.filter (fun f -> List.contains (f.Split('.').[0]) targetNames)
+        |> Array.sort
+        |> List.ofArray
+    else
+        []
+
+let chooseTargetFile (folder: string) (p: Platform) : string option option =
+    match targetFiles folder with
+    | [] -> Some None
+    | files ->
+        let specific = p.Host |> Option.map (fun h -> p.Target + "." + h + ".forg")
+        let general = p.Target + ".forg"
+
+        match specific with
+        | Some f when List.contains f files -> Some(Some(Path.Combine(folder, f)))
+        | _ when List.contains general files -> Some(Some(Path.Combine(folder, general)))
+        | _ -> None
+
+let rec typeText (t: TypeExpr) =
+    match t with
+    | TName(n, [], _) -> n.Text
+    | TName(n, args, _) -> n.Text + "<" + String.Join(", ", args |> List.map typeText) + ">"
+    | TVar n -> n.Text
+    | TFun((TFun _ as a), b, _) -> "(" + typeText a + ") -> " + typeText b
+    | TFun(a, b, _) -> typeText a + " -> " + typeText b
+
+let checkSignature (m: Module) (span: Span) (memberFile: string) : Decl list * Diagnostic list =
+    let sigName = m.Name.Text + "Sig"
+
+    let signature =
+        m.Decls
+        |> List.tryPick (function
+            | DSigDecl s when s.Name.Text = sigName -> Some s
+            | _ -> None)
+
+    match signature with
+    | None -> m.Decls, []
+    | Some s ->
+        let defined =
+            m.Decls
+            |> List.choose (function
+                | DValue v -> Some v.Name.Text
+                | _ -> None)
+            |> Set.ofList
+
+        let annotated =
+            m.Decls
+            |> List.choose (function
+                | DSig(n, _, _) -> Some n.Text
+                | _ -> None)
+            |> Set.ofList
+
+        let types =
+            m.Decls
+            |> List.choose (function
+                | DType t -> Some t.Name.Text
+                | _ -> None)
+            |> Set.ofList
+
+        let missingTypes = s.Abstract |> List.filter (fun n -> not (types.Contains n.Text)) |> List.map (fun n -> n.Text + " :: type")
+
+        let missing =
+            missingTypes
+            @ (s.Members |> List.filter (fun (n, _) -> not (defined.Contains n.Text)) |> List.map (fun (n, t) -> n.Text + " :: " + typeText t))
+
+        let problems =
+            match missing with
+            | [] -> []
+            | _ ->
+                [ error "MISSING MEMBERS" span
+                      (sprintf "The %s module does not have everything the %s signature needs:" (code m.Name.Text) (code sigName))
+                      [ Text "These members are missing:"
+                        Block(String.Join("\n", missing)) ]
+                      (Some(sprintf "Add a definition for each of them in %s." memberFile)) ]
+
+        let injected =
+            s.Members
+            |> List.filter (fun (n, _) -> defined.Contains n.Text && not (annotated.Contains n.Text))
+            |> List.map (fun (n, t) -> DSig(n, t, n.Span))
+
+        m.Decls @ injected, problems
+
+let private importRelative (imp: ModuleImport) = String.Join("/", imp.Path |> List.map (fun n -> n.Text))
+
+let private candidateBases (libraryDirs: string list) (from: string) (imp: ModuleImport) =
+    let dir = Path.GetDirectoryName from
+    let relative = importRelative imp
+    let local = if String.IsNullOrEmpty dir then relative else Path.Combine(dir, relative)
+    local :: (libraryDirs |> List.map (fun d -> Path.Combine(d, relative)))
+
+let locate (exists: string -> bool) (libraryDirs: string list) (from: string) (imp: ModuleImport) : Location option =
+    candidateBases libraryDirs from imp
+    |> List.tryPick (fun b ->
+        if exists (b + ".forg") then Some(SingleFile(b + ".forg"))
+        elif File.Exists(Path.Combine(b, "module.forg")) then Some(Folder b)
+        else None)
+
+type Support(parse: string -> string -> Result<Module, Diagnostic>, exists: string -> bool, read: string -> string option, libraryDirs: string list) =
+    let imports = Dictionary<string, (string * ModuleImport) list>()
+    let known = Dictionary<string * Platform, bool>()
+
+    let importsOf (file: string) =
+        match imports.TryGetValue file with
+        | true, xs -> xs
+        | _ ->
+            let xs =
+                match read file |> Option.map (parse file) with
+                | Some(Result.Ok m) ->
+                    m.Decls
+                    |> List.choose (function
+                        | DModuleImport i -> Some(file, i)
+                        | _ -> None)
+                | _ -> []
+
+            imports[file] <- xs
+            xs
+
+    member this.Works (location: Location) (p: Platform) : bool =
+        let key = location.Key, p
+
+        match known.TryGetValue key with
+        | true, b -> b
+        | _ ->
+            known[key] <- true
+
+            let files =
+                match location with
+                | SingleFile f -> Some [ f ]
+                | Folder d ->
+                    chooseTargetFile d p
+                    |> Option.map (fun tf -> location.Key :: Option.toList tf)
+
+            let result =
+                match files with
+                | None -> false
+                | Some fs ->
+                    fs
+                    |> List.collect importsOf
+                    |> List.forall (fun (from, imp) ->
+                        match locate exists libraryDirs from imp with
+                        | Some l -> this.Works l p
+                        | None -> true)
+
+            known[key] <- result
+            result
+
+    member this.Supported(location: Location) =
+        concretePlatforms |> List.filter (this.Works location)
+
+let load (prelude: (string * string) list) (libraryDirs: string list) (platform: Platform) (rootFile: string) (rootSource: string) (parse: string -> string -> Result<Module, Diagnostic>) : Result<Loaded, Diagnostic list> =
     let diagnostics = List<Diagnostic>()
     let virtualFiles = prelude |> List.map (fun (name, source) -> preludePrefix + name + ".forg", source) |> Map.ofList
     let modules = Dictionary<string, string * Module>()
     let order = List<string>()
     let byName = Dictionary<string, string>()
+    let exists (p: string) = virtualFiles.ContainsKey p || modules.ContainsKey p || File.Exists p
+    let readFile (p: string) = match virtualFiles.TryFind p with | Some s -> Some s | None -> if File.Exists p then Some(File.ReadAllText p) else None
+    let support = Support(parse, exists, readFile, libraryDirs)
+
+    let parseNamed (name: string) (path: string) (k: Module -> unit) =
+        match readFile path with
+        | None -> ()
+        | Some source ->
+            match parse path source with
+            | Result.Error d -> diagnostics.Add d
+            | Result.Ok m ->
+                if m.Name.Text <> name then
+                    diagnostics.Add(
+                        error "MODULE NAME MISMATCH" m.Name.Span
+                            (sprintf "This file is imported as %s, but the module in it is called %s:" (code name) (code m.Name.Text))
+                            [ Text "The name of the module has to match the name of its file." ]
+                            (Some(sprintf "Rename the module to %s, or the file to %s.forg." name m.Name.Text))
+                    )
+                else
+                    k m
 
     let rec visit (file: string) (m: Module) (stack: string list) =
         modules[file] <- (file, m)
@@ -242,15 +460,9 @@ let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile:
         for d in m.Decls do
             match d with
             | DModuleImport imp ->
-                let dir = Path.GetDirectoryName file
-                let relative = String.Join("/", imp.Path |> List.map (fun n -> n.Text)) + ".forg"
-                let local = if String.IsNullOrEmpty dir then relative else Path.Combine(dir, relative)
-                let candidates = local :: (libraryDirs |> List.map (fun d -> Path.Combine(d, relative)))
-
-                let path =
-                    candidates
-                    |> List.tryFind (fun p -> virtualFiles.ContainsKey p || modules.ContainsKey p || File.Exists p)
-                    |> Option.defaultValue local
+                let candidates = candidateBases libraryDirs file imp |> List.map (fun b -> b + ".forg")
+                let location = locate exists libraryDirs file imp
+                let path = location |> Option.map (fun l -> l.Key) |> Option.defaultValue candidates.Head
 
                 if List.contains path stack then
                     let cycle = (List.rev stack |> List.skipWhile (fun f -> f <> path)) @ [ path ]
@@ -261,12 +473,8 @@ let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile:
                             (Some "Modules cannot import each other. Move what they share into a module that both import.")
                     )
                 elif not (modules.ContainsKey path) then
-                    let source =
-                        match virtualFiles.TryFind path with
-                        | Some s -> Some s
-                        | None -> if File.Exists path then Some(File.ReadAllText path) else None
-
-                    if source.IsNone then
+                    match location with
+                    | None ->
                         let available =
                             let d = if String.IsNullOrEmpty(Path.GetDirectoryName path) then "." else Path.GetDirectoryName path
                             if Directory.Exists d then Directory.GetFiles(d, "*.forg") |> Array.map Path.GetFileNameWithoutExtension |> Array.sort else [||]
@@ -282,38 +490,58 @@ let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile:
                                     | xs -> [ Text "These modules are in that folder:"; Block(String.Join("\n", xs)) ]))
                                 (Some "Imports are relative to the file that imports them (`import Compiler.Lexer;` reads Compiler/Lexer.forg), or to a library folder given with `-I folder` or FORG_PATH.")
                         )
-                    else
-                        match parse path source.Value with
-                        | Result.Error d -> diagnostics.Add d
-                        | Result.Ok imported ->
-                            if imported.Name.Text <> imp.ModuleName then
-                                diagnostics.Add(
-                                    error "MODULE NAME MISMATCH" imported.Name.Span
-                                        (sprintf "This file is imported as %s, but the module in it is called %s:" (code imp.ModuleName) (code imported.Name.Text))
-                                        [ Text "The name of the module has to match the name of its file." ]
-                                        (Some(sprintf "Rename the module to %s, or the file to %s.forg." imp.ModuleName imported.Name.Text))
-                                )
-                            else
-                                match byName.TryGetValue imp.ModuleName with
-                                | true, other when other.StartsWith preludePrefix ->
-                                    diagnostics.Add(
-                                        error "RESERVED MODULE NAME" imported.Name.Span
-                                            (sprintf "%s is the name of a module that every program already has:" (code imp.ModuleName))
-                                            [ Text(sprintf "The built-in %s module is always imported, so another module cannot have that name." (code imp.ModuleName)) ]
-                                            (Some(sprintf "Rename this module (and its file), for example to `My%s`." imp.ModuleName))
-                                    )
-                                | true, other when other <> path ->
-                                    diagnostics.Add(
-                                        error "DUPLICATE MODULE NAME" imp.Span (sprintf "Two different files define a module called %s:" (code imp.ModuleName))
-                                            [ Block(other + "\n" + path) ]
-                                            (Some "Modules are used by their name, so the names have to be different within one program.")
-                                    )
-                                | _ ->
-                                    byName[imp.ModuleName] <- path
-                                    visit path imported (path :: stack)
-                                    order.Add path
-            | _ -> ()
+                    | Some l when not (support.Works l platform) ->
+                        let supported = support.Supported l
+                        let hostless = platform.Host.IsNone && supported |> List.exists (fun p -> p.Target = platform.Target)
 
+                        diagnostics.Add(
+                            error "NOT ON THIS TARGET" imp.Span
+                                (sprintf "The library %s has no implementation for %s:" (code imp.ModuleName) platform.Describe)
+                                [ Text(sprintf "It supports: %s." (describePlatforms supported)) ]
+                                (Some(
+                                    if hostless then
+                                        sprintf "It only works on some %s hosts, so say which one with `--host`." platform.Target
+                                    else
+                                        sprintf "Build for a target it supports, or leave %s out of code meant for %s." imp.ModuleName platform.Describe
+                                ))
+                        )
+                    | Some l ->
+                        let accept (imported: Module) =
+                            match byName.TryGetValue imp.ModuleName with
+                            | true, other when other.StartsWith preludePrefix ->
+                                diagnostics.Add(
+                                    error "RESERVED MODULE NAME" imported.Name.Span
+                                        (sprintf "%s is the name of a module that every program already has:" (code imp.ModuleName))
+                                        [ Text(sprintf "The built-in %s module is always imported, so another module cannot have that name." (code imp.ModuleName)) ]
+                                        (Some(sprintf "Rename this module (and its file), for example to `My%s`." imp.ModuleName))
+                                )
+                            | true, other when other <> path ->
+                                diagnostics.Add(
+                                    error "DUPLICATE MODULE NAME" imp.Span (sprintf "Two different files define a module called %s:" (code imp.ModuleName))
+                                        [ Block(other + "\n" + path) ]
+                                        (Some "Modules are used by their name, so the names have to be different within one program.")
+                                )
+                            | _ ->
+                                byName[imp.ModuleName] <- path
+                                visit path imported (path :: stack)
+                                order.Add path
+
+                        parseNamed imp.ModuleName path (fun common ->
+                            match l with
+                            | SingleFile _ -> accept common
+                            | Folder d ->
+                                match chooseTargetFile d platform with
+                                | Some(Some targetFile) ->
+                                    parseNamed imp.ModuleName targetFile (fun specific ->
+                                        let merged = { common with Decls = common.Decls @ specific.Decls }
+                                        let decls, problems = checkSignature merged specific.Name.Span targetFile
+                                        diagnostics.AddRange problems
+                                        accept { merged with Decls = decls })
+                                | _ ->
+                                    let decls, problems = checkSignature common common.Name.Span path
+                                    diagnostics.AddRange problems
+                                    accept { common with Decls = decls })
+            | _ -> ()
     for name, source in prelude do
         let path = preludePrefix + name + ".forg"
 

@@ -1,6 +1,7 @@
 # Biblioteker (`lib/`)
 
-> Status: `Parsec.forg` virker. `Http` og `Json` er design. Se [SPEC §9.6](../docs/SPEC.md#96-biblioteker-og-mål).
+> Status: `Parsec`, `Json`, `HttpJson` og `Http` på .NET virker. `Http` på Node mangler. Se
+> [SPEC §9.6](../docs/SPEC.md#96-biblioteker-og-mål) og avvikene i SPEC §14.
 
 `lib/` inneholder forg-biblioteker som ikke hører til kjernen. Kjernen er de innebygde funksjonene: `Console`,
 `File`, `String`, `List` og så videre. Bibliotekene er skrevet i forg, oppå `import dotnet`, JS-import og WIT
@@ -40,6 +41,7 @@ lib/
 - **`import Http`** leser `Http.forg`, eller `Http/module.forg` hvis `Http` er en mappe.
 - **Målfiler heter `<mål>.forg` eller `<mål>.<vert>.forg`.** `wasi.forg` gjelder alle wasi-verter, og
   `wasi.node.forg` gjelder bare Node. Den mest spesifikke filen vinner.
+- **API-et er signaturen `<Modul>Sig` i `module.forg`** (`HttpSig`). `module.forg` og målfilen blir én modul.
 - **Målene kommer fra filene.** Et bibliotek støtter de målene og vertene det har en fil for. Det finnes ingen
   manifestfil som kan komme ut av synk med koden. En mappe uten målfiler støtter alle mål.
 - **Samme API på alle mål.** `module.forg` erklærer signaturen. Hver målfil gir en modul som oppfyller den, og
@@ -70,8 +72,8 @@ lib/
 | Bibliotek | dotnet | wasi (wasmtime) | wasi (node) | browser | Status |
 |---|---|---|---|---|---|
 | `Parsec` | ✓ | ✓ | ✓ | ✓ | virker |
-| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | design |
-| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | design (ren forg) |
-| `HttpJson` | ✓ | – | ✓ | – | design (snittet av Http og Json) |
+| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | (`node:http`) | – | virker på .NET, Node er design |
+| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | virker (ren forg) |
+| `HttpJson` | ✓ | – | (✓) | – | virker (snittet av Http og Json) |
 
 Tabellen skal etter hvert genereres av kompilatoren fra filene og avhengighetene.

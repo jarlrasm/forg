@@ -1,0 +1,12 @@
+-- MISSING MEMBERS -------------------------- tests/errors/Lib/Broken/dotnet.forg
+
+The `Broken` module does not have everything the `BrokenSig` signature needs:
+
+1│ Broken = module where [
+   ^^^^^^
+
+These members are missing:
+
+    close :: Int -> World -> World
+
+Hint: Add a definition for each of them in tests/errors/Lib/Broken/dotnet.forg.

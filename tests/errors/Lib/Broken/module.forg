@@ -1,0 +1,6 @@
+Broken = module where [
+  BrokenSig = sig where [
+    open :: String -> Int;
+    close :: Int -> World -> World
+  ]
+]

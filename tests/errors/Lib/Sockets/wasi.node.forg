@@ -1,0 +1,3 @@
+Sockets = module where [
+  send text::String world::World = Console.print text world
+]

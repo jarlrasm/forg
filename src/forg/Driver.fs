@@ -16,8 +16,13 @@ let mutable libraryDirs: string list =
 
 let mutable partialEvaluation = true
 
-let compileFor (target: Prelude.Target) (file: string) (source: string) : Result<Compiled, Diagnostic list> =
-    match Modules.load Prelude.modules libraryDirs file source Parser.parseModule with
+let platform (target: Prelude.Target) (host: string option) : Modules.Platform = { Target = target.Name; Host = host }
+
+let load (target: Prelude.Target) (host: string option) (file: string) (source: string) =
+    Modules.load Prelude.modules libraryDirs (platform target host) file source Parser.parseModule
+
+let compileOn (target: Prelude.Target) (host: string option) (file: string) (source: string) : Result<Compiled, Diagnostic list> =
+    match load target host file source with
     | Result.Error ds -> Result.Error ds
     | Result.Ok loaded ->
         let m = loaded.Program
@@ -35,6 +40,8 @@ let compileFor (target: Prelude.Target) (file: string) (source: string) : Result
                       Warnings = warnings }
             else
                 Result.Error(errors @ warnings)
+
+let compileFor (target: Prelude.Target) (file: string) (source: string) = compileOn target None file source
 
 let compile (file: string) (source: string) = compileFor Prelude.DotNet file source
 
@@ -96,8 +103,8 @@ let private findUse (m: Ast.Module) (name: string) : Span option =
 
     decls m.Decls
 
-let buildWasm (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
-    match compileFor Prelude.Wasi file source with
+let buildWasmOn (host: string option) (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
+    match compileOn Prelude.Wasi host file source with
     | Result.Error ds -> Result.Error ds
     | Result.Ok compiled ->
         try
@@ -122,6 +129,8 @@ let buildWasm (file: string) (source: string) (outDir: string) : Result<string *
                 :: compiled.Warnings
             )
 
+let buildWasm (file: string) (source: string) (outDir: string) = buildWasmOn None file source outDir
+
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with
     | "node" -> "node", [ "--no-warnings"; System.IO.Path.ChangeExtension(wasm, ".mjs") ]
@@ -143,10 +152,10 @@ let parseFiles (file: string) (source: string) : Result<(string * Ast.Module) li
     let parsed = System.Collections.Generic.Dictionary<string, Ast.Module>()
 
     let resolve (from: string) (imp: Ast.ModuleImport) =
-        let dir = System.IO.Path.GetDirectoryName from
-        let relative = System.String.Join("/", imp.Path |> List.map (fun n -> n.Text)) + ".forg"
-        let local = if System.String.IsNullOrEmpty dir then relative else dir + "/" + relative
-        local :: (libraryDirs |> List.map (fun d -> d + "/" + relative)) |> List.tryFind System.IO.File.Exists
+        match Modules.locate System.IO.File.Exists libraryDirs from imp with
+        | Some(Modules.SingleFile f) -> [ f ]
+        | Some(Modules.Folder d) -> System.IO.Path.Combine(d, "module.forg") :: (Modules.targetFiles d |> List.map (fun f -> System.IO.Path.Combine(d, f)))
+        | None -> []
 
     let rec visit (path: string) (text: string) : Diagnostic list =
         match Parser.parseModule path text with
@@ -157,9 +166,8 @@ let parseFiles (file: string) (source: string) : Result<(string * Ast.Module) li
             m.Decls
             |> List.collect (function
                 | Ast.DModuleImport imp ->
-                    match resolve path imp with
-                    | Some p when not (parsed.ContainsKey p) -> visit p (System.IO.File.ReadAllText p)
-                    | _ -> []
+                    resolve path imp
+                    |> List.collect (fun p -> if parsed.ContainsKey p then [] else visit p (System.IO.File.ReadAllText p))
                 | _ -> [])
 
     match visit file source with

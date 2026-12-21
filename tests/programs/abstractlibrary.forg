@@ -1,0 +1,5 @@
+AbstractLibrary = module where [
+  import Lib.Counter;
+
+  main world::World = Console.print (Counter.describe (Counter.twice Counter.zero)) world
+]

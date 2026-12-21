@@ -1,0 +1,12 @@
+Callbacks = module where [
+  import dotnet "System.Threading.Tasks" where [
+    Task.Run :: (World -> World) -> World
+  ];
+
+  main world::World =
+    Console.print "before" world
+      ! Task.Run (w -> Time.sleep 100 w ! Console.print "inside the callback, after a sleep")
+      ! Console.print "after the callback finished"
+      ! Task.Run (w -> Ref.new 1 (r -> Ref.modify r (n -> n + 41) (n -> Console.print "answer {n}")) w)
+      ! Console.print "done"
+]

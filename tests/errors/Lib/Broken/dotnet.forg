@@ -1,0 +1,3 @@
+Broken = module where [
+  open name::String = String.length name
+]

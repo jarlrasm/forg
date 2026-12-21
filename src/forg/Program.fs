@@ -8,12 +8,13 @@ let private usage =
     """forg - the forg compiler
 
 Usage:
-  forg check <file.forg> [--target dotnet|wasm|browser]
+  forg check <file.forg> [--target dotnet|wasm|browser] [--host wasmtime|node]
                                           type check a file for a target (default: dotnet)
-  forg build <file.forg> [-o <dir>] [--target dotnet|wasm]
+  forg build <file.forg> [-o <dir>] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile to <dir>/<Module>.dll or .wasm (default: ./out)
   forg parse <file.forg>                  print the syntax tree of a file and the files it imports
-  forg resolve <file.forg>                print the whole program after imports are resolved
+  forg resolve <file.forg> [--target dotnet|wasm|browser] [--host wasmtime|node]
+                                          print the whole program after imports are resolved
   forg types <file.forg>                  print the type of every top-level definition
   forg core <file.forg> [--strict]        print the program in the core language, before optimisation
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
@@ -21,6 +22,7 @@ Usage:
 
 Options for all commands:
   -I <folder>                             also look for imported modules in <folder> (FORG_PATH works too)
+  --host <host>                           the host a wasm program runs on; picks library files like wasi.node.forg
 
 Run a built program with: dotnet <dir>/<Module>.dll
                       or: wasmtime run -W gc=y,function-references=y,tail-call=y,max-wasm-stack=268435456 --dir . <dir>/<Module>.wasm
@@ -59,6 +61,12 @@ let private targetOption (rest: string list) : Result<Prelude.Target, string> =
         | Some t -> Ok t
         | None -> Error(sprintf "forg: I do not know the target %s. The targets are: dotnet, wasm (or wasi) and browser." name)
 
+let rec private hostOption (rest: string list) =
+    match rest with
+    | "--host" :: v :: _ -> Some v
+    | _ :: tl -> hostOption tl
+    | [] -> None
+
 let private readSource (file: string) =
     if File.Exists file then
         Some(File.ReadAllText file)
@@ -87,7 +95,7 @@ let main argv =
             1
         | _, None -> 1
         | Ok target, Some source ->
-            match Driver.compileFor target file source with
+            match Driver.compileOn target (hostOption rest) file source with
             | Ok compiled ->
                 printDiagnostics file source compiled.Warnings
                 let tests = compiled.Program.Tests.Length
@@ -99,7 +107,7 @@ let main argv =
         match readSource file with
         | None -> 1
         | Some source ->
-            match Modules.load Prelude.modules Driver.libraryDirs file source Parser.parseModule with
+            match Driver.load Prelude.DotNet (hostOption flags) file source with
             | Ok loaded ->
                 match Check.check Prelude.DotNet loaded.Program with
                 | Ok c ->
@@ -113,7 +121,7 @@ let main argv =
         match readSource file with
         | None -> 1
         | Some source ->
-            match Modules.load Prelude.modules Driver.libraryDirs file source Parser.parseModule with
+            match Driver.load Prelude.DotNet None file source with
             | Ok loaded ->
                 match Check.check Prelude.DotNet loaded.Program with
                 | Ok c ->
@@ -123,11 +131,14 @@ let main argv =
                     0
                 | Error ds -> report file source ds
             | Error ds -> report file source ds
-    | [ "resolve"; file ] ->
-        match readSource file with
-        | None -> 1
-        | Some source ->
-            match Modules.load Prelude.modules Driver.libraryDirs file source Parser.parseModule with
+    | "resolve" :: file :: rest ->
+        match targetOption rest, readSource file with
+        | Error message, _ ->
+            eprintfn "%s" message
+            1
+        | _, None -> 1
+        | Ok target, Some source ->
+            match Driver.load target (hostOption rest) file source with
             | Ok loaded ->
                 printf "%s" (Sexp.moduleText file loaded.Program)
                 0
@@ -162,7 +173,7 @@ let main argv =
         | Ok target, Some source ->
             let wasm = target = Prelude.Wasi
 
-            match (if wasm then Driver.buildWasm else Driver.build) file source outDir with
+            match (if wasm then Driver.buildWasmOn (hostOption rest) else Driver.build) file source outDir with
             | Ok(output, warnings) ->
                 printDiagnostics file source warnings
                 printfn "Built %s" output
@@ -196,10 +207,12 @@ let main argv =
             let outDir = Path.Combine(Path.GetTempPath(), "forg-run", Path.GetFileNameWithoutExtension(file) + "-" + string (abs (hash (Path.GetFullPath file))))
 
             if wasm then
-                match Driver.buildWasm file source outDir with
+                let host = option "--host" rest |> Option.defaultValue "wasmtime"
+
+                match Driver.buildWasmOn (Some host) file source outDir with
                 | Ok(output, warnings) ->
                     printDiagnostics file source warnings
-                    Driver.runWasm (option "--host" rest |> Option.defaultValue "wasmtime") output
+                    Driver.runWasm host output
                 | Error ds -> report file source ds
             else
                 match Driver.build file source outDir with
