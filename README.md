@@ -572,3 +572,13 @@ docs/SPEC.md          the language design and the implementation status
 ```
 
 Run the tests with `dotnet test`. Update the golden files with `FORG_UPDATE_GOLDEN=1 dotnet test`.
+
+The tests run in parallel (up to six at a time, set in `tests/Forg.Tests/xunit.runner.json`) and have memory limits,
+so that a program that loops while allocating fails its own test instead of filling the machine's memory:
+
+- the test host uses server GC with 8 heaps and a hard limit of 8 GB (`tests/Forg.Tests/Forg.Tests.fsproj`);
+- every process a test starts gets a 4 GB heap (`DOTNET_GCHeapHardLimit` on .NET, `-W max-memory-size` on wasmtime,
+  `--max-old-space-size` on Node) and is killed with its children after 10 minutes (`Limits` in
+  `tests/Forg.Tests/Tests.fs`).
+
+A full test run can still use several GB, so avoid running more than one or two full runs on the same machine at once.

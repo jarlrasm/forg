@@ -8,6 +8,21 @@
     <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
+  <!-- Server GC on its own makes one GC heap per core and lets them grow freely. Several test runs side by side then
+       filled the machine's memory, so the test host gets a few heaps, a hard limit (8 GB, written in hex because
+       the runtime reads it as hex) and a GC that gives memory back.
+       A runaway test now fails with OutOfMemoryException. The processes the tests start have limits of their own
+       (Limits in Tests.fs). -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="8" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="0x200000000" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <Compile Include="Tests.fs" />
   </ItemGroup>

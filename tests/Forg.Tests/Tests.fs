@@ -3,6 +3,7 @@
 open System
 open System.IO
 open System.Diagnostics
+open System.Runtime
 open Xunit
 open Forg
 
@@ -54,28 +55,61 @@ let private build (name: string) =
     | Ok(dll, _) -> dll, work
     | Error ds -> failwithf "%s did not compile:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
 
-let private run (dll: string) (work: string) (stdin: string option) (dumpGraph: bool) =
-    let psi = ProcessStartInfo("dotnet")
-    psi.ArgumentList.Add dll
-    psi.WorkingDirectory <- work
+/// Limits for every process the tests start. Many tests run at once, and several test runs may run side by side,
+/// so a program that loops while allocating must fail its own test rather than fill the machine's memory.
+module private Limits =
+    /// The most heap one process may use: the .NET GC heap, the wasmtime GC heap, or the V8 heap on Node.
+    let heapMegabytes = 4096L
+    /// How long one process may run before it is killed.
+    let timeout = TimeSpan.FromMinutes 10.0
+
+/// Apply the limits to a process that is about to start.
+let private limit (psi: ProcessStartInfo) =
+    psi.Environment["DOTNET_GCHeapHardLimit"] <- sprintf "0x%X" (Limits.heapMegabytes * 1024L * 1024L)
+
+    match Path.GetFileNameWithoutExtension psi.FileName with
+    | "wasmtime" when psi.ArgumentList.Count > 0 && psi.ArgumentList[0] = "run" ->
+        psi.ArgumentList.Insert(1, "-W")
+        psi.ArgumentList.Insert(2, sprintf "max-memory-size=%d" (Limits.heapMegabytes * 1024L * 1024L))
+    | "node" -> psi.ArgumentList.Insert(0, sprintf "--max-old-space-size=%d" Limits.heapMegabytes)
+    | _ -> ()
+
+    psi
+
+/// Start a process with the limits, give it stdin, and wait for it; returns (stdout, stderr, exit code, elapsed time).
+/// A process that runs past the timeout is killed with its children, and the test fails.
+let private execute (psi: ProcessStartInfo) (stdin: string option) =
+    let psi = limit psi
     psi.UseShellExecute <- false
     psi.RedirectStandardOutput <- true
     psi.RedirectStandardError <- true
     psi.RedirectStandardInput <- true
-    if dumpGraph then psi.Environment["FORG_DUMP_GRAPH"] <- "1"
     let sw = Stopwatch.StartNew()
     use p = Process.Start psi
+    let out = p.StandardOutput.ReadToEndAsync()
+    let err = p.StandardError.ReadToEndAsync()
 
     match stdin with
     | Some text -> p.StandardInput.Write text
     | None -> ()
 
     p.StandardInput.Close()
-    let out = p.StandardOutput.ReadToEndAsync()
-    let err = p.StandardError.ReadToEndAsync()
+
+    if not (p.WaitForExit Limits.timeout) then
+        p.Kill true
+        p.WaitForExit()
+        failwithf "%s %s ran for more than %O and was killed." psi.FileName (String.Join(" ", psi.ArgumentList)) Limits.timeout
+
     p.WaitForExit()
     sw.Stop()
     out.Result, err.Result, p.ExitCode, sw.Elapsed
+
+let private run (dll: string) (work: string) (stdin: string option) (dumpGraph: bool) =
+    let psi = ProcessStartInfo("dotnet")
+    psi.ArgumentList.Add dll
+    psi.WorkingDirectory <- work
+    if dumpGraph then psi.Environment["FORG_DUMP_GRAPH"] <- "1"
+    execute psi stdin
 
 type Programs() =
     static member Names = sources "programs"
@@ -131,21 +165,8 @@ let private runWasm (host: string) (wasm: string) (stdin: string option) =
             psi.ArgumentList.Add a
 
         psi.WorkingDirectory <- Path.GetDirectoryName wasm
-        psi.UseShellExecute <- false
-        psi.RedirectStandardOutput <- true
-        psi.RedirectStandardError <- true
-        psi.RedirectStandardInput <- true
-        use p = Process.Start psi
-
-        match stdin with
-        | Some text -> p.StandardInput.Write text
-        | None -> ()
-
-        p.StandardInput.Close()
-        let out = p.StandardOutput.ReadToEndAsync()
-        let err = p.StandardError.ReadToEndAsync()
-        p.WaitForExit()
-        Some(out.Result, err.Result, p.ExitCode)
+        let out, err, code, _ = execute psi stdin
+        Some(out, err, code)
 
 /// Every program gives the same output on wasm as on .NET (the same golden files).
 let private wasmMatchesGolden (output: Xunit.Abstractions.ITestOutputHelper) (host: string) (name: string) =
@@ -260,7 +281,7 @@ type CallbackRule() =
 let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
     // arrange
     let startInfo () =
-        let psi = serverProcess ()
+        let psi = limit (serverProcess ())
         psi.UseShellExecute <- false
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
@@ -414,6 +435,16 @@ type Servers() =
         // assert
         Assert.Contains("was null", error.InnerException.Message)
 
+type TestHost() =
+    [<Fact>]
+    member _.``the test host has a hard limit on its heap``() =
+        // act
+        let available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes
+
+        // assert
+        Assert.True(GCSettings.IsServerGC)
+        Assert.Equal(8L * 1024L * 1024L * 1024L, available)
+
 type CompileTime() =
     let compile name =
         let file = Path.Combine(dir "programs", name + ".forg")
@@ -486,23 +517,11 @@ let private runIn (cwd: string) (exe: string) (args: string list) (stdin: string
         psi.ArgumentList.Add a
 
     psi.WorkingDirectory <- cwd
-    psi.UseShellExecute <- false
-    psi.RedirectStandardOutput <- true
-    psi.RedirectStandardError <- true
-    psi.RedirectStandardInput <- true
     // forgc keeps a large heap and recurses deeply, so a GC with a few parallel heaps makes it about a third faster.
     // Only a few heaps, since many of these processes run at the same time.
     psi.Environment["DOTNET_gcServer"] <- "1"
     psi.Environment["DOTNET_GCHeapCount"] <- "4"
-    let sw = Stopwatch.StartNew()
-    use p = Process.Start psi
-    p.StandardInput.Write stdin
-    p.StandardInput.Close()
-    let out = p.StandardOutput.ReadToEndAsync()
-    let err = p.StandardError.ReadToEndAsync()
-    p.WaitForExit()
-    sw.Stop()
-    out.Result, err.Result, p.ExitCode, sw.Elapsed
+    execute psi (Some stdin)
 
 let private forgcSource = "compiler/Forgc.forg"
 
