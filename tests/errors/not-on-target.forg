@@ -1,0 +1,4 @@
+# target: browser
+NotOnTarget = module where [
+  main world::World = File.readText "a.txt" (r -> Console.print "read it") world
+]

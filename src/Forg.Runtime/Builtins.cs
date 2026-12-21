@@ -12,38 +12,13 @@ public static class Builtins
     private static string Str(object o) => (string)F(o);
     private static BigInteger Int(object o) => (BigInteger)F(o);
 
-    private static readonly Dictionary<string, object> Table = new()
+    /// <summary>Builtins that exist on every target (Prelude.core).</summary>
+    private static readonly Dictionary<string, object> Core = new()
     {
         // --- effects (each with a real action and a simulated one, see Simulation) ---
         ["Console.print"] = Fn.Of((s, w) => Effects.Do(w, "Console.print",
             () => Console.Out.WriteLine(Str(s)),
             sim => Simulation.Print(Str(s)))),
-        ["Console.readLine"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.readLine",
-            () => Console.In.ReadLine() ?? "",
-            sim => (Simulation.ReadLine, sim.Input.Count > 0 ? sim.Input.Dequeue() : ""),
-            k)),
-        ["File.readText"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.readText",
-            () =>
-            {
-                try
-                {
-                    return Data.Ok(File.ReadAllText(Str(path)));
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    return Data.Err(e.Message);
-                }
-            },
-            sim => (Simulation.ReadFile(Str(path)),
-                sim.Files.TryGetValue(Str(path), out var text) ? Data.Ok(text) : Data.Err($"Could not find file '{Str(path)}'.")),
-            k)),
-        ["File.writeText"] = Fn.Of((path, text, w) => Effects.Do(w, "File.writeText",
-            () => File.WriteAllText(Str(path), Str(text)),
-            sim =>
-            {
-                sim.Files[Str(path)] = Str(text);
-                return Simulation.WriteFile(Str(path), Str(text));
-            })),
         ["Time.sleep"] = Fn.Of((ms, w) => Effects.Do(w, "Time.sleep",
             () => Thread.Sleep((int)Int(ms)),
             sim => Simulation.Sleep(Int(ms)))),
@@ -79,25 +54,6 @@ public static class Builtins
                 return next;
             }
             return Effects.WithResult(w, "Ref.modify", Modify, sim => (null, Modify()), k, re);
-        }),
-
-        // --- events as lazy lists ---
-        ["Console.lines"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.lines",
-            () => Events.Lines(Console.In),
-            sim => (null, Data.FromEnumerable(sim.Input.ToList().Select(s => (object)s))),
-            k)),
-        ["Http.serve"] = Fn.Of((port, k, w) => Effects.WithResult(w, "Http.serve",
-            () => Http.Serve((int)Int(port)),
-            sim => (null, Data.Nil),
-            k)),
-        ["Http.method"] = Fn.Of(r => ((Request)F(r)).Method),
-        ["Http.path"] = Fn.Of(r => ((Request)F(r)).Path),
-        ["Http.body"] = Fn.Of(r => ((Request)F(r)).Body),
-        ["Http.respond"] = Fn.Of((r, status, text, w) =>
-        {
-            var req = (Request)F(r);
-            return Effects.Do(w, "Http.respond", () => req.Respond((int)Int(status), Str(text)),
-                sim => Simulation.DotNet("Http.respond"), req);
         }),
 
         // --- strings ---
@@ -141,6 +97,62 @@ public static class Builtins
         ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate((object)BigInteger.Zero, Prims.Add)),
     };
 
+    /// <summary>
+    /// Builtins that only exist on some targets (Prelude.targetOnly, which says which). The type checker
+    /// rejects them on other targets, so a backend for such a target never sees them.
+    /// </summary>
+    private static readonly Dictionary<string, object> TargetOnly = new()
+    {
+        // --- standard input (dotnet, wasi) ---
+        ["Console.readLine"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.readLine",
+            () => Console.In.ReadLine() ?? "",
+            sim => (Simulation.ReadLine, sim.Input.Count > 0 ? sim.Input.Dequeue() : ""),
+            k)),
+        ["Console.lines"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.lines",
+            () => Events.Lines(Console.In),
+            sim => (null, Data.FromEnumerable(sim.Input.ToList().Select(s => (object)s))),
+            k)),
+
+        // --- files (dotnet, wasi) ---
+        ["File.readText"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.readText",
+            () =>
+            {
+                try
+                {
+                    return Data.Ok(File.ReadAllText(Str(path)));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return Data.Err(e.Message);
+                }
+            },
+            sim => (Simulation.ReadFile(Str(path)),
+                sim.Files.TryGetValue(Str(path), out var text) ? Data.Ok(text) : Data.Err($"Could not find file '{Str(path)}'.")),
+            k)),
+        ["File.writeText"] = Fn.Of((path, text, w) => Effects.Do(w, "File.writeText",
+            () => File.WriteAllText(Str(path), Str(text)),
+            sim =>
+            {
+                sim.Files[Str(path)] = Str(text);
+                return Simulation.WriteFile(Str(path), Str(text));
+            })),
+
+        // --- HTTP server (dotnet) ---
+        ["Http.serve"] = Fn.Of((port, k, w) => Effects.WithResult(w, "Http.serve",
+            () => Http.Serve((int)Int(port)),
+            sim => (null, Data.Nil),
+            k)),
+        ["Http.method"] = Fn.Of(r => ((Request)F(r)).Method),
+        ["Http.path"] = Fn.Of(r => ((Request)F(r)).Path),
+        ["Http.body"] = Fn.Of(r => ((Request)F(r)).Body),
+        ["Http.respond"] = Fn.Of((r, status, text, w) =>
+        {
+            var req = (Request)F(r);
+            return Effects.Do(w, "Http.respond", () => req.Respond((int)Int(status), Str(text)),
+                sim => Simulation.DotNet("Http.respond"), req);
+        }),
+    };
+
     private static object Map(object f, object xs)
     {
         var d = (Data)F(xs);
@@ -179,10 +191,14 @@ public static class Builtins
     public static object Get(string name)
     {
         if (name.StartsWith("interop:")) return Interop.Get(name["interop:".Length..]);
-        return Table.TryGetValue(name, out var v) ? v : throw new ForgRuntimeException($"Internal error: unknown builtin {name}");
+        return Core.TryGetValue(name, out var v) || TargetOnly.TryGetValue(name, out v) ? v : throw new ForgRuntimeException($"Internal error: unknown builtin {name}");
     }
 
-    public static IEnumerable<string> Names => Table.Keys;
+    public static IEnumerable<string> CoreNames => Core.Keys;
+
+    public static IEnumerable<string> TargetOnlyNames => TargetOnly.Keys;
+
+    public static IEnumerable<string> Names => Core.Keys.Concat(TargetOnly.Keys);
 
     public static object ParseInt(string digits) => BigInteger.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
 }

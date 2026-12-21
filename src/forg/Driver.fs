@@ -9,13 +9,13 @@ type Compiled =
       Module: Ast.Module
       Warnings: Diagnostic list }
 
-/// Parse, type check, lower, evaluate at compile time and run the tests.
+/// Parse, type check for `target`, lower, evaluate at compile time and run the tests.
 /// On failure the diagnostics include errors and any warnings.
-let compile (file: string) (source: string) : Result<Compiled, Diagnostic list> =
+let compileFor (target: Prelude.Target) (file: string) (source: string) : Result<Compiled, Diagnostic list> =
     match Parser.parseModule file source with
     | Result.Error d -> Result.Error [ d ]
     | Result.Ok m ->
-        match Check.check m with
+        match Check.check target m with
         | Result.Error ds -> Result.Error ds
         | Result.Ok checkedModule ->
             let program, warnings, errors = PartialEval.optimize (Core.lower checkedModule)
@@ -27,6 +27,9 @@ let compile (file: string) (source: string) : Result<Compiled, Diagnostic list> 
                       Warnings = warnings }
             else
                 Result.Error(errors @ warnings)
+
+/// Compile for .NET.
+let compile (file: string) (source: string) = compileFor Prelude.DotNet file source
 
 /// Compile a source file to a .NET assembly in `outDir`. Returns the path of the dll and any warnings.
 let build (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
@@ -90,7 +93,7 @@ let private findUse (m: Ast.Module) (name: string) : Span option =
 
 /// Compile a source file to WebAssembly in `outDir`. Returns the path of the .wasm file and any warnings.
 let buildWasm (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
-    match compile file source with
+    match compileFor Prelude.Wasi file source with
     | Result.Error ds -> Result.Error ds
     | Result.Ok compiled ->
         try

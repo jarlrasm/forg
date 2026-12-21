@@ -483,7 +483,26 @@ test "hilser med navn" =
 
 ### 9.1 Standardbibliotek
 Et felles standardbibliotek (`Console`, `File`, `Http`, `Time`, `Random` …) med implementasjon per mål.
-Effekter som ikke finnes på et mål, gir en kompileringsfeil for det målet.
+Målene er `dotnet`, `wasi` (WASI command) og `browser` (wasm i en nettside).
+
+De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelude.targetOnly`):
+
+- **Kjernen finnes på alle mål:** alle rene funksjoner (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`, `simulate`),
+  `Ref.*`, `Time.sleep` og `Console.print` (`console.log` i nettleseren). Et program som bare bruker kjernen,
+  kjører overalt.
+- **Noen mål:** Bruk av en av disse på et mål som mangler den, gir feilen `NOT ON THIS TARGET`.
+
+| Innebygd | dotnet | wasi | browser |
+|---|---|---|---|
+| `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
+| `File.readText`, `File.writeText` | ✓ | ✓ | – |
+| `Http.serve`, `Http.method`, `Http.path`, `Http.body`, `Http.respond` | ✓ | – | – |
+
+En nettside har ikke stdin eller filsystem og kan ikke lytte på en port. Nettleser-spesifikke effekter
+(`Dom.*`, `Html.*`, `fetch`) havner i den andre gruppen når de kommer.
+
+`forg check --target <mål>` sjekker for et mål (standard er `dotnet`). `wasm` er det samme målet som `wasi`, og
+`forg build/run --target wasm` sjekker mot det. Nettleseren har ingen backend ennå.
 
 ### 9.2 Import fra .NET og WIT
 .NET-assemblies og wasm-komponenter (WIT) importeres automatisk fra metadata.

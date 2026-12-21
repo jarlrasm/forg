@@ -1,12 +1,36 @@
 /// Types of the built-in functions. These must agree with Forg.Runtime/Builtins.cs.
+/// They come in two lists: `core` (every target) and `targetOnly` (some targets).
 module Forg.Prelude
 
-let signatures =
-    [ "Console.print", "String -> World -> World"
-      "Console.readLine", "(String -> World -> World) -> World -> World"
-      "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World"
-      "File.writeText", "String -> String -> World -> World"
+/// The platforms forg compiles for.
+type Target =
+    | DotNet
+    | Wasi
+    | Browser
+
+    member t.Name =
+        match t with
+        | DotNet -> "dotnet"
+        | Wasi -> "wasi"
+        | Browser -> "browser"
+
+    static member All = [ DotNet; Wasi; Browser ]
+
+    /// `wasm` is accepted for `wasi`, the target the wasm backend builds for.
+    static member Parse(name: string) =
+        if name = "wasm" then Some Wasi else Target.All |> List.tryFind (fun t -> t.Name = name)
+
+/// Built-in functions that exist on every target. Programs that only use these run anywhere.
+let core =
+    [ // effects every host can do
+      "Console.print", "String -> World -> World"
       "Time.sleep", "Int -> World -> World"
+      "Ref.new", "a -> (Ref<a> -> World -> World) -> World -> World"
+      "Ref.read", "Ref<a> -> (a -> World -> World) -> World -> World"
+      "Ref.write", "Ref<a> -> a -> World -> World"
+      "Ref.modify", "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World"
+      "simulate", "List<String> -> (World -> World) -> List<Event>"
+      // pure
       "show", "a -> String"
       "String.length", "String -> Int"
       "String.trim", "String -> String"
@@ -28,20 +52,27 @@ let signatures =
       "List.reverse", "List<a> -> List<a>"
       "List.take", "Int -> List<a> -> List<a>"
       "List.sum", "List<Int> -> Int"
-      "List.cons", "a -> List<a> -> List<a>"
-      "simulate", "List<String> -> (World -> World) -> List<Event>"
-      "Ref.new", "a -> (Ref<a> -> World -> World) -> World -> World"
-      "Ref.read", "Ref<a> -> (a -> World -> World) -> World -> World"
-      "Ref.write", "Ref<a> -> a -> World -> World"
-      "Ref.modify", "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World"
-      "Console.lines", "(List<String> -> World -> World) -> World -> World"
-      "Http.serve", "Int -> (List<Request> -> World -> World) -> World -> World"
-      "Http.method", "Request -> String"
-      "Http.path", "Request -> String"
-      "Http.body", "Request -> String"
-      "Http.respond", "Request -> Int -> String -> World -> World" ]
+      "List.cons", "a -> List<a> -> List<a>" ]
 
-/// Built-in types and their number of type parameters.
+/// Built-in functions that only exist on some targets, with the targets they exist on.
+/// Using one when compiling for another target is a compile error.
+let targetOnly =
+    let stdin = [ DotNet; Wasi ] // a browser page has no stdin
+    let files = [ DotNet; Wasi ] // a browser page has no filesystem
+    let server = [ DotNet ] // a page cannot listen on a port, and WASI has no sockets to listen on
+
+    [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
+      "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
+      "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
+      "File.writeText", "String -> String -> World -> World", files
+      "Http.serve", "Int -> (List<Request> -> World -> World) -> World -> World", server
+      "Http.method", "Request -> String", server
+      "Http.path", "Request -> String", server
+      "Http.body", "Request -> String", server
+      "Http.respond", "Request -> Int -> String -> World -> World", server ]
+
+/// Built-in types and their number of type parameters. They exist on every target; `Request` is only
+/// useful where `Http.serve` exists, since that is the only way to get one.
 let builtinTypes =
     [ "Int", 0
       "Float", 0

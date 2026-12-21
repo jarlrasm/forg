@@ -165,7 +165,7 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
         let work = workDir (name + "-wasm-" + host)
 
         match Driver.buildWasm (relative file) source (Path.Combine(work, "bin")) with
-        | Error ds when ds |> List.exists (fun d -> d.Title = "NOT AVAILABLE ON WASM") ->
+        | Error ds when ds |> List.exists (fun d -> d.Title = "NOT AVAILABLE ON WASM" || d.Title = "NOT ON THIS TARGET") ->
             output.WriteLine(sprintf "%s uses things that are not available on wasm; skipped." name)
         | Error ds -> failwithf "%s did not compile for wasm:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
         | Ok(wasm, _) ->
@@ -265,10 +265,35 @@ type Errors() =
         let source = File.ReadAllText file
         let rel = relative file
 
+        // A first line `# target: <name>` checks the file for that target instead of .NET.
+        let target =
+            let first = (source.Split '\n').[0].Trim()
+
+            if first.StartsWith "# target:" then
+                match Prelude.Target.Parse(first.Substring("# target:".Length).Trim()) with
+                | Some t -> t
+                | None -> failwithf "%s names an unknown target" name
+            else
+                Prelude.DotNet
+
         let ds =
-            match Driver.compile rel source with
+            match Driver.compileFor target rel source with
             | Ok compiled when not compiled.Warnings.IsEmpty -> compiled.Warnings
             | Ok _ -> failwithf "%s was expected to give errors or warnings" name
             | Error ds -> ds
 
         golden (Path.Combine(dir "errors", name + ".txt")) (Driver.renderDiagnostics false rel source ds)
+
+type BuiltinLists() =
+    /// Every runtime builtin is in exactly one Prelude list, and in the matching runtime table.
+    [<Fact>]
+    member _.``core and target-only builtins agree with the runtime``() =
+        let core = Prelude.core |> List.map fst |> Set.ofList
+        let targetOnly = Prelude.targetOnly |> List.map (fun (n, _, _) -> n) |> Set.ofList
+        // `negate` is used by the compiler for unary minus, not by programs.
+        let runtimeCore = Forg.Runtime.Builtins.CoreNames |> Set.ofSeq |> Set.remove "negate"
+        let runtimeTargetOnly = Forg.Runtime.Builtins.TargetOnlyNames |> Set.ofSeq
+
+        Assert.Empty(Set.intersect core targetOnly)
+        Assert.Equal<Set<string>>(core, runtimeCore)
+        Assert.Equal<Set<string>>(targetOnly, runtimeTargetOnly)

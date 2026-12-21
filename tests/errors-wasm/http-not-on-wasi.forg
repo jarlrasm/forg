@@ -1,0 +1,4 @@
+HttpNotOnWasi = module where [
+  main world::World =
+    Http.serve 8080 (requests -> w -> w) world
+]

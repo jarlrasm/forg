@@ -1,4 +1,4 @@
 NotOnWasm = module where [
-  main world::World =
-    Http.serve 8080 (requests -> w -> w) world
+  import dotnet "System" where [ Environment.GetEnvironmentVariable :: String -> Maybe<String> ];
+  main world::World = Environment.GetEnvironmentVariable "HOME" (r -> w -> w) world
 ]

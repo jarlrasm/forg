@@ -8,7 +8,8 @@ let private usage =
     """forg - the forg compiler
 
 Usage:
-  forg check <file.forg>                  type check a file
+  forg check <file.forg> [--target dotnet|wasm|browser]
+                                          type check a file for a target (default: dotnet)
   forg build <file.forg> [-o <dir>] [--target dotnet|wasm]
                                           compile to <dir>/<Module>.dll or .wasm (default: ./out)
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
@@ -37,6 +38,21 @@ let private report file source (ds: Diagnostics.Diagnostic list) =
     eprintfn "Found %s%s." (plural errors "error") ws
     1
 
+/// The value of `--target`, if it names a known target. `wasi` and `wasm` are the same target.
+let private targetOption (rest: string list) : Result<Prelude.Target, string> =
+    let rec find =
+        function
+        | "--target" :: v :: _ -> Some v
+        | _ :: tl -> find tl
+        | [] -> None
+
+    match find rest with
+    | None -> Ok Prelude.DotNet
+    | Some name ->
+        match Prelude.Target.Parse name with
+        | Some t -> Ok t
+        | None -> Error(sprintf "forg: I do not know the target %s. The targets are: dotnet, wasm (or wasi) and browser." name)
+
 let private readSource (file: string) =
     if File.Exists file then
         Some(File.ReadAllText file)
@@ -47,11 +63,14 @@ let private readSource (file: string) =
 [<EntryPoint>]
 let main argv =
     match List.ofArray argv with
-    | [ "check"; file ] ->
-        match readSource file with
-        | None -> 1
-        | Some source ->
-            match Driver.compile file source with
+    | "check" :: file :: rest ->
+        match targetOption rest, readSource file with
+        | Error message, _ ->
+            eprintfn "%s" message
+            1
+        | _, None -> 1
+        | Ok target, Some source ->
+            match Driver.compileFor target file source with
             | Ok compiled ->
                 printDiagnostics file source compiled.Warnings
                 let tests = compiled.Program.Tests.Length
@@ -67,11 +86,17 @@ let main argv =
             | [] -> None
 
         let outDir = option "-o" rest |> Option.defaultValue "out"
-        let wasm = option "--target" rest = Some "wasm"
+        match targetOption rest, readSource file with
+        | Error message, _ ->
+            eprintfn "%s" message
+            1
+        | Ok Prelude.Browser, _ ->
+            eprintfn "forg: There is no backend for the browser yet. Use `forg check --target browser` to check a program for it."
+            1
+        | _, None -> 1
+        | Ok target, Some source ->
+            let wasm = target = Prelude.Wasi
 
-        match readSource file with
-        | None -> 1
-        | Some source ->
             match (if wasm then Driver.buildWasm else Driver.build) file source outDir with
             | Ok(output, warnings) ->
                 printDiagnostics file source warnings
@@ -92,11 +117,17 @@ let main argv =
             | a :: tl -> a :: others tl
             | [] -> []
 
-        match readSource file with
-        | None -> 1
-        | Some source ->
+        match targetOption rest, readSource file with
+        | Error message, _ ->
+            eprintfn "%s" message
+            1
+        | Ok Prelude.Browser, _ ->
+            eprintfn "forg: There is no backend for the browser yet. Use `forg check --target browser` to check a program for it."
+            1
+        | _, None -> 1
+        | Ok target, Some source ->
             let dumpGraph = List.contains "--dump-graph" rest
-            let wasm = option "--target" rest = Some "wasm"
+            let wasm = target = Prelude.Wasi
             let outDir = Path.Combine(Path.GetTempPath(), "forg-run", Path.GetFileNameWithoutExtension(file) + "-" + string (abs (hash (Path.GetFullPath file))))
 
             if wasm then

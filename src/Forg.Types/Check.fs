@@ -311,7 +311,7 @@ let rec private hasGenericVar (t: Type) =
     | TFn(a, b) -> hasGenericVar a || hasGenericVar b
     | _ -> false
 
-type Checker(m: Module) =
+type Checker(m: Module, target: Prelude.Target) =
     let diagnostics = List<Diagnostic>()
     let ctors = Dictionary<string, CtorInfo>()
     let records = Dictionary<string, RecordInfo>()
@@ -320,6 +320,8 @@ type Checker(m: Module) =
     let recordOf = refDict<Expr, RecordInfo> ()
     let globals = Dictionary<string, Scheme>()
     let builtins = Dictionary<string, Scheme>()
+    /// Target-only builtins that do not exist on this target, with the targets they do exist on.
+    let notOnTarget = Dictionary<string, Prelude.Target list>()
     let mutable skolemId = 0
     /// The enclosing `try` expressions: their error type and the local names in scope at the `try`.
     let mutable tries: (Type * Map<string, Scheme>) list = []
@@ -568,6 +570,19 @@ type Checker(m: Module) =
 
     /// A variable, or `M.member` for a module value `M`.
     let lookupVar (env: Env) (e: Expr) (n: Name) : Type =
+        match notOnTarget.TryGetValue n.Text with
+        | true, targets when not (env.Locals.ContainsKey n.Text || globals.ContainsKey n.Text) ->
+            let names = targets |> List.map (fun t -> t.Name) |> String.concat ", "
+
+            fail (
+                error "NOT ON THIS TARGET" n.Span
+                    (sprintf "%s does not exist on the %s target:" (code n.Text) (code target.Name))
+                    [ Text(sprintf "It only exists on: %s." names)
+                      Text "Everything in the core library works on every target, but this one needs something that not every platform has." ]
+                    (Some "Use only core builtins in code meant for every target, or pass the effect in from target-specific code.")
+            )
+        | _ -> ()
+
         match tryValue env n.Text with
         | Some s -> instantiate s
         | None ->
@@ -1640,12 +1655,21 @@ type Checker(m: Module) =
         declareTypes ()
         this.DeclareImports()
 
-        for name, sigText in Prelude.signatures do
+        let declareBuiltin name sigText =
             let te = Parser.parseType sigText
             currentLevel <- 1
             let t = flexible (Dictionary()) te
             currentLevel <- 0
             builtins[name] <- generalize t
+
+        for name, sigText in Prelude.core do
+            declareBuiltin name sigText
+
+        // Target-only builtins get their types on every target, so a use on the wrong target gives
+        // one clear error instead of an unknown name.
+        for name, sigText, targets in Prelude.targetOnly do
+            declareBuiltin name sigText
+            if not (List.contains target targets) then notOnTarget[name] <- targets
 
         let env = inferGroup emptyEnv m.Decls
 
@@ -1814,6 +1838,6 @@ type Checker(m: Module) =
                   OperatorImplicits = operatorImplicits
                   Imports = imports }
 
-/// Type check a module, together with the prelude (Prelude.source), whose definitions become part of it.
-let check (m: Module) =
-    Checker({ m with Decls = Parser.parseDecls "<prelude>" Prelude.source @ m.Decls }).Run()
+/// Type check a module for a target, together with the prelude (Prelude.source), whose definitions become part of it.
+let check (target: Prelude.Target) (m: Module) =
+    Checker({ m with Decls = Parser.parseDecls "<prelude>" Prelude.source @ m.Decls }, target).Run()

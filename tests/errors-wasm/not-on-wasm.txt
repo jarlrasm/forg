@@ -2,9 +2,9 @@
 
 This program uses something the WebAssembly target does not support:
 
-3│     Http.serve 8080 (requests -> w -> w) world
-       ^^^^^^^^^^
+2│   import dotnet "System" where [ Environment.GetEnvironmentVariable :: String -> Maybe<String> ];
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-`Http.serve` is not available on wasm yet.
+Imported .NET members (`import dotnet`) are not available on wasm.
 
 Hint: Build it for .NET instead (without `--target wasm`).
