@@ -5,11 +5,15 @@ namespace Forg.Runtime;
 
 public sealed class Thunk
 {
+    private const int Pending = 0;
+    private const int Running = 1;
+    private const int Done = 2;
+
     private Func<object[]?, object>? _code;
     public object[]? Env;
     private object? _value;
-    private volatile bool _done;
-    private bool _evaluating;
+    private int _state;
+    private int _owner;
 
     public Thunk(Func<object[]?, object> code, object[]? env)
     {
@@ -20,7 +24,7 @@ public sealed class Thunk
     private Thunk(object value)
     {
         _value = value;
-        _done = true;
+        _state = Done;
     }
 
     public static Thunk Evaluated(object value) => new(value);
@@ -35,27 +39,36 @@ public sealed class Thunk
 
     private object Eval()
     {
-        if (_done) return _value!;
+        if (Volatile.Read(ref _state) == Done) return _value!;
         Budget.Tick?.Invoke();
-        lock (this)
+        var me = Environment.CurrentManagedThreadId;
+        while (true)
         {
-            if (_done) return _value!;
-            if (_evaluating)
+            var seen = Interlocked.CompareExchange(ref _state, Running, Pending);
+            if (seen == Pending) break;
+            if (seen == Done) return _value!;
+            if (Volatile.Read(ref _owner) == me)
                 throw new ForgRuntimeException("This value depends on itself (an infinite loop).");
-            _evaluating = true;
-            try
-            {
-                var result = Force(_code!(Env));
-                _value = result;
-                _done = true;
-                _code = null;
-                Env = null;
-                return result;
-            }
-            finally
-            {
-                _evaluating = false;
-            }
+            var spin = new SpinWait();
+            while (Volatile.Read(ref _state) == Running) spin.SpinOnce();
+        }
+
+        Volatile.Write(ref _owner, me);
+        try
+        {
+            var result = Force(_code!(Env));
+            _value = result;
+            _code = null;
+            Env = null;
+            Volatile.Write(ref _owner, 0);
+            Volatile.Write(ref _state, Done);
+            return result;
+        }
+        catch
+        {
+            Volatile.Write(ref _owner, 0);
+            Volatile.Write(ref _state, Pending);
+            throw;
         }
     }
 }
@@ -159,21 +172,21 @@ public static class Prims
 
     public static object Add(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => x + y,
+        (BigInteger x, BigInteger y) => Int(x + y),
         (double x, double y) => x + y,
         var (x, y) => throw Bad("+", x, y)
     };
 
     public static object Sub(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => x - y,
+        (BigInteger x, BigInteger y) => Int(x - y),
         (double x, double y) => x - y,
         var (x, y) => throw Bad("-", x, y)
     };
 
     public static object Mul(object a, object b) => (F(a), F(b)) switch
     {
-        (BigInteger x, BigInteger y) => x * y,
+        (BigInteger x, BigInteger y) => Int(x * y),
         (double x, double y) => x * y,
         var (x, y) => throw Bad("*", x, y)
     };
@@ -250,8 +263,26 @@ public static class Prims
         return Data.FromEnumerable(items);
     }
 
-    public static object Eq(object a, object b) => Equal(a, b);
-    public static object Neq(object a, object b) => !Equal(a, b);
+    private const int SmallMin = -1024;
+    private const int SmallMax = 262143;
+    private static readonly object?[] SmallInts = new object?[SmallMax - SmallMin + 1];
+
+    public static object Int(BigInteger v)
+    {
+        if (v < SmallMin || v > SmallMax) return v;
+        var i = (int)v - SmallMin;
+        return SmallInts[i] ??= v;
+    }
+
+    public static object IntOf(long v) => Int(new BigInteger(v));
+
+    public static readonly object True = true;
+    public static readonly object False = false;
+
+    public static object Bool(bool b) => b ? True : False;
+
+    public static object Eq(object a, object b) => Bool(Equal(a, b));
+    public static object Neq(object a, object b) => Bool(!Equal(a, b));
 
     public static bool Equal(object a, object b)
     {
@@ -314,14 +345,20 @@ public static class Prims
         return i < s.Length ? 1 : j < t.Length ? -1 : 0;
     }
 
-    public static object Lt(object a, object b) => Compare(a, b) < 0;
-    public static object Le(object a, object b) => Compare(a, b) <= 0;
-    public static object Gt(object a, object b) => Compare(a, b) > 0;
-    public static object Ge(object a, object b) => Compare(a, b) >= 0;
+    public static object Lt(object a, object b) => Bool(Compare(a, b) < 0);
+    public static object Le(object a, object b) => Bool(Compare(a, b) <= 0);
+    public static object Gt(object a, object b) => Bool(Compare(a, b) > 0);
+    public static object Ge(object a, object b) => Bool(Compare(a, b) >= 0);
 
     public static bool IsTrue(object b) => (bool)F(b);
 
     public static object Field(object record, int index) => ((Data)F(record)).Fields[index];
+
+    public static object Copy(object record)
+    {
+        var d = (Data)F(record);
+        return new Data(d.Tag, d.Name, (object[])d.Fields.Clone(), d.FieldNames);
+    }
 
     public static object Update(object record, int index, object value) =>
         ((Data)F(record)).WithField(index, value);

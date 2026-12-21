@@ -233,8 +233,9 @@ Parsec = module where [
     ];
 
   string text::String =
+    let wanted = String.codePoints text in
     Parser (s::State ->
-      match prefix (String.codePoints text) s.input s.pos s [
+      match prefix wanted s.input s.pos s [
         Just state -> Done text state True (none state.pos);
         Nothing -> Failed False (expecting s.pos ("`" ++ text ++ "`"))
       ]);

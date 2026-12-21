@@ -33,7 +33,7 @@ Parse = module where [
       [x, ...rest] -> x == c || elem c rest
     ];
 
-  private oneOf text::String = satisfy "" (c -> elem c (String.codePoints text));
+  private oneOf text::String = let cs = String.codePoints text in satisfy "" (c -> elem c cs);
 
   private isDigit c::Int = c >= 48 && c <= 57;
   private isLower c::Int = (c >= 97 && c <= 122) || c == 95;

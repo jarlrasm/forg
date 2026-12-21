@@ -490,7 +490,7 @@ let private runtimeConfig (frameworks: string list) =
         |> List.map (fun f -> sprintf "      { \"name\": \"%s\", \"version\": \"10.0.0\" }" f)
         |> String.concat ",\n"
 
-    sprintf "{\n  \"runtimeOptions\": {\n    \"tfm\": \"net10.0\",\n    \"frameworks\": [\n%s\n    ]\n  }\n}" entries
+    sprintf "{\n  \"runtimeOptions\": {\n    \"tfm\": \"net10.0\",\n    \"frameworks\": [\n%s\n    ],\n    \"configProperties\": { \"System.GC.Server\": true }\n  }\n}" entries
 
 let private frameworkOf (assemblyQualifiedName: string) =
     match Type.GetType(assemblyQualifiedName, false) with

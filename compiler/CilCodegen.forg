@@ -8,7 +8,7 @@ CilCodegen = module where [
 
   Location = type | Arg | EnvSlot Int | Local Int;
 
-  Job = type | LambdaJob Int List<Int> Int CExpr | ThunkJob Int List<Int> CExpr;
+  Job = type | LambdaJob String Int List<Int> Int CExpr | ThunkJob String Int List<Int> CExpr;
 
   MethodDef = type methodName::String, methodFlags::Int, methodSig::List<Int>, methodBody::List<Int>;
 
@@ -22,6 +22,8 @@ CilCodegen = module where [
     globalFields::Map<String, Int>,
     builtinFields::Map<String, Int>,
     builtinOrder::List<String>,
+    intFields::Map<Int, Int>,
+    intOrder::List<Int>,
     fieldNames::List<String>,
     fieldCount::Int,
     userStrings::Map<String, Int>,
@@ -30,7 +32,8 @@ CilCodegen = module where [
     localSigs::Map<Int, Int>,
     localSigOrder::List<Int>,
     front::List<Job>,
-    back::List<Job>;
+    back::List<Job>,
+    owner::String;
 
   Out<x> = type | Out x Cg;
 
@@ -162,9 +165,13 @@ CilCodegen = module where [
     MemberRow "Barrier" (OnType "Effects") "Barrier" (staticSig [object] [[object]]),
     MemberRow "RunMain" (OnType "Effects") "RunMain" (staticSig [int32] [[object], strings]),
     MemberRow "Equal" (OnType "Prims") "Equal" (staticSig [boolean] [[object], [object]]),
+    MemberRow "Prims.True" (OnType "Prims") "True" (fieldSig [object]),
+    MemberRow "IntOf" (OnType "Prims") "IntOf" (staticSig [object] [[10]]),
+    MemberRow "Prims.False" (OnType "Prims") "False" (fieldSig [object]),
     MemberRow "IsTrue" (OnType "Prims") "IsTrue" (staticSig [boolean] [[object]]),
     MemberRow "Field" (OnType "Prims") "Field" (staticSig [object] [[object], [int32]]),
     MemberRow "Update" (OnType "Prims") "Update" (staticSig [object] [[object], [int32], [object]]),
+    MemberRow "Copy" (OnType "Prims") "Copy" (staticSig [object] [[object]]),
     MemberRow "Concat" (OnType "Prims") "Concat" (staticSig [object] [objects]),
     MemberRow "ShowInterpolated" (OnType "Prims") "ShowInterpolated" (staticSig [object] [[object]]),
     MemberRow "Error.new" (OnType "ForgRuntimeException") ".ctor" (instanceSig [1] [[stringType]])
@@ -218,13 +225,23 @@ CilCodegen = module where [
           C (x::Cg -> match Map.insert n row x.builtinFields [ fields -> match List.cons n x.builtinOrder [ order -> Out row { x | builtinFields = fields, builtinOrder = order } ] ]))
       ]);
 
+  private intField i::Int =
+    get |> andThen (s::Cg ->
+      match Map.get i s.intFields [
+        Just row -> ret row;
+        Nothing -> addField ("I_" ++ show i) |> andThen (row ->
+          C (x::Cg -> match Map.insert i row x.intFields [ fields -> match List.cons i x.intOrder [ order -> Out row { x | intFields = fields, intOrder = order } ] ]))
+      ]);
+
   private newMethod = C (s::Cg -> match s.methodCount [ n -> Out (n + 1) { s | methodCount = n + 1 } ]);
 
   private enqueue job::Job = C (s::Cg -> match s.back [ back -> Out True { s | back = List.cons job back } ]);
 
-  private lambdaMethod free::List<Int> param::Int body::CExpr = newMethod |> andThen (row -> enqueue (LambdaJob row free param body) |> next (ret row));
+  private lambdaMethod free::List<Int> param::Int body::CExpr = newMethod |> andThen (row -> C (s::Cg -> run (enqueue (LambdaJob s.owner row free param body)) s) |> next (ret row));
 
-  private thunkMethod free::List<Int> body::CExpr = newMethod |> andThen (row -> enqueue (ThunkJob row free body) |> next (ret row));
+  private thunkMethod free::List<Int> body::CExpr = newMethod |> andThen (row -> C (s::Cg -> run (enqueue (ThunkJob s.owner row free body)) s) |> next (ret row));
+
+  private ownedBy name::String = C (s::Cg -> match name [ n -> Out True { s | owner = n } ]);
 
   private loadVar v::Int =
     get |> andThen (s::Cg -> match Map.get v s.vars [
@@ -266,12 +283,10 @@ CilCodegen = module where [
       Core.CLocal v -> loadVar v;
       Core.CGlobal n -> C (s::Cg -> match fieldToken (Util.withDefault 0 (Map.get n s.globalFields)) [ token -> run (emit (Cil.ldsfld token)) s ]);
       Core.CBuiltin n -> builtinField n |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
-      Core.CInt i ->
-        if i >= minI64 && i <= maxI64 then emitAll [Cil.LdcI8 i, newobj "BigInteger.new" 0, Cil.box (typeToken "BigInteger")]
-        else ldstr (String.fromInt i) |> next (emit (call "ParseInt" 0));
+      Core.CInt i -> intField i |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CFloat x -> emitAll [Cil.LdcR8 x, Cil.box (typeToken "Double")];
       Core.CString s -> ldstr s;
-      Core.CBool v -> emitAll [Cil.LdcI4 (if v then 1 else 0), Cil.box (typeToken "Boolean")];
+      Core.CBool v -> emit (Cil.ldsfld (member (if v then "Prims.True" else "Prims.False")));
       Core.CApp f x -> expr f |> next (lazy x) |> next (emit (call "Fn.Call" (-1)));
       Core.CLam v body ->
         let free = Strictness.freeVars e in
@@ -300,7 +315,10 @@ CilCodegen = module where [
       Core.CField r i -> expr r |> next (emitAll [Cil.LdcI4 i, call "Field" (-1)]);
       Core.CForce x -> expr x |> next (emit force);
       Core.CUpdate r sets ->
-        expr r |> next (each (u::Core.FieldSet -> emit (Cil.LdcI4 u.setIndex) |> next (lazy u.setValue) |> next (emit (call "Update" (-2)))) sets);
+        expr r |> next (emit (call "Copy" 0))
+          |> next (each (u::Core.FieldSet ->
+              emitAll [Cil.dup, Cil.castclass (typeToken "Data"), Cil.ldfld (member "Data.Fields"), Cil.LdcI4 u.setIndex]
+                |> next (lazy u.setValue) |> next (emit Cil.stelemRef)) sets);
       Core.CConcat parts ->
         newArray (List.length parts) "Object"
           |> next (storeEach (p -> match p [ Core.PText s -> ldstr s; Core.PExpr x -> expr x |> next (emit (call "ShowInterpolated" 0)) ]) parts)
@@ -413,10 +431,10 @@ CilCodegen = module where [
 
   private runJob job::Job =
     match job [
-      LambdaJob row free param body ->
-        startMethod (Map.insert param Arg (envVars free)) |> next (tail body) |> next (endMethod row "l{row}" 145 lambdaSig);
-      ThunkJob row free body ->
-        startMethod (envVars free) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "t{row}" 145 thunkSig)
+      LambdaJob owner row free param body ->
+        ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next (tail body) |> next (endMethod row "{owner}$l{row}" 145 lambdaSig);
+      ThunkJob owner row free body ->
+        ownedBy owner |> next (startMethod (envVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 145 thunkSig)
     ];
 
   private drain =
@@ -435,6 +453,9 @@ CilCodegen = module where [
   private typeInitializer globals::List<Util.Pair<String, Int>> =
     get |> andThen (s::Cg ->
       startMethod Map.empty
+        |> next (each (i ->
+            (if i >= minI64 && i <= maxI64 then emitAll [Cil.LdcI8 i, call "IntOf" 0] else ldstr (String.fromInt i) |> next (emit (call "ParseInt" 0)))
+              |> next (emit (Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get i s.intFields)))))) (List.reverse s.intOrder))
         |> next (each (n -> ldstr n |> next (emitAll [call "Get" 0, Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get n s.builtinFields)))])) (List.reverse s.builtinOrder))
         |> next (each (g::Util.Pair<String, Int> ->
             delegate g.second "Func2.new" |> next (emitAll [Cil.ldnull, newobj "Thunk.new" (-1), Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get g.first s.globalFields)))])) globals)
@@ -455,16 +476,16 @@ CilCodegen = module where [
   private mapThunks gs::List<Core.Global> acc::List<Util.Pair<String, Int>> =
     match gs [
       [] -> ret (List.reverse acc);
-      [g, ...rest] -> thunkMethod [] g.globalExpr |> andThen (row -> mapThunks rest (List.cons (Util.pair g.globalName row) acc))
+      [g, ...rest] -> ownedBy g.globalName |> next (thunkMethod [] g.globalExpr) |> andThen (row -> mapThunks rest (List.cons (Util.pair g.globalName row) acc))
     ];
 
   private start0 = ({
     vars = Map.empty, code = [], labelCount = 0, localCount = 0,
     methods = Map.empty, methodCount = 2,
-    globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], fieldNames = [], fieldCount = 0,
+    globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], fieldNames = [], fieldCount = 0,
     userStrings = Map.empty, usChunks = [[0]], usSize = 1,
     localSigs = Map.empty, localSigOrder = [],
-    front = [], back = []
+    front = [], back = [], owner = ""
   } :: Cg);
 
   compile p::Core.Program =
@@ -516,5 +537,5 @@ CilCodegen = module where [
 
   runtimeConfig frameworks::List<String> =
     let entries = String.join ",\n" (List.map (f -> "      \{ \"name\": \"{f}\", \"version\": \"10.0.0\" }") frameworks) in
-    "\{\n  \"runtimeOptions\": \{\n    \"tfm\": \"net10.0\",\n    \"frameworks\": [\n{entries}\n    ]\n  }\n}"
+    "\{\n  \"runtimeOptions\": \{\n    \"tfm\": \"net10.0\",\n    \"frameworks\": [\n{entries}\n    ],\n    \"configProperties\": \{ \"System.GC.Server\": true }\n  }\n}"
 ]
