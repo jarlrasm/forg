@@ -19,6 +19,7 @@ type Target =
 let core =
     [
       "Console.print", "String -> World -> World"
+      "Console.printError", "String -> World -> World"
       "Time.sleep", "Int -> World -> World"
       "Ref.new", "a -> (Ref<a> -> World -> World) -> World -> World"
       "Ref.read", "Ref<a> -> (a -> World -> World) -> World -> World"
@@ -46,6 +47,7 @@ let core =
       "String.replace", "String -> String -> String -> String"
       "String.repeat", "Int -> String -> String"
       "String.toFloat", "String -> Maybe<Float>"
+      "Float.toBytes", "Float -> List<Int>"
       "Char.isDigit", "Int -> Bool"
       "Char.isAlpha", "Int -> Bool"
       "Char.isAlphaNum", "Int -> Bool"
@@ -70,11 +72,15 @@ let targetOnly =
     let stdin = [ DotNet; Wasi ]
     let files = [ DotNet; Wasi ]
     let server = [ DotNet ]
+    let processes = [ DotNet; Wasi ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
       "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
       "File.writeText", "String -> String -> World -> World", files
+      "File.writeBytes", "String -> List<Int> -> World -> World", files
+      "Process.args", "(List<String> -> World -> World) -> World -> World", processes
+      "Process.exit", "Int -> World -> World", processes
       "Http.serve", "Int -> (List<Request> -> World -> World) -> World -> World", server
       "Http.method", "Request -> String", server
       "Http.path", "Request -> String", server

@@ -13,6 +13,9 @@ public static class Builtins
         ["Console.print"] = Fn.Of((s, w) => Effects.Do(w, "Console.print",
             () => Console.Out.WriteLine(Str(s)),
             sim => Simulation.Print(Str(s)))),
+        ["Console.printError"] = Fn.Of((s, w) => Effects.Do(w, "Console.printError",
+            () => Console.Error.WriteLine(Str(s)),
+            sim => Simulation.PrintError(Str(s)))),
         ["Time.sleep"] = Fn.Of((ms, w) => Effects.Do(w, "Time.sleep",
             () => Thread.Sleep((int)Int(ms)),
             sim => Simulation.Sleep(Int(ms)))),
@@ -89,6 +92,7 @@ public static class Builtins
                 : Data.Nothing;
         }),
 
+        ["Float.toBytes"] = Fn.Of(f => Data.FromEnumerable(BitConverter.GetBytes((double)F(f)).Select(b => (object)new BigInteger(b)))),
         ["Char.isDigit"] = Fn.Of(c => IsAscii(c, ch => ch is >= '0' and <= '9')),
         ["Char.isAlpha"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z')),
         ["Char.isAlphaNum"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')),
@@ -162,6 +166,22 @@ public static class Builtins
                 sim.Files[Str(path)] = Str(text);
                 return Simulation.WriteFile(Str(path), Str(text));
             })),
+        ["File.writeBytes"] = Fn.Of((path, bytes, w) => Effects.Do(w, "File.writeBytes",
+            () => File.WriteAllBytes(Str(path), Bytes(bytes)),
+            sim => Simulation.WriteBytes(Str(path), Bytes(bytes).Length))),
+
+        ["Process.args"] = Fn.Of((k, w) => Effects.WithResult(w, "Process.args",
+            () => Data.FromEnumerable(Environment.GetCommandLineArgs().Skip(1).Select(a => (object)a)),
+            sim => (null, Data.Nil),
+            k)),
+        ["Process.exit"] = Fn.Of((code, w) => Effects.Do(w, "Process.exit",
+            () =>
+            {
+                Console.Out.Flush();
+                Console.Error.Flush();
+                Environment.Exit((int)Int(code));
+            },
+            sim => Simulation.Exit(Int(code)))),
 
         ["Http.serve"] = Fn.Of((port, k, w) => Effects.WithResult(w, "Http.serve",
             () => Http.Serve((int)Int(port)),
@@ -177,6 +197,8 @@ public static class Builtins
                 sim => Simulation.DotNet("Http.respond"), req);
         }),
     };
+
+    private static byte[] Bytes(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
 
     private static int[] CodePoints(string s) => s.EnumerateRunes().Select(r => r.Value).ToArray();
 

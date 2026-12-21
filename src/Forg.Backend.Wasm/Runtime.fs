@@ -17,6 +17,11 @@ let private Tee = LocalTee
 
 let builtinArity =
     [ "Console.print", 2
+      "Console.printError", 2
+      "File.writeBytes", 3
+      "Process.args", 2
+      "Process.exit", 2
+      "Float.toBytes", 1
       "Console.readLine", 2
       "File.readText", 3
       "File.writeText", 3
@@ -76,6 +81,8 @@ type Runtime(b: Builder) =
     let fdClose = b.Import("wasi_snapshot_preview1", "fd_close", [ I32 ], [ I32 ])
     let pollOneoff = b.Import("wasi_snapshot_preview1", "poll_oneoff", [ I32; I32; I32; I32 ], [ I32 ])
     let procExit = b.Import("wasi_snapshot_preview1", "proc_exit", [ I32 ], [])
+    let argsSizesGet = b.Import("wasi_snapshot_preview1", "args_sizes_get", [ I32; I32 ], [ I32 ])
+    let argsGet = b.Import("wasi_snapshot_preview1", "args_get", [ I32; I32 ], [ I32 ])
 
     let a = anyref
     let str = refNull T.Str
@@ -146,6 +153,8 @@ type Runtime(b: Builder) =
     let copyToMem = fn "copyToMem" [ str; I32 ] []
     let readFile = fn "readFile" [ a ] [ a ]
     let writeFile = fn "writeFile" [ a; a ] []
+    let writeBytes = fn "writeBytes" [ a; a ] []
+    let argsList = fn "argsList" [] [ a ]
 
     let mapList = fn "mapList" [ a; a ] [ a ]
     let mapT = b.DeclareWithType("mapT", T.ThunkCode)
@@ -763,6 +772,42 @@ type Runtime(b: Builder) =
               L 3; Call fdClose; Drop ]
         )
 
+        def writeBytes [ refNull T.Str; I32; anyref; I32; refNull T.Str; I32 ] (
+            [ L 0; Call strOf; S 2; L 2; I32Const OutBuf; Call copyToMem
+              I32Const 3; I32Const 1; I32Const OutBuf; L 2; ArrayLen; I32Const 9; I64Const 0x200040L; I64Const 0L; I32Const 0; I32Const 8; Call pathOpen
+              If(NoResult, [ Seq(b.Str "Could not write file '"); L 2; Call concat2 ; Seq(b.Str "'."); Call concat2; Call panic; Unreachable ], [])
+              I32Const 8; I32Load 0; S 3
+              L 1; S 4; I32Const 0; S 5
+              whileLoop [ L 4; forceI; Tee 4; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] [
+                  L 5; I32Const 1; I32Add; S 5; L 4; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; S 4 ]
+              L 5; ArrayNewDefault T.Str; S 6; I32Const 0; S 7; L 1; S 4
+              whileLoop [ L 7; L 5; I32LtS ] [
+                  L 4; forceI; S 4
+                  L 6; L 7; L 4; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; Call intOf; I32WrapI64; ArraySet T.Str
+                  L 4; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; S 4
+                  L 7; I32Const 1; I32Add; S 7 ]
+              L 3; L 6; Call writeStr
+              L 3; Call fdClose; Drop ]
+        )
+
+        def argsList [ I32; I32; I32; I32; refNull T.Str; anyref; I32 ] (
+            [ I32Const FileBuf; I32Const(FileBuf + 4); Call argsSizesGet; Drop
+              I32Const FileBuf; I32Load 0; S 0
+              I32Const(FileBuf + 16); I32Const(FileBuf + 8192); Call argsGet; Drop
+              Call nil; S 5
+              L 0; I32Const 1; I32Sub; S 1
+              whileLoop [ L 1; I32Const 1; I32GeS ] [
+                  L 1; I32Const 4; I32Mul; I32Const(FileBuf + 16); I32Add; I32Load 0; S 2
+                  I32Const 0; S 3
+                  whileLoop [ L 2; L 3; I32Add; I32Load8U 0; I32Const 0; I32Ne ] [ L 3; I32Const 1; I32Add; S 3 ]
+                  L 3; ArrayNewDefault T.Str; S 4; I32Const 0; S 6
+                  whileLoop [ L 6; L 3; I32LtS ] [
+                      L 4; L 6; L 2; L 6; I32Add; I32Load8U 0; ArraySet T.Str; L 6; I32Const 1; I32Add; S 6 ]
+                  L 4; L 5; Call cons; S 5
+                  L 1; I32Const 1; I32Sub; S 1 ]
+              L 5 ]
+        )
+
         def utf8Len [] [
             L 0; I32Const 0x80; I32LtU; If(NoResult, [ I32Const 1; Return ], [])
             L 0; I32Const 0xE0; I32LtU; If(NoResult, [ I32Const 2; Return ], [])
@@ -962,6 +1007,19 @@ type Runtime(b: Builder) =
 
         def "Console.readLine" [ refNull T.Str ] (
             worldArg 1 @ [ Call readLine; S 1; L 1; RefIsNull; If(NoResult, [ Seq(b.Str ""); S 1 ], []) ] @ continueWith 0 [ L 1 ]
+        )
+
+        def "Console.printError" [] (worldArg 1 @ [ I32Const 2 ; Seq(arg 0); Call strOf; Call writeStr; I32Const 2 ; Seq(b.Str "\n"); Call writeStr ] @ world)
+        def "File.writeBytes" [] (worldArg 2 @ arg 0 @ [ Seq(arg 1); Call writeBytes ] @ world)
+        def "Process.args" [] (worldArg 1 @ continueWith 0 [ Call argsList ])
+        def "Process.exit" [] (worldArg 1 @ [ Seq(arg 0); Call intOf; I32WrapI64; Call procExit ] @ world)
+
+        def "Float.toBytes" [ I64; anyref; I32 ] (
+            [ Seq(arg 0); Call floatOf; I64ReinterpretF64; S 1; Call nil; S 2; I32Const 7; S 3
+              whileLoop [ L 3; I32Const 0; I32GeS ] [
+                  L 1; L 3; I64ExtendI32U; I64Const 8L; I64Mul; I64ShrU; I64Const 255L; I64And; Call mkInt; L 2; Call cons; S 2
+                  L 3; I32Const 1; I32Sub; S 3 ]
+              L 2 ]
         )
 
         def "File.readText" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); Call readFile ]))

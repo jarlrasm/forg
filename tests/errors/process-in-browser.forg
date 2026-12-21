@@ -1,0 +1,4 @@
+# target: browser
+ProcessInBrowser = module where [
+  main world::World = Process.exit 1 world
+]

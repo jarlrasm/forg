@@ -1,0 +1,15 @@
+Process = module where [
+  main world::World =
+    Process.args (args -> w ->
+      Console.print "arguments: {args}" w
+        ! Console.printError "this goes to stderr"
+        ! Console.print "bytes of 1.5: {Float.toBytes 1.5}"
+        ! File.writeBytes "bytes.txt" [104, 105, 33]
+        ! File.readText "bytes.txt" (r -> Console.print "read back: {r}")
+        ! Process.exit 0
+        ! Console.print "never printed") world;
+
+  test "float bytes" = Float.toBytes 0.0 == [0, 0, 0, 0, 0, 0, 0, 0] && Float.toBytes (-2.0) == [0, 0, 0, 0, 0, 0, 0, 192];
+
+  test "exit is an event" = simulate [] (w -> Console.printError "e" w ! Process.exit 2) == [PrintError "e", Barrier, Exit 2]
+]

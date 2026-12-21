@@ -1,0 +1,14 @@
+-- NOT ON THIS TARGET ---------------------- tests/errors/process-in-browser.forg
+
+`Process.exit` does not exist on the `browser` target:
+
+3│   main world::World = Process.exit 1 world
+                         ^^^^^^^^^^^^
+
+It only exists on: dotnet, wasi.
+
+Everything in the core library works on every target, but this one needs
+something that not every platform has.
+
+Hint: Use only core builtins in code meant for every target, or pass the effect
+in from target-specific code.

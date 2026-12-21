@@ -31,6 +31,9 @@ public static class Simulation
     public static object Sleep(System.Numerics.BigInteger ms) => new Data(4, "Sleep", [ms]);
     public static readonly object BarrierEvent = new Data(5, "Barrier", []);
     public static object DotNet(string member) => new Data(6, "DotNet", [member]);
+    public static object PrintError(string s) => new Data(7, "PrintError", [s]);
+    public static object WriteBytes(string path, int count) => new Data(8, "WriteBytes", [path, new System.Numerics.BigInteger(count)]);
+    public static object Exit(System.Numerics.BigInteger code) => new Data(9, "Exit", [code]);
 
     public static object Run(object input, object effect)
     {

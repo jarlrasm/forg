@@ -488,7 +488,8 @@ test "hilser med navn" =
 
 - En test som feiler, er en kompileringsfeil. Er testen en sammenligning (`a == b`), viser feilmeldingen begge sidene.
 - `simulate :: List<String> -> (World -> World) -> List<Event>` kjører en effekt mot en falsk World og returnerer
-  effektene som `Event`-verdier: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep` og `Barrier`.
+  effektene som `Event`-verdier: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
+  `PrintError`, `WriteBytes` (sti og antall bytes) og `Exit`. I en simulering er `Process.args` en tom liste.
   - Listen er input til `Console.readLine`. Filsystemet er tomt og simuleres i minnet.
   - Effektene kjøres én om gangen, i den rekkefølgen de legges på World, så resultatet er deterministisk.
   - Det er mulig fordi World bare er en beskrivelse.
@@ -506,17 +507,21 @@ Målene er `dotnet`, `wasi` (WASI command) og `browser` (wasm i en nettside).
 De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelude.targetOnly`):
 
 - **Kjernen finnes på alle mål:** alle rene funksjoner (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`, `simulate`),
-  `Ref.*`, `Time.sleep` og `Console.print` (`console.log` i nettleseren). Et program som bare bruker kjernen,
+  `Ref.*`, `Time.sleep`, `Console.print` (`console.log` i nettleseren) og `Console.printError` (stderr,
+  `console.error` i nettleseren). `Float.toBytes` gir de åtte bytene i et desimaltall, minst signifikante først. Et program som bare bruker kjernen,
   kjører overalt.
 - **Noen mål:** Bruk av en av disse på et mål som mangler den, gir feilen `NOT ON THIS TARGET`.
 
 | Innebygd | dotnet | wasi | browser |
 |---|---|---|---|
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
-| `File.readText`, `File.writeText` | ✓ | ✓ | – |
+| `File.readText`, `File.writeText`, `File.writeBytes` | ✓ | ✓ | – |
+| `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Http.serve`, `Http.method`, `Http.path`, `Http.body`, `Http.respond` | ✓ | – | – |
 
-En nettside har ikke stdin eller filsystem og kan ikke lytte på en port. Nettleser-spesifikke effekter
+En nettside har ikke stdin, filsystem, kommandolinje eller exit-kode og kan ikke lytte på en port.
+`Process.args` gir argumentene uten programnavnet. `Process.exit` avslutter med en gang, så den bør komme etter
+en `!`. Nettleser-spesifikke effekter
 (`Dom.*`, `Html.*`, `fetch`) havner i den andre gruppen når de kommer.
 
 `forg check --target <mål>` sjekker for et mål (standard er `dotnet`). `wasm` er det samme målet som `wasi`, og
