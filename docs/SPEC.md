@@ -1303,10 +1303,15 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
       becoming a thunk.
     - The type initializer is split into small methods and each delegate is made when first used, because one large
       initializer took 400 ms to compile at start.
+    - An `Int` is a boxed `long`; it becomes a `BigInteger` only when it does not fit, and a result that fits again
+      goes back to `long`, so every value has one representation.
+    - Constructors with up to three fields keep them inline (`Data0` to `Data3`, `DataN` with an array above that),
+      and thunks with up to three free variables keep them inline (`Thunk1` to `Thunk3`, `ThunkN`). The thunk code gets
+      the thunk itself. A thunk holds its code and later its value in one field, and its state in one `int`: `0`
+      pending, `-1` done, otherwise the id of the thread that runs it. This cut `forgc` parsing itself from 5.2 GB
+      to 3.9 GB allocated and from 1.1 GB to 0.9 GB peak memory.
   - Both .NET backends (`src/Forg.Backend.Cil` and `compiler/CilCodegen.forg`) do all of this. `forgc` builds itself
     on .NET in about 11 s, down from 37 s on the same machine.
-  - The rest of the time on .NET is mostly allocation: a thunk and an environment array for each lazy argument, and a
-    `Data` object with a separate field array for each constructor.
   - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
   - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
 - **Numbers at introduction:**

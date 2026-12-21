@@ -130,7 +130,7 @@ public static class Builtins
         }),
 
         ["List.length"] = Fn.Of(xs => Prims.IntOf(Data.Enumerate(xs).Count())),
-        ["List.head"] = Fn.Of(xs => F(xs) is Data { Tag: 1 } d ? Data.Just(d.Fields[0]) : Data.Nothing),
+        ["List.head"] = Fn.Of(xs => F(xs) is Data { Tag: 1 } d ? Data.Just(d[0]) : Data.Nothing),
         ["List.map"] = Fn.Of((f, xs) => Map(f, xs)),
         ["List.filter"] = Fn.Of((p, xs) => Filter(p, xs)),
         ["List.foldl"] = Fn.Of((f, acc, xs) =>
@@ -281,9 +281,9 @@ public static class Builtins
     {
         var d = (Data)F(xs);
         if (d.Tag == 0) return Data.Nil;
-        var head = d.Fields[0];
-        var tail = d.Fields[1];
-        return Data.Cons(new Thunk(_ => Fn.Call(f, head), null), new Thunk(_ => Map(f, tail), null));
+        var head = d[0];
+        var tail = d[1];
+        return Data.Cons(new Thunk(_ => Fn.Call(f, head)), new Thunk(_ => Map(f, tail)));
     }
 
     private static object Filter(object p, object xs)
@@ -291,25 +291,25 @@ public static class Builtins
         var d = (Data)F(xs);
         while (d.Tag == 1)
         {
-            var head = d.Fields[0];
-            var tail = d.Fields[1];
+            var head = d[0];
+            var tail = d[1];
             if (Prims.IsTrue(Fn.Call(p, head)))
-                return Data.Cons(head, new Thunk(_ => Filter(p, tail), null));
+                return Data.Cons(head, new Thunk(_ => Filter(p, tail)));
             d = (Data)F(tail);
         }
         return Data.Nil;
     }
 
     private static object Range(BigInteger from, BigInteger to) =>
-        from > to ? Data.Nil : Data.Cons(Prims.Int(from), new Thunk(_ => Range(from + 1, to), null));
+        from > to ? Data.Nil : Data.Cons(Prims.Int(from), new Thunk(_ => Range(from + 1, to)));
 
     private static object Take(BigInteger n, object xs)
     {
         if (n <= 0) return Data.Nil;
         var d = (Data)F(xs);
         if (d.Tag == 0) return Data.Nil;
-        var tail = d.Fields[1];
-        return Data.Cons(d.Fields[0], new Thunk(_ => Take(n - 1, tail), null));
+        var tail = d[1];
+        return Data.Cons(d[0], new Thunk(_ => Take(n - 1, tail)));
     }
 
     public static object Get(string name)

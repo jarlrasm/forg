@@ -12,18 +12,59 @@ open System.Collections.Generic
 open Forg.Core
 open Forg.Runtime
 
-let private thunkCtor = typeof<Thunk>.GetConstructor([| typeof<Func<obj[], obj>>; typeof<obj[]> |])
-let private thunkEnv = typeof<Thunk>.GetField("Env")
+let private inlineThunkSlots = 3
+
+let private thunkType (size: int) =
+    match size with
+    | 0 -> typeof<Thunk>
+    | 1 -> typeof<Thunk1>
+    | 2 -> typeof<Thunk2>
+    | 3 -> typeof<Thunk3>
+    | _ -> typeof<ThunkN>
+
+let private thunkCtor (size: int) =
+    let slots =
+        if size <= inlineThunkSlots then List.replicate size typeof<obj> else [ typeof<obj[]> ]
+
+    (thunkType size).GetConstructor(Array.ofList (typeof<Func<Thunk, obj>> :: slots))
+
+let private thunkSlot (size: int) (i: int) =
+    if size <= inlineThunkSlots then (thunkType size).GetField(sprintf "E%d" i) else typeof<ThunkN>.GetField("Env")
 let private force = typeof<Thunk>.GetMethod("Force")
 let private closureCtor = typeof<Closure>.GetConstructor([| typeof<obj[]>; typeof<Func<obj[], obj, obj>> |])
 let private fnCall = typeof<Fn>.GetMethod("Call")
 let private closureCode = typeof<Closure>.GetField("Code")
 let private closureEnv = typeof<Closure>.GetField("Env")
 let private func2Invoke = typeof<Func<obj[], obj, obj>>.GetMethod("Invoke")
-let private dataCtor = typeof<Data>.GetConstructor([| typeof<int>; typeof<string>; typeof<obj[]>; typeof<string[]> |])
+let private inlineDataFields = 3
+
+let private dataType (arity: int) =
+    match arity with
+    | 0 -> typeof<Data0>
+    | 1 -> typeof<Data1>
+    | 2 -> typeof<Data2>
+    | 3 -> typeof<Data3>
+    | _ -> typeof<DataN>
+
+let private dataCtor (arity: int) =
+    let fields =
+        if arity <= inlineDataFields then List.replicate arity typeof<obj> else [ typeof<obj[]> ]
+
+    (dataType arity).GetConstructor(Array.ofList (typeof<int> :: typeof<string> :: typeof<string[]> :: fields))
+
 let private dataTag = typeof<Data>.GetField("Tag")
-let private dataFields = typeof<Data>.GetField("Fields")
-let private func1Ctor = typeof<Func<obj[], obj>>.GetConstructors()[0]
+let private dataSetItem = typeof<Data>.GetMethod("set_Item")
+
+let private loadDataField (il: ILGenerator) (arity: int) (i: int) =
+    il.Emit(OpCodes.Castclass, dataType arity)
+
+    if arity <= inlineDataFields then
+        il.Emit(OpCodes.Ldfld, (dataType arity).GetField(sprintf "F%d" i))
+    else
+        il.Emit(OpCodes.Ldfld, typeof<DataN>.GetField("Fields"))
+        il.Emit(OpCodes.Ldc_I4, i)
+        il.Emit(OpCodes.Ldelem_Ref)
+let private func1Ctor = typeof<Func<Thunk, obj>>.GetConstructors()[0]
 let private func2Ctor = typeof<Func<obj[], obj, obj>>.GetConstructors()[0]
 let private parseInt = typeof<Builtins>.GetMethod("ParseInt")
 let private builtinGet = typeof<Builtins>.GetMethod("Get")
@@ -52,6 +93,7 @@ type private Location =
     | Arg
     | Param of int
     | EnvSlot of int
+    | ThunkSlot of size: int * index: int
     | IlLocal of LocalBuilder
 
 type private MethodCtx =
@@ -141,6 +183,14 @@ type private Compiler(name: string) =
             ctx.IL.Emit(OpCodes.Ldarg_0)
             ctx.IL.Emit(OpCodes.Ldc_I4, i)
             ctx.IL.Emit(OpCodes.Ldelem_Ref)
+        | ThunkSlot(size, i) ->
+            ctx.IL.Emit(OpCodes.Ldarg_0)
+            ctx.IL.Emit(OpCodes.Castclass, thunkType size)
+            ctx.IL.Emit(OpCodes.Ldfld, thunkSlot size i)
+
+            if size > inlineThunkSlots then
+                ctx.IL.Emit(OpCodes.Ldc_I4, i)
+                ctx.IL.Emit(OpCodes.Ldelem_Ref)
         | IlLocal l -> ctx.IL.Emit(OpCodes.Ldloc, l)
 
     let emitEnv (ctx: MethodCtx) (vars: VarId list) =
@@ -156,6 +206,38 @@ type private Compiler(name: string) =
                 ctx.IL.Emit(OpCodes.Ldc_I4, i)
                 loadVar ctx v
                 ctx.IL.Emit(OpCodes.Stelem_Ref))
+
+    let newThunk (ctx: MethodCtx) (vars: VarId list) =
+        if vars.Length <= inlineThunkSlots then
+            vars |> List.iter (loadVar ctx)
+        else
+            emitEnv ctx vars
+
+        ctx.IL.Emit(OpCodes.Newobj, thunkCtor vars.Length)
+
+    let newEmptyThunk (il: ILGenerator) (size: int) =
+        for _ in 1 .. (if size <= inlineThunkSlots then size else 1) do
+            il.Emit(OpCodes.Ldnull)
+
+        il.Emit(OpCodes.Newobj, thunkCtor size)
+
+    let fillThunk (ctx: MethodCtx) (thunk: LocalBuilder) (vars: VarId list) =
+        let size = vars.Length
+        let store (i: int) (load: unit -> unit) =
+            ctx.IL.Emit(OpCodes.Ldloc, thunk)
+            ctx.IL.Emit(OpCodes.Castclass, thunkType size)
+            load ()
+            ctx.IL.Emit(OpCodes.Stfld, thunkSlot size i)
+
+        if size <= inlineThunkSlots then
+            vars |> List.iteri (fun i v -> store i (fun () -> loadVar ctx v))
+        else
+            store 0 (fun () -> emitEnv ctx vars)
+
+    let thunkVars (vars: VarId list) =
+        let d = Dictionary<VarId, Location>()
+        vars |> List.iteri (fun i v -> d[v] <- ThunkSlot(vars.Length, i))
+        d
 
     let envVars (vars: VarId list) =
         let d = Dictionary<VarId, Location>()
@@ -194,15 +276,6 @@ type private Compiler(name: string) =
         | CCon(tag, n, fieldNames, args) ->
             il.Emit(OpCodes.Ldc_I4, tag)
             il.Emit(OpCodes.Ldstr, n)
-            il.Emit(OpCodes.Ldc_I4, args.Length)
-            il.Emit(OpCodes.Newarr, typeof<obj>)
-
-            args
-            |> List.iteri (fun i a ->
-                il.Emit(OpCodes.Dup)
-                il.Emit(OpCodes.Ldc_I4, i)
-                this.EmitLazy(ctx, a)
-                il.Emit(OpCodes.Stelem_Ref))
 
             match fieldNames with
             | None -> il.Emit(OpCodes.Ldnull)
@@ -217,7 +290,20 @@ type private Compiler(name: string) =
                     il.Emit(OpCodes.Ldstr, s)
                     il.Emit(OpCodes.Stelem_Ref))
 
-            il.Emit(OpCodes.Newobj, dataCtor)
+            if args.Length <= inlineDataFields then
+                args |> List.iter (fun a -> this.EmitLazy(ctx, a))
+            else
+                il.Emit(OpCodes.Ldc_I4, args.Length)
+                il.Emit(OpCodes.Newarr, typeof<obj>)
+
+                args
+                |> List.iteri (fun i a ->
+                    il.Emit(OpCodes.Dup)
+                    il.Emit(OpCodes.Ldc_I4, i)
+                    this.EmitLazy(ctx, a)
+                    il.Emit(OpCodes.Stelem_Ref))
+
+            il.Emit(OpCodes.Newobj, dataCtor args.Length)
         | CPrim(op, args) ->
             args
             |> List.iteri (fun i a ->
@@ -298,10 +384,9 @@ type private Compiler(name: string) =
             for i, v in fields do
                 il.Emit(OpCodes.Dup)
                 il.Emit(OpCodes.Castclass, typeof<Data>)
-                il.Emit(OpCodes.Ldfld, dataFields)
                 il.Emit(OpCodes.Ldc_I4, i)
                 this.EmitLazy(ctx, v)
-                il.Emit(OpCodes.Stelem_Ref)
+                il.Emit(OpCodes.Callvirt, dataSetItem)
         | CConcat parts ->
             il.Emit(OpCodes.Ldc_I4, parts.Length)
             il.Emit(OpCodes.Newarr, typeof<obj>)
@@ -331,18 +416,13 @@ type private Compiler(name: string) =
                 let m = this.ThunkMethod(free, x)
                 let l = il.DeclareLocal(typeof<obj>)
                 loadDelegate il m func1Ctor
-                il.Emit(OpCodes.Ldnull)
-                il.Emit(OpCodes.Newobj, thunkCtor)
+                newEmptyThunk il free.Length
                 il.Emit(OpCodes.Stloc, l)
                 ctx.Vars[v] <- IlLocal l
                 l, free)
 
         for l, free in locals do
-            if not free.IsEmpty then
-                il.Emit(OpCodes.Ldloc, l)
-                il.Emit(OpCodes.Castclass, typeof<Thunk>)
-                emitEnv ctx free
-                il.Emit(OpCodes.Stfld, thunkEnv)
+            fillThunk ctx l free
 
         for v, x in eager do
             let l = il.DeclareLocal(typeof<obj>)
@@ -526,8 +606,7 @@ type private Compiler(name: string) =
             let free = freeVars e
             let m = this.ThunkMethod(free, e)
             loadDelegate ctx.IL m func1Ctor
-            emitEnv ctx free
-            ctx.IL.Emit(OpCodes.Newobj, thunkCtor)
+            newThunk ctx free
 
     member this.Test(ctx: MethodCtx, value: LocalBuilder, pat: CPat, fail: Label) : unit =
         let il = ctx.IL
@@ -564,10 +643,7 @@ type private Compiler(name: string) =
             |> List.iteri (fun i sub ->
                 let loadField () =
                     il.Emit(OpCodes.Ldloc, value)
-                    il.Emit(OpCodes.Castclass, typeof<Data>)
-                    il.Emit(OpCodes.Ldfld, dataFields)
-                    il.Emit(OpCodes.Ldc_I4, i)
-                    il.Emit(OpCodes.Ldelem_Ref)
+                    loadDataField il args.Length i
 
                 match sub with
                 | CPAny -> ()
@@ -592,8 +668,8 @@ type private Compiler(name: string) =
         m
 
     member this.ThunkMethod(free: VarId list, body: CExpr) : MethodInfo =
-        let m = newMethod "thunk" [| typeof<obj[]> |]
-        let ctx = { IL = m.GetILGenerator(); Vars = envVars free }
+        let m = newMethod "thunk" [| typeof<Thunk> |]
+        let ctx = { IL = m.GetILGenerator(); Vars = thunkVars free }
         this.Emit(ctx, body)
         ctx.IL.Emit(OpCodes.Ret)
         m
@@ -650,8 +726,6 @@ type private Compiler(name: string) =
                   fun (il: ILGenerator) ->
                       il.Emit(OpCodes.Ldc_I4, tag)
                       il.Emit(OpCodes.Ldstr, n)
-                      il.Emit(OpCodes.Ldc_I4_0)
-                      il.Emit(OpCodes.Newarr, typeof<obj>)
 
                       match fieldNames with
                       | None -> il.Emit(OpCodes.Ldnull)
@@ -659,7 +733,7 @@ type private Compiler(name: string) =
                           il.Emit(OpCodes.Ldc_I4_0)
                           il.Emit(OpCodes.Newarr, typeof<string>)
 
-                      il.Emit(OpCodes.Newobj, dataCtor)
+                      il.Emit(OpCodes.Newobj, dataCtor 0)
                       il.Emit(OpCodes.Stsfld, f) ]
 
         let globalInits =
@@ -668,8 +742,7 @@ type private Compiler(name: string) =
                       match body with
                       | Choice1Of2 m ->
                           loadDelegate il m func1Ctor
-                          il.Emit(OpCodes.Ldnull)
-                          il.Emit(OpCodes.Newobj, thunkCtor)
+                          il.Emit(OpCodes.Newobj, thunkCtor 0)
                       | Choice2Of2 curried ->
                           il.Emit(OpCodes.Ldnull)
                           loadDelegate il curried func2Ctor

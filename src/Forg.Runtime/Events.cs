@@ -12,6 +12,6 @@ public static class Events
     private static object Next(TextReader reader)
     {
         var line = reader.ReadLine();
-        return line is null ? Data.Nil : Data.Cons(line, new Thunk(_ => Next(reader), null));
+        return line is null ? Data.Nil : Data.Cons(line, new Thunk(_ => Next(reader)));
     }
 }

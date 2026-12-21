@@ -37,7 +37,7 @@ type private Outcome<'a> =
     | GaveUp of GaveUpReason
     | Crashed of string
 
-let private thunk (f: unit -> obj) : obj = Thunk(Func<obj[], obj>(fun _ -> f ()), null)
+let private thunk (f: unit -> obj) : obj = Thunk(Func<Thunk, obj>(fun _ -> f ()))
 
 let rec private eval (ctx: Ctx) (env: Map<VarId, obj>) (e: CExpr) : obj =
     ctx.Tick()
@@ -68,7 +68,7 @@ let rec private eval (ctx: Ctx) (env: Map<VarId, obj>) (e: CExpr) : obj =
                 | Some ns -> List.toArray ns
                 | None -> null
 
-            Data(tag, name, args |> List.map (delay ctx env) |> List.toArray, names) :> obj
+            Data.Of(tag, name, args |> List.map (delay ctx env) |> List.toArray, names) :> obj
         | CPrim(op, args) ->
             let a = args |> List.map (delay ctx env) |> List.toArray
 
@@ -149,8 +149,8 @@ and private matchPattern (value: obj) (pat: CPat) (env: Map<VarId, obj>) : Map<V
                     | Some env ->
                         match sub with
                         | CPAny -> Some env
-                        | CPBind v -> Some(Map.add v d.Fields[i] env)
-                        | _ -> matchPattern (Thunk.Force d.Fields[i]) sub env)
+                        | CPBind v -> Some(Map.add v d[i] env)
+                        | _ -> matchPattern (Thunk.Force d[i]) sub env)
                 (Some env)
 
 let rec private reify (nodes: int ref) (value: obj) : CExpr option =
@@ -166,7 +166,7 @@ let rec private reify (nodes: int ref) (value: obj) : CExpr option =
         | :? string as s -> Some(CString s)
         | :? bool as b -> Some(CBool b)
         | :? Data as d ->
-            let fields = d.Fields |> Array.map (reify nodes)
+            let fields = d.Items |> Seq.map (reify nodes) |> Array.ofSeq
 
             if fields |> Array.forall Option.isSome then
                 let names = if isNull d.FieldNames then None else Some(List.ofArray d.FieldNames)

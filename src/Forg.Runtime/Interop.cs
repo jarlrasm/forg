@@ -98,7 +98,7 @@ public static class Interop
         if (pure)
         {
             Func<object[], object> pureCall = wrap ? args => Attempt(() => Call(args)) : Call;
-            return arity == 0 ? new Thunk(_ => pureCall([]), null) : Curry(arity, pureCall);
+            return arity == 0 ? new Thunk(_ => pureCall([])) : Curry(arity, pureCall);
         }
 
         object Effect(object[] args)

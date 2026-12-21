@@ -6,7 +6,7 @@ CilCodegen = module where [
   import Cil exposing [ Instr ];
   import Pe exposing [ Column; Cell ];
 
-  Location = type | Arg | Param Int | EnvSlot Int | Local Int;
+  Location = type | Arg | Param Int | EnvSlot Int | ThunkSlot Int Int | Local Int;
 
   Job = type
     | LambdaJob String Int List<Int> Int CExpr
@@ -110,6 +110,15 @@ CilCodegen = module where [
     TypeRefRow "Closure" 3 "Forg.Runtime" "Closure",
     TypeRefRow "Fn" 3 "Forg.Runtime" "Fn",
     TypeRefRow "Data" 3 "Forg.Runtime" "Data",
+    TypeRefRow "Thunk1" 3 "Forg.Runtime" "Thunk1",
+    TypeRefRow "Thunk2" 3 "Forg.Runtime" "Thunk2",
+    TypeRefRow "Thunk3" 3 "Forg.Runtime" "Thunk3",
+    TypeRefRow "ThunkN" 3 "Forg.Runtime" "ThunkN",
+    TypeRefRow "Data0" 3 "Forg.Runtime" "Data0",
+    TypeRefRow "Data1" 3 "Forg.Runtime" "Data1",
+    TypeRefRow "Data2" 3 "Forg.Runtime" "Data2",
+    TypeRefRow "Data3" 3 "Forg.Runtime" "Data3",
+    TypeRefRow "DataN" 3 "Forg.Runtime" "DataN",
     TypeRefRow "Prims" 3 "Forg.Runtime" "Prims",
     TypeRefRow "Effects" 3 "Forg.Runtime" "Effects",
     TypeRefRow "Builtins" 3 "Forg.Runtime" "Builtins",
@@ -132,7 +141,9 @@ CilCodegen = module where [
 
   private encodedType key::String = Pe.compressed (typeRefRow key * 4 + 1);
 
-  private func2 = [21, 18] ++ encodedType "Func2" ++ [2] ++ objects ++ [object];
+  private thunkType = List.cons 18 (encodedType "Thunk");
+
+  private func2 = [21, 18] ++ encodedType "Func2" ++ [2] ++ thunkType ++ [object];
 
   private func3 = [21, 18] ++ encodedType "Func3" ++ [3] ++ objects ++ [object, object];
 
@@ -155,8 +166,18 @@ CilCodegen = module where [
   private binaryEffect n::String = MemberRow n (OnType "Effects") n (staticSig [object] [[object], [object]]);
 
   private memberRefs = [
-    MemberRow "Thunk.new" (OnType "Thunk") ".ctor" (instanceSig [1] [func2, objects]),
-    MemberRow "Thunk.Env" (OnType "Thunk") "Env" (fieldSig objects),
+    MemberRow "Thunk.new" (OnType "Thunk") ".ctor" (instanceSig [1] [func2]),
+    MemberRow "Thunk1.new" (OnType "Thunk1") ".ctor" (instanceSig [1] [func2, [object]]),
+    MemberRow "Thunk2.new" (OnType "Thunk2") ".ctor" (instanceSig [1] [func2, [object], [object]]),
+    MemberRow "Thunk3.new" (OnType "Thunk3") ".ctor" (instanceSig [1] [func2, [object], [object], [object]]),
+    MemberRow "ThunkN.new" (OnType "ThunkN") ".ctor" (instanceSig [1] [func2, objects]),
+    MemberRow "Thunk1.E0" (OnType "Thunk1") "E0" (fieldSig [object]),
+    MemberRow "Thunk2.E0" (OnType "Thunk2") "E0" (fieldSig [object]),
+    MemberRow "Thunk2.E1" (OnType "Thunk2") "E1" (fieldSig [object]),
+    MemberRow "Thunk3.E0" (OnType "Thunk3") "E0" (fieldSig [object]),
+    MemberRow "Thunk3.E1" (OnType "Thunk3") "E1" (fieldSig [object]),
+    MemberRow "Thunk3.E2" (OnType "Thunk3") "E2" (fieldSig [object]),
+    MemberRow "ThunkN.Env" (OnType "ThunkN") "Env" (fieldSig objects),
     MemberRow "Thunk.Force" (OnType "Thunk") "Force" (staticSig [object] [[object]]),
     MemberRow "Closure.new" (OnType "Closure") ".ctor" (instanceSig [1] [objects, func3]),
     MemberRow "Closure.Code" (OnType "Closure") "Code" (fieldSig func3),
@@ -165,9 +186,20 @@ CilCodegen = module where [
     MemberRow "Func2.new" (OnSpec 1) ".ctor" (instanceSig [1] [[object], [24]]),
     MemberRow "Func3.new" (OnSpec 2) ".ctor" (instanceSig [1] [[object], [24]]),
     MemberRow "Func3.Invoke" (OnSpec 2) "Invoke" (instanceSig [19, 2] [[19, 0], [19, 1]]),
-    MemberRow "Data.new" (OnType "Data") ".ctor" (instanceSig [1] [[int32], [stringType], objects, strings]),
+    MemberRow "Data0.new" (OnType "Data0") ".ctor" (instanceSig [1] [[int32], [stringType], strings]),
+    MemberRow "Data1.new" (OnType "Data1") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object]]),
+    MemberRow "Data2.new" (OnType "Data2") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object], [object]]),
+    MemberRow "Data3.new" (OnType "Data3") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object], [object], [object]]),
+    MemberRow "DataN.new" (OnType "DataN") ".ctor" (instanceSig [1] [[int32], [stringType], strings, objects]),
+    MemberRow "Data1.F0" (OnType "Data1") "F0" (fieldSig [object]),
+    MemberRow "Data2.F0" (OnType "Data2") "F0" (fieldSig [object]),
+    MemberRow "Data2.F1" (OnType "Data2") "F1" (fieldSig [object]),
+    MemberRow "Data3.F0" (OnType "Data3") "F0" (fieldSig [object]),
+    MemberRow "Data3.F1" (OnType "Data3") "F1" (fieldSig [object]),
+    MemberRow "Data3.F2" (OnType "Data3") "F2" (fieldSig [object]),
+    MemberRow "DataN.Fields" (OnType "DataN") "Fields" (fieldSig objects),
+    MemberRow "Data.set_Item" (OnType "Data") "set_Item" (instanceSig [1] [[int32], [object]]),
     MemberRow "Data.Tag" (OnType "Data") "Tag" (fieldSig [int32]),
-    MemberRow "Data.Fields" (OnType "Data") "Fields" (fieldSig objects),
     MemberRow "BigInteger.new" (OnType "BigInteger") ".ctor" (instanceSig [1] [[10]]),
     MemberRow "ParseInt" (OnType "Builtins") "ParseInt" (staticSig [object] [[stringType]]),
     MemberRow "Get" (OnType "Builtins") "Get" (staticSig [object] [[stringType]]),
@@ -273,6 +305,7 @@ CilCodegen = module where [
       Just Arg -> emit Cil.ldarg1;
       Just (Param i) -> emit (Cil.Ldarg i);
       Just (EnvSlot i) -> emitAll [Cil.ldarg0, Cil.LdcI4 i, Cil.ldelemRef];
+      Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg0 (loadSlot "Thunk" size i));
       Just (Local l) -> emit (Cil.Ldloc l);
       Nothing -> emit Cil.ldnull
     ]);
@@ -287,6 +320,42 @@ CilCodegen = module where [
       [] -> emit Cil.ldnull;
       _ -> newArray (List.length vars) "Object" |> next (storeEach loadVar vars)
     ];
+
+  private inlineSlots = 3;
+
+  private sized prefix::String size::Int =
+    if size > inlineSlots then "{prefix}N" else if size == 0 && prefix == "Thunk" then "Thunk" else "{prefix}{size}";
+
+  private slotName prefix::String size::Int i::Int =
+    if size > inlineSlots then (if prefix == "Thunk" then "ThunkN.Env" else "DataN.Fields")
+    else if prefix == "Thunk" then "Thunk{size}.E{i}" else "Data{size}.F{i}";
+
+  private loadSlot prefix::String size::Int i::Int =
+    [Cil.castclass (typeToken (sized prefix size)), Cil.ldfld (member (slotName prefix size i))]
+      ++ (if size > inlineSlots then [Cil.LdcI4 i, Cil.ldelemRef] else []);
+
+  private ctorArgs size::Int = if size > inlineSlots then 1 else size;
+
+  private thunkArgs vars::List<Int> = if List.length vars > inlineSlots then emitEnv vars else each loadVar vars;
+
+  private newThunk vars::List<Int> =
+    thunkArgs vars |> next (emit (newobj (sized "Thunk" (List.length vars) ++ ".new") (0 - ctorArgs (List.length vars))));
+
+  private newEmptyThunk size::Int =
+    emitAll (List.repeat (ctorArgs size) Cil.ldnull) |> next (emit (newobj (sized "Thunk" size ++ ".new") (0 - ctorArgs size)));
+
+  private fillThunk l::Int vars::List<Int> =
+    let size = List.length vars in
+    let cls = typeToken (sized "Thunk" size) in
+    if size > inlineSlots then
+      emitAll [Cil.Ldloc l, Cil.castclass cls] |> next (emitEnv vars) |> next (emit (Cil.stfld (member "ThunkN.Env")))
+    else
+      each (p::Util.Pair<Int, Int> ->
+          emitAll [Cil.Ldloc l, Cil.castclass cls] |> next (loadVar p.second) |> next (emit (Cil.stfld (member (slotName "Thunk" size p.first)))))
+        (Util.indexed vars);
+
+  private thunkVars vars::List<Int> =
+    List.foldl (p::Util.Pair<Int, Int> acc -> Map.insert p.second (ThunkSlot (List.length vars) p.first) acc) Map.empty (Util.indexed vars);
 
   private envVars vars::List<Int> = List.foldl (p::Util.Pair<Int, Int> acc -> Map.insert p.second (EnvSlot p.first) acc) Map.empty (Util.indexed vars);
 
@@ -320,13 +389,14 @@ CilCodegen = module where [
       Core.CLet binds body -> letBinds binds |> next (expr body);
       Core.CCon tag n names [] -> nullaryField tag n (Util.isJust names) |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CCon tag n names args ->
+        let arity = List.length args in
         emit (Cil.LdcI4 tag) |> next (ldstr n)
-          |> next (newArray (List.length args) "Object") |> next (storeEach lazy args)
           |> next (match names [
             Nothing -> emit Cil.ldnull;
             Just ns -> newArray (List.length ns) "String" |> next (storeEach ldstr ns)
           ])
-          |> next (emit (newobj "Data.new" (-3)));
+          |> next (if arity > inlineSlots then newArray arity "Object" |> next (storeEach lazy args) else each lazy args)
+          |> next (emit (newobj (sized "Data" arity ++ ".new") (0 - 2 - ctorArgs arity)));
       Core.CPrim op args -> each (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args) |> next (emit (call (primName op) (1 - List.length args)));
       Core.CIf c t f ->
         newLabel |> andThen (elseLabel -> newLabel |> andThen (endLabel ->
@@ -344,8 +414,8 @@ CilCodegen = module where [
       Core.CUpdate r sets ->
         expr r |> next (emit (call "Copy" 0))
           |> next (each (u::Core.FieldSet ->
-              emitAll [Cil.dup, Cil.castclass (typeToken "Data"), Cil.ldfld (member "Data.Fields"), Cil.LdcI4 u.setIndex]
-                |> next (lazy u.setValue) |> next (emit Cil.stelemRef)) sets);
+              emitAll [Cil.dup, Cil.castclass (typeToken "Data"), Cil.LdcI4 u.setIndex]
+                |> next (lazy u.setValue) |> next (emit (Cil.callvirt (member "Data.set_Item") (-3)))) sets);
       Core.CConcat parts ->
         newArray (List.length parts) "Object"
           |> next (storeEach (p -> match p [ Core.PText s -> ldstr s; Core.PExpr x -> expr x |> next (emit (call "ShowInterpolated" 0)) ]) parts)
@@ -423,7 +493,7 @@ CilCodegen = module where [
     each (b::Core.Bind ->
         let free = Strictness.freeVars b.bindValue in
         thunkMethod free b.bindValue |> andThen (row -> newLocal |> andThen (l ->
-          delegate row "Func2.new" |> next (emitAll [Cil.ldnull, newobj "Thunk.new" (-1), Cil.Stloc l]) |> next (setVar b.bindVar (Local l)))))
+          delegate row "Func2.new" |> next (newEmptyThunk (List.length free)) |> next (emit (Cil.Stloc l)) |> next (setVar b.bindVar (Local l)))))
       binds
       |> next (get |> andThen (s::Cg ->
         each (b::Core.Bind ->
@@ -431,7 +501,7 @@ CilCodegen = module where [
             match free [
               [] -> ret True;
               _ -> match Map.get b.bindVar s.vars [
-                Just (Local l) -> emitAll [Cil.Ldloc l, Cil.castclass (typeToken "Thunk")] |> next (emitEnv free) |> next (emit (Cil.stfld (member "Thunk.Env")));
+                Just (Local l) -> fillThunk l free;
                 _ -> ret True
               ]
             ]) binds));
@@ -471,7 +541,7 @@ CilCodegen = module where [
       Core.CField (Core.CGlobal _) i -> lazyField e i;
       _ ->
         let free = Strictness.freeVars e in
-        thunkMethod free e |> andThen (row -> delegate row "Func2.new" |> next (emitEnv free) |> next (emit (newobj "Thunk.new" (-1))))
+        thunkMethod free e |> andThen (row -> delegate row "Func2.new" |> next (newThunk free))
     ];
 
   private lazyField e::CExpr i::Int =
@@ -489,7 +559,7 @@ CilCodegen = module where [
       Core.CPString s -> emit (Cil.Ldloc value) |> next (ldstr s) |> next (emitAll [call "Equal" (-1), Cil.brfalse fail]);
       Core.CPCon tag _ args ->
         let data = typeToken "Data" in
-        let loadField = i::Int -> [Cil.Ldloc value, Cil.castclass data, Cil.ldfld (member "Data.Fields"), Cil.LdcI4 i, Cil.ldelemRef] in
+        let loadField = i::Int -> List.cons (Cil.Ldloc value) (loadSlot "Data" (List.length args) i) in
         emitAll [Cil.Ldloc value, Cil.castclass data, Cil.ldfld (member "Data.Tag"), Cil.LdcI4 tag, Cil.bneUn fail]
           |> next (each (ip::Util.Pair<Int, CPat> ->
               match ip.second [
@@ -499,7 +569,7 @@ CilCodegen = module where [
               ]) (Util.indexed args))
     ];
 
-  private thunkSig = staticSig [object] [objects];
+  private thunkSig = staticSig [object] [thunkType];
   private lambdaSig = staticSig [object] [objects, [object]];
 
   private startMethod vars::Map<Int, Location> = modify (s::Cg -> { s | vars = vars, code = [], labelCount = 0, localCount = 0 });
@@ -532,7 +602,7 @@ CilCodegen = module where [
       LambdaJob owner row free param body ->
         ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next (tail body) |> next (endMethod row "{owner}$l{row}" 145 lambdaSig);
       ThunkJob owner row free body ->
-        ownedBy owner |> next (startMethod (envVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 145 thunkSig);
+        ownedBy owner |> next (startMethod (thunkVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 145 thunkSig);
       DirectJob owner row params body ->
         let vars = List.foldl (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc) Map.empty (Util.indexed params) in
         ownedBy owner |> next (startMethod vars) |> next (tail body)
@@ -574,13 +644,13 @@ CilCodegen = module where [
               |> next (emit (Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get i s.intFields)))))) (List.reverse s.intOrder))
         |> next (each (n -> ldstr n |> next (emitAll [call "Get" 0, Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get n s.builtinFields)))])) (List.reverse s.builtinOrder))
         |> next (each (nl::Nullary ->
-            emit (Cil.LdcI4 nl.nullaryTag) |> next (ldstr nl.nullaryName) |> next (newArray 0 "Object")
+            emit (Cil.LdcI4 nl.nullaryTag) |> next (ldstr nl.nullaryName)
               |> next (if nl.nullaryRecord then newArray 0 "String" else emit Cil.ldnull)
-              |> next (emitAll [newobj "Data.new" (-3), Cil.stsfld (fieldToken nl.nullaryField)]))
+              |> next (emitAll [newobj "Data0.new" (-2), Cil.stsfld (fieldToken nl.nullaryField)]))
           (List.map (e::Map.Entry<String, Nullary> -> e.value) (Map.toList s.nullaryFields)))
         |> next (each (g::GlobalInit ->
             match g [
-              ThunkInit n row -> delegate row "Func2.new" |> next (emitAll [Cil.ldnull, newobj "Thunk.new" (-1), Cil.stsfld (globalField s n)]);
+              ThunkInit n row -> delegate row "Func2.new" |> next (emitAll [newobj "Thunk.new" 0, Cil.stsfld (globalField s n)]);
               ClosureInit n row -> emit Cil.ldnull |> next (delegate row "Func3.new") |> next (emitAll [newobj "Closure.new" (-1), Cil.stsfld (globalField s n)])
             ]) globals)
         |> next (emit Cil.Ret)

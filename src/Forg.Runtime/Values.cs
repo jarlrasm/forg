@@ -3,27 +3,22 @@ using System.Text;
 
 namespace Forg.Runtime;
 
-public sealed class Thunk
+public class Thunk
 {
     private const int Pending = 0;
-    private const int Running = 1;
-    private const int Done = 2;
+    private const int Done = -1;
 
-    private Func<object[]?, object>? _code;
-    public object[]? Env;
-    private object? _value;
+    private object? _codeOrValue;
     private int _state;
-    private int _owner;
 
-    public Thunk(Func<object[]?, object> code, object[]? env)
+    public Thunk(Func<Thunk, object> code)
     {
-        _code = code;
-        Env = env;
+        _codeOrValue = code;
     }
 
     private Thunk(object value)
     {
-        _value = value;
+        _codeOrValue = value;
         _state = Done;
     }
 
@@ -31,9 +26,13 @@ public sealed class Thunk
 
     public bool IsDone => Volatile.Read(ref _state) == Done;
 
-    public object Value => _value!;
+    public object Value => _codeOrValue!;
 
-    public static Thunk FromTask(Task<object> task) => new(_ => Effects.Await(task), null);
+    public static Thunk FromTask(Task<object> task) => new(_ => Effects.Await(task));
+
+    protected virtual void ReleaseEnv()
+    {
+    }
 
     public static object Force(object o)
     {
@@ -43,38 +42,66 @@ public sealed class Thunk
 
     private object Eval()
     {
-        if (Volatile.Read(ref _state) == Done) return _value!;
+        if (Volatile.Read(ref _state) == Done) return _codeOrValue!;
         Budget.Tick?.Invoke();
         var me = Environment.CurrentManagedThreadId;
         while (true)
         {
-            var seen = Interlocked.CompareExchange(ref _state, Running, Pending);
+            var seen = Interlocked.CompareExchange(ref _state, me, Pending);
             if (seen == Pending) break;
-            if (seen == Done) return _value!;
-            if (Volatile.Read(ref _owner) == me)
+            if (seen == Done) return _codeOrValue!;
+            if (seen == me)
                 throw new ForgRuntimeException("This value depends on itself (an infinite loop).");
             var spin = new SpinWait();
-            while (Volatile.Read(ref _state) == Running) spin.SpinOnce();
+            while (Volatile.Read(ref _state) == seen) spin.SpinOnce();
         }
 
-        Volatile.Write(ref _owner, me);
+        var code = (Func<Thunk, object>)_codeOrValue!;
         try
         {
-            var result = Force(_code!(Env));
-            _value = result;
-            _code = null;
-            Env = null;
-            Volatile.Write(ref _owner, 0);
+            var result = Force(code(this));
+            _codeOrValue = result;
+            ReleaseEnv();
             Volatile.Write(ref _state, Done);
             return result;
         }
         catch
         {
-            Volatile.Write(ref _owner, 0);
             Volatile.Write(ref _state, Pending);
             throw;
         }
     }
+}
+
+public sealed class Thunk1(Func<Thunk, object> code, object e0) : Thunk(code)
+{
+    public object? E0 = e0;
+
+    protected override void ReleaseEnv() => E0 = null;
+}
+
+public sealed class Thunk2(Func<Thunk, object> code, object e0, object e1) : Thunk(code)
+{
+    public object? E0 = e0;
+    public object? E1 = e1;
+
+    protected override void ReleaseEnv() => (E0, E1) = (null, null);
+}
+
+public sealed class Thunk3(Func<Thunk, object> code, object e0, object e1, object e2) : Thunk(code)
+{
+    public object? E0 = e0;
+    public object? E1 = e1;
+    public object? E2 = e2;
+
+    protected override void ReleaseEnv() => (E0, E1, E2) = (null, null, null);
+}
+
+public sealed class ThunkN(Func<Thunk, object> code, object[]? env) : Thunk(code)
+{
+    public object[]? Env = env;
+
+    protected override void ReleaseEnv() => Env = null;
 }
 
 public sealed class ForgRuntimeException(string message) : Exception(message);
@@ -141,33 +168,48 @@ public sealed class Closure(object[] env, Func<object[], object, object> code) :
     public override object Apply(object arg) => Code(Env, arg);
 }
 
-public sealed class Data(int tag, string name, object[] fields, string[]? fieldNames = null)
+public abstract class Data(int tag, string name, string[]? fieldNames)
 {
     public readonly int Tag = tag;
     public readonly string Name = name;
-    public readonly object[] Fields = fields;
     public readonly string[]? FieldNames = fieldNames;
+
+    public abstract int Count { get; }
+
+    public abstract object this[int index] { get; set; }
+
+    public IEnumerable<object> Items
+    {
+        get
+        {
+            for (var i = 0; i < Count; i++) yield return this[i];
+        }
+    }
+
+    public static Data Of(int tag, string name, object[] fields, string[]? fieldNames = null) => fields.Length switch
+    {
+        0 => new Data0(tag, name, fieldNames),
+        1 => new Data1(tag, name, fieldNames, fields[0]),
+        2 => new Data2(tag, name, fieldNames, fields[0], fields[1]),
+        3 => new Data3(tag, name, fieldNames, fields[0], fields[1], fields[2]),
+        _ => new DataN(tag, name, fieldNames, fields)
+    };
 
     public Data WithField(int index, object value)
     {
         var copy = Copy();
-        copy.Fields[index] = value;
+        copy[index] = value;
         return copy;
     }
 
-    public Data Copy()
-    {
-        var fields = new object[Fields.Length];
-        for (var i = 0; i < fields.Length; i++) fields[i] = Fields[i];
-        return new Data(Tag, Name, fields, FieldNames);
-    }
+    public virtual Data Copy() => (Data)MemberwiseClone();
 
-    public static readonly Data Nil = new(0, "Nil", []);
-    public static Data Cons(object head, object tail) => new(1, "Cons", [head, tail]);
-    public static Data Nothing = new(1, "Nothing", []);
-    public static Data Just(object v) => new(0, "Just", [v]);
-    public static Data Ok(object v) => new(0, "Ok", [v]);
-    public static Data Err(object v) => new(1, "Err", [v]);
+    public static readonly Data Nil = new Data0(0, "Nil", null);
+    public static Data Cons(object head, object tail) => new Data2(1, "Cons", null, head, tail);
+    public static Data Nothing = new Data0(1, "Nothing", null);
+    public static Data Just(object v) => new Data1(0, "Just", null, v);
+    public static Data Ok(object v) => new Data1(0, "Ok", null, v);
+    public static Data Err(object v) => new Data1(1, "Err", null, v);
 
     public static object FromEnumerable(IEnumerable<object> items)
     {
@@ -182,10 +224,99 @@ public sealed class Data(int tag, string name, object[] fields, string[]? fieldN
         while (d.Tag == 1)
         {
             Budget.Tick?.Invoke();
-            yield return d.Fields[0];
-            d = (Data)Thunk.Force(d.Fields[1]);
+            yield return d[0];
+            d = (Data)Thunk.Force(d[1]);
         }
     }
+}
+
+public sealed class Data0(int tag, string name, string[]? fieldNames) : Data(tag, name, fieldNames)
+{
+    public override int Count => 0;
+
+    public override object this[int index]
+    {
+        get => throw new IndexOutOfRangeException();
+        set => throw new IndexOutOfRangeException();
+    }
+}
+
+public sealed class Data1(int tag, string name, string[]? fieldNames, object f0) : Data(tag, name, fieldNames)
+{
+    public object F0 = f0;
+
+    public override int Count => 1;
+
+    public override object this[int index]
+    {
+        get => index == 0 ? F0 : throw new IndexOutOfRangeException();
+        set
+        {
+            if (index != 0) throw new IndexOutOfRangeException();
+            F0 = value;
+        }
+    }
+}
+
+public sealed class Data2(int tag, string name, string[]? fieldNames, object f0, object f1) : Data(tag, name, fieldNames)
+{
+    public object F0 = f0;
+    public object F1 = f1;
+
+    public override int Count => 2;
+
+    public override object this[int index]
+    {
+        get => index switch { 0 => F0, 1 => F1, _ => throw new IndexOutOfRangeException() };
+        set
+        {
+            switch (index)
+            {
+                case 0: F0 = value; break;
+                case 1: F1 = value; break;
+                default: throw new IndexOutOfRangeException();
+            }
+        }
+    }
+}
+
+public sealed class Data3(int tag, string name, string[]? fieldNames, object f0, object f1, object f2) : Data(tag, name, fieldNames)
+{
+    public object F0 = f0;
+    public object F1 = f1;
+    public object F2 = f2;
+
+    public override int Count => 3;
+
+    public override object this[int index]
+    {
+        get => index switch { 0 => F0, 1 => F1, 2 => F2, _ => throw new IndexOutOfRangeException() };
+        set
+        {
+            switch (index)
+            {
+                case 0: F0 = value; break;
+                case 1: F1 = value; break;
+                case 2: F2 = value; break;
+                default: throw new IndexOutOfRangeException();
+            }
+        }
+    }
+}
+
+public sealed class DataN(int tag, string name, string[]? fieldNames, object[] fields) : Data(tag, name, fieldNames)
+{
+    public object[] Fields = fields;
+
+    public override int Count => Fields.Length;
+
+    public override object this[int index]
+    {
+        get => Fields[index];
+        set => Fields[index] = value;
+    }
+
+    public override Data Copy() => new DataN(Tag, Name, FieldNames, (object[])Fields.Clone());
 }
 
 public static class Prims
@@ -248,8 +379,8 @@ public static class Prims
     private static object AppendList(Data xs, object ys)
     {
         if (xs.Tag == 0) return F(ys);
-        var tail = xs.Fields[1];
-        return Data.Cons(xs.Fields[0], new Thunk(_ => AppendList((Data)F(tail), ys), null));
+        var tail = xs[1];
+        return Data.Cons(xs[0], new Thunk(_ => AppendList((Data)F(tail), ys)));
     }
 
     private enum Tree { None, Map, Set, Vector }
@@ -274,20 +405,20 @@ public static class Prims
             switch (d.Name)
             {
                 case "Map.MapNode":
-                    Walk(d.Fields[0], keysOnly);
-                    items.Add(keysOnly ? d.Fields[1] : new Data(0, "Entry", [d.Fields[1], d.Fields[2]], ["key", "value"]));
-                    Walk(d.Fields[3], keysOnly);
+                    Walk(d[0], keysOnly);
+                    items.Add(keysOnly ? d[1] : new Data2(0, "Entry", ["key", "value"], d[1], d[2]));
+                    Walk(d[3], keysOnly);
                     break;
                 case "Vector.VecNode":
-                    Walk(d.Fields[0], keysOnly);
-                    items.Add(d.Fields[1]);
-                    Walk(d.Fields[2], keysOnly);
+                    Walk(d[0], keysOnly);
+                    items.Add(d[1]);
+                    Walk(d[2], keysOnly);
                     break;
             }
         }
 
         var data = (Data)F(x);
-        if (data.Name == "Set.SetOf") Walk(data.Fields[0], true);
+        if (data.Name == "Set.SetOf") Walk(data[0], true);
         else Walk(data, false);
         return Data.FromEnumerable(items);
     }
@@ -338,9 +469,9 @@ public static class Prims
         switch (x)
         {
             case Data dx when y is Data dy:
-                if (dx.Tag != dy.Tag || dx.Name != dy.Name || dx.Fields.Length != dy.Fields.Length) return false;
-                for (var i = 0; i < dx.Fields.Length; i++)
-                    if (!Equal(dx.Fields[i], dy.Fields[i])) return false;
+                if (dx.Tag != dy.Tag || dx.Name != dy.Name || dx.Count != dy.Count) return false;
+                for (var i = 0; i < dx.Count; i++)
+                    if (!Equal(dx[i], dy[i])) return false;
                 return true;
             case Fn:
                 throw new ForgRuntimeException("Functions cannot be compared.");
@@ -365,9 +496,9 @@ public static class Prims
                 return Compare(TreeItems(x), TreeItems(y));
             case (Data dx, Data dy):
                 if (dx.Tag != dy.Tag) return dx.Tag < dy.Tag ? -1 : 1;
-                for (var i = 0; i < Math.Min(dx.Fields.Length, dy.Fields.Length); i++)
+                for (var i = 0; i < Math.Min(dx.Count, dy.Count); i++)
                 {
-                    var c = Compare(dx.Fields[i], dy.Fields[i]);
+                    var c = Compare(dx[i], dy[i]);
                     if (c != 0) return c;
                 }
                 return 0;
@@ -399,14 +530,14 @@ public static class Prims
 
     public static bool IsTrue(object b) => (bool)F(b);
 
-    public static object Field(object record, int index) => ((Data)F(record)).Fields[index];
+    public static object Field(object record, int index) => ((Data)F(record))[index];
 
-    private static readonly Func<object[]?, object> FieldCode = env => Field(env![0], (int)env[1]);
+    private static readonly Func<Thunk, object> FieldCode = t => Field(((Thunk2)t).E0!, (int)((Thunk2)t).E1!);
 
     public static object LazyField(object record, int index)
     {
         var r = record is Thunk t && t.IsDone ? t.Value : record;
-        return r is Data d ? d.Fields[index] : new Thunk(FieldCode, [record, index]);
+        return r is Data d ? d[index] : new Thunk2(FieldCode, record, index);
     }
 
     public static object Copy(object record)
@@ -449,15 +580,15 @@ public static class Prims
             case Data when TreeKind(x) != Tree.None:
                 return TreeKind(x) + ".fromList " + Show(TreeItems(x));
             case Data { FieldNames: not null } rec:
-                return "{ " + string.Join(", ", rec.FieldNames.Select((n, i) => $"{n} = {Show(rec.Fields[i])}")) + " }";
+                return "{ " + string.Join(", ", rec.FieldNames.Select((n, i) => $"{n} = {Show(rec[i])}")) + " }";
             case Data d:
-                if (d.Fields.Length == 0) return d.Name;
-                return d.Name + " " + string.Join(" ", d.Fields.Select(f =>
+                if (d.Count == 0) return d.Name;
+                return d.Name + " " + string.Join(" ", d.Items.Select(f =>
                 {
                     var s = Show(f);
                     var fx = F(f);
                     var needsParens = TreeKind(fx) != Tree.None || fx is Bytes
-                                      || fx is Data { Fields.Length: > 0, FieldNames: null } fd && fd.Name is not ("Nil" or "Cons")
+                                      || fx is Data { Count: > 0, FieldNames: null } fd && fd.Name is not ("Nil" or "Cons")
                                       || (fx is long fl && fl < 0) || (fx is BigInteger bi && bi.Sign < 0) || (fx is double dd && dd < 0);
                     return needsParens ? "(" + s + ")" : s;
                 }));
