@@ -1147,7 +1147,13 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
     funksjonsreferanser registreres i samme rekkefølge som i F#, så indeksene blir de samme.
   - Mappen `-o` må finnes fra før.
 - **Bootstrap på wasm:** `forgc`, kompilert av seg selv til wasm og kjørt på wasmtime, kompilerer seg selv til
-  nøyaktig de samme bytene (testen `Bootstrap`). Det tar rundt 30 sekunder.
+  nøyaktig de samme bytene. Testen `Bootstrap` sjekker fikspunktet: stage 2 og stage 3 skal være like.
+- **F#-kompilatoren er en bootstrapper:** Den skal bare kunne kompilere `compiler/Forgc.forg`. Nye språktrekk,
+  optimaliseringer og backender skrives bare i `forgc`.
+  - Testene som sammenligner med F#-utskriften (`SelfHostedParser`), var et verktøy mens kompilatoren ble oversatt.
+    De fjernes når de står i veien.
+  - `ForgcPrograms` bygger alle programmene med `forgc`, kjører dem på wasmtime og Node og sjekker utskriften mot
+    golden-filene. Disse testene og fikspunktet er de som skal bestå videre.
   - wasmtime kjøres med `max-wasm-stack=268435456`, fordi `forgc` ennå har lange kjeder av late uttrykk.
 - **Rettet feil:** Posisjonen i `Parsec` ble bygget som en kjede av late uttrykk, én per tegn. En lang strengliteral
   tømte stakken på wasmtime. `satisfy` regner nå ut posisjonen med en gang.

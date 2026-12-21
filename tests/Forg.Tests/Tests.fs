@@ -493,31 +493,67 @@ type SelfHostedParser() =
 
 type Bootstrap() =
     [<Fact>]
-    member _.``forgc compiled by itself on wasm reproduces itself byte for byte``() =
+    member _.``forgc compiled by itself on wasm reaches a fixpoint``() =
         match findExe "wasmtime" with
         | None -> ()
         | Some wasmtime ->
             // arrange
-            let reference = workDir "bootstrap-fsharp"
             let stage1 = workDir "bootstrap-stage1"
-            let stage2 = "bin/bootstrap-stage2"
-            if Directory.Exists stage2 then Directory.Delete(stage2, true)
-            Directory.CreateDirectory stage2 |> ignore
-            fsharpCli [ "build"; forgcSource; "-I"; "lib"; "-o"; reference; "--target"; "wasm"; "--no-eval" ] |> ignore
+            let inRepo name =
+                let d = "bin/" + name
+                if Directory.Exists d then Directory.Delete(d, true)
+                Directory.CreateDirectory d |> ignore
+                d
+
+            let stage2 = inRepo "bootstrap-stage2"
+            let stage3 = inRepo "bootstrap-stage3"
             (runForgcWith "dotnet" [ "build"; forgcSource; "-I"; "lib"; "-o"; stage1; "--target"; "wasm" ]).Value |> ignore
-            let _, args = Driver.wasmCommand "wasmtime" (Path.Combine(stage1, "Forgc.wasm"))
-            let wasmArgs = args |> List.map (fun a -> if a = "." then repoRoot else a)
+
+            let runOnWasm (compiler: string) (outDir: string) =
+                let _, args = Driver.wasmCommand "wasmtime" compiler
+                let wasmArgs = args |> List.map (fun a -> if a = "." then repoRoot else a)
+                runIn repoRoot wasmtime (wasmArgs @ [ "build"; forgcSource; "-I"; "lib"; "-o"; outDir; "--target"; "wasm" ]) ""
 
             // act
-            let _, err, code, _ = runIn repoRoot wasmtime (wasmArgs @ [ "build"; forgcSource; "-I"; "lib"; "-o"; stage2; "--target"; "wasm" ]) ""
+            let _, err2, code2, _ = runOnWasm (Path.Combine(stage1, "Forgc.wasm")) stage2
+            let _, err3, code3, _ = runOnWasm (Path.GetFullPath(Path.Combine(stage2, "Forgc.wasm"))) stage3
 
             // assert
-            Assert.True((code = 0), err)
-            let referenceBytes = File.ReadAllBytes(Path.Combine(reference, "Forgc.wasm"))
-            Assert.Equal<byte[]>(referenceBytes, File.ReadAllBytes(Path.Combine(stage1, "Forgc.wasm")))
+            Assert.True((code2 = 0), err2)
+            Assert.True((code3 = 0), err3)
             let stage2Bytes = File.ReadAllBytes(Path.Combine(stage2, "Forgc.wasm"))
-            Directory.Delete(stage2, true)
-            Assert.Equal<byte[]>(referenceBytes, stage2Bytes)
+            let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.wasm"))
+            Directory.Delete("bin", true)
+            Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
+
+type ForgcPrograms() =
+    static member Cases =
+        Directory.GetFiles("tests/programs", "*.forg")
+        |> Array.sort
+        |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> Array.collect (fun f ->
+            let file = f.Replace('\\', '/')
+            [| [| box file; box "wasmtime" |]; [| box file; box "node" |] |])
+
+    [<Theory>]
+    [<MemberData("Cases")>]
+    member _.``a program built by forgc prints its golden output``(file: string, host: string) =
+        // arrange
+        let name = Path.GetFileNameWithoutExtension file
+        let out = workDir ("forgc-program-" + name + "-" + host)
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-o"; out; "--target"; "wasm" ]).Value
+        Assert.True((code = 0), err)
+        let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne
+        let input = Path.ChangeExtension(file, ".in")
+        let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+
+        // act
+        match runWasm host wasm stdin with
+        | None -> ()
+        | Some(output, runErr, runCode) ->
+            // assert
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText(Path.ChangeExtension(file, ".out"))), normalize output)
 
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end
