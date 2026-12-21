@@ -1306,11 +1306,13 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   - The first test compares `forgc` parsing itself (`compiler/` and `lib/Parsec.forg`, 36 kB) with
     `forg parse` on the same files, both as separate processes.
   - The limit is in `Budget` in the tests. It was 12 times the F# time, was raised to 30 while the compiler was being
-    finished, then lowered to 20 on .NET and 25 on wasm, and is now 7 on .NET and 22 on wasm. In December 2026
-    (`compiler/` and `lib/Parsec.forg`, about 400 kB) the ratio was 4.2 on .NET, 14.7 on wasmtime and 5.1 on Node,
-    with other work on the machine. Before the second round of work it was 11.0 on .NET, 19.6 on wasmtime and 6.1 on
-    Node. Parsec scanning runs of characters in one loop and evaluating its accumulators with postfix `!` helped every
-    target.
+    finished, then lowered to 20 on .NET and 25 on wasm, then to 7 and 22, and is now 4.5 on .NET and 7 on wasm.
+    In December 2026 (`compiler/` and `lib/Parsec.forg`, about 580 kB) the ratio was 2.9 on .NET, 4.5 on wasmtime and
+    2.4 on Node, with other work on the machine. Before the third round of work it was 4.2 on .NET, 14.7 on wasmtime
+    and 5.1 on Node, and before the second 11.0, 19.6 and 6.1. Parsec scanning runs of characters in one loop and
+    evaluating its accumulators with postfix `!` helped every target, and so did `keep` and `skip` running both
+    parsers directly instead of building a `map` parser at every step, and `advance` evaluating the new position at
+    once.
   - What made it faster on .NET, found with `dotnet-trace` and by counting the objects each kind of code allocates:
     - Thunks no longer take a lock.
     - `True`/`False`, small integers and constructors without fields are shared values, and integer constants are
@@ -1335,8 +1337,37 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
       the thunk itself. A thunk holds its code and later its value in one field, and its state in one `int`: `0`
       pending, `-1` done, otherwise the id of the thread that runs it. This cut `forgc` parsing itself from 5.2 GB
       to 3.9 GB allocated and from 1.1 GB to 0.9 GB peak memory.
-  - Both .NET backends (`src/Forg.Backend.Cil` and `compiler/CilCodegen.forg`) do all of this. `forgc` builds itself
-    on .NET in about 10 s, down from 37 s on the same machine.
+    - Constructors with four and five fields are inline too (`Data4`, `Data5`), so Parsec's `State`, `Done` and
+      `Problem` need no array, and each `Data` class copies itself without `MemberwiseClone`.
+    - A match arm that builds the same constructor from the fields it just matched (`Failed c e -> Failed c e`)
+      gives back the matched value. About 8 of the 18 million `Done` and `Failed` values were such copies.
+    - The field-name array of a record type is a static field, made once, not one per record value.
+    - The condition of an `if` is compiled to branches: a comparison calls a `Prims` method that gives a `bool`
+      (`Less`, `Equal`, ...), and `&&` and `||` jump without making a boxed `Bool`.
+    - A builtin applied to two or three arguments is called through `Fn.Call2`/`Call3`; builtins of two and three
+      parameters are `Native2` and `Native3`, which do not make a `Native` for each argument.
+  - Both .NET backends (`src/Forg.Backend.Cil` and `compiler/CilCodegen.forg`) do all of this, including making
+    each delegate once and splitting the type initializer; before `CilCodegen.forg` did that, `forgc` built by itself
+    was 15% slower than `forgc` built by the F# compiler. `forgc` builds itself on .NET in about 10 s, down from 37 s
+    on the same machine.
+  - What made it faster on wasm. Both wasm backends (`compiler/WasmCodegen.forg`, which builds the `forgc.wasm` that
+    the test runs, and `src/Forg.Backend.Wasm`) do all of this:
+    - A global function of n parameters is a wasm function of n parameters, called directly (with `return_call` in
+      tail position) when there are enough arguments. Its value is a chain of closures that ends in that function.
+    - A builtin applied to all its arguments calls its implementation at once instead of going through
+      `builtinStep`, which made a `Partial`, an array and a closure for every argument.
+    - A lambda applied where it is written binds its parameters to locals; arithmetic, comparison and `let`
+      bindings marked with `force` are evaluated in place; `if` conditions that compare are i32 tests.
+    - Integer constants, constructors without fields and field-name arrays are globals made at start, and `mkInt`
+      shares the boxed integers from -1024 to 262143, as on .NET.
+    - A field of a local passed lazily is read at once when the record is already evaluated, and a match arm that
+      rebuilds the matched constructor gives back the matched value.
+    - `String.join` and string interpolation measure the pieces and copy once; they concatenated pair by pair.
+    - Before this, wasmtime took 12.1 s and Node 3.8 s for `forgc` parsing itself; after it 3.9 s and 1.8 s.
+    - wasmtime uses its copying collector by default; with `-C collector=drc` the same run takes over 50 s.
+  - Profiles: `dotnet-trace` samples at safepoints and blames allocation sites, so it was used only for inclusive
+    times. Counting objects per kind, timing A/B builds interleaved, and `node --cpu-prof` for the wasm build
+    showed more.
   - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
   - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
 - **Numbers at introduction:**
