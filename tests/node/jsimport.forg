@@ -1,0 +1,35 @@
+JsImport = module where [
+  import js "node:timers/promises" as Timers where [
+    Timers.setTimeout :: Int -> String -> String
+  ];
+  import js "globalThis" as G where [
+    G.setTimeout :: (String -> World -> World) -> Int -> String -> World;
+    pure G.encodeURIComponent :: String -> String;
+    pure G.BigInt :: String -> Result<Int, String>;
+    pure G.get_Math :: Math;
+    pure Math.max :: Math -> Float -> Float -> Float;
+    pure G.get_Promise :: Promises;
+    pure Promises.resolve :: Promises -> String -> Thenable;
+    Thenable.then :: Thenable -> (String -> (String -> World -> World) -> World -> World) -> String;
+    pure G.get_process :: NodeProcess;
+    pure NodeProcess.get_argv :: NodeProcess -> List<String>
+  ];
+
+  describe r = match r [ Ok s -> s; Err e -> "error: {e}" ];
+
+  shout s::String k = k "{s}!";
+
+  forget s::String k world::World = world;
+
+  main world::World =
+    G.setTimeout (s -> Console.print "the callback got {s}") 20 "\u{e6} \u{f8}" world
+      & (Timers.setTimeout 1 "a promise" (r -> Console.print (describe r))
+      ! Console.print (G.encodeURIComponent "a b/\u{e6}")
+      ! Console.print "{G.BigInt "12"} {G.BigInt "x"}"
+      ! Console.print "max {Math.max G.get_Math 1.5 2.5}"
+      ! Console.print "argv has {List.length (NodeProcess.get_argv G.get_process)} entries"
+      ! Thenable.then (Promises.resolve G.get_Promise "hei") shout (r -> Console.print (describe r))
+      ! Thenable.then (Promises.resolve G.get_Promise "hei") forget (r -> Console.print (describe r))
+      ! Time.sleep 300
+      ! Console.print "done") world
+]

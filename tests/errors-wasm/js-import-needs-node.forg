@@ -1,0 +1,7 @@
+JsOnWasmtime = module where [
+  import js "node:os" as Os where [
+    Os.hostname :: String
+  ];
+
+  main world::World = Os.hostname (r -> Console.print "{r}") world
+]

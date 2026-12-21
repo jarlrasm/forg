@@ -108,7 +108,7 @@ let buildWasmOn (host: string option) (file: string) (source: string) (outDir: s
     | Result.Error ds -> Result.Error ds
     | Result.Ok compiled ->
         try
-            Result.Ok(Backend.Wasm.Codegen.compile compiled.Program outDir, compiled.Warnings)
+            Result.Ok(Backend.Wasm.Codegen.compileFor host compiled.Program outDir, compiled.Warnings)
         with Backend.Wasm.Codegen.NotOnWasm(message, name) ->
             let span =
                 match name with
@@ -125,7 +125,10 @@ let buildWasmOn (host: string option) (file: string) (source: string) (outDir: s
                 error "NOT AVAILABLE ON WASM" span
                     "This program uses something the WebAssembly target does not support:"
                     [ Text message ]
-                    (Some "Build it for .NET instead (without `--target wasm`).")
+                    (Some(
+                        if message.Contains "--host node" then "Add `--host node` to the command, so the program runs on Node."
+                        else "Build it for .NET instead (without `--target wasm`)."
+                    ))
                 :: compiled.Warnings
             )
 

@@ -75,7 +75,7 @@ let builtinArity =
       "Char.isLower", 1 ]
     |> Map.ofList
 
-type Runtime(b: Builder) =
+type Runtime(b: Builder, jsMode: bool) =
     let fdWrite = b.Import("wasi_snapshot_preview1", "fd_write", [ I32; I32; I32; I32 ], [ I32 ])
     let fdRead = b.Import("wasi_snapshot_preview1", "fd_read", [ I32; I32; I32; I32 ], [ I32 ])
     let pathOpen = b.Import("wasi_snapshot_preview1", "path_open", [ I32; I32; I32; I32; I32; I64; I64; I32; I32 ], [ I32 ])
@@ -85,6 +85,9 @@ type Runtime(b: Builder) =
     let argsSizesGet = b.Import("wasi_snapshot_preview1", "args_sizes_get", [ I32; I32 ], [ I32 ])
     let fdReaddir = b.Import("wasi_snapshot_preview1", "fd_readdir", [ I32; I32; I32; I64; I32 ], [ I32 ])
     let argsGet = b.Import("wasi_snapshot_preview1", "args_get", [ I32; I32 ], [ I32 ])
+    let jsPanic = if jsMode then b.Import("forg", "panic", [ I32 ], []) else -1
+    let jsYield = if jsMode then b.Import("forg", "yield", [], []) else -1
+    let jsSleep = if jsMode then b.Import("forg", "sleep", [ F64 ], []) else -1
 
     let a = anyref
     let str = refNull T.Str
@@ -182,6 +185,18 @@ type Runtime(b: Builder) =
     let treeWalk = fn "tree.walk" [ anyref; I32; anyref ] [ anyref ]
     let treeItems = fn "tree.items" [ anyref ] [ anyref ]
 
+    let strToMem = fn "js.strToMem" [ str ] [ I32 ]
+    let jsScratch = fn "forg_scratch" [ I32 ] [ I32 ]
+    let jsStrOut = fn "forg_str_out" [ a ] [ I32 ]
+    let jsStrIn = fn "forg_str_in" [ I32 ] [ a ]
+    let jsMkBool = fn "forg_mk_bool" [ I32 ] [ a ]
+    let jsTag = fn "forg_tag" [ a ] [ I32 ]
+    let jsField = fn "forg_field" [ a; I32 ] [ a ]
+    let jsRun = fn "forg_run" [ a ] [ a ]
+    let jsRunEff = fn "forg_run_eff" [ a ] [ a ]
+    let captureCode = b.DeclareWithType("captureCode", T.Code)
+    let worldIdCode = b.DeclareWithType("worldIdCode", T.Code)
+
     let big = Bignum.Bignum(b, mkInt, concat2, showInt)
     do big.SubstrFn <- substr
 
@@ -195,6 +210,8 @@ type Runtime(b: Builder) =
     let inPos = b.Global(I32, [ I32Const 0 ])
     let inLen = b.Global(I32, [ I32Const 0 ])
     let emptyEnv = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
+    let currentStack = b.Global(I32, [ I32Const 0 ])
+    let nextStack = b.Global(I32, [ I32Const 0 ])
 
     let panicWith (msg: string) = b.Str msg @ [ Call panic; Unreachable ]
     let world = [ GlobalGet worldGlobal ]
@@ -225,6 +242,33 @@ type Runtime(b: Builder) =
     member _.Impl(name: string) = impls[name]
     member _.StrEq = strEq
     member _.Equal = equal
+    member _.CurrentStack = currentStack
+
+    member _.Exports: (string * int) list =
+        if not jsMode then
+            []
+        else
+            [ "forg_force", force
+              "forg_int", intOf
+              "forg_mk_int", mkInt
+              "forg_float", floatOf
+              "forg_mk_float", mkFloat
+              "forg_bool", isTrue
+              "forg_mk_bool", jsMkBool
+              "forg_str_out", jsStrOut
+              "forg_str_in", jsStrIn
+              "forg_scratch", jsScratch
+              "forg_tag", jsTag
+              "forg_field", jsField
+              "forg_cons", cons
+              "forg_nil", nil
+              "forg_just", just
+              "forg_nothing", nothing
+              "forg_ok", ok
+              "forg_err", err
+              "forg_apply", apply
+              "forg_run", jsRun
+              "forg_run_eff", jsRunEff ]
 
     member _.Prim(name: string) =
         match name with
@@ -253,13 +297,26 @@ type Runtime(b: Builder) =
 
         def force [] [ L 0; RefTest(Idx T.Thunk); If(Result anyref, [ L 0; Call thunkEval ], [ L 0 ]) ]
 
-        def thunkEval [ refNull T.Thunk; anyref ] (
+        let loopPanic = panicWith "This value depends on itself (an infinite loop)."
+
+        let waitForOtherStack =
+            if not jsMode then
+                loopPanic
+            else
+                [ whileLoop [ L 1; StructGet(T.Thunk, 0); I32Const 1; I32Eq ] [
+                      L 1; StructGet(T.Thunk, 3); RefCast I31; I31GetU; GlobalGet currentStack; I32Eq
+                      If(NoResult, loopPanic, [])
+                      GlobalGet currentStack; S 3; Call jsYield; L 3; GlobalSet currentStack ]
+                  L 1; StructGet(T.Thunk, 3); Return ]
+
+        def thunkEval [ refNull T.Thunk; anyref; I32 ] (
             [ L 0; RefCast(Idx T.Thunk); S 1
               L 1; StructGet(T.Thunk, 0); I32Const 2; I32Eq
               If(NoResult, [ L 1; StructGet(T.Thunk, 3); Return ], [])
               L 1; StructGet(T.Thunk, 0); I32Const 1; I32Eq
-              If(NoResult, panicWith "This value depends on itself (an infinite loop).", [])
+              If(NoResult, waitForOtherStack, [])
               L 1; I32Const 1; StructSet(T.Thunk, 0)
+              Seq(if jsMode then [ L 1; GlobalGet currentStack; RefI31; StructSet(T.Thunk, 3) ] else [])
               L 1; StructGet(T.Thunk, 2); L 1; StructGet(T.Thunk, 1); CallRef T.ThunkCode; Call force; S 2
               L 1; L 2; StructSet(T.Thunk, 3)
               L 1; I32Const 2; StructSet(T.Thunk, 0)
@@ -273,9 +330,62 @@ type Runtime(b: Builder) =
               L 2; StructGet(T.Closure, 1); L 1; L 2; StructGet(T.Closure, 0); ReturnCallRef T.Code ]
         )
 
-        def panic [] (
-            [ I32Const 2 ; Seq(b.Str "forg: "); Call writeStr; I32Const 2; L 0; Call writeStr; I32Const 2 ; Seq(b.Str "\n"); Call writeStr; I32Const 1; Call procExit; Unreachable ]
+        if jsMode then
+            def panic [] [ L 0; Call strToMem; Call jsPanic; Unreachable ]
+        else
+            def panic [] (
+                [ I32Const 2 ; Seq(b.Str "forg: "); Call writeStr; I32Const 2; L 0; Call writeStr; I32Const 2 ; Seq(b.Str "\n"); Call writeStr; I32Const 1; Call procExit; Unreachable ]
+            )
+
+        let scratch = MemoryPages * 65536
+
+        def jsScratch [ I32 ] (
+            [ L 0; I32Const(scratch + 65535); I32Add; I32Const 16; I32ShrU; S 1
+              L 1; MemorySize; I32GtU
+              If(NoResult, [ L 1; MemorySize; I32Sub; MemoryGrow; Drop ], [])
+              I32Const scratch ]
         )
+
+        def strToMem [ I32; I32 ] (
+            [ L 0; ArrayLen; Call jsScratch; Drop
+              whileLoop [ L 1; L 0; ArrayLen; I32LtS ] [
+                  L 1; I32Const scratch; I32Add; L 0; L 1; ArrayGetU T.Str; I32Store8 0
+                  L 1; I32Const 1; I32Add; S 1 ]
+              L 0; ArrayLen ]
+        )
+
+        def jsStrOut [] [ L 0; Call strOf; Call strToMem ]
+
+        def jsStrIn [ refNull T.Str; I32 ] (
+            [ L 0; ArrayNewDefault T.Str; S 1
+              whileLoop [ L 2; L 0; I32LtS ] [
+                  L 1; L 2; L 2; I32Const scratch; I32Add; I32Load8U 0; ArraySet T.Str
+                  L 2; I32Const 1; I32Add; S 2 ]
+              L 1 ]
+        )
+
+        def jsMkBool [] [ L 0; RefI31 ]
+        def jsTag [] [ L 0; forceI; tagOf.[0]; tagOf.[1] ]
+        def jsField [] [ L 0; forceI; fieldsOf.[0]; fieldsOf.[1]; L 1; ArrayGet T.Env ]
+
+        let enterNewStack = [ GlobalGet nextStack; I32Const 1; I32Add; GlobalSet nextStack; GlobalGet nextStack; GlobalSet currentStack ]
+
+        def jsRun [] (enterNewStack @ [ L 0 ] @ world @ [ Call apply; forceI ])
+
+        def jsRunEff [ refNull T.Ref ] (
+            enterNewStack
+            @ [ RefNull Any; StructNew T.Ref; S 1
+                L 0; b.RefFunc captureCode; L 1; Call env1; StructNew T.Closure; Call apply ]
+            @ world
+            @ [ Call apply; forceI; Drop; L 1; StructGet(T.Ref, 0) ]
+        )
+
+        def captureCode [] (
+            [ L 0; I32Const 0; ArrayGet T.Env; RefCast(Idx T.Ref); L 1; StructSet(T.Ref, 0)
+              b.RefFunc worldIdCode; RefNull(Idx T.Env); StructNew T.Closure ]
+        )
+
+        def worldIdCode [] [ L 1 ]
 
         def writeStr [ I32; I32; I32; I32; I32 ] (
             [ L 1; ArrayLen; S 3; I32Const 0; S 2
@@ -1063,7 +1173,7 @@ type Runtime(b: Builder) =
         def "File.readText" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); Call readFile ]))
         def "File.writeText" [] (worldArg 2 @ arg 0 @ [ Seq(arg 1); Call writeFile ] @ world)
 
-        def "Time.sleep" [] (
+        let blockingSleep =
             worldArg 1
             @ [ I32Const 256; I64Const 0L; I64Store 0
                 I32Const 264; I32Const 0; I32Store 0
@@ -1073,7 +1183,13 @@ type Runtime(b: Builder) =
                 I32Const 296; I32Const 0; I32Store 0
                 I32Const 256; I32Const 320; I32Const 1; I32Const 400; Call pollOneoff; Drop ]
             @ world
-        )
+
+        let sleepOnHost =
+            worldArg 1
+            @ [ GlobalGet currentStack; S 1; Seq(arg 0); Call intOf; F64ConvertI64S; Call jsSleep; L 1; GlobalSet currentStack ]
+            @ world
+
+        def "Time.sleep" [ I32 ] (if jsMode then sleepOnHost else blockingSleep)
 
         def "show" [] ([ Seq(arg 0); Call show ])
 

@@ -1528,8 +1528,11 @@ Check = module where [
   private declareImports u::DotNet.Universe decls::List<Ast.Decl> =
     Types.each (d -> match d [
       Ast.DImport imp -> Types.each (entry::Ast.Entry ->
-          importEntry u imp.namespace entry
-            |> catching (diagnostic -> report diagnostic |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown))))
+          (if imp.kind == "js"
+            then report (error "NOT SUPPORTED YET" entry.entryName.span "forgc cannot import from JavaScript yet:" [] Nothing)
+              |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown))
+            else importEntry u imp.namespace entry
+              |> catching (diagnostic -> report diagnostic |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown)))))
         imp.entries;
       _ -> ret True
     ]) decls;

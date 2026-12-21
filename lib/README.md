@@ -1,6 +1,6 @@
 # Libraries (`lib/`)
 
-> Status: `Parsec`, `Json`, `HttpJson` and `Http` on .NET work. `Http` on Node is missing. See
+> Status: `Parsec`, `Json`, `HttpJson` and `Http` work, `Http` and `HttpJson` on .NET and Node. See
 > [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
 `lib/` holds forg libraries that are not part of the core. The core is the built-in functions: `Console`,
@@ -73,8 +73,8 @@ lib/
 | Library | dotnet | wasi (wasmtime) | wasi (node) | browser | Status |
 |---|---|---|---|---|---|
 | `Parsec` | ✓ | ✓ | ✓ | ✓ | works |
-| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | (`node:http`) | – | works on .NET, Node is design |
+| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | works |
 | [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
-| `HttpJson` | ✓ | – | (✓) | – | works (intersection of Http and Json) |
+| `HttpJson` | ✓ | – | ✓ | – | works (intersection of Http and Json) |
 
 The compiler will eventually generate this table from the files and the dependencies.

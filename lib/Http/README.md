@@ -1,8 +1,8 @@
 # Http
 
-> Status: `module.forg` and `dotnet.forg` work (ASP.NET Core). `wasi.node.forg` is missing, because it needs JS imports
-> and asynchronous effects on wasm. Deviations from the sketches below are listed in SPEC §15 ("Deviations from the
-> design for Http and Json").
+> Status: `module.forg`, `dotnet.forg` (ASP.NET Core) and `wasi.node.forg` (`node:http`) work, with the same tests on
+> both. Deviations from the sketches below are listed in SPEC §15 ("Deviations from the design for Http and Json" and
+> "JS import, JSPI and Http on Node").
 
 Http services with **the same API on ASP.NET Core and Node**. The library is written in forg. The only thing it
 needs from the runtime is the general callback rule in SPEC §9.2.
@@ -121,34 +121,48 @@ Http = module where [
   and body are therefore written in the right order without `!`.
 - `Microsoft.AspNetCore.App` only goes into `runtimeconfig.json` when the module is imported.
 
-### `wasi.node.forg` (sketch)
+### `wasi.node.forg`
 
 ```
-import js "node:http" as NodeHttp;
-
 Http = module where [
-  serveWith cfg handler world =
-    NodeHttp.createServer (req res -> onRequest handler req res) (server ->
-      NodeHttp.Server.listen server cfg.port) world;
+  import js "node:http" as NodeHttp where [
+    NodeHttp.createServer :: (IncomingMessage -> ServerResponse -> World -> World) -> Server;
+    Server.listen :: Server -> Int -> String -> World;
+    pure IncomingMessage.get_url :: IncomingMessage -> String;
+    ServerResponse.end :: ServerResponse -> String -> World;
+    …
+  ];
+  import js "node:stream/consumers" as NodeConsumers where [
+    NodeConsumers.text :: IncomingMessage -> String
+  ];
 
-  private onRequest handler req res =
-    try handler (toRequest req)? (resp -> writeResponse res resp)
-    catch (e -> writeResponse res (text 500 "{e}"));
+  serveWith cfg handler world =
+    NodeEvents.set_captureRejections True world
+      ! NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
+        Server.on server "error" (e -> Console.printError "Http.serve: {e}" ! Process.exit 1)
+          ! Server.listen server cfg.port cfg.address
+          ! NodeEvents.once server "close"));
   …
-] :: HttpSig;
+]
 ```
 
-- `(req, res) => …` is a JS callback. The same callback rule applies, and a `Promise` becomes a promise, like `Task`.
-- This needs the wasm runtime to wait for JS asynchronously (JSPI) and to let effects overlap. SPEC §15 lists it
-  as remaining in milestone 5.
-- Node runs JS on one thread, but for the user the behaviour is the same. The effects are asynchronous, and
-  requests overlap in time.
+- `(req, res) => …` is a JS callback under the callback rule in SPEC §9.2. Each request gets its own World branch,
+  and the `Promise` the callback returns is done when the branch is done.
+- `NodeConsumers.text` gives a `Promise<string>`. The effect waits for it with JSPI without blocking, so other
+  requests run while the body is read.
+- `NodeEvents.once server "close"` is a promise that is only done when the server stops. `main` waits for it, like
+  `RunAsync` on .NET.
+- **500 on a crash:** `EventEmitter.captureRejections` makes `node:http` answer 500 when the callback fails, as
+  ASP.NET does when the `RequestDelegate` fails. A handler that never responds gives 500 with the same text as on .NET.
+- **Paths:** Node gives the raw path. The library decodes `%25` before the rest, so `req.path` is the same as on Kestrel.
+- **Port in use:** The server prints `Http.serve: Error: listen EADDRINUSE …` and exits with code 1.
 
 ### Same behaviour on both targets
 
 - The type checker checks `dotnet.forg` and `wasi.node.forg` against `HttpSig`.
-- `tests.forg` sends real requests: startup, routing, 404, 500, `respond` that is never called, headers and UTF-8
-  in the body. The tests run on .NET and Node, the same way the golden programs run on several targets today.
+- `tests/servers/http.forg` sends real requests: startup, routing, 404, 500, `respond` that is never called, a handler
+  that crashes, headers, query, UTF-8 in the body, JSON (`HttpJson`) and a port that is in use. The same test runs on
+  .NET and on Node (`Servers` in the tests).
 
 ## Roadmap to production
 

@@ -1,0 +1,12 @@
+-- NOT AVAILABLE ON WASM ------------ tests/errors-wasm/js-import-needs-node.forg
+
+This program uses something the WebAssembly target does not support:
+
+2│>   import js "node:os" as Os where [
+3│>     Os.hostname :: String
+4│>   ];
+
+JavaScript imports (`import js`) need a JavaScript host: build with `--host
+node`.
+
+Hint: Add `--host node` to the command, so the program runs on Node.

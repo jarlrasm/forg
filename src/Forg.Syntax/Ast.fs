@@ -141,6 +141,7 @@ and ModuleImport =
 and ImportDecl =
     { Kind: string
       Namespace: string
+      Alias: Name option
       Entries: ImportEntry list
       Span: Span }
 

@@ -1,0 +1,76 @@
+Http = module where [
+  import js "node:http" as NodeHttp where [
+    NodeHttp.createServer :: (IncomingMessage -> ServerResponse -> World -> World) -> Server;
+    Server.listen :: Server -> Int -> String -> World;
+    Server.on :: Server -> String -> (String -> World -> World) -> World;
+    pure IncomingMessage.get_method :: IncomingMessage -> String;
+    pure IncomingMessage.get_url :: IncomingMessage -> String;
+    pure IncomingMessage.get_rawHeaders :: IncomingMessage -> List<String>;
+    ServerResponse.set_statusCode :: ServerResponse -> Int -> World;
+    ServerResponse.appendHeader :: ServerResponse -> String -> String -> World;
+    ServerResponse.end :: ServerResponse -> String -> World
+  ];
+  import js "node:events" as NodeEvents where [
+    NodeEvents.set_captureRejections :: Bool -> World;
+    NodeEvents.once :: Server -> String -> World
+  ];
+  import js "node:stream/consumers" as NodeConsumers where [
+    NodeConsumers.text :: IncomingMessage -> String
+  ];
+
+  serveWith cfg::Config handler::Handler world::World =
+    NodeEvents.set_captureRejections True world
+      ! NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
+        Server.on server "error" (e -> Console.printError "Http.serve: {e}" ! Process.exit 1)
+          ! Server.listen server cfg.port cfg.address
+          ! NodeEvents.once server "close"));
+
+  private orFail next r =
+    match r [
+      Ok x -> next x;
+      Err e -> Console.printError "Http.serve: {e}" ! Process.exit 1
+    ];
+
+  private onRequest handler::Handler req res world::World =
+    Ref.new 0 (answers -> w ->
+      handler (toRequest req) (resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse res resp else (x -> x))) w
+        ! Ref.read answers (n -> if n == 0 then writeResponse res (text 500 "The handler did not respond.") else (x -> x))) world;
+
+  private toRequest req =
+    let target = IncomingMessage.get_url req in
+    let question = String.indexOf "?" target in
+    let pathPart = match question [ Just i -> String.slice 0 i target; Nothing -> target ] in
+    let queryPart = match question [ Just i -> String.slice (i + 1) (String.length target) target; Nothing -> "" ] in
+    ({
+      method = IncomingMessage.get_method req,
+      path = splitPath (String.replace "%25" "%" pathPart),
+      query = parseQuery queryPart,
+      headers = headerPairs (IncomingMessage.get_rawHeaders req),
+      readBody = k -> readBody req k
+    } :: Request);
+
+  private headerPairs raw::List<String> =
+    match raw [
+      [name, v, ...rest] -> List.cons (entry name v) (headerPairs rest);
+      _ -> []
+    ];
+
+  private readBody req k world::World =
+    NodeConsumers.text req (r ->
+      match r [
+        Ok s -> k (Ok s);
+        Err e -> k (Err (ReadError e))
+      ]) world;
+
+  private writeResponse res resp::Response world::World =
+    let body = match resp.body [ Empty -> ""; Text s -> s ] in
+    ServerResponse.set_statusCode res resp.status world
+      ! writeHeaders res resp.headers
+      ! ServerResponse.end res body;
+
+  private writeHeaders res hs::List<Header> world::World =
+    match hs [
+      [] -> world;
+      [h, ...rest] -> ServerResponse.appendHeader res h.name h.value world ! writeHeaders res rest
+    ]
+]

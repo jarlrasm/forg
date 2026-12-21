@@ -596,9 +596,32 @@ HttpClient.GetStringAsync :: HttpClient -> String
 - .NET interfaces and WIT interfaces become signatures. WIT `resource`s and .NET classes become modules with abstract
   types.
 - Forg modules can be exported with `export`.
-- JS modules are imported with `import js "node:http" as NodeHttp;` when the host is Node or the browser. A
-  `Promise` becomes a promise, like `Task<T>`.
+- JS modules are imported with `import js "node:http" as NodeHttp where [ … ];` when the host is Node or the browser.
+  A `Promise` becomes a promise, like `Task<T>`.
 - In a project, `import dotnet`, `import js` and `import wit` are only allowed in wrapper projects (§13.3).
+
+**JS import.** JavaScript has no types to read, so every member needs a type. The form is the same as for .NET:
+
+```
+import js "node:http" as NodeHttp where [
+  NodeHttp.createServer :: (IncomingMessage -> ServerResponse -> World -> World) -> Server;
+  Server.listen :: Server -> Int -> String -> World;
+  pure IncomingMessage.get_url :: IncomingMessage -> String;
+  ServerResponse.set_statusCode :: ServerResponse -> Int -> World
+];
+```
+
+- `<Alias>.name` is something in the module itself. `Type.name` is a method on an object of that type, and the object
+  is the first parameter. `get_x` and `set_x` read and set the property `x`, and `Type.new` calls `new Type(…)` from
+  the module.
+- Capitalized names in the types that are not forg types (`Server`, `IncomingMessage`) become opaque JS types.
+- The type is read as for .NET: `… -> World` is an effect without a value, `… -> R` is an effect that gives
+  `Result<R, String>` to a continuation, and `pure` is a pure function. If JS throws, or a `Promise` is rejected, the
+  effect gives `Err` with the message. An effect without a value that fails makes the branch fail.
+- At the boundary, `String`, `Int`, `Float` and `Bool` become `string`, `number`, `number` and `boolean`. `List`
+  becomes an array, `Maybe` becomes the value or `undefined`, and a JS type is passed as it is. (`Int` is `number`
+  here, not `bigint` as in §9.7, because JS APIs expect numbers.)
+- `"globalThis"` is the global object, for `setTimeout`, `Math` and the like.
 
 **Callbacks** are the mirror image of `Task<T>` becoming a promise. Where .NET or JS expects a function, a forg
 effect is passed:
@@ -1132,10 +1155,11 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 ### Deviations on wasm
 - **Strings:** `String.toUpper` and `String.toLower` only change ASCII, and `String.trim` only removes ASCII
   whitespace.
-- **No overlap:** Effects do not overlap yet, not even asynchronous I/O.
+- **No overlap on wasmtime:** Effects do not overlap there, not even asynchronous I/O. On Node, see "JS import, JSPI
+  and Http on Node".
 - **Not available on wasm:** `import dotnet`, `simulate` and `simulateValue` when the program runs. Compile-time
   tests with `simulate` work, because the compiler runs them. The compiler points to the place in the code.
-- **Not implemented yet:** WIT import, `export`, DOM and JSPI.
+- **Not implemented yet:** WIT import, `export` and DOM.
 
 ### Preparing for self-hosting: multi-file programs
 - **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.
@@ -1461,15 +1485,58 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 - **Paths and query:** `req.path` is URL-decoded, including `%2F`. Kestrel decodes `%25` before the rest, so
   `%252F` also becomes `/`; the library does not see the raw path, because `IHttpRequestFeature.RawTarget` requires
   a generic method. In the query, `+` is a space. `Http.simulate` decodes the same way, and the tests check both.
-- **Tests:** The Http tests are in `tests/servers/http.forg` and not in `lib/Http/tests.forg`, since only .NET
-  exists yet.
+- **Tests:** The Http tests are in `tests/servers/http.forg` and not in `lib/Http/tests.forg`. The C# tests start the
+  same server on .NET and on Node and send the same requests.
 - **Implicits:** Implicit parameters are chosen before the type is known. So `HttpJson.read req (r -> …)` is
   ambiguous until the continuation is annotated, as `(r::Result<List<Int>, Http.HttpError> -> …)`.
 - **Json** also has `pair`, `describe`, `toValue`, `fromValue` and the helpers `string`, `float`, `int`, `bool`,
   `list`, `andThen` and `map` for `FromJson` instances. `JsonError` is `SyntaxError String | Expected String Value |
   MissingField String`. Integers are written without decimals, and `NaN` and infinity become `null`. A surrogate
   without a partner in a `\u` escape becomes U+FFFD.
-- **Node:** `wasi.node.forg` is missing. It requires JS import and asynchronous effects on wasm (milestone 5).
+- **Node:** See "JS import, JSPI and Http on Node" below.
+
+### JS import, JSPI and Http on Node (milestone 5)
+- **`import js "module" as Alias where [ … ]`** (§9.2) works on wasm when the host is Node (`--target wasm --host
+  node`). Both parsers read the form, and the tests compare the trees. `forgc` reports `NOT SUPPORTED YET` for it,
+  while it does type check `import dotnet`. On .NET it gives `NOT ON THIS TARGET`, and on wasm without `--host node`
+  it gives `NOT AVAILABLE ON WASM`.
+- **Glue in `.mjs`:** With `--host node` the compiler makes an `.mjs` that loads the JS modules, converts values at
+  the boundary and starts the program. The wasm module exports small helpers (strings via linear memory, numbers,
+  lists, `Maybe`, `Result`, `apply` and running a branch). Without `--host node`, the `.wasm` and `.mjs` are as before
+  and run on both hosts.
+- **JSPI:** `_start` and each callback are called with `WebAssembly.promising`, and effects from JS are
+  `WebAssembly.Suspending`. If JS gives a `Promise`, only that branch waits. Node goes on with other events, and other
+  branches (callbacks, such as requests) run in the meantime. `Time.sleep` also waits without blocking on Node.
+- **Callbacks (§9.2) from JS:** A parameter of type `A -> World -> World` becomes a JS function that starts a new
+  World branch and gives a `Promise<void>`. `A -> (B -> World -> World) -> World -> World` gives a `Promise<B>`, which
+  is rejected if the continuation is never called. If the branch fails, the promise is rejected, and the message is
+  printed as `forg: …` on stderr.
+- **Thunks on several stacks:** When one branch waits, another can force a thunk the first one is in the middle of.
+  The second then waits until the value is ready, instead of reporting a loop. A loop on the same stack still gives
+  "This value depends on itself".
+- **Crashes:** On Node, a crash in forg code throws a JS error instead of ending the process. If it happens in `main`,
+  `forg: …` is printed and the code is 1, as before. If it happens in a callback, only that branch fails.
+- **Only what is used is compiled:** The wasm backend now only includes global values that `main` reaches.
+  `Http.simulate` (which uses `simulateValue`) therefore does not stop a server from building for wasm.
+- **`lib/Http/wasi.node.forg`** implements `HttpSig` with `node:http`, `node:events` and `node:stream/consumers`.
+  `tests/servers/http.forg` no longer uses `Int32.Parse` to crash, but a value that depends on itself, so the same file
+  builds for both targets. `Servers` in the tests runs it on .NET and on Node, including `HttpJson`.
+- **Test program:** `tests/node/jsimport.forg` shows promises, callbacks, `Eff<B>` callbacks, `pure` with `Result` and
+  constants on Node, and is compared with a golden file.
+
+### Deviations in JS import and Http on Node
+- **Types are required** on every JS member, since there is no metadata. TypeScript declarations are not read.
+- **`Int` is `number`** at the boundary for JS import, not `bigint` as for `export` in §9.7.
+- **Overlap** happens between branches and while a branch waits for JS. Effects in the same branch still run one at a
+  time, in the order they are put on the World, and `&` runs the sides one after the other. `Console.readLine` and
+  files still block, because they go through WASI preview 1.
+- **The browser:** The glue uses `node:wasi` and only exists for Node. The form of the import is the same for the
+  browser.
+- **Port in use:** .NET prints `forg: WebApplication.RunAsync failed: …`, Node prints `Http.serve: Error: listen
+  EADDRINUSE …`. Both exit with code 1.
+- **500 on a crash** has the text "Internal Server Error" on Node and an empty body on .NET.
+- **A callback that fails** where JS does not look at the promise (such as `setTimeout`) is only noted as `forg: …` on
+  stderr.
 
 The milestones:
 
@@ -1479,7 +1546,7 @@ The milestones:
 3. Modules as values, signatures, abstract types, implicits and `try`/`?`.
 4. .NET import from metadata, `export`, `Ref` and event lists, callbacks (§9.2), libraries with target files (§9.6),
    `lib/Json` and `lib/Http` for `dotnet`.
-5. Wasm backend (WasmGC + WASI). The first part is done. Remaining: arbitrary-precision integers and exact
-   formatting of floating-point numbers, asynchronous overlap of effects (JSPI/WASI 0.3), WIT import, JS import,
-   `export`, DOM and `lib/Http` on Node.
+5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
+   floating-point numbers, JS import, overlap between branches with JSPI on Node and `lib/Http` on Node. Remaining:
+   overlap within a branch and on wasmtime (WASI 0.3), WIT import, `export` and DOM.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.

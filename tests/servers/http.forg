@@ -1,9 +1,6 @@
 HttpServer = module where [
   import Http;
   import HttpJson;
-  import dotnet "System" where [
-    pure Int32.Parse :: String -> Int
-  ];
 
   handle visits req::Http.Request respond =
     match List.cons req.method req.path [
@@ -21,9 +18,11 @@ HttpServer = module where [
           Err e -> respond (Http.text 400 "{e}")
         ]);
       ["GET", "silent"] -> (w -> w);
-      ["GET", "crash"] -> respond (Http.text 200 "{Int32.Parse "not a number"}");
+      ["GET", "crash"] -> respond (Http.text 200 "{selfDependent 1}");
       _ -> respond Http.notFound
     ];
+
+  selfDependent n::Int = let x = x + n in x;
 
   withVisits req respond = Ref.new 0 (visits -> handle visits req respond);
 

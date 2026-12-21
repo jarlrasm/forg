@@ -1,0 +1,8 @@
+-- MISSING TYPE ------------------------ tests/errors/js-import-without-type.forg
+
+JavaScript has no types, so `Os.hostname` needs one:
+
+4│     Os.hostname
+       ^^^^^^^^^^^
+
+Hint: Write the type after `::`, like `Os.hostname :: String -> World`.

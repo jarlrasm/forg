@@ -25,16 +25,128 @@ type private Fn =
         f.Locals.Add t
         f.Params + f.Locals.Count - 1
 
-type private Compiler(name: string) =
+type private JsImport =
+    { Spec: string
+      Arity: int
+      Form: char
+      JsParams: int
+      Json: string }
+
+let private jsPrefix = "interop:js:"
+
+let private parseJsImport (name: string) =
+    let spec = name.Substring jsPrefix.Length
+    let first = spec.IndexOf ':'
+    let arity = int (spec.Substring(0, first))
+    let form = spec[first + 1]
+    let json = spec.Substring(first + 3)
+
+    let jsParams =
+        match form with
+        | 'p' -> arity
+        | 'v' -> arity - 1
+        | _ -> arity - 2
+
+    { Spec = name
+      Arity = arity
+      Form = form
+      JsParams = jsParams
+      Json = json }
+
+let private children (e: CExpr) : CExpr list =
+    match e with
+    | CApp(a, b) -> [ a; b ]
+    | CLam(_, body) -> [ body ]
+    | CLet(binds, body) -> body :: List.map snd binds
+    | CCon(_, _, _, args)
+    | CPrim(_, args) -> args
+    | CIf(a, b, c) -> [ a; b; c ]
+    | CMatch(s, arms) -> s :: List.map snd arms
+    | CField(r, _) -> [ r ]
+    | CForce x -> [ x ]
+    | CUpdate(r, fields) -> r :: List.map snd fields
+    | CConcat parts ->
+        parts
+        |> List.choose (function
+            | Choice2Of2 x -> Some x
+            | Choice1Of2 _ -> None)
+    | _ -> []
+
+let rec private collect (pick: CExpr -> string option) (e: CExpr) : string list =
+    (pick e |> Option.toList) @ (children e |> List.collect (collect pick))
+
+let private reachableGlobals (p: Program) =
+    let bodies = dict p.Globals
+    let seen = HashSet<string>()
+
+    let rec visit (n: string) =
+        if bodies.ContainsKey n && seen.Add n then
+            bodies[n]
+            |> collect (function
+                | CGlobal g -> Some g
+                | _ -> None)
+            |> List.iter visit
+
+    visit "main"
+    p.Globals |> List.filter (fun (n, _) -> seen.Contains n)
+
+let private jsImportsOf (globals: (string * CExpr) list) =
+    globals
+    |> List.collect (
+        snd
+        >> collect (function
+            | CBuiltin n when n.StartsWith jsPrefix -> Some n
+            | _ -> None)
+    )
+    |> List.distinct
+    |> List.map parseJsImport
+
+type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
     let b = Builder()
-    let rt = Runtime(b)
+
+    let jsImportFns =
+        jsImports
+        |> List.mapi (fun i js ->
+            let results = if js.Form = 'v' then [] else [ anyref ]
+            js.Spec, b.Import("js", string i, List.replicate js.JsParams anyref, results))
+        |> dict
+
+    let rt = Runtime(b, jsMode)
     let globals = Dictionary<string, int>()
     let builtins = Dictionary<string, int>()
+    let jsBuiltins = Dictionary<string, int * int>()
     let pending = Queue<unit -> unit>()
+
+    let defineJsImpl (js: JsImport) =
+        let impl = b.DeclareWithType("js:" + string jsImportFns[js.Spec], (if js.Arity = 0 then T.ThunkCode else T.Impl))
+        let arg i = [ LocalGet 0; I32Const i; ArrayGet T.Env ]
+        let args = List.init js.JsParams arg |> List.concat
+        let save = [ GlobalGet rt.CurrentStack; LocalSet 1 ]
+        let restore = [ LocalGet 1; GlobalSet rt.CurrentStack ]
+        let callJs = save @ args @ [ Call jsImportFns[js.Spec] ] @ restore
+        let forceWorld i = arg i @ [ Call rt.Force; Drop ]
+
+        let body =
+            match js.Form with
+            | 'p' -> callJs
+            | 'v' -> forceWorld js.JsParams @ callJs @ [ GlobalGet rt.WorldGlobal ]
+            | _ -> forceWorld (js.JsParams + 1) @ arg js.JsParams @ callJs @ [ Call rt.Apply; GlobalGet rt.WorldGlobal; Call rt.Apply ]
+
+        b.Define(impl, [ I32 ], body)
+        impl
 
     let builtinGlobal (n: string) =
         match builtins.TryGetValue n with
         | true, g -> g
+        | _ when n.StartsWith jsPrefix ->
+            if not jsMode then
+                raise (NotOnWasm("JavaScript imports (`import js`) need a JavaScript host: build with `--host node`.", Some "import"))
+
+            let js = jsImports |> List.find (fun j -> j.Spec = n)
+            let g = b.Global(anyref, [ RefNull Any ])
+            builtins[n] <- g
+            jsBuiltins[n] <- (defineJsImpl js, js.Arity)
+            g
         | _ ->
             if n.StartsWith "interop:" then
                 raise (NotOnWasm("Imported .NET members (`import dotnet`) are not available on wasm.", Some "import"))
@@ -241,6 +353,8 @@ type private Compiler(name: string) =
         index
 
     member this.Compile(p: Program) : byte[] =
+        let p = { p with Globals = reachableGlobals p }
+
         for n, _ in p.Globals do
             globals[n] <- b.Global(anyref, [ RefNull Any ])
 
@@ -255,15 +369,23 @@ type private Compiler(name: string) =
         let builtinInit =
             builtins
             |> Seq.collect (fun (KeyValue(n, g)) ->
-                [ b.RefFunc rt.BuiltinStep
-                  b.RefFunc(rt.Impl n)
-                  I32Const builtinArity[n]
-                  I32Const 0
-                  ArrayNewDefault T.Env
-                  StructNew T.Partial
-                  ArrayNewFixed(T.Env, 1)
-                  StructNew T.Closure
-                  GlobalSet g ])
+                let impl, arity =
+                    match jsBuiltins.TryGetValue n with
+                    | true, ia -> ia
+                    | _ -> rt.Impl n, builtinArity[n]
+
+                if arity = 0 then
+                    [ I32Const 0; b.RefFunc impl; RefNull(Idx T.Env); RefNull Any; StructNew T.Thunk; GlobalSet g ]
+                else
+                    [ b.RefFunc rt.BuiltinStep
+                      b.RefFunc impl
+                      I32Const arity
+                      I32Const 0
+                      ArrayNewDefault T.Env
+                      StructNew T.Partial
+                      ArrayNewFixed(T.Env, 1)
+                      StructNew T.Closure
+                      GlobalSet g ])
             |> List.ofSeq
 
         let globalInit =
@@ -280,7 +402,7 @@ type private Compiler(name: string) =
             @ [ GlobalGet globals["main"]; GlobalGet rt.WorldGlobal; Call rt.Apply; Call rt.Force; Drop ]
         )
 
-        encode (b.Build([ "_start", start ], MemoryPages))
+        encode (b.Build(("_start", start) :: rt.Exports, MemoryPages))
 
 let private nodeRunner (wasmFile: string) =
     $"""import {{ readFile }} from 'node:fs/promises';
@@ -293,10 +415,167 @@ const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
 process.exitCode = wasi.start(instance);
 """
 
-let compile (p: Program) (outDir: string) : string =
+let private jsRunnerTemplate =
+    """import { readFile } from 'node:fs/promises';
+import { WASI } from 'node:wasi';
+import process from 'node:process';
+
+const specs = [__SPECS__];
+const scratch = __SCRATCH__;
+const modules = {};
+for (const s of specs) {
+  if (!(s.module in modules)) modules[s.module] = s.module === 'globalThis' ? globalThis : await import(s.module);
+}
+
+const wasi = new WASI({ version: 'preview1', args: process.argv.slice(1), env: process.env, preopens: { '.': '.' }, returnOnExit: false });
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+let ex;
+
+class ForgPanic extends Error {}
+const message = e => (e instanceof Error ? e.message : String(e));
+const report = e => process.stderr.write(`forg: ${message(e)}\n`);
+
+const fromScratch = n => decoder.decode(new Uint8Array(ex.memory.buffer, scratch, n));
+const fromForgString = v => fromScratch(ex.forg_str_out(v));
+const toForgString = text => {
+  const bytes = encoder.encode(text);
+  ex.forg_scratch(bytes.length);
+  new Uint8Array(ex.memory.buffer, scratch, bytes.length).set(bytes);
+  return ex.forg_str_in(bytes.length);
+};
+
+const runBranch = (branch, finish) => {
+  const p = branch().then(finish);
+  p.catch(report);
+  return p;
+};
+
+const toJs = (d, v) => {
+  if (d === 's') return fromForgString(v);
+  if (d === 'i') return Number(ex.forg_int(v));
+  if (d === 'f') return ex.forg_float(v);
+  if (d === 'b') return ex.forg_bool(v) !== 0;
+  if (d === 'o') return ex.forg_force(v);
+  switch (d[0]) {
+    case 'l': {
+      const xs = [];
+      for (let c = v; ex.forg_tag(c) === 1; c = ex.forg_field(c, 1)) xs.push(toJs(d[1], ex.forg_field(c, 0)));
+      return xs;
+    }
+    case 'm': return ex.forg_tag(v) === 0 ? toJs(d[1], ex.forg_field(v, 0)) : undefined;
+    case 'c': return (...args) => {
+      const f = d[1].reduce((g, p, i) => ex.forg_apply(g, toForg(p, args[i])), v);
+      return runBranch(() => runEffect(f), () => undefined);
+    };
+    case 'e': return (...args) => {
+      const f = d[1].reduce((g, p, i) => ex.forg_apply(g, toForg(p, args[i])), v);
+      return runBranch(() => runEff(f), r => {
+        if (r === null) throw new Error('The callback finished without calling its continuation.');
+        return toJs(d[2], r);
+      });
+    };
+  }
+  throw new Error(`forg cannot convert ${JSON.stringify(d)} to JavaScript`);
+};
+
+const toForg = (d, x) => {
+  if (d === 's') return toForgString(typeof x === 'string' ? x : String(x));
+  if (d === 'i') return ex.forg_mk_int(BigInt(Math.trunc(Number(x))));
+  if (d === 'f') return ex.forg_mk_float(Number(x));
+  if (d === 'b') return ex.forg_mk_bool(x ? 1 : 0);
+  if (d === 'o') return x;
+  switch (d[0]) {
+    case 'l': return Array.from(x).reduceRight((acc, e) => ex.forg_cons(toForg(d[1], e), acc), ex.forg_nil());
+    case 'm': return x === undefined || x === null ? ex.forg_nothing() : ex.forg_just(toForg(d[1], x));
+  }
+  throw new Error(`forg cannot convert ${JSON.stringify(d)} from JavaScript`);
+};
+
+const holder = (s, forSet) => {
+  const ns = modules[s.module];
+  if (!forSet && s.name in ns) return ns;
+  return ns.default ?? ns;
+};
+
+const invoke = (s, raw) => {
+  const args = raw.map((v, i) => toJs(s.params[i], v));
+  if (s.access === 'new') return new (holder({ ...s, name: s.owner }, false)[s.owner])(...args);
+  const target = s.onModule ? holder(s, s.access === 'set') : args.shift();
+  if (s.access === 'get') return target[s.name];
+  if (s.access === 'set') { target[s.name] = args[0]; return undefined; }
+  return target[s.name](...args);
+};
+
+const isPromise = r => r !== null && (typeof r === 'object' || typeof r === 'function') && typeof r.then === 'function';
+const fail = e => ex.forg_err(toForgString(message(e)));
+
+const wrap = s => {
+  if (s.form === 'p') {
+    if (!s.wrap) return (...raw) => toForg(s.result, invoke(s, raw));
+    return (...raw) => {
+      try { return ex.forg_ok(toForg(s.result, invoke(s, raw))); } catch (e) { return fail(e); }
+    };
+  }
+  if (s.form === 'v') {
+    return new WebAssembly.Suspending((...raw) => {
+      const r = invoke(s, raw);
+      if (isPromise(r)) return r.then(() => undefined);
+    });
+  }
+  return new WebAssembly.Suspending((...raw) => {
+    let r;
+    try { r = invoke(s, raw); } catch (e) { return fail(e); }
+    if (isPromise(r)) return r.then(v => ex.forg_ok(toForg(s.result, v)), fail);
+    return ex.forg_ok(toForg(s.result, r));
+  });
+};
+
+const imports = {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  forg: {
+    panic: n => { throw new ForgPanic(fromScratch(n)); },
+    yield: new WebAssembly.Suspending(() => new Promise(resolve => setImmediate(resolve))),
+    sleep: new WebAssembly.Suspending(ms => new Promise(resolve => setTimeout(resolve, ms)))
+  },
+  js: Object.fromEntries(specs.map((s, i) => [String(i), wrap(s)]))
+};
+
+const module = await WebAssembly.compile(await readFile(new URL('./__WASM__', import.meta.url)));
+const instance = await WebAssembly.instantiate(module, imports);
+ex = instance.exports;
+wasi.initialize({ exports: { memory: ex.memory } });
+const runEffect = WebAssembly.promising(ex.forg_run);
+const runEff = WebAssembly.promising(ex.forg_run_eff);
+
+try {
+  await WebAssembly.promising(ex._start)();
+} catch (e) {
+  report(e);
+  process.exit(1);
+}
+"""
+
+let private jsRunner (wasmFile: string) (jsImports: JsImport list) =
+    let specs =
+        jsImports
+        |> List.map (fun js -> js.Json.Insert(1, sprintf "\"form\":\"%c\"," js.Form))
+        |> String.concat ",\n  "
+
+    jsRunnerTemplate
+        .Replace("__SPECS__", (if jsImports.IsEmpty then "" else "\n  " + specs + "\n"))
+        .Replace("__SCRATCH__", string (MemoryPages * 65536))
+        .Replace("__WASM__", wasmFile)
+
+let compileFor (host: string option) (p: Program) (outDir: string) : string =
     Directory.CreateDirectory(outDir) |> ignore
-    let bytes = Compiler(p.Name).Compile p
+    let jsMode = host = Some "node"
+    let jsImports = jsImportsOf (reachableGlobals p)
+    let bytes = Compiler(p.Name, jsImports, jsMode).Compile p
     let wasm = Path.Combine(outDir, p.Name + ".wasm")
     File.WriteAllBytes(wasm, bytes)
-    File.WriteAllText(Path.Combine(outDir, p.Name + ".mjs"), nodeRunner (p.Name + ".wasm"))
+    let runner = if jsMode then jsRunner (p.Name + ".wasm") jsImports else nodeRunner (p.Name + ".wasm")
+    File.WriteAllText(Path.Combine(outDir, p.Name + ".mjs"), runner)
     wasm
+
+let compile (p: Program) (outDir: string) : string = compileFor None p outDir
