@@ -12,6 +12,7 @@ Usage:
                                           type check a file for a target (default: dotnet)
   forg build <file.forg> [-o <dir>] [--target dotnet|wasm]
                                           compile to <dir>/<Module>.dll or .wasm (default: ./out)
+  forg parse <file.forg>                  print the syntax tree of a file and the files it imports
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile and run
 
@@ -86,6 +87,17 @@ let main argv =
                 let tests = compiled.Program.Tests.Length
                 let passed = if tests > 0 then sprintf " %s passed." (plural tests "test") else ""
                 printfn "No errors in %s.%s" file passed
+                0
+            | Error ds -> report file source ds
+    | [ "parse"; file ] ->
+        match readSource file with
+        | None -> 1
+        | Some source ->
+            match Driver.parseFiles file source with
+            | Ok modules ->
+                for path, m in modules do
+                    printf "%s" (Sexp.moduleText path m)
+
                 0
             | Error ds -> report file source ds
     | "build" :: file :: rest ->

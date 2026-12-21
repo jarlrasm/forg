@@ -1,0 +1,88 @@
+Ast = module where [
+  TypeExpr = type | TName String List<TypeExpr> | TVar String | TFun TypeExpr TypeExpr;
+
+  Pattern = type
+    | PWild
+    | PVar String
+    | PInt Int
+    | PString String
+    | PCon String List<Pattern>
+    | PList List<Pattern> Maybe<Pattern>;
+
+  Expr = type
+    | EVar String
+    | ECon String
+    | EInt Int
+    | EFloat Float
+    | EString List<Part>
+    | EApp Expr Expr
+    | ELam List<Param> Expr
+    | EIf Expr Expr Expr
+    | EMatch Expr List<Arm>
+    | ELet Value Expr
+    | EBinOp String Expr Expr
+    | EBarrier Expr
+    | ENeg Expr
+    | EField Expr String
+    | ERecord List<Field>
+    | EUpdate Expr List<Field>
+    | EList List<Expr>
+    | EAnnot Expr TypeExpr
+    | ETry Expr Expr
+    | EQuestion Expr
+    | EModule List<Decl>
+    | EImplicitArg Expr;
+
+  Part = type | Lit String | Interp Expr;
+
+  Arm = type armPattern::Pattern, armBody::Expr;
+
+  Field = type fieldName::String, fieldValue::Expr;
+
+  Param = type paramName::String, paramType::Maybe<TypeExpr>, isImplicit::Bool;
+
+  Value = type
+    valueName::String,
+    params::List<Param>,
+    body::Expr,
+    locals::List<Decl>,
+    isPrivate::Bool,
+    isImplicitValue::Bool;
+
+  RecordField = type recordFieldName::String, recordFieldType::TypeExpr;
+
+  CtorField = type label::Maybe<String>, ctorFieldType::TypeExpr;
+
+  Ctor = type ctorName::String, ctorFields::List<CtorField>;
+
+  TypeBody = type | Record List<RecordField> | Sum List<Ctor> | Alias TypeExpr;
+
+  TypeDecl = type typeName::String, typeParams::List<String>, typeBody::TypeBody;
+
+  Member = type memberName::String, memberType::TypeExpr;
+
+  SigDecl = type sigName::String, sigParams::List<String>, abstractTypes::List<String>, members::List<Member>;
+
+  Entry = type isPure::Bool, entryName::String, entryType::Maybe<TypeExpr>;
+
+  DotnetImport = type namespace::String, entries::List<Entry>;
+
+  ModuleImport = type path::List<String>, exposed::List<String>;
+
+  Decl = type
+    | DValue Value
+    | DSig String TypeExpr
+    | DType TypeDecl
+    | DSigDecl SigDecl
+    | DImport DotnetImport
+    | DModuleImport ModuleImport
+    | DTest String Expr;
+
+  Module = type moduleName::String, decls::List<Decl>;
+
+  arm p::Pattern b::Expr = ({ armPattern = p, armBody = b } :: Arm);
+
+  field n::String v::Expr = ({ fieldName = n, fieldValue = v } :: Field);
+
+  param n::String t::Maybe<TypeExpr> implicitParam::Bool = ({ paramName = n, paramType = t, isImplicit = implicitParam } :: Param)
+]

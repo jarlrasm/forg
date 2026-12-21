@@ -8,6 +8,7 @@ let private OutBuf = 1024
 let private InBuf = 131072
 let private FileBuf = 196608
 let private BufSize = 65536
+let private ErrnoAgain = 6
 let MemoryPages = 5
 
 let private L = LocalGet
@@ -264,7 +265,7 @@ type Runtime(b: Builder) =
             [ I32Const 2 ; Seq(b.Str "forg: "); Call writeStr; I32Const 2; L 0; Call writeStr; I32Const 2 ; Seq(b.Str "\n"); Call writeStr; I32Const 1; Call procExit; Unreachable ]
         )
 
-        def writeStr [ I32; I32; I32; I32 ] (
+        def writeStr [ I32; I32; I32; I32; I32 ] (
             [ L 1; ArrayLen; S 3; I32Const 0; S 2
               whileLoop [ L 2; L 3; I32LtS ] [
                   L 3; L 2; I32Sub; S 4
@@ -273,9 +274,14 @@ type Runtime(b: Builder) =
                   whileLoop [ L 5; L 4; I32LtS ] [
                       L 5; I32Const OutBuf; I32Add; L 1; L 2; L 5; I32Add; ArrayGetU T.Str; I32Store8 0
                       L 5; I32Const 1; I32Add; S 5 ]
-                  I32Const 0; I32Const OutBuf; I32Store 0
-                  I32Const 4; L 4; I32Store 0
-                  L 0; I32Const 0; I32Const 1; I32Const 8; Call fdWrite; Drop
+                  I32Const 0; S 5
+                  whileLoop [ L 5; L 4; I32LtS ] [
+                      I32Const 0; I32Const OutBuf; L 5; I32Add; I32Store 0
+                      I32Const 4; L 4; L 5; I32Sub; I32Store 0
+                      L 0; I32Const 0; I32Const 1; I32Const 8; Call fdWrite; S 6
+                      L 6; I32Eqz
+                      If(NoResult, [ L 5; I32Const 8; I32Load 0; I32Add; S 5 ], [
+                          L 6; I32Const ErrnoAgain; I32Eq; I32Eqz; If(NoResult, [ L 4; S 5 ], []) ]) ]
                   L 2; L 4; I32Add; S 2 ] ]
         )
 

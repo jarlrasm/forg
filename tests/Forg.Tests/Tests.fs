@@ -293,3 +293,180 @@ type BuiltinLists() =
         Assert.Empty(Set.intersect core targetOnly)
         Assert.Equal<Set<string>>(core, runtimeCore)
         Assert.Equal<Set<string>>(targetOnly, runtimeTargetOnly)
+
+let private runIn (cwd: string) (exe: string) (args: string list) (stdin: string) =
+    let psi = ProcessStartInfo(exe)
+
+    for a in args do
+        psi.ArgumentList.Add a
+
+    psi.WorkingDirectory <- cwd
+    psi.UseShellExecute <- false
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    psi.RedirectStandardInput <- true
+    let sw = Stopwatch.StartNew()
+    use p = Process.Start psi
+    p.StandardInput.Write stdin
+    p.StandardInput.Close()
+    let out = p.StandardOutput.ReadToEndAsync()
+    let err = p.StandardError.ReadToEndAsync()
+    p.WaitForExit()
+    sw.Stop()
+    out.Result, err.Result, p.ExitCode, sw.Elapsed
+
+let private forgcSource = "compiler/Forgc.forg"
+
+let private buildForgc (wasm: bool) =
+    let source = File.ReadAllText forgcSource
+    let out = Path.Combine(workDir (if wasm then "forgc-wasm" else "forgc-dotnet"), "bin")
+
+    match (if wasm then Driver.buildWasm else Driver.build) forgcSource source out with
+    | Ok(output, _) -> output
+    | Error ds -> failwithf "forgc did not compile:\n%s" (Driver.renderDiagnostics false forgcSource source ds)
+
+let private forgcDll = lazy (buildForgc false)
+let private forgcWasm = lazy (buildForgc true)
+
+let private forgcCommand (host: string) =
+    match host with
+    | "dotnet" -> Some("dotnet", [ forgcDll.Force() ])
+    | _ ->
+        findExe host
+        |> Option.map (fun exe -> exe, snd (Driver.wasmCommand host (forgcWasm.Force())) |> List.map (fun a -> if a = "." then repoRoot else a))
+
+let private runForgc (host: string) (file: string) =
+    forgcCommand host
+    |> Option.map (fun (exe, args) ->
+        let out, err, code, elapsed = runIn repoRoot exe args (file + "\nlib\n")
+        Assert.True((code = 0), sprintf "forgc on %s exited with %d:\n%s" host code err)
+        normalize out, elapsed)
+
+let private fsharpParse (file: string) =
+    match Driver.parseFiles file (File.ReadAllText file) with
+    | Ok modules -> modules |> List.map (fun (path, m) -> Sexp.moduleText path m) |> String.concat "" |> normalize
+    | Error ds -> failwithf "%s does not parse:\n%s" file (Driver.renderDiagnostics false file (File.ReadAllText file) ds)
+
+let private parseCases =
+    [ "tests/programs"; "tests/servers"; "compiler"; "lib" ]
+    |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
+    |> List.map (fun f -> f.Replace('\\', '/'))
+
+type SelfHostedParser() =
+    static member Files = parseCases |> List.map (fun f -> [| box f |])
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc parses a file to the same tree as the F# parser``(file: string) =
+        // arrange
+        let expected = fsharpParse file
+
+        // act
+        let actual, _ = (runForgc "dotnet" file).Value
+
+        // assert
+        Assert.Equal(expected, actual)
+
+    [<Theory>]
+    [<InlineData("wasmtime")>]
+    [<InlineData("node")>]
+    member _.``forgc on wasm parses itself to the same tree as the F# parser``(host: string) =
+        // arrange
+        let expected = fsharpParse forgcSource
+
+        // act
+        match runForgc host forgcSource with
+        | None -> ()
+        | Some(actual, _) ->
+            // assert
+            Assert.Equal(expected, actual)
+
+[<CollectionDefinition("Performance", DisableParallelization = true)>]
+type PerformanceCollection() = class end
+
+module private Budget =
+    let parseSlowdown = 12.0
+    let parseSlowdownWasm = 12.0
+    let fsharpCompileOfForgc = TimeSpan.FromSeconds 10.0
+
+let private fastest (runs: int) (measure: unit -> TimeSpan) =
+    List.init runs (fun _ -> measure ()) |> List.min
+
+let private time (f: unit -> 'a) =
+    let sw = Stopwatch.StartNew()
+    f () |> ignore
+    sw.Elapsed
+
+let private ms (t: TimeSpan) = sprintf "%7.0f ms" t.TotalMilliseconds
+
+[<Collection("Performance")>]
+type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
+    let fsharpCli () =
+        let forg = typeof<Driver.Compiled>.Assembly.Location
+        let _, _, code, elapsed = runIn repoRoot "dotnet" [ forg; "parse"; forgcSource; "-I"; "lib" ] ""
+        Assert.Equal(0, code)
+        elapsed
+
+    [<Theory>]
+    [<InlineData("dotnet")>]
+    [<InlineData("wasmtime")>]
+    [<InlineData("node")>]
+    member _.``forgc parses itself within budget of the F# parser``(host: string) =
+        match forgcCommand host with
+        | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+        | Some _ ->
+            // arrange
+            runForgc host forgcSource |> ignore
+            fsharpCli () |> ignore
+            let tiny = "tests/programs/helloworld.forg"
+
+            // act
+            let forgc = fastest 3 (fun () -> snd (runForgc host forgcSource).Value)
+            let forgcStartup = fastest 3 (fun () -> snd (runForgc host tiny).Value)
+            let fsharp = fastest 3 fsharpCli
+            let fsharpInProcess = fastest 5 (fun () -> time (fun () -> fsharpParse forgcSource))
+            let ratio = forgc.TotalMilliseconds / fsharp.TotalMilliseconds
+
+            output.WriteLine(sprintf "Parsing compiler/ and lib/Parsec.forg (%d bytes)" (parseCases |> List.filter (fun f -> f.StartsWith "compiler/" || f = "lib/Parsec.forg") |> List.sumBy (fun f -> FileInfo(f).Length)))
+            output.WriteLine(sprintf "  forgc on %-8s  %s  (of which startup, measured on helloworld: %s)" host (ms forgc) (ms forgcStartup))
+            output.WriteLine(sprintf "  F# forg parse      %s  (in process, warm: %s)" (ms fsharp) (ms fsharpInProcess))
+            output.WriteLine(sprintf "  forgc / F#         %7.1fx (budget %.0fx)" ratio (if host = "dotnet" then Budget.parseSlowdown else Budget.parseSlowdownWasm))
+
+            // assert
+            Assert.True(ratio < (if host = "dotnet" then Budget.parseSlowdown else Budget.parseSlowdownWasm), sprintf "forgc on %s took %.1fx the time of the F# parser" host ratio)
+
+    [<Fact>]
+    member _.``the F# compiler compiles forgc within budget``() =
+        // arrange
+        let source = File.ReadAllText forgcSource
+        let out = Path.Combine(workDir "forgc-timing", "bin")
+        Driver.build forgcSource source out |> ignore
+
+        let phases () =
+            let loaded = ref Unchecked.defaultof<Modules.Loaded>
+            let checkedModule = ref Unchecked.defaultof<Env.Checked>
+            let lowered = ref Unchecked.defaultof<Core.Program>
+            let optimized = ref Unchecked.defaultof<Core.Program>
+
+            let parse = time (fun () -> loaded.Value <- (Modules.load Prelude.modules Driver.libraryDirs forgcSource source Parser.parseModule |> Result.toOption).Value)
+            let check = time (fun () -> checkedModule.Value <- (Check.check Prelude.DotNet loaded.Value.Program |> Result.toOption).Value)
+            let lower = time (fun () -> lowered.Value <- Core.lower checkedModule.Value)
+            let optimize = time (fun () -> let p, _, _ = PartialEval.optimize lowered.Value in optimized.Value <- Strictness.annotate p)
+            let cil = time (fun () -> Backend.Cil.compile optimized.Value out)
+            let wasm = time (fun () -> Backend.Wasm.Codegen.compile optimized.Value (out + "-wasm"))
+            [ "parse (with imports and prelude)", parse; "type check", check; "lower to core", lower; "partial evaluation and strictness", optimize; "CIL code generation", cil; "wasm code generation", wasm ]
+
+        // act
+        let runs = List.init 3 (fun _ -> phases ())
+        let best = runs |> List.minBy (List.sumBy (fun (_, t: TimeSpan) -> t.TotalMilliseconds))
+        let total = best |> List.fold (fun acc (_, t) -> acc + t) TimeSpan.Zero
+
+        output.WriteLine "The F# compiler compiling compiler/Forgc.forg (best of 3, warm):"
+
+        for name, t in best do
+            output.WriteLine(sprintf "  %-36s %s" name (ms t))
+
+        output.WriteLine(sprintf "  %-36s %s" "total" (ms total))
+
+        // assert
+        Assert.True(total < Budget.fsharpCompileOfForgc, sprintf "compiling forgc took %s" (ms total))

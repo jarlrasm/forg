@@ -136,6 +136,33 @@ let runWasm (host: string) (wasm: string) =
     p.WaitForExit()
     p.ExitCode
 
+let parseFiles (file: string) (source: string) : Result<(string * Ast.Module) list, Diagnostic list> =
+    let parsed = System.Collections.Generic.Dictionary<string, Ast.Module>()
+
+    let resolve (from: string) (imp: Ast.ModuleImport) =
+        let dir = System.IO.Path.GetDirectoryName from
+        let relative = System.String.Join("/", imp.Path |> List.map (fun n -> n.Text)) + ".forg"
+        let local = if System.String.IsNullOrEmpty dir then relative else dir + "/" + relative
+        local :: (libraryDirs |> List.map (fun d -> d + "/" + relative)) |> List.tryFind System.IO.File.Exists
+
+    let rec visit (path: string) (text: string) : Diagnostic list =
+        match Parser.parseModule path text with
+        | Result.Error d -> [ d ]
+        | Result.Ok m ->
+            parsed[path] <- m
+
+            m.Decls
+            |> List.collect (function
+                | Ast.DModuleImport imp ->
+                    match resolve path imp with
+                    | Some p when not (parsed.ContainsKey p) -> visit p (System.IO.File.ReadAllText p)
+                    | _ -> []
+                | _ -> [])
+
+    match visit file source with
+    | [] -> Result.Ok(parsed |> Seq.map (fun kv -> kv.Key, kv.Value) |> Seq.sortBy fst |> List.ofSeq)
+    | ds -> Result.Error ds
+
 let renderDiagnostics (useColor: bool) (file: string) (source: string) (ds: Diagnostic list) =
     let split (s: string) = s.Replace("\r\n", "\n").Split('\n')
     let lines = split source

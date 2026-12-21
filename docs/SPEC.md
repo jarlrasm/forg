@@ -921,6 +921,48 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
     toppnivå-`value`. Da ble `Map`-funksjonene monomorfe i det programmet.
   - **Nå:** Avhengighetsanalysen tar hensyn til parametre, `let`, `where`, mønstre og lambdaer.
 
+### Self-hosting, steg 1: parseren i forg (`compiler/`)
+- **Filer:**
+  - `compiler/Ast.forg`: syntakstreet
+  - `compiler/Parse.forg`: hele grammatikken, skrevet på `lib/Parsec.forg`
+  - `compiler/Sexp.forg`: skriver treet som S-uttrykk
+  - `compiler/Forgc.forg`: hovedprogrammet
+- **Kjøring:** `forgc` leser filnavnet fra første linje på stdin og biblioteksmappene fra de neste linjene, fordi forg
+  ennå ikke har kommandolinjeargumenter. Deretter følger den importene på samme måte som F#-kompilatoren og skriver ut
+  hver modul sortert på filsti:
+  `printf "compiler/Forgc.forg\nlib\n" | dotnet out/Forgc.dll`
+- **Felles format:** `forg parse <fil> [-I mappe]` skriver samme format fra F#-parseren
+  (`src/forg/Sexp.fs`). Formatet har ingen posisjoner ennå; de kommer når typesjekkeren skal gi feilmeldinger.
+- **Tester (`SelfHostedParser`):**
+  - `forgc` gir byte for byte samme tre som F#-parseren for alle filer i `tests/programs`, `tests/servers`,
+    `compiler` og `lib`.
+  - På wasmtime og Node gjelder det samme når `forgc` parser seg selv.
+- **Ytelsestester (`SelfHostedPerformance`):**
+  - Testene kjøres uten parallellitet, og hver måling er den raskeste av tre kjøringer.
+  - Den første testen sammenligner `forgc` som parser seg selv (`compiler/` og `lib/Parsec.forg`, 36 kB) med
+    `forg parse` på de samme filene, begge som egne prosesser.
+  - Grensen er 12 ganger F#-tiden og står i `Budget` i testene.
+  - Den andre testen måler hvor lang tid F#-kompilatoren bruker på å kompilere `forgc`, fase for fase.
+  - Kjør med `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` for å se tallene.
+- **Tall ved innføring:**
+
+  | Måling | Tid |
+  |---|---|
+  | `forgc` på .NET | 800 ms (110 ms oppstart) |
+  | `forgc` på wasmtime | 510 ms |
+  | `forgc` på Node | 370 ms (80 ms oppstart) |
+  | `forg parse` (F#) som prosess | 150 ms |
+  | `forg parse` (F#) i prosess, varm | 19 ms |
+  | F#-kompilatoren kompilerer `forgc`, varm | 92 ms: parse 30, typesjekk 9, partiell evaluering og strictness 9, CIL 19, wasm 24 |
+
+  Selve parsingen i forg er altså omtrent 35 ganger tregere enn FParsec når oppstarten trekkes fra.
+- **Kompileringstid av seg selv:** Foreløpig kan `forgc` bare parse. Når typesjekker og backend er skrevet i forg,
+  utvides ytelsestesten til å sammenligne hele kompileringen.
+- **Rettet feil:** `Console.print` på wasm mistet alt etter de første 64 kB når stdout var et rør under Node.
+  - **Hvorfor:** Node gir `EAGAIN` når røret er fullt, og da ble resten av teksten forkastet.
+  - **Nå:** Runtimen skriver på nytt til alt er skrevet. Den prøver igjen ved `EAGAIN` og bruker bare antallet
+    skrevne bytes når kallet lykkes.
+
 Milepælene:
 
 1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med

@@ -1,0 +1,451 @@
+Parse = module where [
+  import Ast;
+  import Parsec exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; char; string; eof; notFollowedBy ];
+
+  parseModule text::String = Parsec.parse moduleParser text;
+
+  private keywords = Set.fromList [
+    "module", "where", "type", "sig", "let", "in", "if", "then", "else", "match", "import", "exposing", "pure",
+    "private", "implicit", "test", "try", "catch", "export"
+  ];
+
+  private elem c::Int xs::List<Int> =
+    match xs [
+      [] -> False;
+      [x, ...rest] -> x == c || elem c rest
+    ];
+
+  private oneOf text::String = satisfy "" (c -> elem c (String.codePoints text));
+
+  private isDigit c::Int = c >= 48 && c <= 57;
+  private isLower c::Int = (c >= 97 && c <= 122) || c == 95;
+  private isUpper c::Int = c >= 65 && c <= 90;
+  private isIdent c::Int = isLower c || isUpper c || isDigit c || c == 39;
+  private isHex c::Int = isDigit c || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+
+  private withDefault fallback m =
+    match m [
+      Just x -> x;
+      Nothing -> fallback
+    ];
+
+  private toInt digits::String = withDefault 0 (String.toInt digits);
+
+  private chars p::Parser<List<Int>> = map String.fromCodePoints p;
+
+  private lineEnd = skipMany (satisfy "" (c -> c != 10));
+  private comment = char "#" |> next lineEnd;
+  private ws = Parsec.spaces |> next (skipMany (comment |> next Parsec.spaces));
+
+  private lexeme p::Parser<a> = p |> skip ws;
+
+  private word first = map2 List.cons (satisfy "" first) (many (satisfy "" isIdent)) |> chars;
+  private lowerRaw = word isLower;
+  private upperRaw = word isUpper;
+
+  private notKeyword s::String = if Set.member s keywords then problem "keyword" else succeed s;
+
+  private lowerIdent = attempt (lexeme (lowerRaw |> andThen notKeyword)) |> label "a name";
+  private upperIdent = lexeme upperRaw |> label "a capitalized name";
+
+  private keyword k::String = lexeme (attempt (string k |> skip (notFollowedBy "" (satisfy "" isIdent)))) |> label "`{k}`";
+
+  private symNot s::String notBefore::String =
+    lexeme (attempt (string s |> skip (notFollowedBy "" (oneOf notBefore)))) |> label "`{s}`";
+
+  private sym s::String = lexeme (string s) |> label "`{s}`";
+
+  private equals = symNot "=" "=";
+  private arrow = sym "->";
+  private colons = sym "::";
+  private semi = sym ";";
+  private comma = sym ",";
+
+  private bracketBlock p::Parser<a> = sym "[" |> next (sepEndBy p semi) |> skip (sym "]");
+
+  private dotted second = attempt (map2 (m n -> m ++ "." ++ n) upperRaw (char "." |> next second));
+
+  private qualifiedUpper = lexeme (dotted upperRaw) |> orElse upperIdent;
+
+  private typeArgs = lexeme (char "<") |> next (sepBy1 typeExpr comma) |> skip (lexeme (char ">") |> label "`>`");
+
+  private typeAtom =
+    choice [
+      map2 Ast.TName qualifiedUpper (map (withDefault []) (optional (attempt typeArgs))),
+      map Ast.TVar lowerIdent,
+      sym "(" |> next typeExpr |> skip (sym ")")
+    ] |> label "a type";
+
+  private typeExpr =
+    map2 (a rest -> match rest [ Just b -> Ast.TFun a b; Nothing -> a ]) typeAtom (optional (arrow |> next typeExpr));
+
+  private digits = chars (many1 (satisfy "a digit" isDigit));
+
+  private intLiteral =
+    lexeme (attempt
+      (map2 (sign ds -> sign * toInt ds) (map (_ -> -1) (char "-") |> orElse (succeed 1)) digits
+        |> skip (notFollowedBy "" (char "."))));
+
+  private hexValue ds::List<Int> = List.foldl (d acc -> acc * 16 + hexDigit d) 0 ds;
+
+  private hexDigit d::Int =
+    if isDigit d then d - 48
+    else if d >= 97 then d - 87
+    else d - 55;
+
+  private unicode =
+    char "u" |> next (char "\{") |> next (many1 (satisfy "" isHex)) |> skip (char "}")
+      |> map (ds -> String.fromCodePoints [hexValue ds]);
+
+  private simpleEscape =
+    oneOf "\\\"nrt\{}" |> map (c ->
+      if c == 110 then "\n"
+      else if c == 114 then "\r"
+      else if c == 116 then "\t"
+      else String.fromCodePoints [c]);
+
+  private escape = char "\\" |> next (unicode |> orElse simpleEscape |> label "an escape");
+
+  private plain = chars (many1 (satisfy "" (c -> c != 34 && c != 92 && c != 123 && c != 10)));
+
+  private stringPiece = plain |> orElse escape;
+
+  private stringChars = map (String.join "") (many stringPiece);
+
+  private quoted = char "\"" |> next stringChars |> skip (char "\"");
+
+  PatternItem = type | One Ast.Pattern | Rest Ast.Pattern;
+
+  private listPattern =
+    sym "[" |> next (sepBy patternItem comma) |> skip (sym "]") |> andThen (items -> splitRest [] items);
+
+  private patternItem = (sym "..." |> next pattern |> map Rest) |> orElse (map One pattern);
+
+  private splitRest acc::List<Ast.Pattern> items::List<PatternItem> =
+    match items [
+      [] -> succeed (Ast.PList (List.reverse acc) Nothing);
+      [Rest r] -> succeed (Ast.PList (List.reverse acc) (Just r));
+      [Rest _, ..._] -> problem "`...rest` must be the last element of a list pattern";
+      [One p, ...rest] -> splitRest (List.cons p acc) rest
+    ];
+
+  private patAtom =
+    choice [
+      map Ast.PInt intLiteral,
+      map Ast.PString (lexeme quoted),
+      map (n -> if n == "_" then Ast.PWild else Ast.PVar n) lowerIdent,
+      map (n -> Ast.PCon n []) qualifiedUpper,
+      listPattern,
+      sym "(" |> next pattern |> skip (sym ")")
+    ] |> label "a pattern";
+
+  private pattern = attempt (map2 Ast.PCon qualifiedUpper (many1 patAtom)) |> orElse patAtom;
+
+  private fraction = attempt (map2 (dot ds -> dot ++ ds) (string ".") digits);
+
+  private exponent =
+    attempt (map3 (e sign ds -> e ++ sign ++ ds) (oneOf "eE" |> map (_ -> "e")) (string "-" |> orElse (string "+") |> orElse (succeed "")) digits);
+
+  private numberLiteral =
+    lexeme (map3 (whole frac ex ->
+        match frac [
+          Nothing -> match ex [
+            Nothing -> Ast.EInt (toInt whole);
+            Just e -> Ast.EFloat (withDefault 0.0 (String.toFloat (whole ++ e)))
+          ];
+          Just f -> Ast.EFloat (withDefault 0.0 (String.toFloat (whole ++ f ++ withDefault "" ex)))
+        ])
+      digits (optional fraction) (optional exponent));
+
+  private stringPart =
+    map Ast.Lit (map (String.join "") (many1 stringPiece))
+      |> orElse (char "\{" |> next ws |> next expr |> skip (char "}" |> label "`}` to end the interpolation") |> map Ast.Interp);
+
+  private mergeParts parts::List<Ast.Part> =
+    match parts [
+      [] -> [];
+      [Ast.Lit "", ...rest] -> mergeParts rest;
+      [Ast.Lit a, Ast.Lit b, ...rest] -> mergeParts (List.cons (Ast.Lit (a ++ b)) rest);
+      [p, ...rest] -> List.cons p (mergeParts rest)
+    ];
+
+  private stringLiteral =
+    lexeme (char "\"" |> next (many stringPart) |> skip (char "\"" |> label "a closing `\"`"))
+      |> map (parts -> Ast.EString (mergeParts parts)) |> label "a string";
+
+  private qualifiedVar = lexeme (dotted (lowerRaw |> orElse upperRaw)) |> map Ast.EVar;
+
+  private recordField = map2 Ast.field (lowerIdent |> skip equals) expr;
+
+  private braces =
+    sym "\{" |> next (choice [
+      attempt (expr |> skip (sym "}")) |> map Ast.EImplicitArg,
+      (map2 Ast.EUpdate (attempt (expr |> skip (symNot "|" "|>"))) (sepBy1 recordField comma)
+        |> orElse (map Ast.ERecord (sepBy recordField comma)))
+        |> skip (sym "}")
+    ]);
+
+  private parens =
+    map2 (e t -> match t [ Just ty -> Ast.EAnnot e ty; Nothing -> e ])
+      (sym "(" |> next expr)
+      (optional (colons |> next typeExpr) |> skip (sym ")"));
+
+  private listLiteral = sym "[" |> next (sepBy expr comma) |> skip (sym "]") |> map Ast.EList;
+
+  private atom allowList::Bool =
+    choice ([
+      numberLiteral,
+      stringLiteral,
+      qualifiedVar,
+      map Ast.EVar lowerIdent,
+      map Ast.ECon upperIdent,
+      parens,
+      braces
+    ] ++ (if allowList then [listLiteral] else [])) |> label "an expression";
+
+  private atomStart =
+    choice [
+      lowerRaw |> andThen notKeyword,
+      upperRaw,
+      map String.fromCodePoints (map (c -> [c]) (satisfy "" isDigit)),
+      map (c -> "") (oneOf "\"([\{")
+    ];
+
+  Suffix = type | SField String | SBang | SQuestion;
+
+  private suffix =
+    choice [
+      lexeme (char ".") |> next lowerIdent |> map SField,
+      attempt (char "!" |> skip (notFollowedBy "" (char "=")) |> skip ws |> skip (notFollowedBy "" atomStart)) |> map (_ -> SBang),
+      lexeme (char "?") |> map (_ -> SQuestion)
+    ];
+
+  private applySuffix e::Ast.Expr s::Suffix =
+    match s [
+      SField f -> Ast.EField e f;
+      SBang -> Ast.EBarrier e;
+      SQuestion -> Ast.EQuestion e
+    ];
+
+  private foldSuffixes e::Ast.Expr ss::List<Suffix> =
+    match ss [
+      [] -> e;
+      [s, ...rest] -> foldSuffixes (applySuffix e s) rest
+    ];
+
+  private foldApps f::Ast.Expr args::List<Ast.Expr> =
+    match args [
+      [] -> f;
+      [a, ...rest] -> foldApps (Ast.EApp f a) rest
+    ];
+
+  private postfixed allowList::Bool = map2 foldSuffixes (atom allowList) (many suffix);
+
+  private application allowList::Bool = map2 foldApps (postfixed allowList) (many (postfixed allowList));
+
+  private operator =
+    lexeme (choice [
+      attempt (string "|>"),
+      attempt (string ">>"),
+      attempt (string "++"),
+      attempt (string "&&"),
+      attempt (string "||"),
+      attempt (string "=="),
+      attempt (string "!="),
+      attempt (string "<="),
+      attempt (string ">="),
+      attempt (string "-" |> skip (notFollowedBy "" (char ">"))),
+      attempt (string "&" |> skip (notFollowedBy "" (char "&"))),
+      attempt (string "!" |> skip (notFollowedBy "" (char "="))),
+      string "<",
+      string ">",
+      string "+",
+      string "*",
+      string "/",
+      string "%"
+    ]) |> label "an operator";
+
+  private precedence op::String =
+    match op [
+      "!" -> 0;
+      "&" -> 1;
+      "|>" -> 2;
+      ">>" -> 3;
+      "||" -> 4;
+      "&&" -> 5;
+      "++" -> 7;
+      "+" -> 8;
+      "-" -> 8;
+      "*" -> 9;
+      "/" -> 9;
+      "%" -> 9;
+      _ -> 6
+    ];
+
+  private rightAssoc op::String = op == "!" || op == "||" || op == "&&" || op == "++";
+
+  Operation = type | Operation String Ast.Expr;
+
+  Climbed = type | Climbed Ast.Expr List<Operation>;
+
+  private climb lhs::Ast.Expr minPrec::Int input::List<Operation> =
+    match input [
+      [Operation op rhs, ...tail] ->
+        if precedence op >= minPrec then
+          match climbRight rhs (precedence op) tail [
+            Climbed right rest -> climb (Ast.EBinOp op lhs right) minPrec rest
+          ]
+        else Climbed lhs input;
+      [] -> Climbed lhs input
+    ];
+
+  private climbRight rhs::Ast.Expr prec::Int input::List<Operation> =
+    match input [
+      [Operation op2 _, ..._] ->
+        if precedence op2 > prec || (precedence op2 == prec && rightAssoc op2) then
+          match climb rhs (if precedence op2 > prec then prec + 1 else prec) input [
+            Climbed right rest -> climbRight right prec rest
+          ]
+        else Climbed rhs input;
+      [] -> Climbed rhs input
+    ];
+
+  private buildOps first::Ast.Expr rest::List<Operation> =
+    match climb first 0 rest [
+      Climbed e _ -> e
+    ];
+
+  private operand allowList::Bool =
+    (attempt (lexeme (char "-" |> skip (notFollowedBy "" (char ">")))) |> next (application allowList) |> map Ast.ENeg)
+      |> orElse (application allowList);
+
+  private opExpr allowList::Bool =
+    map2 buildOps (operand allowList) (many (map2 Operation operator (operand allowList)));
+
+  private param =
+    map2 (n t -> Ast.param n (Just t) True) (attempt (sym "\{" |> next upperIdent |> skip colons)) (typeExpr |> skip (sym "}"))
+      |> orElse (map2 (n t -> Ast.param n t False) lowerIdent (optional (attempt colons |> next typeAtom)));
+
+  private lambda = map2 Ast.ELam (attempt (many1 param |> skip arrow)) expr;
+
+  private ifExpr =
+    map3 Ast.EIf (keyword "if" |> next expr) (keyword "then" |> next expr) (keyword "else" |> next expr)
+      |> label "an `if` expression";
+
+  private matchArm = map2 Ast.arm (pattern |> skip arrow) expr;
+
+  private matchExpr = map2 Ast.EMatch (keyword "match" |> next exprNoList) (bracketBlock matchArm);
+
+  private moduleExpr = keyword "module" |> next (keyword "where") |> next (bracketBlock decl) |> map Ast.EModule;
+
+  private whereBlock = keyword "where" |> next (bracketBlock decl);
+
+  private valueDeclAfterName isPrivate::Bool isImplicit::Bool name::String =
+    succeed (ps body annotation locals ->
+        ({
+          valueName = name,
+          params = ps,
+          body = (match annotation [ Just t -> Ast.EAnnot body t; Nothing -> body ]),
+          locals = withDefault [] locals,
+          isPrivate = isPrivate,
+          isImplicitValue = isImplicit
+        } :: Ast.Value))
+      |> keep (many param)
+      |> skip equals
+      |> keep expr
+      |> keep (optional (colons |> next typeExpr))
+      |> keep (optional whereBlock);
+
+  private letExpr =
+    map2 Ast.ELet (keyword "let" |> next lowerIdent |> andThen (valueDeclAfterName False False) |> skip (keyword "in")) expr;
+
+  private tryExpr = map2 Ast.ETry (keyword "try" |> next expr) (keyword "catch" |> next expr);
+
+  private expr = choice [lambda, ifExpr, matchExpr, letExpr, tryExpr, moduleExpr, opExpr True];
+
+  private exprNoList = opExpr False;
+
+  private tparams = lexeme (char "<") |> next (sepBy1 lowerIdent comma) |> skip (lexeme (char ">"));
+
+  private ctorField =
+    map2 (l t -> ({ label = Just l, ctorFieldType = t } :: Ast.CtorField)) (attempt (lowerIdent |> skip colons)) typeAtom
+      |> orElse (map (t -> ({ label = Nothing, ctorFieldType = t } :: Ast.CtorField)) typeAtom);
+
+  private ctor = map2 (n fs -> ({ ctorName = n, ctorFields = fs } :: Ast.Ctor)) upperIdent (many ctorField);
+
+  private sumBody = many1 (sym "|" |> next ctor) |> map Ast.Sum;
+
+  private recordBody =
+    sepBy1 (map2 (n t -> ({ recordFieldName = n, recordFieldType = t } :: Ast.RecordField)) (lowerIdent |> skip colons) typeExpr) comma
+      |> map Ast.Record;
+
+  private typeBody = choice [sumBody, attempt recordBody, map Ast.Alias typeExpr];
+
+  private header kind::String = attempt (map2 (n tps -> ({ headerName = n, headerParams = withDefault [] tps } :: Header)) upperIdent (optional tparams) |> skip equals |> skip (keyword kind));
+
+  Header = type headerName::String, headerParams::List<String>;
+
+  private typeDecl =
+    map2 (h::Header b -> Ast.DType ({ typeName = h.headerName, typeParams = h.headerParams, typeBody = b } :: Ast.TypeDecl)) (header "type") typeBody;
+
+  SigMember = type | Abstract String | Member Ast.Member;
+
+  private sigMember =
+    (attempt (upperIdent |> skip colons |> skip (keyword "type")) |> map Abstract)
+      |> orElse (map2 (n t -> Member ({ memberName = n, memberType = t } :: Ast.Member)) (lowerIdent |> skip colons) typeExpr);
+
+  private abstracts ms::List<SigMember> =
+    match ms [
+      [] -> [];
+      [Abstract n, ...rest] -> List.cons n (abstracts rest);
+      [_, ...rest] -> abstracts rest
+    ];
+
+  private members ms::List<SigMember> =
+    match ms [
+      [] -> [];
+      [Member m, ...rest] -> List.cons m (members rest);
+      [_, ...rest] -> members rest
+    ];
+
+  private sigDecl =
+    map2 (h::Header ms ->
+        Ast.DSigDecl ({ sigName = h.headerName, sigParams = h.headerParams, abstractTypes = abstracts ms, members = members ms } :: Ast.SigDecl))
+      (header "sig") (keyword "where" |> next (bracketBlock sigMember));
+
+  private entry =
+    map3 (p n t -> ({ isPure = p != Nothing, entryName = n, entryType = t } :: Ast.Entry))
+      (optional (keyword "pure"))
+      (lexeme (dotted (upperRaw |> orElse lowerRaw)))
+      (optional (colons |> next typeExpr));
+
+  private dotnetImport =
+    map2 (ns es -> Ast.DImport ({ namespace = ns, entries = es } :: Ast.DotnetImport))
+      (attempt (lexeme (string "dotnet") |> skip (notFollowedBy "" (char "."))) |> next (lexeme quoted))
+      (keyword "where" |> next (bracketBlock entry));
+
+  private moduleImport =
+    map2 (p e -> Ast.DModuleImport ({ path = p, exposed = withDefault [] e } :: Ast.ModuleImport))
+      (sepBy1 upperIdent (char "."))
+      (optional (keyword "exposing" |> next (bracketBlock (lowerIdent |> orElse upperIdent))));
+
+  private importDecl = keyword "import" |> next (dotnetImport |> orElse moduleImport);
+
+  private testDecl = map2 Ast.DTest (keyword "test" |> next (lexeme quoted)) (equals |> next expr);
+
+  private valueDecl =
+    map3 (p i n -> ({ priv = p != Nothing, impl = i != Nothing, declName = n } :: Start))
+        (optional (keyword "private")) (optional (keyword "implicit")) (lowerIdent |> orElse upperIdent)
+      |> andThen (s::Start ->
+        map2 Ast.DSig (succeed s.declName) (colons |> next typeExpr)
+          |> orElse (map Ast.DValue (valueDeclAfterName s.priv s.impl s.declName)));
+
+  Start = type priv::Bool, impl::Bool, declName::String;
+
+  private decl = choice [typeDecl, sigDecl, importDecl, testDecl, valueDecl] |> label "a definition";
+
+  private moduleParser =
+    map2 (n ds -> ({ moduleName = n, decls = ds } :: Ast.Module))
+      (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where"))
+      (bracketBlock decl |> skip eof)
+]

@@ -1,0 +1,81 @@
+Forgc = module where [
+  import Ast;
+  import Parse;
+  import Sexp;
+  import Parsec;
+
+  Source = type | Source String String;
+
+  main world::World = Console.lines start world;
+
+  private start lines::List<String> world::World =
+    match lines [
+      [root, ...libraries] ->
+        readFirst [root] (found ->
+          match found [
+            Just source -> load libraries [source] Map.empty finish;
+            Nothing -> Console.print "forgc: I cannot read the file {root}"
+          ]) world;
+      [] -> Console.print "forgc: give the file to parse on the first line of the input, and library folders on the next lines" world
+    ];
+
+  private finish modules::Map<String, Ast.Module> world::World =
+    Console.print (dropNewline (String.join "" (List.map (e::Map.Entry<String, Ast.Module> -> Sexp.moduleText e.key e.value) (Map.toList modules)))) world;
+
+  private dropNewline text::String =
+    if String.endsWith "\n" text then String.slice 0 (String.length text - 1) text else text;
+
+  private load libraries::List<String> queue::List<Source> done::Map<String, Ast.Module> k world::World =
+    match queue [
+      [] -> k done world;
+      [Source path text, ...rest] ->
+        if Map.member path done then load libraries rest done k world
+        else match Parse.parseModule text [
+          Ok m ->
+            findAll (List.map (candidates libraries path) (importsOf m)) [] (found ->
+              load libraries (rest ++ found) (Map.insert path m done) k) world;
+          Err problem -> Console.print "{path}: {Parsec.describe problem}" world
+        ]
+    ];
+
+  private importsOf m::Ast.Module =
+    List.foldl (d acc ->
+      match d [
+        Ast.DModuleImport i -> acc ++ [String.join "/" i.path ++ ".forg"];
+        _ -> acc
+      ]) [] m.decls;
+
+  private candidates libraries::List<String> from::String relative::String =
+    List.cons (inFolder (folderOf from) relative) (List.map (d -> d ++ "/" ++ relative) libraries);
+
+  private inFolder folder::String relative::String = if folder == "" then relative else folder ++ "/" ++ relative;
+
+  private folderOf path::String = String.join "/" (dropLast (String.split "/" path));
+
+  private dropLast xs::List<String> =
+    match xs [
+      [] -> [];
+      [_] -> [];
+      [x, ...rest] -> List.cons x (dropLast rest)
+    ];
+
+  private findAll pending::List<List<String>> found::List<Source> k world::World =
+    match pending [
+      [] -> k found world;
+      [paths, ...rest] -> readFirst paths (r ->
+        match r [
+          Just source -> findAll rest (found ++ [source]) k;
+          Nothing -> findAll rest found k
+        ]) world
+    ];
+
+  private readFirst paths::List<String> k world::World =
+    match paths [
+      [] -> k Nothing world;
+      [path, ...rest] -> File.readText path (r ->
+        match r [
+          Ok text -> k (Just (Source path text));
+          Err _ -> readFirst rest k
+        ]) world
+    ]
+]
