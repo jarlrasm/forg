@@ -1,56 +1,57 @@
-# Biblioteker (`lib/`)
+# Libraries (`lib/`)
 
-> Status: `Parsec`, `Json`, `HttpJson` og `Http` på .NET virker. `Http` på Node mangler. Se
-> [SPEC §9.6](../docs/SPEC.md#96-biblioteker-og-mål) og avvikene i SPEC §15.
+> Status: `Parsec`, `Json`, `HttpJson` and `Http` on .NET work. `Http` on Node is missing. See
+> [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
-`lib/` inneholder forg-biblioteker som ikke hører til kjernen. Kjernen er de innebygde funksjonene: `Console`,
-`File`, `String`, `List` og så videre. Bibliotekene er skrevet i forg, oppå `import dotnet`, JS-import og WIT
-(§9.2). De importeres som andre filer (§4.1b), og kompilatoren finner dem via biblioteksmappene (`-I lib`,
+`lib/` holds forg libraries that are not part of the core. The core is the built-in functions: `Console`,
+`File`, `String`, `List` and so on. The libraries are written in forg, on top of `import dotnet`, JS imports and WIT
+(§9.2). They are imported like other files (§4.1b), and the compiler finds them through the library folders (`-I lib`,
 `FORG_PATH`):
 
 ```
 import Parsec;        # lib/Parsec.forg
-import Http;          # lib/Http/module.forg + målfilen
-import Http.Auth;     # lib/Http/Auth/module.forg, modulen heter Auth
+import Http;          # lib/Http/module.forg + the target file
+import Http.Auth;     # lib/Http/Auth/module.forg, the module is named Auth
 ```
 
-## Mål og verter
+## Targets and hosts
 
-| Mål | Vert |
+| Target | Host |
 |---|---|
-| `dotnet` | .NET-exe |
-| `wasi` (alias `wasm`) | WASI command på wasmtime eller Node (`--host wasmtime\|node`) |
-| `browser` | wasm i en nettside |
+| `dotnet` | .NET exe |
+| `wasi` (alias `wasm`) | WASI command on wasmtime or Node (`--host wasmtime\|node`) |
+| `browser` | wasm in a web page |
 
-## Enkle biblioteker og biblioteker med målfiler
+## Simple libraries and libraries with target files
 
-Et bibliotek som er likt på alle mål, er én fil: `lib/Parsec.forg`.
+A library that is the same on all targets is one file: `lib/Parsec.forg`.
 
-Et bibliotek som trenger noe fra verten, er en mappe:
+A library that needs something from the host is a folder:
 
 ```
 lib/
   Http/
-    README.md          # design og bruk
-    module.forg        # felles for alle mål: typer, signatur, rene funksjoner
-    dotnet.forg        # implementasjon for dotnet
-    wasi.node.forg     # implementasjon for wasi, bare når verten er Node
-    tests.forg         # tester som kjøres mot hvert mål og hver vert biblioteket støtter
+    README.md          # design and usage
+    module.forg        # shared by all targets: types, signature, pure functions
+    dotnet.forg        # implementation for dotnet
+    wasi.node.forg     # implementation for wasi, only when the host is Node
+    tests.forg         # tests that run against every target and host the library supports
 ```
 
-- **`import Http`** leser `Http.forg`, eller `Http/module.forg` hvis `Http` er en mappe.
-- **Målfiler heter `<mål>.forg` eller `<mål>.<vert>.forg`.** `wasi.forg` gjelder alle wasi-verter, og
-  `wasi.node.forg` gjelder bare Node. Den mest spesifikke filen vinner.
-- **API-et er signaturen `<Modul>Sig` i `module.forg`** (`HttpSig`). `module.forg` og målfilen blir én modul.
-- **Målene kommer fra filene.** Et bibliotek støtter de målene og vertene det har en fil for. Det finnes ingen
-  manifestfil som kan komme ut av synk med koden. En mappe uten målfiler støtter alle mål.
-- **Samme API på alle mål.** `module.forg` erklærer signaturen. Hver målfil gir en modul som oppfyller den, og
-  typesjekkeren kontrollerer det.
-- **Verten må være kjent når programmet bygges**, hvis programmet bruker en vertsspesifikk fil:
+- **`import Http`** reads `Http.forg`, or `Http/module.forg` if `Http` is a folder.
+- **Target files are named `<target>.forg` or `<target>.<host>.forg`.** `wasi.forg` applies to all wasi hosts, and
+  `wasi.node.forg` applies only to Node. The most specific file wins.
+- **The API is the signature `<Module>Sig` in `module.forg`** (`HttpSig`). `module.forg` and the target file become
+  one module.
+- **The targets come from the files.** A library supports the targets and hosts it has a file for. There is no
+  manifest file that can get out of sync with the code. A folder without target files supports all targets.
+- **Same API on all targets.** `module.forg` declares the signature. Each target file gives a module that
+  satisfies it, and the type checker verifies this.
+- **The host must be known when the program is built**, if the program uses a host-specific file:
   `forg build --target wasi --host node`.
-- **Avhengigheter.** Et bibliotek støtter snittet av sine egne mål og målene til bibliotekene det importerer.
-  Kompilatoren regner dette ut.
-- **Feil mål** gir samme feil som for innebygde funksjoner:
+- **Dependencies.** A library supports the intersection of its own targets and the targets of the libraries it
+  imports. The compiler works this out.
+- **The wrong target** gives the same error as for built-in functions:
 
   ```
   -- NOT ON THIS TARGET ------------------------------------------- src/Main.forg
@@ -62,18 +63,18 @@ lib/
   It supports: dotnet, and wasi on node.
   ```
 
-- **Nødutganger.** En målfil kan ha en ekstra undermodul (som `Http.Dotnet`) med ting bare den verten har. Bruker
-  et program den, låses det til det målet.
-- **Undermoduler** ligger i egne mapper (`lib/Http/Auth/`) og følger samme konvensjon. Modulnavnet er det siste
-  leddet (`Auth`), som i §4.1b.
+- **Escape hatches.** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+  has. A program that uses it is locked to that target.
+- **Submodules** live in their own folders (`lib/Http/Auth/`) and follow the same convention. The module name is the
+  last segment (`Auth`), as in §4.1b.
 
-## Bibliotekene
+## The libraries
 
-| Bibliotek | dotnet | wasi (wasmtime) | wasi (node) | browser | Status |
+| Library | dotnet | wasi (wasmtime) | wasi (node) | browser | Status |
 |---|---|---|---|---|---|
-| `Parsec` | ✓ | ✓ | ✓ | ✓ | virker |
-| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | (`node:http`) | – | virker på .NET, Node er design |
-| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | virker (ren forg) |
-| `HttpJson` | ✓ | – | (✓) | – | virker (snittet av Http og Json) |
+| `Parsec` | ✓ | ✓ | ✓ | ✓ | works |
+| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | (`node:http`) | – | works on .NET, Node is design |
+| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
+| `HttpJson` | ✓ | – | (✓) | – | works (intersection of Http and Json) |
 
-Tabellen skal etter hvert genereres av kompilatoren fra filene og avhengighetene.
+The compiler will eventually generate this table from the files and the dependencies.

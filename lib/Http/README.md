@@ -1,21 +1,22 @@
 # Http
 
-> Status: `module.forg` og `dotnet.forg` virker (ASP.NET Core). `wasi.node.forg` mangler, fordi det krever JS-import og
-> asynkrone effekter på wasm. Avvik fra skissene under står i SPEC §15 («Avvik fra designet for Http og Json»).
+> Status: `module.forg` and `dotnet.forg` work (ASP.NET Core). `wasi.node.forg` is missing, because it needs JS imports
+> and asynchronous effects on wasm. Deviations from the sketches below are listed in SPEC §15 ("Deviations from the
+> design for Http and Json").
 
-Http-tjenester med **samme API på ASP.NET Core og Node**. Biblioteket er skrevet i forg. Det eneste som trengs
-fra runtime, er den generelle callback-regelen i SPEC §9.2.
+Http services with **the same API on ASP.NET Core and Node**. The library is written in forg. The only thing it
+needs from the runtime is the general callback rule in SPEC §9.2.
 
-Biblioteket **har erstattet de innebygde** `Http.serve`, `Http.method`, `Http.path`, `Http.body` og `Http.respond`.
+The library **has replaced the built-in** `Http.serve`, `Http.method`, `Http.path`, `Http.body` and `Http.respond`.
 
-| Mål | Implementasjon |
+| Target | Implementation |
 |---|---|
 | `dotnet` | `dotnet.forg`, ASP.NET Core (Kestrel) |
-| `wasi` på Node | `wasi.node.forg`, `node:http` |
-| `wasi` på wasmtime | – (WASI preview 1 har ikke sockets, se åpne spørsmål) |
-| `browser` | – (ingen server i nettleseren) |
+| `wasi` on Node | `wasi.node.forg`, `node:http` |
+| `wasi` on wasmtime | – (WASI preview 1 has no sockets, see open questions) |
+| `browser` | – (no server in the browser) |
 
-## Eksempel
+## Example
 
 ```
 import Http;
@@ -23,7 +24,7 @@ import Http;
 Api = module where [
   handle req::Http.Request respond =
     match List.cons req.method req.path [
-      ["GET"]              -> respond (Http.text 200 "Hei fra forg");
+      ["GET"]              -> respond (Http.text 200 "Hello from forg");
       ["GET", "users", id] -> getUser id respond;
       ["POST", "echo"]     -> Http.readText req (r ->
                                 try respond (Http.text 200 r?)
@@ -37,13 +38,13 @@ Api = module where [
       catch (e -> respond Http.notFound))
 ];
 
-test "rot svarer"      = (Http.simulate [] Api.handle (Http.get "/")).status == 200;
-test "ukjent gir 404"  = (Http.simulate [] Api.handle (Http.get "/finnes/ikke")).status == 404;
+test "root responds"       = (Http.simulate [] Api.handle (Http.get "/")).status == 200;
+test "unknown gives 404"   = (Http.simulate [] Api.handle (Http.get "/does/not/exist")).status == 404;
 
 main world::World = Http.serve 8080 Api.handle world;
 ```
 
-Ruting er mønstermatching på `List.cons req.method req.path`. Det finnes ingen ruting-DSL.
+Routing is pattern matching on `List.cons req.method req.path`. There is no routing DSL.
 
 ## API (`module.forg`)
 
@@ -53,7 +54,7 @@ Request    = type method::String, path::List<String>, query::List<Header>, heade
                   readBody::((Result<String, HttpError> -> World -> World) -> World -> World);
 Body       = type | Empty | Text String;
 Response   = type status::Int, headers::List<Header>, body::Body;
-Handler    = Request -> (Response -> World -> World) -> World -> World;   # en Eff<Response>
+Handler    = Request -> (Response -> World -> World) -> World -> World;   # an Eff<Response>
 Middleware = Handler -> Handler;
 Config     = type port::Int, address::String;
 HttpError  = type | ReadError String | InvalidBody String;
@@ -73,25 +74,25 @@ pureHandler     :: (Request -> Response) -> Handler;
 
 simulate        :: List<String> -> Handler -> Request -> Response;
 get             :: String -> Request;                    # "/users/42?x=1"
-post            :: String -> String -> Request;          # sti, kropp
+post            :: String -> String -> Request;          # path, body
 ```
 
-- `path` er delt på `/` og URL-dekodet: `/users/42` → `["users", "42"]`.
-- **Kroppen er en effekt** (`readText`) og ikke et felt. Den leses bare når den trengs, og grenser og strømming
-  kan legges til uten å endre API-et.
-- `serve` kjører til prosessen stoppes. Hver forespørsel er en egen World-gren, så forespørsler kjører parallelt.
-- `simulate` er ren forg og felles for alle mål. Den kaller handleren mot en simulert World (som `simulate` i
-  SPEC §8.2) og returnerer svaret. Listen er input til `Console.readLine`.
+- `path` is split on `/` and URL-decoded: `/users/42` → `["users", "42"]`.
+- **The body is an effect** (`readText`), not a field. It is read only when needed, and limits and streaming can
+  be added without changing the API.
+- `serve` runs until the process is stopped. Each request is its own World branch, so requests run in parallel.
+- `simulate` is pure forg and shared by all targets. It calls the handler against a simulated World (like `simulate`
+  in SPEC §8.2) and returns the response. The list is the input to `Console.readLine`.
 
-### Regler
+### Rules
 
-- `respond` skal kalles én gang. Kalles den aldri, svarer serveren med 500 når grenen er ferdig.
-- En feil i en handler gir 500. Serveren kjører videre.
-- Effekter etter `respond` kjører fortsatt (SPEC §5.6). Svaret sendes uten å vente på dem.
+- `respond` must be called once. If it is never called, the server responds with 500 when the branch is done.
+- An error in a handler gives 500. The server keeps running.
+- Effects after `respond` still run (SPEC §5.6). The response is sent without waiting for them.
 
-## Implementasjon
+## Implementation
 
-### `dotnet.forg` (skisse)
+### `dotnet.forg` (sketch)
 
 ```
 import dotnet "Microsoft.AspNetCore";
@@ -114,13 +115,13 @@ Http = module where [
 ] :: HttpSig;
 ```
 
-- `ctx -> onRequest handler ctx` sendes der ASP.NET venter en `RequestDelegate`. Callback-regelen (SPEC §9.2)
-  gjør den om til `Func<HttpContext, Task>`.
-- Effekter på samme `ctx` kjøres i rekkefølge, fordi `ctx` er et muterbart fremmed objekt (SPEC §9.3). Status,
-  headere og kropp skrives derfor i riktig rekkefølge uten `!`.
-- `Microsoft.AspNetCore.App` kommer bare inn i `runtimeconfig.json` når modulen importeres.
+- `ctx -> onRequest handler ctx` is passed where ASP.NET expects a `RequestDelegate`. The callback rule (SPEC §9.2)
+  turns it into a `Func<HttpContext, Task>`.
+- Effects on the same `ctx` run in order, because `ctx` is a mutable foreign object (SPEC §9.3). Status, headers
+  and body are therefore written in the right order without `!`.
+- `Microsoft.AspNetCore.App` only goes into `runtimeconfig.json` when the module is imported.
 
-### `wasi.node.forg` (skisse)
+### `wasi.node.forg` (sketch)
 
 ```
 import js "node:http" as NodeHttp;
@@ -137,49 +138,49 @@ Http = module where [
 ] :: HttpSig;
 ```
 
-- `(req, res) => …` er en JS-callback. Samme callback-regel gjelder, og et `Promise` blir et løfte, som `Task`.
-- Dette krever at wasm-runtime kan vente på JS asynkront (JSPI) og la effekter overlappe. SPEC §15 lister det
-  som gjenstående i milepæl 5.
-- Node kjører JS på én tråd, men for brukeren er oppførselen den samme. Effektene er asynkrone, og forespørsler
-  overlapper i tid.
+- `(req, res) => …` is a JS callback. The same callback rule applies, and a `Promise` becomes a promise, like `Task`.
+- This needs the wasm runtime to wait for JS asynchronously (JSPI) and to let effects overlap. SPEC §15 lists it
+  as remaining in milestone 5.
+- Node runs JS on one thread, but for the user the behaviour is the same. The effects are asynchronous, and
+  requests overlap in time.
 
-### Lik oppførsel på begge mål
+### Same behaviour on both targets
 
-- Typesjekkeren sjekker `dotnet.forg` og `wasi.node.forg` mot `HttpSig`.
-- `tests.forg` sender ekte forespørsler: oppstart, ruting, 404, 500, `respond` som aldri kalles, headere og UTF-8
-  i kroppen. Testene kjøres på .NET og Node, på samme måte som golden-programmene kjøres på flere mål i dag.
+- The type checker checks `dotnet.forg` and `wasi.node.forg` against `HttpSig`.
+- `tests.forg` sends real requests: startup, routing, 404, 500, `respond` that is never called, headers and UTF-8
+  in the body. The tests run on .NET and Node, the same way the golden programs run on several targets today.
 
-## Veikart mot produksjon
+## Roadmap to production
 
-Minimal-API-et over er laget slik at alt under kan legges til uten å bryte eksisterende kode.
+The minimal API above is designed so that everything below can be added without breaking existing code.
 
-### Tre lag
+### Three layers
 
-| Lag | Hva | Hvordan | Mål |
+| Layer | What | How | Targets |
 |---|---|---|---|
-| **1. Portabel middleware** | logikk på forespørsler og svar | `Middleware = Handler -> Handler` i forg | alle mål modulen og avhengighetene støtter |
-| **2. Vertskonfig** | det verten gjør best: TLS, HTTP/2, komprimering, grenser, timeouts, nedstenging | felt i `Config`, implementert i hver `<mål>.forg` | alle mål Http støtter |
-| **3. Nødutgang** | ting bare én vert har (ASP.NET-middleware fra NuGet, Node-plugins) | `Http.Dotnet.configure` i `dotnet.forg`, `Http.Node.configure` i `wasi.node.forg` | bare den ene verten |
+| **1. Portable middleware** | logic on requests and responses | `Middleware = Handler -> Handler` in forg | all targets the module and its dependencies support |
+| **2. Host config** | what the host does best: TLS, HTTP/2, compression, limits, timeouts, shutdown | fields in `Config`, implemented in each `<target>.forg` | all targets Http supports |
+| **3. Escape hatch** | things only one host has (ASP.NET middleware from NuGet, Node plugins) | `Http.Dotnet.configure` in `dotnet.forg`, `Http.Node.configure` in `wasi.node.forg` | only that one host |
 
-Regel: Kan det skrives som ren `Handler -> Handler`, havner det i lag 1. Krever det sockets, TLS eller ytelse fra
-verten, havner det i lag 2. Finnes det bare på én vert, havner det i lag 3. Lag 1 kan testes med `simulate` ved
-kompilering. Standardbiblioteket bygger aldri på lag 3.
+Rule: If it can be written as a pure `Handler -> Handler`, it goes in layer 1. If it needs sockets, TLS or
+performance from the host, it goes in layer 2. If it exists on only one host, it goes in layer 3. Layer 1 can be
+tested with `simulate` at compile time. The standard library never builds on layer 3.
 
 ```
 import Http.Log;
 import Http.Cors;
 
-app = Api.handle |> Log.requests |> Cors.allow ["https://example.com"];   # lag 1, ytterst sist
+app = Api.handle |> Log.requests |> Cors.allow ["https://example.com"];   # layer 1, outermost last
 
 main world::World =
   Http.serveWith { Http.defaults | port = 443, tls = Http.certFile "cert.pem" "key.pem",
-                   maxBodyBytes = 1000000, compression = True } app world;      # lag 2
+                   maxBodyBytes = 1000000, compression = True } app world;      # layer 2
 ```
 
-### Kontekst sendes som argumenter
+### Context is passed as arguments
 
-Middleware som finner noe, som innlogget bruker, sesjon eller request-id, gir det videre som et **typet
-argument**. Det finnes ingen `HttpContext.Items`:
+Middleware that finds something, such as the logged-in user, a session or a request id, passes it on as a **typed
+argument**. There is no `HttpContext.Items`:
 
 ```
 Auth.bearer  :: (String -> Eff<Result<User, AuthError>>) -> (User -> Handler) -> Handler;   # import Http.Auth
@@ -192,51 +193,51 @@ routes req respond = match [req.method, ...req.path] [
 ];
 ```
 
-Hele kjeden sjekkes av HM. En rute som bruker `user` uten å gå gjennom auth, gir en typefeil.
+HM checks the whole chain. A route that uses `user` without going through auth gives a type error.
 
-### Hvor ting havner
+### Where things go
 
-| Funksjon | Lag | Modul / felt | Merknad |
+| Feature | Layer | Module / field | Note |
 |---|---|---|---|
-| CORS, sikkerhetsheadere, request-id, feilsider | 1 | `Http.Cors`, `Http.Secure` | ren forg |
-| Logging og tilgangslogg | 1 | `Http.Log` | strukturert logging er en egen modul (`Log`) |
-| Bearer/JWT, API-nøkler, Basic | 1 | `Http.Auth` | trenger `Crypto` for signaturer |
-| Cookies og sesjoner | 1 | `Http.Cookies`, `Http.Sessions` | lager via `Ref` eller ekstern lagring |
-| OIDC/OAuth-innlogging | 1 | `Http.Oidc` | redirect-flyt i forg, nøkler via `Crypto` |
-| Rate limiting | 1 | `Http.RateLimit` | `Ref`-teller per nøkkel. Distribuert variant senere |
-| Ruting med parametre, 405, HEAD | 1 | `Http.Route` | valgfritt. Mønstermatching er hovedmåten |
-| JSON | – | `Json` + broen `HttpJson` | [Json](../Json/README.md) vet ingenting om Http |
-| Skjema, form og multipart | 1 | `Http.Form` | |
-| Helsesjekker | 1 | vanlige ruter | ingen egen modul |
-| OpenAPI | 1 | `Http.OpenApi` | kan avledes fra typer ved kompilering, senere |
-| TLS, HTTP/2, HTTP/3 | 2 | `Config.tls`, `Config.protocols` | Kestrel eller `node:https`/`node:http2` |
-| Komprimering | 2 | `Config.compression` | vertens egen, for ytelse |
-| Grenser og timeouts | 2 | `Config.maxBodyBytes`, `Config.requestTimeout` | håndheves av verten og `readText` |
-| Statiske filer | 2 | `Http.Static.files :: Path -> Middleware` | portabelt API, implementasjon per mål (sendfile, ETag) |
-| Pen nedstenging | 2 | `Config.shutdownTimeout`, `Http.onShutdown :: Effect -> Config -> Config` | `serve` returnerer når grenene er ferdige |
-| Strømming og SSE | kjerne | `Body = … \| Stream (List<Bytes>)` | en lazy liste er en strøm (SPEC §7.1) |
-| Binære kropper | kjerne | `Body = … \| Bytes Bytes`, `Http.readBytes` | krever en `Bytes`-type i kjernen |
-| WebSockets | kjerne | `Http.webSocket :: (List<Message> -> (Message -> Effect) -> Effect) -> Handler` | innkommende meldinger som lazy liste |
-| Konfig og hemmeligheter | – | `Env.get` | generelt standardbibliotek, ikke Http |
-| Metrikker og tracing | 3, senere 1 | `Http.Dotnet.configure` (OpenTelemetry) | portabel `Telemetry`-modul når behovet kommer |
+| CORS, security headers, request id, error pages | 1 | `Http.Cors`, `Http.Secure` | pure forg |
+| Logging and access log | 1 | `Http.Log` | structured logging is a separate module (`Log`) |
+| Bearer/JWT, API keys, Basic | 1 | `Http.Auth` | needs `Crypto` for signatures |
+| Cookies and sessions | 1 | `Http.Cookies`, `Http.Sessions` | storage via `Ref` or external storage |
+| OIDC/OAuth login | 1 | `Http.Oidc` | redirect flow in forg, keys via `Crypto` |
+| Rate limiting | 1 | `Http.RateLimit` | `Ref` counter per key. Distributed variant later |
+| Routing with parameters, 405, HEAD | 1 | `Http.Route` | optional. Pattern matching is the main way |
+| JSON | – | `Json` + the bridge `HttpJson` | [Json](../Json/README.md) knows nothing about Http |
+| Forms and multipart | 1 | `Http.Form` | |
+| Health checks | 1 | ordinary routes | no separate module |
+| OpenAPI | 1 | `Http.OpenApi` | can be derived from types at compile time, later |
+| TLS, HTTP/2, HTTP/3 | 2 | `Config.tls`, `Config.protocols` | Kestrel or `node:https`/`node:http2` |
+| Compression | 2 | `Config.compression` | the host's own, for performance |
+| Limits and timeouts | 2 | `Config.maxBodyBytes`, `Config.requestTimeout` | enforced by the host and `readText` |
+| Static files | 2 | `Http.Static.files :: Path -> Middleware` | portable API, implementation per target (sendfile, ETag) |
+| Graceful shutdown | 2 | `Config.shutdownTimeout`, `Http.onShutdown :: Effect -> Config -> Config` | `serve` returns when the branches are done |
+| Streaming and SSE | core | `Body = … \| Stream (List<Bytes>)` | a lazy list is a stream (SPEC §7.1) |
+| Binary bodies | core | `Body = … \| Bytes Bytes`, `Http.readBytes` | needs a `Bytes` type in the core |
+| WebSockets | core | `Http.webSocket :: (List<Message> -> (Message -> Effect) -> Effect) -> Handler` | incoming messages as a lazy list |
+| Config and secrets | – | `Env.get` | general standard library, not Http |
+| Metrics and tracing | 3, later 1 | `Http.Dotnet.configure` (OpenTelemetry) | a portable `Telemetry` module when the need arises |
 
-**Med vilje utelatt:**
-- **ASP.NET-DI** (`IServiceCollection`). I forg sendes avhengigheter som argumenter eller moduler, og funktorer og
-  implicits brukes for å bytte dem ut i tester. En DI-container gjør ingenting her som språket ikke allerede gjør.
-- **ASP.NET Identity**, et ferdig brukersystem på EF Core. Det binder appen til .NET og et bestemt databaseoppsett.
-  Brukere og passord bygges heller av `Http.Auth`, `Crypto` (passord-hashing) og appens egen lagring.
+**Left out on purpose:**
+- **ASP.NET DI** (`IServiceCollection`). In forg, dependencies are passed as arguments or modules, and functors and
+  implicits are used to swap them out in tests. A DI container does nothing here that the language does not already do.
+- **ASP.NET Identity**, a ready-made user system on EF Core. It ties the app to .NET and a specific database setup.
+  Users and passwords are instead built from `Http.Auth`, `Crypto` (password hashing) and the app's own storage.
 
-### Regler som holder API-et stabilt
+### Rules that keep the API stable
 
-- **Ingen record-literaler for `Request`, `Response` eller `Config` i brukerkode.** Bruk hjelpere (`text`,
-  `withHeader`, `{ Http.defaults | … }`), så kan nye felt legges til uten å bryte noe. Når abstrakte typer kommer,
-  blir typene abstrakte i `HttpSig`, og kompilatoren håndhever regelen.
-- **`Body` og `Config` utvides bare** med nye konstruktører og felt. Eksisterende endres ikke.
-- **Hvert nytt felt i lag 2** må ha en implementasjon i alle målfiler og en test i `tests.forg` før det slippes.
-  Det er dette som holder `dotnet` og `node` like.
+- **No record literals for `Request`, `Response` or `Config` in user code.** Use helpers (`text`,
+  `withHeader`, `{ Http.defaults | … }`), so new fields can be added without breaking anything. When abstract types
+  arrive, the types become abstract in `HttpSig`, and the compiler enforces the rule.
+- **`Body` and `Config` are only extended** with new constructors and fields. Existing ones do not change.
+- **Each new field in layer 2** must have an implementation in all target files and a test in `tests.forg` before it
+  is released. This is what keeps `dotnet` and `node` the same.
 
-## Åpne spørsmål
+## Open questions
 
-- Om `Http.requests` som lazy liste (SPEC §7.1) skal finnes ved siden av `serve`.
-- Syntaksen `import js "…" as Navn`.
-- Om `wasi.forg` skal komme via `wasi:http` (WASI 0.3), slik at Http også virker på wasmtime.
+- Whether `Http.requests` as a lazy list (SPEC §7.1) should exist alongside `serve`.
+- The syntax `import js "…" as Name`.
+- Whether `wasi.forg` should come through `wasi:http` (WASI 0.3), so that Http also works on wasmtime.

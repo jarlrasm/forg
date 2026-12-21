@@ -47,13 +47,13 @@ Only for builtins that exist on `wasi`:
 - Add `"Name", arity` to `builtinArity` (arity counts the World and continuations too).
 - Add a `def "Name" …` implementation in `Runtime`, following a similar builtin.
 - If you cannot do it now, leave it out: the backend then reports `NOT AVAILABLE ON WASM`. Add it to
-  the "Ikke tilgjengelig på wasm" line in `docs/SPEC.md`.
+  the line in `docs/SPEC.md` that lists builtins not available on wasm.
 
 ## 5. Spec: `docs/SPEC.md`
 
 - §9.1: target-only builtins go in the target table (✓/–) — and say why a target lacks it if not obvious.
 - The milestone section that lists the built-in functions, if the builtin is part of one.
-- The spec is written in Norwegian.
+- The spec is written in English.
 
 ## 6. Tests
 

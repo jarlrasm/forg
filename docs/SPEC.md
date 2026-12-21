@@ -1,53 +1,53 @@
-# Forg – språkdesign
+# Forg – language design
 
-> Status: utkast. Dokumentet beskriver språket slik det er bestemt, ikke hva kompilatoren kan i dag.
-> Se «Implementasjonsstatus» nederst.
+> Status: draft. This document describes the language as decided, not what the compiler can do today.
+> See "Implementation status" at the end.
 
-Forg er et lazy, rent funksjonelt språk der alle sideeffekter beskrives som en graf som bygges opp i en
-verdi av typen `World`. Når et entrypoint returnerer en `World`, kjøres grafen med så mye parallellisme
-som avhengighetene tillater. Språket har to backender, .NET og WebAssembly, og målene `dotnet`, `wasi` og
+Forg is a lazy, purely functional language where all side effects are described as a graph built up in a
+value of type `World`. When an entrypoint returns a `World`, the graph runs with as much parallelism as the
+dependencies allow. The language has two backends, .NET and WebAssembly, and the targets `dotnet`, `wasi` and
 `browser` (§9.1).
 
-## Innhold
-1. [Grunnprinsipper](#1-grunnprinsipper)
-2. [Syntaks](#2-syntaks)
-3. [Typer](#3-typer)
-4. [Moduler, signaturer og implicits](#4-moduler-signaturer-og-implicits)
-5. [World og effekter](#5-world-og-effekter)
-6. [Feil](#6-feil)
-7. [Tilstand i programmer som kjører lenge](#7-tilstand-i-programmer-som-kjører-lenge)
-8. [Compile time: partiell evaluering og tester](#8-compile-time-partiell-evaluering-og-tester)
-9. [Interop med .NET, wasm og DOM](#9-interop-med-net-wasm-og-dom)
+## Contents
+1. [Core principles](#1-core-principles)
+2. [Syntax](#2-syntax)
+3. [Types](#3-types)
+4. [Modules, signatures and implicits](#4-modules-signatures-and-implicits)
+5. [World and effects](#5-world-and-effects)
+6. [Errors](#6-errors)
+7. [State in long-running programs](#7-state-in-long-running-programs)
+8. [Compile time: partial evaluation and tests](#8-compile-time-partial-evaluation-and-tests)
+9. [Interop with .NET, wasm and DOM](#9-interop-with-net-wasm-and-dom)
 10. [Runtime](#10-runtime)
-11. [Feilmeldinger](#11-feilmeldinger)
-12. [Verktøy](#12-verktøy)
-13. [Prosjekter og pakker](#13-prosjekter-og-pakker)
-14. [Utsatt og åpne spørsmål](#14-utsatt-og-åpne-spørsmål)
-15. [Implementasjonsstatus](#15-implementasjonsstatus)
+11. [Error messages](#11-error-messages)
+12. [Tooling](#12-tooling)
+13. [Projects and packages](#13-projects-and-packages)
+14. [Deferred and open questions](#14-deferred-and-open-questions)
+15. [Implementation status](#15-implementation-status)
 
 ---
 
-## 1. Grunnprinsipper
+## 1. Core principles
 
-- **Lazy.** Alt evalueres lazy. Strictness er kompilatorens ansvar (strictness-analyse og partiell evaluering),
-  og har ingen syntaks.
-- **Rent.** Funksjoner har ingen sideeffekter. Det eneste som «gjør noe», er en `World` som returneres fra et
+- **Lazy.** Everything is evaluated lazily. Strictness is the compiler's job (strictness analysis and partial
+  evaluation), and has no syntax.
+- **Pure.** Functions have no side effects. The only thing that "does something" is a `World` returned from an
   entrypoint.
-- **Partiell evaluering ved kompilering.** Alt som ikke avhenger av World eller runtime-input, forsøkes evaluert
-  av kompilatoren. Evalueringen har et budsjett, i steg eller tid. Kommer kompilatoren ikke i mål, blir uttrykket
-  vanlig runtime-kode, og kompilatoren gir en advarsel.
-- **Parallellisme fra avhengigheter.** Effekter kjører parallelt med mindre data eller en eksplisitt barriere (`!`)
-  sier noe annet.
-- **Gode feilmeldinger.** Kompilatorens feilmeldinger er en del av språket. Elm er forbildet.
-- **Self-hosting.** Bootstrap-kompilatoren er skrevet i F#, men forg skal etter hvert kompilere seg selv.
+- **Partial evaluation at compile time.** The compiler tries to evaluate everything that does not depend on World
+  or runtime input. The evaluation has a budget, in steps or time. If the compiler does not finish, the expression
+  becomes ordinary runtime code, and the compiler gives a warning.
+- **Parallelism from dependencies.** Effects run in parallel unless data or an explicit barrier (`!`) says
+  otherwise.
+- **Good error messages.** The compiler's error messages are part of the language. Elm is the model.
+- **Self-hosting.** The bootstrap compiler is written in F#, but forg will in time compile itself.
 
 ---
 
-## 2. Syntaks
+## 2. Syntax
 
-### 2.1 Deklarasjoner
-Hver deklarasjon binder et navn til **ett uttrykk**. Lokale hjelpere står i en `where`-blokk.
-Blokker skrives i eksplisitte `[ ]`, og elementer skilles med `;`. Innrykk og linjeskift betyr ingenting.
+### 2.1 Declarations
+Each declaration binds a name to **one expression**. Local helpers go in a `where` block.
+Blocks are written in explicit `[ ]`, and elements are separated by `;`. Indentation and line breaks mean nothing.
 
 ```
 area w::Float h::Float = w * h;
@@ -55,27 +55,27 @@ area w::Float h::Float = w * h;
 greeting name::String =
   "{salute}, {name}!"
   where [
-    salute = "Hei"
+    salute = "Hello"
   ];
 ```
 
-En egen typesignatur kan stå foran deklarasjonen:
+A separate type signature can come before the declaration:
 
 ```
 area :: Float -> Float -> Float;
 area w h = w * h;
 ```
 
-`let … in` brukes for bindinger midt i et uttrykk, for eksempel inne i en lambda:
+`let … in` is used for bindings in the middle of an expression, for example inside a lambda:
 
 ```
-File.readText "a.txt" (r -> let n = String.length r in Console.print "{n} tegn") world
+File.readText "a.txt" (r -> let n = String.length r in Console.print "{n} characters") world
 ```
 
-### 2.2 Kall, currying og lambdaer
-- Kall skrives med juxtaposisjon: `f x y`.
-- Alle parametre curryes. `f x` er en funksjon som venter på `y`.
-- Lambdaer: `x -> e`, `x y -> e` og `x::String -> e`.
+### 2.2 Calls, currying and lambdas
+- Calls are written by juxtaposition: `f x y`.
+- All parameters are curried. `f x` is a function waiting for `y`.
+- Lambdas: `x -> e`, `x y -> e` and `x::String -> e`.
 
 ```
 add a::Int b::Int = a + b;
@@ -84,80 +84,83 @@ twice f x = f (f x);
 four = twice inc 2;
 ```
 
-### 2.3 Kommentarer
+### 2.3 Comments
 ```
-# en kommentar går ut linjen
+# a comment runs to the end of the line
 ```
 
-### 2.4 Betingelser og mønstermatching
+### 2.4 Conditionals and pattern matching
 ```
 sign n::Int =
   match n [
-    0 -> "null";
-    x -> if x > 0 then "pluss" else "minus"
+    0 -> "zero";
+    x -> if x > 0 then "plus" else "minus"
   ];
 
 describe xs::List<Int> =
   match xs [
-    []             -> "tom";
-    [x]            -> "én: {x}";
-    [x, ...rest]   -> "starter med {x}, og {List.length rest} til"
+    []             -> "empty";
+    [x]            -> "one: {x}";
+    [x, ...rest]   -> "starts with {x}, and {List.length rest} more"
   ];
 ```
 
-Mønstre kan være:
-- literaler
-- variabler og `_`
-- konstruktører: `Circle r`, `Just x`
-- records: `{ name, age }` og `{ name = n }`
-- lister: `[]`, `[a, b]` og `[x, ...rest]`
+Patterns can be:
+- literals
+- variables and `_`
+- constructors: `Circle r`, `Just x`
+- records: `{ name, age }` and `{ name = n }`
+- lists: `[]`, `[a, b]` and `[x, ...rest]`
 
-`match` må dekke alle tilfeller. Kompilatoren lister opp mønstrene som mangler.
+`match` must cover all cases. The compiler lists the missing patterns.
 
-### 2.5 Strenger og interpolasjon
-Strenger er UTF-8. `{uttrykk}` inne i en streng interpoleres via `Show`:
+### 2.5 Strings and interpolation
+Strings are UTF-8. `{expression}` inside a string is interpolated via `Show`:
 
 ```
-"Port {cfg.port}, {List.length users} brukere"
+"Port {cfg.port}, {List.length users} users"
 ```
 
-`\{` gir en bokstavelig `{`.
+`\{` gives a literal `{`.
 
-### 2.6 Operatorer
-Settet er fast. Brukere kan ikke definere egne operatorer, men operatorene overlastes via implicit-moduler (se §4).
+### 2.6 Operators
+The set is fixed. Users cannot define their own operators, but the operators are overloaded via implicit modules
+(see §4).
 
-| Operator | Betydning | Via |
+| Operator | Meaning | Via |
 |---|---|---|
-| `+ - * / %` | aritmetikk | `Num<a>` |
-| `== !=` | likhet | `Eq<a>` |
-| `< <= > >=` | ordning | `Ord<a>` |
-| `&& \|\|` | logikk (lazy) | – |
-| `++` | konkatenering | `Append<a>` |
+| `+ - * / %` | arithmetic | `Num<a>` |
+| `== !=` | equality | `Eq<a>` |
+| `< <= > >=` | ordering | `Ord<a>` |
+| `&& \|\|` | logic (lazy) | – |
+| `++` | concatenation | `Append<a>` |
 | `\|>` | pipeline: `x \|> f` = `f x` | – |
-| `>>` | komposisjon: `f >> g` = `x -> g (f x)` | – |
-| `&` | slå sammen World-verdier eller effekter | – |
-| `!` | barriere (postfix og infiks, se §5.4) | – |
+| `>>` | composition: `f >> g` = `x -> g (f x)` | – |
+| `&` | merge World values or effects | – |
+| `!` | barrier (postfix and infix, see §5.4) | – |
 
-`::` er typeannotasjon. Det finnes derfor ingen cons-operator; listemønsteret `[x, ...rest]` og `List.cons` brukes i stedet.
+`::` is a type annotation. So there is no cons operator; the list pattern `[x, ...rest]` and `List.cons` are used
+instead.
 
-### 2.7 Generics og typeargumenter
-Typeparametre skrives med vinkelparenteser: `Maybe<a>`, `List<Maybe<Int>>` og `Map<String, Int>`.
+### 2.7 Generics and type arguments
+Type parameters are written with angle brackets: `Maybe<a>`, `List<Maybe<Int>>` and `Map<String, Int>`.
 
-Typeargumenter i uttrykk gis på én av to måter:
+Type arguments in expressions are given in one of two ways:
 
 ```
-port   = (parse "8080" :: Int);          # annotasjon: virker alltid
-port   = parse::<Int> "8080";            # turbofish: typeargument direkte på funksjonen
+port   = (parse "8080" :: Int);          # annotation: always works
+port   = parse::<Int> "8080";            # turbofish: type argument directly on the function
 person = Json.deserialize::<Person> text;
 ```
 
-`::<` er entydig, så `a < b` fungerer alltid som sammenligning.
+`::<` is unambiguous, so `a < b` always works as a comparison.
 
 ---
 
-## 3. Typer
+## 3. Types
 
-Typesystemet er Hindley-Milner med inferens. Annotasjoner er valgfrie, unntatt ved førsteklasses modulgrenser (§4).
+The type system is Hindley-Milner with inference. Annotations are optional, except at first-class module
+boundaries (§4).
 
 ### 3.1 Records
 ```
@@ -165,11 +168,11 @@ Person = type name::String, age::Int;
 
 ola   = { name = "Ola", age = 40 } :: Person;
 older p::Person = { p | age = p.age + 1 };
-navn  = ola.name;
+name  = ola.name;
 ```
 
-### 3.2 Sumtyper
-Konstruktører har stor forbokstav. Feltene kan være navngitte eller posisjonelle.
+### 3.2 Sum types
+Constructors start with a capital letter. Their fields can be named or positional.
 
 ```
 Shape    = type | Circle radius::Float | Rect w::Float h::Float;
@@ -183,62 +186,63 @@ area s::Shape =
   ];
 ```
 
-### 3.3 Innebygde typer
-- **Heltall:** `Int` er vilkårlig stor, med en rask vei for små tall. `Int32` og `Int64` finnes for interop og ytelse.
-  Aritmetikken gir nøyaktig samme svar ved kompilering, på .NET og på wasm.
-- **Andre:** `Float`, `Bool` og `String` (UTF-8 på begge mål, konvertert ved .NET-grensen).
-- **Samlinger:** `List<a>` er lazy og kan være uendelig; den er hovedverktøyet for strømmer. `Vector<a>`, `Map<k, v>`
-  og `Set<a>` er persistente og brukes for data (se «Forberedelse til self-hosting: samlinger» i §15).
+### 3.3 Built-in types
+- **Integers:** `Int` is arbitrarily large, with a fast path for small numbers. `Int32` and `Int64` exist for interop
+  and performance. Arithmetic gives exactly the same answer at compile time, on .NET and on wasm.
+- **Others:** `Float`, `Bool` and `String` (UTF-8 on both targets, converted at the .NET boundary).
+- **Collections:** `List<a>` is lazy and can be infinite; it is the main tool for streams. `Vector<a>`, `Map<k, v>`
+  and `Set<a>` are persistent and are used for data (see "Preparing for self-hosting: collections" in §15).
 
-### 3.4 Totale funksjoner
-Standardbiblioteket har ingen funksjoner som kan krasje:
+### 3.4 Total functions
+The standard library has no functions that can crash:
 
 ```
 List.head :: List<a> -> Maybe<a>;
 (/)       :: Int -> Int -> Result<Int, DivideByZero>;
 ```
 
-Ikke-terminering er fortsatt mulig.
+Non-termination is still possible.
 
 ---
 
-## 4. Moduler, signaturer og implicits
+## 4. Modules, signatures and implicits
 
-### 4.1 Moduler
-En modul er en førsteklasses verdi. Den kan inneholde verdier og typer, og den kan sendes rundt.
+### 4.1 Modules
+A module is a first-class value. It can contain values and types, and it can be passed around.
 
 ```
 Shapes = module where [
   Shape = type | Circle radius::Float | Rect w::Float h::Float;
   area s::Shape = …;
-  private helper x = …          # ikke synlig utenfor modulen
+  private helper x = …          # not visible outside the module
 ];
 ```
 
-Alt er offentlig med mindre det merkes `private`.
+Everything is public unless marked `private`.
 
-### 4.1b Programmer over flere filer
-Hver fil inneholder én modul. `import` leser en annen fil relativt til filen som importerer:
+### 4.1b Multi-file programs
+Each file contains one module. `import` reads another file relative to the importing file:
 
 ```
 import Shapes;                                  # Shapes.forg
-import Compiler.Lexer;                          # Compiler/Lexer.forg, modulen heter Lexer
+import Compiler.Lexer;                          # Compiler/Lexer.forg, the module is named Lexer
 import Geometry.Vector exposing [ Vector; add ];
 ```
 
-- **Kvalifiserte navn:** Toppnivånavnene brukes med modulnavnet foran: `Shapes.area`, `Shapes.Shape` og
-  `Shapes.Circle r`, også i mønstre.
-- **`exposing`:** Navnene som står der, kan i tillegg brukes uten modulnavn. En type tar med seg konstruktørene sine.
-- **Navn på filer og moduler:** Modulen i filen må hete det samme som filen. To filer i samme program kan ikke ha
-  moduler med samme navn.
-- **`private`:** Navn merket `private` kan bare brukes i sin egen modul.
-- **Hele programmet kompileres samlet.** Compile-time-tester i importerte moduler kjøres også.
-- **Ingen sykler:** Moduler kan ikke importere hverandre i en sirkel.
-- **Mapper:** Er `Http` en mappe, leser `import Http` filen `Http/module.forg` og målfilen for målet det bygges
-  for (§9.6).
+- **Qualified names:** Top-level names are used with the module name in front: `Shapes.area`, `Shapes.Shape` and
+  `Shapes.Circle r`, in patterns too.
+- **`exposing`:** The names listed there can also be used without the module name. A type brings its constructors
+  with it.
+- **File and module names:** The module in a file must have the same name as the file. Two files in the same
+  program cannot have modules with the same name.
+- **`private`:** Names marked `private` can only be used in their own module.
+- **The whole program is compiled together.** Compile-time tests in imported modules run too.
+- **No cycles:** Modules cannot import each other in a circle.
+- **Directories:** If `Http` is a directory, `import Http` reads the file `Http/module.forg` and the target file for
+  the target being built (§9.6).
 
-### 4.2 Signaturer og abstrakte typer
-En signatur (modultype) beskriver hva en modul har. Typer i en signatur kan være abstrakte.
+### 4.2 Signatures and abstract types
+A signature (module type) describes what a module has. Types in a signature can be abstract.
 
 ```
 Set<a> = sig where [
@@ -249,11 +253,11 @@ Set<a> = sig where [
 ];
 ```
 
-En funktor er en funksjon fra modul til modul:
+A functor is a function from module to module:
 
 ```
 MakeSet {O::Ord<a>} = module where [
-  T = Tree<a>;             # skjult: utenfor modulen er T abstrakt
+  T = Tree<a>;             # hidden: outside the module, T is abstract
   empty = Leaf;
   add x s = …;
   member x s = …
@@ -263,12 +267,12 @@ IntSet = MakeSet::<Int>;
 s = IntSet.add 3 IntSet.empty;   # s :: IntSet.T
 ```
 
-Signaturer må annoteres der moduler brukes som verdier, som i OCaml. Kjernen er fortsatt HM.
-Når argumentet til en funktor er kjent ved kompilering, anvender den partielle evaluatoren funktoren der,
-og de abstrakte typene blir konkrete i den genererte koden.
+Signatures must be annotated where modules are used as values, as in OCaml. The core is still HM.
+When the argument to a functor is known at compile time, the partial evaluator applies the functor there,
+and the abstract types become concrete in the generated code.
 
-### 4.3 Traits er signaturer, og implementasjoner er implicit-moduler
-Det finnes ingen egen trait-mekanisme. En trait er en signatur, og en implementasjon er en modul:
+### 4.3 Traits are signatures, and implementations are implicit modules
+There is no separate trait mechanism. A trait is a signature, and an implementation is a module:
 
 ```
 Show<a> = sig where [ show :: a -> String ];
@@ -277,36 +281,36 @@ implicit ShowPerson = module where [
   show p = "{p.name} ({p.age})"
 ] :: Show<Person>;
 
-describe {S::Show<a>} x::a = "Dette er {S.show x}";   # {…} er en implisitt parameter
+describe {S::Show<a>} x::a = "This is {S.show x}";   # {…} is an implicit parameter
 
-describe ola                       # ShowPerson fylles inn av kompilatoren
-sort {OrdByName} people            # eksplisitt overstyring
+describe ola                       # ShowPerson is filled in by the compiler
+sort {OrdByName} people            # explicit override
 ```
 
-- Det kan finnes flere implementasjoner for samme type. Bare de som er merket `implicit` og er i skop, brukes
-  automatisk, og en tvetydighet er en kompileringsfeil.
-- Den partielle evaluatoren fjerner implisitte parametre der det er mulig.
-- Modellen er «modular implicits», som i OCaml-forslaget og Scalas `given`/`using`.
+- There can be several implementations for the same type. Only those marked `implicit` and in scope are used
+  automatically, and an ambiguity is a compile error.
+- The partial evaluator removes implicit parameters where possible.
+- The model is "modular implicits", as in the OCaml proposal and Scala's `given`/`using`.
 
 ---
 
-## 5. World og effekter
+## 5. World and effects
 
 ### 5.1 World
-`World` er en immutabel verdi som beskriver en **graf av effekter**. Funksjoner som returnerer World, tar også
-World inn, og World er alltid **siste parameter**. Den skrives eksplisitt i signaturer og kall.
+`World` is an immutable value that describes a **graph of effects**. Functions that return World also take
+World in, and World is always the **last parameter**. It is written explicitly in signatures and calls.
 
 ```
 main :: World -> World;
 main world = Console.print "Hello world!" world;
 ```
 
-Når entrypointet returnerer World, kjører runtime grafen.
+When the entrypoint returns World, the runtime runs the graph.
 
-### 5.2 To former for effekter
+### 5.2 Two forms of effects
 ```
-Effect  = World -> World;                          # gjør noe
-Eff<a>  = (a -> World -> World) -> World -> World;   # gjør noe og gir en a til en fortsettelse
+Effect  = World -> World;                          # does something
+Eff<a>  = (a -> World -> World) -> World -> World;   # does something and gives an a to a continuation
 
 Console.print    :: String -> World -> World;
 Console.readLine :: (String -> World -> World) -> World -> World;
@@ -314,40 +318,40 @@ File.readText    :: Path -> (Result<String, IoError> -> World -> World) -> World
 File.writeText   :: Path -> String -> World -> World;
 ```
 
-Effekter returnerer **bare** World. En verdi fra en effekt kommer inn i en fortsettelse. Fordi World er sist og
-alt curryes, kan fortsettelsen ofte skrives uten å nevne World:
+Effects return **only** World. A value from an effect comes in to a continuation. Because World is last and
+everything is curried, the continuation can often be written without mentioning World:
 
 ```
 greet world::World =
-  Console.readLine (name -> Console.print "Hei {name}") world;
+  Console.readLine (name -> Console.print "Hello {name}") world;
 ```
 
-### 5.3 Fortsettelser kalles med en gang
-Fortsettelsen kalles **mens grafen bygges**, ikke når effekten er ferdig. Verdien den får, er et lazy løfte.
-Grafbyggingen stopper bare der kontrollflyten tvinger verdien, for eksempel i `match`, `if` eller `?`.
-Nøsting viser derfor skop, ikke rekkefølge:
+### 5.3 Continuations are called at once
+The continuation is called **while the graph is built**, not when the effect is done. The value it gets is a lazy
+promise. Graph building only stops where control flow forces the value, for example in `match`, `if` or `?`.
+So nesting shows scope, not order:
 
 ```
 copyBoth world::World =
   File.readText "a.txt" (a ->
   File.readText "b.txt" (b ->
   try File.writeText "ab.txt" (a? ++ b?)
-  catch (e -> Console.print "Feil: {e}"))) world;
+  catch (e -> Console.print "Error: {e}"))) world;
 ```
 
-(`try`/`?` er beskrevet i §6.3. Den tvinger `a` og `b`, men først inne i den innerste fortsettelsen, etter at
-begge lesingene allerede ligger i grafen.)
+(`try`/`?` is described in §6.3. It forces `a` and `b`, but only inside the innermost continuation, after both
+reads are already in the graph.)
 
-Grafen:
+The graph:
 
 ```
 readText a.txt ─┐
 readText b.txt ─┴─► writeText ab.txt
 ```
 
-Begge lesingene starter samtidig. Skrivingen venter på begge fordi den bruker begge verdiene.
+Both reads start at the same time. The write waits for both because it uses both values.
 
-Der kontrollflyten avhenger av et resultat, blir grafen **dynamisk** og utvides mens programmet kjører:
+Where control flow depends on a result, the graph becomes **dynamic** and grows while the program runs:
 
 ```
 echoAll world::World =
@@ -355,89 +359,90 @@ echoAll world::World =
     if line == "" then (w -> w) else Console.print line ! echoAll) world;
 ```
 
-### 5.4 Rekkefølge og barrierer
-- Rekkefølge bestemmes **bare** av dataavhengigheter og `!`.
-- To effekter uten avhengighet kan kjøre i hvilken som helst rekkefølge, også om de bruker samme ressurs
-  (to `Console.print`). Unntaket er muterbare fremmede objekter (§9.3).
-- `!` er en **full barriere**: Alt som er lagt på World til og med den markerte effekten, må være ferdig før
-  effekter på avledede World-verdier starter.
+### 5.4 Order and barriers
+- Order is decided **only** by data dependencies and `!`.
+- Two effects without a dependency can run in any order, even if they use the same resource
+  (two `Console.print`). The exception is mutable foreign objects (§9.3).
+- `!` is a **full barrier**: Everything put on World up to and including the marked effect must be done before
+  effects on derived World values start.
 
-`!` finnes i tre former:
+`!` comes in three forms:
 
 ```
-(Console.print "a" world)!                    # postfix på en World
-(Console.print "a")!                          # postfix på en effekt: en effekt med barriere etter seg
-Console.print "a" ! Console.print "b"         # infiks: «a ferdig, så b» (en effekt)
+(Console.print "a" world)!                    # postfix on a World
+(Console.print "a")!                          # postfix on an effect: an effect with a barrier after it
+Console.print "a" ! Console.print "b"         # infix: "a done, then b" (an effect)
 ```
 
-### 5.5 Forgreining og `&`
-Samme World kan sendes til flere effekter. Grenene slås sammen med `&`, som virker både på World-verdier
-og på effekter:
+### 5.5 Branching and `&`
+The same World can be passed to several effects. The branches are merged with `&`, which works both on World
+values and on effects:
 
 ```
 main world::World =
   Console.print "a" world & Log.write "b" world;
 
-both = Console.print "a" & Log.write "b";    # en effekt
+both = Console.print "a" & Log.write "b";    # an effect
 ```
 
-### 5.6 Alle effekter kjøres
-En effekt som er lagt på World, kjøres alltid, også når resultatet ikke brukes.
+### 5.6 All effects run
+An effect put on World always runs, even when its result is not used.
 
-### 5.7 Egne effekter som gir verdier
+### 5.7 Custom effects that give values
 ```
 askName :: (String -> World -> World) -> World -> World;
 askName k world =
-  Console.readLine (raw -> k (String.trim raw)) (Console.print "Navn?" world)!;
+  Console.readLine (raw -> k (String.trim raw)) (Console.print "Name?" world)!;
 
 main world::World =
-  askName (name -> Console.print "Hei {name}") world;
+  askName (name -> Console.print "Hello {name}") world;
 ```
 
 ---
 
-## 6. Feil
+## 6. Errors
 
-### 6.1 Effekter gir `Result`
-Effekter som kan feile, gir fortsettelsen en `Result`:
+### 6.1 Effects give `Result`
+Effects that can fail give the continuation a `Result`:
 
 ```
 printFile path::Path world::World =
   File.readText path (r ->
     match r [
       Ok text -> Console.print text;
-      Err e   -> Console.print "Feil: {e}"
+      Err e   -> Console.print "Error: {e}"
     ]) world;
 ```
 
-### 6.2 Bibliotek: `either`, `andThen`, `mapErr`
+### 6.2 Library: `either`, `andThen`, `mapErr`
 ```
 either  :: (e -> c) -> (a -> c) -> Result<a, e> -> c;
 andThen :: (a -> Result<b, e>) -> Result<a, e> -> Result<b, e>;
 mapErr  :: (e -> f) -> Result<a, e> -> Result<a, f>;
 ```
 
-### 6.3 Sukker: `try … catch` med `?`
-`x?` pakker ut en `Ok`. Hvis verdien er en `Err`, blir hele `try`-uttrykket i stedet `catch`-grenen:
+### 6.3 Sugar: `try … catch` with `?`
+`x?` unwraps an `Ok`. If the value is an `Err`, the whole `try` expression becomes the `catch` branch instead:
 
 ```
 main world::World =
   File.readText "config.json" (r ->
     try start (parseConfig r?)?
-    catch (e -> Console.print "Feil: {e}")) world;
+    catch (e -> Console.print "Error: {e}")) world;
 ```
 
-- `try … catch` er et vanlig uttrykk og virker også i ren kode. Det oversettes til `either` og `andThen`.
-- Alle feiltyper i samme `try` må oppfylle et felles krav (`Show<e>`), og `catch` får en verdi med bare det.
-- `try` må tvinge alle `?`-verdiene sine for å velge gren. Grafen blir dynamisk på det punktet.
+- `try … catch` is an ordinary expression and also works in pure code. It is translated to `either` and `andThen`.
+- All error types in the same `try` must meet a common constraint (`Show<e>`), and `catch` gets a value with only
+  that.
+- `try` must force all its `?` values to choose a branch. The graph becomes dynamic at that point.
 
 ---
 
-## 7. Tilstand i programmer som kjører lenge
+## 7. State in long-running programs
 
-### 7.1 Hendelser er lazy lister
-Hovedmodellen er at hendelser kommer som en uendelig lazy liste som foldes. Når koden matcher på listen, venter
-den på neste hendelse:
+### 7.1 Events are lazy lists
+The main model is that events come as an infinite lazy list that is folded. When the code matches on the list, it
+waits for the next event:
 
 ```
 main world::World = Console.lines (lines -> echo 1 lines) world;
@@ -449,10 +454,10 @@ echo n::Int lines::List<String> =
   ];
 ```
 
-Flere kilder kan flettes med `List.merge`.
+Several sources can be merged with `List.merge`.
 
-### 7.2 Referanser for delt tilstand
-For tilstand som deles mellom parallelle håndterere finnes `Ref`, med atomiske oppdateringer:
+### 7.2 References for shared state
+For state shared between parallel handlers there is `Ref`, with atomic updates:
 
 ```
 import Http;
@@ -461,164 +466,168 @@ main world::World =
   Ref.new 0 (counter ->
     Http.serve 8080 (req respond ->
       Ref.modify counter (n -> n + 1) (n ->
-        respond (Http.text 200 "Besøk nr {n}")))) world;
+        respond (Http.text 200 "Visit no. {n}")))) world;
 ```
 
-### 7.3 HTTP-tjenester
-HTTP ligger ikke i kjernen. Biblioteket [`lib/Http`](../lib/Http/README.md) (§9.6) er skrevet i forg og har samme
-API på ASP.NET Core (`dotnet`) og Node (`wasi` på Node):
+### 7.3 HTTP services
+HTTP is not in the core. The library [`lib/Http`](../lib/Http/README.md) (§9.6) is written in forg and has the same
+API on ASP.NET Core (`dotnet`) and Node (`wasi` on Node):
 
 ```
 import Http;
 
 handle req::Http.Request respond =
   match List.cons req.method req.path [
-    ["GET"]              -> respond (Http.text 200 "Hei");
-    ["GET", "users", id] -> respond (Http.text 200 "Bruker {id}");
+    ["GET"]              -> respond (Http.text 200 "Hello");
+    ["GET", "users", id] -> respond (Http.text 200 "User {id}");
     _                    -> respond Http.notFound
   ];
 
-test "rot svarer" = (Http.simulate [] handle (Http.get "/")).status == 200;
+test "root responds" = (Http.simulate [] handle (Http.get "/")).status == 200;
 
 main world::World = Http.serve 8080 handle world;
 ```
 
-- En handler er en `Eff<Response>`: `Request -> (Response -> World -> World) -> World -> World`.
-- Ruting er mønstermatching. Det finnes ingen ruting-DSL.
-- Hver forespørsel er en egen World-gren, så forespørsler kjører parallelt.
-- Middleware er `Handler -> Handler`. Verdier som innlogget bruker sendes videre som typede argumenter.
-  Veikartet mot produksjon (auth, TLS, grenser, strømming, WebSockets …) står i bibliotekets README.
+- A handler is an `Eff<Response>`: `Request -> (Response -> World -> World) -> World -> World`.
+- Routing is pattern matching. There is no routing DSL.
+- Each request is its own World branch, so requests run in parallel.
+- Middleware is `Handler -> Handler`. Values such as the logged-in user are passed on as typed arguments.
+  The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README.
 
 ---
 
-## 8. Compile time: partiell evaluering og tester
+## 8. Compile time: partial evaluation and tests
 
-### 8.1 Partiell evaluering
-Kompilatoren evaluerer alt den kan:
-- rene uttrykk
-- funktorer med kjente argumenter
+### 8.1 Partial evaluation
+The compiler evaluates everything it can:
+- pure expressions
+- functors with known arguments
 - implicits
-- den statiske delen av effektgrafen
+- the static part of the effect graph
 
 ```
-banner = List.repeat 3 "ho" |> String.join " ";   # blir "ho ho ho" ved kompilering
+banner = List.repeat 3 "ho" |> String.join " ";   # becomes "ho ho ho" at compile time
 ```
 
-Hvis grafen er helt statisk, kan schedulen beregnes ved kompilering. Evalueringen har et budsjett, og overskrides
-det, blir koden runtime-kode med en advarsel.
+If the graph is fully static, the schedule can be computed at compile time. The evaluation has a budget, and if it
+is exceeded, the code becomes runtime code with a warning.
 
-### 8.2 Tester kjøres ved kompilering
+### 8.2 Tests run at compile time
 ```
-test "teller besøk" =
+test "counts visits" =
   (record { total = 0, byPath = Map.empty } "/a").total == 1;
 
-test "hilser med navn" =
+test "greets by name" =
   simulate ["Ola"] askAndGreet
-    == [Print "Navn?", Barrier, ReadLine, Print "Hei Ola"];
+    == [Print "Name?", Barrier, ReadLine, Print "Hello Ola"];
 ```
 
-- En test som feiler, er en kompileringsfeil. Er testen en sammenligning (`a == b`), viser feilmeldingen begge sidene.
-- `simulate :: List<String> -> (World -> World) -> List<Event>` kjører en effekt mot en falsk World og returnerer
-  effektene som `Event`-verdier: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
-  `PrintError`, `WriteBytes` (sti og antall bytes), `Exit` og `ListFiles`. I en simulering er `Process.args` en tom liste.
-  - Listen er input til `Console.readLine`. Filsystemet er tomt og simuleres i minnet.
-  - Effektene kjøres én om gangen, i den rekkefølgen de legges på World, så resultatet er deterministisk.
-  - Det er mulig fordi World bare er en beskrivelse.
-- `simulateValue :: List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>` kjører en `Eff<a>` på
-  samme måte og gir verdien som fortsettelsen ble kalt med første gang, eller `Nothing`. `Http.simulate` bygger på den.
-- Det finnes ingen ekte World ved kompilering, bare simulerte. Derfor er det trygt for kompilatoren å evaluere
-  hva som helst.
+- A failing test is a compile error. If the test is a comparison (`a == b`), the error message shows both sides.
+- `simulate :: List<String> -> (World -> World) -> List<Event>` runs an effect against a fake World and returns
+  the effects as `Event` values: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
+  `PrintError`, `WriteBytes` (path and number of bytes), `Exit` and `ListFiles`. In a simulation, `Process.args` is
+  an empty list.
+  - The list is input to `Console.readLine`. The file system is empty and simulated in memory.
+  - The effects run one at a time, in the order they are put on World, so the result is deterministic.
+  - This is possible because World is only a description.
+- `simulateValue :: List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>` runs an `Eff<a>` the
+  same way and gives the value the continuation was first called with, or `Nothing`. `Http.simulate` builds on it.
+- There is no real World at compile time, only simulated ones. So it is safe for the compiler to evaluate
+  anything.
 
 ---
 
-## 9. Interop med .NET, wasm og DOM
+## 9. Interop with .NET, wasm and DOM
 
-### 9.1 Standardbibliotek
-Et felles standardbibliotek (`Console`, `File`, `Time`, `Random` …) med implementasjon per mål. Http er et
-bibliotek skrevet i forg (§7.3, §9.6).
-Målene er `dotnet`, `wasi` (WASI command) og `browser` (wasm i en nettside).
+### 9.1 Standard library
+A shared standard library (`Console`, `File`, `Time`, `Random` …) with an implementation per target. Http is a
+library written in forg (§7.3, §9.6).
+The targets are `dotnet`, `wasi` (WASI command) and `browser` (wasm in a web page).
 
-De innebygde funksjonene er delt i to tydelige grupper (`Prelude.core` og `Prelude.targetOnly`):
+The built-in functions are split into two clear groups (`Prelude.core` and `Prelude.targetOnly`):
 
-- **Kjernen finnes på alle mål:** alle rene funksjoner (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`, `simulate`,
-  `simulateValue`),
-  `Ref.*`, `Time.sleep`, `Console.print` (`console.log` i nettleseren) og `Console.printError` (stderr,
-  `console.error` i nettleseren). `Float.toBytes` gir de åtte bytene i et desimaltall, minst signifikante først. Et program som bare bruker kjernen,
-  kjører overalt.
-- **Noen mål:** Bruk av en av disse på et mål som mangler den, gir feilen `NOT ON THIS TARGET`.
+- **The core exists on all targets:** all pure functions (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`,
+  `simulate`, `simulateValue`),
+  `Ref.*`, `Time.sleep`, `Console.print` (`console.log` in the browser) and `Console.printError` (stderr,
+  `console.error` in the browser). `Float.toBytes` gives the eight bytes of a floating-point number, least significant
+  first. A program that only uses the core runs everywhere.
+- **Some targets:** Using one of these on a target that lacks it gives the error `NOT ON THIS TARGET`.
 
-| Innebygd | dotnet | wasi | browser |
+| Built-in | dotnet | wasi | browser |
 |---|---|---|---|
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
 | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 
-En nettside har ikke stdin, filsystem, kommandolinje eller exit-kode og kan ikke lytte på en port.
-`File.list mappe` gir navnene på filene i en mappe (ikke undermapper), i ingen bestemt rekkefølge.
-`Process.args` gir argumentene uten programnavnet. `Process.exit` avslutter med en gang, så den bør komme etter
-en `!`. Nettleser-spesifikke effekter
-(`Dom.*`, `Html.*`, `fetch`) havner i den andre gruppen når de kommer.
+A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
+`File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
+`Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
+a `!`. Browser-specific effects
+(`Dom.*`, `Html.*`, `fetch`) go in the second group when they come.
 
-`forg check --target <mål>` sjekker for et mål (standard er `dotnet`). `wasm` er det samme målet som `wasi`, og
-`forg build/run --target wasm` sjekker mot det. Nettleseren har ingen backend ennå.
+`forg check --target <target>` checks for a target (the default is `dotnet`). `wasm` is the same target as `wasi`,
+and `forg build/run --target wasm` checks against it. The browser has no backend yet.
 
-### 9.2 Import fra .NET og WIT
-.NET-assemblies og wasm-komponenter (WIT) importeres automatisk fra metadata.
+### 9.2 Import from .NET and WIT
+.NET assemblies and wasm components (WIT) are imported automatically from metadata.
 
-**Alt som importeres, går gjennom World, med mindre det erklæres `pure`:**
+**Everything imported goes through World, unless it is declared `pure`:**
 
 ```
 import dotnet "System" where [
   pure Math.Sqrt;
   pure Math.Max
 ];
-import dotnet "System.Net.Http";      # alt herfra blir effekter
+import dotnet "System.Net.Http";      # everything from here becomes effects
 
-Math.Sqrt :: Float -> Float;          # ren: kan evalueres ved kompilering
+Math.Sqrt :: Float -> Float;          # pure: can be evaluated at compile time
 
 HttpClient.GetStringAsync :: HttpClient -> String
   -> (Result<String, DotNetError> -> World -> World) -> World -> World;
 ```
 
-- `pure` betyr rent **og deterministisk på tvers av maskiner**, fordi kallet kan kjøres ved kompilering.
-  Kulturavhengige metoder (`ToUpper`, `ToString`) er derfor ikke rene.
-- Kompilatoren har en innebygd liste over kjente rene metoder. `[Pure]`-attributtet i .NET kan foreslå renhet,
-  men bestemmer den aldri alene.
-- `Task<T>` blir et løfte i grafen.
-- Unntak blir `Result<…, DotNetError>`, også for rene funksjoner som kan kaste.
-- `null` blir `Maybe`.
-- .NET-interfaces og WIT-interfaces blir signaturer. WIT-`resource` og .NET-klasser blir moduler med abstrakte typer.
-- Forg-moduler kan eksporteres med `export`.
-- JS-moduler importeres med `import js "node:http" as NodeHttp;` når verten er Node eller nettleseren. Et
-  `Promise` blir et løfte, som `Task<T>`.
-- I et prosjekt er `import dotnet`, `import js` og `import wit` bare lov i wrapper-prosjekter (§13.3).
+- `pure` means pure **and deterministic across machines**, because the call can run at compile time.
+  Culture-dependent methods (`ToUpper`, `ToString`) are therefore not pure.
+- The compiler has a built-in list of known pure methods. The `[Pure]` attribute in .NET can suggest purity,
+  but never decides it alone.
+- `Task<T>` becomes a promise in the graph.
+- Exceptions become `Result<…, DotNetError>`, also for pure functions that can throw.
+- `null` becomes `Maybe`.
+- .NET interfaces and WIT interfaces become signatures. WIT `resource`s and .NET classes become modules with abstract
+  types.
+- Forg modules can be exported with `export`.
+- JS modules are imported with `import js "node:http" as NodeHttp;` when the host is Node or the browser. A
+  `Promise` becomes a promise, like `Task<T>`.
+- In a project, `import dotnet`, `import js` and `import wit` are only allowed in wrapper projects (§13.3).
 
-**Callbacks** er speilbildet av at `Task<T>` blir et løfte. Der .NET eller JS venter en funksjon, sendes en
-forg-effekt:
+**Callbacks** are the mirror image of `Task<T>` becoming a promise. Where .NET or JS expects a function, a forg
+effect is passed:
 
-| .NET eller JS forventer | forg sender |
+| .NET or JS expects | forg passes |
 |---|---|
 | `Func<A, Task>`, `RequestDelegate`, `(a) => Promise<void>` | `A -> World -> World` |
-| `Func<A, Task<B>>`, `(a) => Promise<B>` | `A -> (B -> World -> World) -> World -> World` (en `Eff<B>`) |
+| `Func<A, Task<B>>`, `(a) => Promise<B>` | `A -> (B -> World -> World) -> World -> World` (an `Eff<B>`) |
 
-Hvert kall fra verten lager en ny World-gren. `Task`/`Promise` fullføres når grenens effekter er ferdige, eller
-med `B` når fortsettelsen kalles. Regelen er generell og gjør at biblioteker som `Http` kan skrives i forg.
+Each call from the host makes a new World branch. The `Task`/`Promise` completes when the branch's effects are
+done, or with `B` when the continuation is called. The rule is general and lets libraries such as `Http` be written
+in forg.
 
-- Regelen gjelder alle delegattyper som returnerer `Task` eller `Task<B>`, også egne som `RequestDelegate`.
-- Feiler en effekt i grenen, eller kaster forg-koden mens grenen bygges, feiler `Task`-en.
-- Kalles fortsettelsen aldri i en `Eff<B>`, feiler `Task<B>`-en når grenen er ferdig.
+- The rule applies to all delegate types that return `Task` or `Task<B>`, including custom ones such as
+  `RequestDelegate`.
+- If an effect in the branch fails, or the forg code throws while the branch is built, the `Task` fails.
+- If the continuation in an `Eff<B>` is never called, the `Task<B>` fails when the branch is done.
 
-### 9.3 Muterbare fremmede objekter
-Effekter på **samme** muterbare fremmede objekt (for eksempel en `StringBuilder`, en `HttpClient` eller en DOM-node)
-kjøres én om gangen. Ulike objekter kjører fortsatt parallelt. Dette er et bevisst unntak fra §5.4,
-fordi fremmede objekter ikke er trådsikre.
+### 9.3 Mutable foreign objects
+Effects on the **same** mutable foreign object (for example a `StringBuilder`, an `HttpClient` or a DOM node)
+run one at a time. Different objects still run in parallel. This is a deliberate exception to §5.4,
+because foreign objects are not thread-safe.
 
-- Effekter som er klare samtidig (barrierene deres er ferdige), kjøres i den rekkefølgen de ble lagt på World.
-- En effekt venter aldri på en effekt som ble lagt på World tidligere, men som ikke er klar ennå. Ellers kunne en
-  effekt etter en `!` vente på en effekt som `!` selv venter på.
+- Effects that are ready at the same time (their barriers are done) run in the order they were put on World.
+- An effect never waits for an effect that was put on World earlier but is not ready yet. Otherwise an
+  effect after a `!` could wait for an effect that the `!` itself waits for.
 
-### 9.4 DOM og UI
-Standardbiblioteket følger Elm-arkitekturen:
+### 9.4 DOM and UI
+The standard library follows the Elm architecture:
 
 ```
 Msg   = type | Inc;
@@ -626,7 +635,7 @@ State = type clicks::Int;
 
 view state::State =
   Html.div [] [
-    Html.text "Klikk: {state.clicks}";
+    Html.text "Clicks: {state.clicks}";
     Html.button [Html.onClick Inc] [Html.text "+"]
   ];
 
@@ -637,49 +646,52 @@ main world::World =
   Dom.app "#root" (msgs -> Dom.render (List.scan update { clicks = 0 } msgs |> List.map view)) world;
 ```
 
-- `view` og `update` er rene og kan testes ved kompilering.
-- Hendelser er en lazy liste.
-- `Dom.render` er effekten og kjører på hovedtråden.
-- Direkte DOM-effekter (`Dom.query`, `Node.setAttribute` …) finnes for spesialtilfeller. De serialiseres som
-  muterbare fremmede objekter.
+- `view` and `update` are pure and can be tested at compile time.
+- Events are a lazy list.
+- `Dom.render` is the effect and runs on the main thread.
+- Direct DOM effects (`Dom.query`, `Node.setAttribute` …) exist for special cases. They are serialized as
+  mutable foreign objects.
 
 ### 9.5 Entrypoints
-- `main :: World -> World` er entrypoint for kjørbare programmer, både som .NET-exe og som WASI command.
-- `export` brukes for biblioteker og wasm-komponenter (§9.7).
+- `main :: World -> World` is the entrypoint for executable programs, both as a .NET exe and as a WASI command.
+- `export` is used for libraries and wasm components (§9.7).
 
-### 9.6 Biblioteker og mål
-Biblioteker utenfor kjernen ligger i [`lib/`](../lib/README.md), er skrevet i forg og importeres som andre filer
-(§4.1b) via biblioteksmappene. Et bibliotek som er likt på alle mål, er én fil (`lib/Parsec.forg`). Et bibliotek
-som trenger noe fra verten, er en mappe:
+### 9.6 Libraries and targets
+Libraries outside the core live in [`lib/`](../lib/README.md), are written in forg and are imported like other files
+(§4.1b) through the library directories. A library that is the same on all targets is one file (`lib/Parsec.forg`).
+A library that needs something from the host is a directory:
 
 ```
 lib/Http/
-  module.forg        # felles: typer, signatur, rene funksjoner
-  dotnet.forg        # målfil for dotnet
-  wasi.node.forg     # målfil for wasi, bare på Node
-  tests.forg         # kjøres mot hvert mål og hver vert biblioteket støtter
+  module.forg        # shared: types, signature, pure functions
+  dotnet.forg        # target file for dotnet
+  wasi.node.forg     # target file for wasi, only on Node
+  tests.forg         # runs against each target and each host the library supports
 ```
 
-- **Målfiler heter `<mål>.forg` eller `<mål>.<vert>.forg`.** Den mest spesifikke vinner. Bruker programmet en
-  vertsspesifikk fil, må verten oppgis når det bygges (`forg build --target wasi --host node`).
-- **Målene kommer fra filene.** Et bibliotek støtter de målene og vertene det har en fil for. En mappe uten
-  målfiler støtter alle mål.
-- **Samme API overalt:** Hver målfil sjekkes mot signaturen i `module.forg`.
-  - Signaturen er den som heter `<Modul>Sig` (`HttpSig`). Hver av medlemmene må være definert, enten i `module.forg`
-    eller i målfilen, ellers gir kompilatoren `MISSING MEMBERS` i målfilen.
-  - `module.forg` og målfilen blir én modul. Målfilen ser alt i `module.forg` uten kvalifisering, og omvendt.
-  - Medlemmene får typen fra signaturen som annotasjon, så en målfil med feil type gir `TYPE MISMATCH` der
-    definisjonen står.
-- **Avhengigheter:** Et bibliotek støtter snittet av sine egne mål og målene til bibliotekene det importerer.
-- **Feil mål** gir `NOT ON THIS TARGET`, som for innebygde funksjoner, med en liste over målene biblioteket støtter.
-  Feilen kommer på `import`-linjen i filen som bruker biblioteket, også når det er en avhengighet som mangler målet.
-- **Uten `--host`** brukes bare `<mål>.forg`. En vertsspesifikk fil (`wasi.node.forg`) krever `--host`.
-- **Nødutganger:** En målfil kan ha en ekstra undermodul (som `Http.Dotnet`) med ting bare den verten har. Bruker
-  et program den, låses det til det målet.
+- **Target files are named `<target>.forg` or `<target>.<host>.forg`.** The most specific one wins. If the program
+  uses a host-specific file, the host must be given when building (`forg build --target wasi --host node`).
+- **The targets come from the files.** A library supports the targets and hosts it has a file for. A directory
+  without target files supports all targets.
+- **Same API everywhere:** Each target file is checked against the signature in `module.forg`.
+  - The signature is the one named `<Module>Sig` (`HttpSig`). Each of its members must be defined, either in
+    `module.forg` or in the target file, otherwise the compiler gives `MISSING MEMBERS` in the target file.
+  - `module.forg` and the target file become one module. The target file sees everything in `module.forg` without
+    qualification, and the other way round.
+  - The members get the type from the signature as an annotation, so a target file with the wrong type gives
+    `TYPE MISMATCH` where the definition is.
+- **Dependencies:** A library supports the intersection of its own targets and the targets of the libraries it
+  imports.
+- **Wrong target** gives `NOT ON THIS TARGET`, as for built-in functions, with a list of the targets the library
+  supports. The error is on the `import` line in the file that uses the library, also when it is a dependency that
+  lacks the target.
+- **Without `--host`** only `<target>.forg` is used. A host-specific file (`wasi.node.forg`) requires `--host`.
+- **Escape hatches:** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+  has. A program that uses it is locked to that target.
 
-### 9.7 Kalle forg fra C# og JavaScript
-En modul merket `export` får et typet lag rundt seg, generert fra signaturen. Den som kaller, ser vanlige
-C#-klasser eller JavaScript-funksjoner og merker ikke thunks, closures eller World.
+### 9.7 Calling forg from C# and JavaScript
+A module marked `export` gets a typed layer around it, generated from the signature. The caller sees ordinary
+C# classes or JavaScript functions and does not notice thunks, closures or World.
 
 ```
 Geometry = export module where [
@@ -689,41 +701,41 @@ Geometry = export module where [
   area :: Shape -> Float;
   area s = match s [ Circle _ r -> 3.14159 * r * r; Rect a b -> (b.x - a.x) * (b.y - a.y) ];
 
-  primes :: List<Int>;                                    # uendelig og lazy
-  saveReport :: String -> Shape -> World -> World;        # effekt
+  primes :: List<Int>;                                    # infinite and lazy
+  saveReport :: String -> Shape -> World -> World;        # effect
   loadShape :: String -> (Result<Shape, String> -> World -> World) -> World -> World
 ] :: GeometryApi;
 ```
 
-- Bare medlemmene i signaturen eksporteres.
-- Alle typer på grensen må kunne avbildes. Hvis ikke, gir kompilatoren feilen `UNEXPORTABLE TYPE`.
-- Polymorfe medlemmer kan ikke eksporteres. De må gis en konkret type i signaturen.
+- Only the members in the signature are exported.
+- All types at the boundary must be mappable. If not, the compiler gives the error `UNEXPORTABLE TYPE`.
+- Polymorphic members cannot be exported. They must be given a concrete type in the signature.
 
-**Typeavbildning på grensen:**
+**Type mapping at the boundary:**
 
 | forg | C# | JavaScript/TypeScript |
 |---|---|---|
 | `Int` | `BigInteger` (`long` for `Int64`) | `bigint` |
 | `Float`, `Bool`, `String` | `double`, `bool`, `string` | `number`, `boolean`, `string` |
 | record (`Point`) | `sealed record Point(double X, double Y)` | `{ x: number, y: number }` |
-| sumtype (`Shape`) | `abstract record Shape` med `Shape.Circle` og `Shape.Rect` | `{ tag: "Circle", center, r } \| { tag: "Rect", a, b }` |
+| sum type (`Shape`) | `abstract record Shape` with `Shape.Circle` and `Shape.Rect` | `{ tag: "Circle", center, r } \| { tag: "Rect", a, b }` |
 | `Maybe<a>` | `T?` | `T \| undefined` |
-| `Result<a, e>` | gir `a`, kaster `ForgException<E>` ved `Err` (og `TryX` som gir `Result<T, E>`) | gir `a`, kaster ved `Err` |
+| `Result<a, e>` | gives `a`, throws `ForgException<E>` on `Err` (and `TryX` that gives `Result<T, E>`) | gives `a`, throws on `Err` |
 | `List<a>` | `IEnumerable<T>`, lazy | `Iterable<T>` (generator), lazy |
 | `a -> b` | `Func<A, B>` | `(a: A) => B` |
 | `World -> World` | `Task` | `Promise<void>` |
-| `Eff<a>` (fortsettelse) | `Task<T>` | `Promise<T>` |
-| abstrakt type | ugjennomsiktig klasse | ugjennomsiktig objekt |
+| `Eff<a>` (continuation) | `Task<T>` | `Promise<T>` |
+| abstract type | opaque class | opaque object |
 
-- **Argumenter** evalueres før de sendes inn.
-- **Resultater** evalueres helt før de gis tilbake, unntatt `List`, som tvinges element for element når den
-  som kaller, itererer.
-- **Curryede funksjoner** blir metoder og funksjoner med flere parametere.
-- **Effekter:** Et kall bygger en ny World, kjører grafen med scheduleren og gir et `Task` eller `Promise` som er
-  ferdig når alle nodene er ferdige.
+- **Arguments** are evaluated before they are passed in.
+- **Results** are fully evaluated before they are returned, except `List`, which is forced element by element as
+  the caller iterates.
+- **Curried functions** become methods and functions with several parameters.
+- **Effects:** A call builds a new World, runs the graph with the scheduler and gives a `Task` or `Promise` that
+  completes when all nodes are done.
 
-**Fra C#:** `forg build --lib` gir en `.dll` som refererer `Forg.Runtime`. Hver eksportert modul blir en statisk
-klasse i navnerommet `Forg.Exports`:
+**From C#:** `forg build --lib` gives a `.dll` that references `Forg.Runtime`. Each exported module becomes a static
+class in the namespace `Forg.Exports`:
 
 ```csharp
 using Forg.Exports;
@@ -733,13 +745,13 @@ double a = Geometry.Area(s);
 
 foreach (var p in Geometry.Primes.Take(10)) Console.WriteLine(p);
 
-await Geometry.SaveReport("report.txt", s);           // kjører World-grafen parallelt
-Shape loaded = await Geometry.LoadShape("s.json");    // Err gir ForgException<string>
+await Geometry.SaveReport("report.txt", s);           // runs the World graph in parallel
+Shape loaded = await Geometry.LoadShape("s.json");    // Err gives ForgException<string>
 ```
 
-**Fra JavaScript:** `forg build --target node|browser --lib` gir `Geometry.wasm`, `Geometry.mjs` og
-`Geometry.d.ts`. Wasm-modulen eksporterer rå `anyref`-funksjoner og små hjelpere (strenger, data, tvinging), og
-`.mjs`-filen gjør konverteringen:
+**From JavaScript:** `forg build --target node|browser --lib` gives `Geometry.wasm`, `Geometry.mjs` and
+`Geometry.d.ts`. The wasm module exports raw `anyref` functions and small helpers (strings, data, forcing), and
+the `.mjs` file does the conversion:
 
 ```js
 import { Geometry } from "./Geometry.mjs";
@@ -748,38 +760,38 @@ const g = await Geometry.load();
 g.area({ tag: "Circle", center: { x: 0, y: 0 }, r: 2 });   // 12.566…
 for (const p of g.primes()) { if (p > 50n) break; console.log(p); }
 await g.saveReport("report.txt", shape);
-const shape = await g.loadShape("s.json");                  // avvises ved Err
+const shape = await g.loadShape("s.json");                  // rejects on Err
 ```
 
-- Uten JSPI kjøres effektene synkront, og løftet er ferdig med en gang.
-- Senere blir den samme signaturen en WIT-world (`forg build --wit`). Da kan modulen brukes fra wasmtime, Rust
-  eller via `jco` uten egen `.mjs`-lim.
+- Without JSPI the effects run synchronously, and the promise completes at once.
+- Later the same signature becomes a WIT world (`forg build --wit`). Then the module can be used from wasmtime, Rust
+  or via `jco` without its own `.mjs` glue.
 
 ---
 
 ## 10. Runtime
 
-- **Graf:** En World peker til en «frontier» av noder. En effekt blir en node med avhengigheter. `!` lager en
-  barrierenode, og `&` slår sammen frontier-settene.
-- **Scheduler:** Starter en node så snart avhengighetene er ferdige. Programmet avslutter når alle noder og alle
-  utsatte grafutvidelser er ferdige.
-- **.NET:** Kjører på trådpoolen.
-- **Wasm:** Async først (asynkrone WASI- og JS-kall via JSPI og WASI 0.3), og wasm threads for CPU-parallellisme
-  når hosten støtter det.
-- **Lazy verdier:** Thunks er memoiserte og trådsikre.
+- **Graph:** A World points to a "frontier" of nodes. An effect becomes a node with dependencies. `!` makes a
+  barrier node, and `&` merges the frontier sets.
+- **Scheduler:** Starts a node as soon as its dependencies are done. The program exits when all nodes and all
+  deferred graph extensions are done.
+- **.NET:** Runs on the thread pool.
+- **Wasm:** Async first (asynchronous WASI and JS calls via JSPI and WASI 0.3), and wasm threads for CPU parallelism
+  when the host supports it.
+- **Lazy values:** Thunks are memoized and thread-safe.
 
 ---
 
-## 11. Feilmeldinger
+## 11. Error messages
 
-Elm er forbildet. Hver feilmelding har:
-- en kategori i versaler (`TYPE MISMATCH`, `UNKNOWN NAME`, `MISSING PATTERNS`, `PARSE ERROR` …)
-- fil og posisjon
-- et kildeutdrag med linjenumre og understreking
-- en forklaring i hele setninger, skrevet som kompilatorens egen stemme
-- et konkret hint, og et «did you mean»-forslag der det passer
+Elm is the model. Each error message has:
+- a category in capitals (`TYPE MISMATCH`, `UNKNOWN NAME`, `MISSING PATTERNS`, `PARSE ERROR` …)
+- file and position
+- a source excerpt with line numbers and underlining
+- an explanation in full sentences, written in the compiler's own voice
+- a concrete hint, and a "did you mean" suggestion where it fits
 
-Eksempel:
+Example:
 
 ```
 -- TYPE MISMATCH ------------------------------------------------ src/Main.forg
@@ -800,39 +812,39 @@ Hint: Use `parse::<Int>` to turn a String into an Int. It gives a Result, since
 the text might not be a number.
 ```
 
-Kompilatoren:
-- husker *hvorfor* to typer må være like (hvilket argument, hvilken gren, hvilken annotasjon), og viser bare
-  delene av typene som er forskjellige
-- har egne meldinger for forg-spesifikke feil: World som ikke sendes videre, `!` på noe som ikke er World,
-  og en fortsettelse som ikke returnerer World
-- rapporterer flere uavhengige feil, men aldri følgefeil
-- skriver meldingene på engelsk
+The compiler:
+- remembers *why* two types must be equal (which argument, which branch, which annotation), and shows only
+  the parts of the types that differ
+- has its own messages for forg-specific errors: World that is not passed on, `!` on something that is not World,
+  and a continuation that does not return World
+- reports several independent errors, but never follow-on errors
+- writes the messages in English
 
-Feilmeldingene har egne golden-tester (`tests/errors/`) og endres bare bevisst.
+The error messages have their own golden tests (`tests/errors/`) and only change on purpose.
 
 ---
 
-## 12. Verktøy
-Prioritert tidlig:
-- **LSP:** typer ved hover og feilmeldinger i editoren.
-- **Visualisering av effektgrafen:** både statisk og under kjøring, med parallellitet og barrierer.
-- **REPL:** med simulert World.
+## 12. Tooling
+Prioritized early:
+- **LSP:** types on hover and error messages in the editor.
+- **Visualization of the effect graph:** both static and at run time, with parallelism and barriers.
+- **REPL:** with a simulated World.
 - **Formatter.**
 
 ---
 
-## 13. Prosjekter og pakker
+## 13. Projects and packages
 
-> Design. Ingenting i dette kapitlet er implementert ennå.
+> Design. Nothing in this chapter is implemented yet.
 
-### 13.1 Prosjektfil
-Et prosjekt beskrives i `Project.forg`. Det er en vanlig forg-modul som kompilatoren evaluerer ved kompilering:
+### 13.1 Project file
+A project is described in `Project.forg`. It is an ordinary forg module that the compiler evaluates at compile time:
 
 ```
 Project = module where [
   name    = "jarl/webshop";
   version = "0.3.0";
-  kind    = App;                      # App, Library eller Wrapper
+  kind    = App;                      # App, Library or Wrapper
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
   deps = [
@@ -843,29 +855,30 @@ Project = module where [
 ]
 ```
 
-- Prosjektfilen får ingen World, så den kan ikke gjøre I/O. Den er typesjekket, og feil i den gir vanlige
-  feilmeldinger.
-- `targets` bruker de samme målene som kompilatoren.
-- Uten prosjektfil virker `forg build fil.forg` som før.
+- The project file gets no World, so it cannot do I/O. It is type-checked, and errors in it give ordinary
+  error messages.
+- `targets` uses the same targets as the compiler.
+- Without a project file, `forg build file.forg` works as before.
 
-### 13.2 Import av pakker
-Hver avhengighet blir en biblioteksmappe (§15, «Biblioteksmapper»), som `-I`. Modulene i den importeres som andre
-filer (§4.1b):
+### 13.2 Importing packages
+Each dependency becomes a library directory (§15, "Library directories"), like `-I`. Its modules are imported like
+other files (§4.1b):
 
 ```
-import Json exposing [ Value ];       # Json.forg eller Json/ i jarl/forg-json
-import Npgsql;                        # forg-API-et fra wrapperen jarl/forg-npgsql
+import Json exposing [ Value ];       # Json.forg or Json/ in jarl/forg-json
+import Npgsql;                        # the forg API from the wrapper jarl/forg-npgsql
 ```
 
-- Hvor pakken kommer fra, og hvilken versjon, står bare i prosjektfilen. Kildekoden endres ikke ved oppgradering.
-- Finnes samme modulnavn i to avhengigheter, er det en feil (`AMBIGUOUS MODULE`). Feilmeldingen nevner begge
-  pakkene.
-- Mål avgjøres som for biblioteker med målfiler (§9.6): en pakke støtter snittet av sine egne mål og målene til
-  pakkene den bruker.
+- Where the package comes from, and which version, is only in the project file. The source code does not change on
+  upgrade.
+- If the same module name exists in two dependencies, it is an error (`AMBIGUOUS MODULE`). The error message names
+  both packages.
+- Targets are decided as for libraries with target files (§9.6): a package supports the intersection of its own
+  targets and the targets of the packages it uses.
 
-### 13.3 Wrapper-prosjekter
-Eksterne avhengigheter (NuGet-pakker, npm-pakker, wasm-komponenter) og `import dotnet`, `import js` og `import wit`
-er bare lov i et wrapper-prosjekt:
+### 13.3 Wrapper projects
+External dependencies (NuGet packages, npm packages, wasm components) and `import dotnet`, `import js` and
+`import wit` are only allowed in a wrapper project:
 
 ```
 Project = module where [
@@ -876,582 +889,597 @@ Project = module where [
 ]
 ```
 
-- Wrapperen gir et forg-API med signaturer. Brukerne ser ikke .NET-, JS- eller WIT-typene direkte.
-- `native`, `import dotnet`, `import js` og `import wit` utenfor en wrapper er en kompileringsfeil med hint om
+- The wrapper gives a forg API with signatures. Users do not see the .NET, JS or WIT types directly.
+- `native`, `import dotnet`, `import js` and `import wit` outside a wrapper are a compile error with a hint about
   `forg new --wrapper`.
-- Hvilke mål en wrapper støtter, følger av målfilene og `native`.
-- Bibliotekene i `lib/` følger med kompilatoren og regnes som pålitelige. De kan bruke vertsimport i målfilene sine.
+- Which targets a wrapper supports follows from its target files and `native`.
+- The libraries in `lib/` ship with the compiler and are considered trusted. They can use host imports in their
+  target files.
 
-### 13.4 Signering
-En avhengighet må være signert hvis den rører World eller er en wrapper. Rene pakker trenger ingen signatur.
+### 13.4 Signing
+A dependency must be signed if it touches World or is a wrapper. Pure packages need no signature.
 
-- **Kompilatoren avgjør om en pakke er effektfull:** Den er det hvis en offentlig verdi har `World` i typen, hvis
-  den bruker en innebygd effekt, eller hvis den er en wrapper. Dette regnes ut på nytt hos brukeren, så pakken kan
-  ikke lyve om det.
-- `forg publish` signerer manifestet (hash av kilden, hash av den offentlige modulsignaturen, om pakken er
-  effektfull, og `native`) med en ed25519-nøkkel.
-- Godkjente nøkler står i prosjektfilen eller i brukerens `trust.forg`. `forg add` viser nøkkelen til en effektfull
-  pakke og ber om godkjenning, og nøkkelen lagres i `forg.lock`.
-- Signaturen sjekkes ved nedlasting og ved hver bygging. Mangler den, er den feil, eller har pakken byttet nøkkel,
-  er det en kompileringsfeil til brukeren godkjenner.
-- En ren pakke som blir effektfull i en ny versjon, krever signatur og ny godkjenning.
-- Eget prosjekt og `path`-avhengigheter signeres ikke.
+- **The compiler decides whether a package is effectful:** It is if a public value has `World` in its type, if it
+  uses a built-in effect, or if it is a wrapper. This is computed again on the user's side, so the package cannot
+  lie about it.
+- `forg publish` signs the manifest (hash of the source, hash of the public module signature, whether the package is
+  effectful, and `native`) with an ed25519 key.
+- Approved keys are in the project file or in the user's `trust.forg`. `forg add` shows the key of an effectful
+  package and asks for approval, and the key is stored in `forg.lock`.
+- The signature is checked on download and on every build. If it is missing, is wrong, or the package has changed
+  key, it is a compile error until the user approves.
+- A pure package that becomes effectful in a new version requires a signature and new approval.
+- Your own project and `path` dependencies are not signed.
 
-### 13.5 Signert utgivelsesliste
-Hver pakke har en signert liste over alle utgivelsene sine (`releases.forg`). Hver rad har versjon, hash av
-kildetreet, hash av den offentlige modulsignaturen, om pakken er effektfull, `native` og nøkkel-ID. Utgiveren
-signerer hele listen hver gang den endres.
+### 13.5 Signed release list
+Each package has a signed list of all its releases (`releases.forg`). Each row has the version, hash of the
+source tree, hash of the public module signature, whether the package is effectful, `native` and key ID. The
+publisher signs the whole list every time it changes.
 
-- **Ingen bytte av innhold:** En versjon kan ikke få nytt innhold, selv om git-taggen flyttes.
-- **Ingen nedgradering:** Klienten husker forrige liste og avviser en eldre liste eller en liste der versjoner
-  mangler.
-- **Tilbaketrekking:** En versjon kan merkes `yanked` eller `compromised` med en grunn, og `forg build` advarer.
-- **Nytt nøkkelpar:** Den gamle nøkkelen signerer et innslag om at den nye tar over. Da kan nøkkelbyttet sjekkes, og
-  brukeren trenger ikke godkjenne nøkkelen på nytt.
-- **Endringer synes før nedlasting:** `forg update` ser av listen om en ny versjon endrer API-et eller blir
-  effektfull.
-- Senere, sammen med et register: en felles logg der man bare kan legge til (som Go sin sumdb), slik at ingen kan vise
-  ulike lister til ulike brukere.
+- **No swapping of content:** A version cannot get new content, even if the git tag is moved.
+- **No downgrade:** The client remembers the previous list and rejects an older list or a list where versions
+  are missing.
+- **Withdrawal:** A version can be marked `yanked` or `compromised` with a reason, and `forg build` warns.
+- **New key pair:** The old key signs an entry saying the new one takes over. Then the key change can be checked,
+  and the user does not need to approve the key again.
+- **Changes are visible before download:** `forg update` sees from the list whether a new version changes the API or
+  becomes effectful.
+- Later, together with a registry: a shared append-only log (like Go's sumdb), so no one can show
+  different lists to different users.
 
-### 13.6 Versjoner
-- Versjonen bestemmes av den offentlige signaturen, som i Elm: fjernet eller endret medlem gir ny major, nytt medlem
-  gir ny minor, ellers patch. `forg diff` viser endringene. Å bli effektfull er en major-endring.
+### 13.6 Versions
+- The version is decided by the public signature, as in Elm: a removed or changed member gives a new major, a new
+  member gives a new minor, otherwise a patch. `forg diff` shows the changes. Becoming effectful is a major change.
 
-### 13.7 Låsefil og cache
-- `forg.lock` har kilde, nøyaktig versjon eller commit, sha256 av kildetreet, hash av signaturen og signeringsnøkkel
-  for hver avhengighet.
-- Kilder lagres i en cache adressert på innhold. Kompilerte moduler og resultatene av compile-time-tester caches med
-  hash av kilde, kompilatorversjon og mål.
-- `forg build --offline` bygger bare fra cachen. `forg vendor` kopierer avhengighetene inn i prosjektet.
+### 13.7 Lock file and cache
+- `forg.lock` has the source, exact version or commit, sha256 of the source tree, hash of the signature and signing
+  key for each dependency.
+- Sources are stored in a content-addressed cache. Compiled modules and the results of compile-time tests are
+  cached by hash of the source, compiler version and target.
+- `forg build --offline` builds only from the cache. `forg vendor` copies the dependencies into the project.
 
-### 13.8 Kilder
-- `git` (tag eller commit), `path` og `url` med påkrevd sha256.
-- `nuget`, `npm` og wasm-komponenter bare som `native` i wrappere.
-- Et sentralt register er utsatt.
+### 13.8 Sources
+- `git` (tag or commit), `path` and `url` with a required sha256.
+- `nuget`, `npm` and wasm components only as `native` in wrappers.
+- A central registry is deferred.
 
-### 13.9 Kommandoer
+### 13.9 Commands
 ```
-forg new <navn> [--wrapper]       lag et nytt prosjekt
-forg add <kilde>@<versjon>        legg til en avhengighet og oppdater forg.lock
+forg new <name> [--wrapper]       create a new project
+forg add <source>@<version>       add a dependency and update forg.lock
 forg fetch | update | vendor
-forg build | run | check          uten filargument: hele prosjektet
-forg diff | publish               signaturbasert versjonering og signering
-forg why <pakke>                  hvorfor pakken er med, og om den er effektfull
+forg build | run | check          without a file argument: the whole project
+forg diff | publish               signature-based versioning and signing
+forg why <package>                why the package is included, and whether it is effectful
 ```
 
 ---
 
-## 14. Utsatt og åpne spørsmål
-- **Pakker:** sentralt register, felles logg over utgivelser og avgrenset World (`World<Console>`). Resten av
-  designet står i §13.
-- **Vertsimport i vanlige prosjekter:** om `import dotnet "System"` også skal kreve en wrapper.
-- **Strictness-analyse:** detaljene er utsatt.
-- **Nøyaktig semantikk for `&`** når grener forgreines fra ulike World-forfedre.
-- **Representasjon av dynamiske modulverdier** i runtime.
-- **Feilgjenoppretting i parseren:** tas når LSP-en lages.
-- **Biblioteker:** versjonering følger pakkene (§13.6).
-- **`Http`:** om `wasi:http` (WASI 0.3) skal gi Http på wasmtime. Se [lib/Http](../lib/Http/README.md).
+## 14. Deferred and open questions
+- **Packages:** central registry, shared log of releases and restricted World (`World<Console>`). The rest of the
+  design is in §13.
+- **Host imports in ordinary projects:** whether `import dotnet "System"` should also require a wrapper.
+- **Strictness analysis:** the details are deferred.
+- **Exact semantics of `&`** when branches fork from different World ancestors.
+- **Representation of dynamic module values** in the runtime.
+- **Error recovery in the parser:** handled when the LSP is built.
+- **Libraries:** versioning follows the packages (§13.6).
+- **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
 
 ---
 
-## 15. Implementasjonsstatus
+## 15. Implementation status
 
-Bootstrap-kompilatoren er skrevet i F# (.NET 10) med FParsec.
+The bootstrap compiler is written in F# (.NET 10) with FParsec.
 
 ```
-src/Forg.Diagnostics   feilmeldinger i Elm-stil
-src/Forg.Syntax        AST og FParsec-parser
-src/Forg.Types         HM-typesjekker, exhaustiveness, prelude
-src/Forg.Core          kjerne-IR og nedsenking fra AST
+src/Forg.Diagnostics   Elm-style error messages
+src/Forg.Syntax        AST and FParsec parser
+src/Forg.Types         HM type checker, exhaustiveness, prelude
+src/Forg.Core          core IR and lowering from the AST
 src/Forg.Backend.Cil   CIL via PersistedAssemblyBuilder
-src/Forg.Runtime       (C#) thunks, closures, World-graf, scheduler, innebygde funksjoner
+src/Forg.Runtime       (C#) thunks, closures, World graph, scheduler, built-in functions
 src/forg               CLI: forg check | build | run [--dump-graph]
-tests/                 golden-tester: programs/*.forg (+ .out/.in) og errors/*.forg (+ .txt)
+tests/                 golden tests: programs/*.forg (+ .out/.in) and errors/*.forg (+ .txt)
 ```
 
-Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOLDEN=1 dotnet test`.
+The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE_GOLDEN=1 dotnet test`.
 
-### Milepæl 1: hva som virker
-- Records, sumtyper, generics, `match` med exhaustiveness-sjekk, `if`, `let`/`where`, lambdaer, currying og
-  strenginterpolasjon.
-- HM-inferens med signaturer og let-polymorfi.
-- World med `!` (postfix og infiks), `&`, fortsettelser som kalles med en gang med lazy løfter, og en parallell
-  scheduler på trådpoolen.
-- Innebygde funksjoner: `Console.print`, `Console.readLine`, `File.readText`, `File.writeText` og `Time.sleep`,
-  pluss et lite utvalg fra `String`, `List`, `Int` og `Float` (se `src/Forg.Types/Prelude.fs`).
-- Elm-aktige feilmeldinger for parsefeil, typefeil, ukjente navn og felt (med forslag), manglende mønstre,
-  World-feil, for mange argumenter, `=` brukt i stedet for `==` og manglende `;`.
+### Milestone 1: what works
+- Records, sum types, generics, `match` with exhaustiveness check, `if`, `let`/`where`, lambdas, currying and
+  string interpolation.
+- HM inference with signatures and let polymorphism.
+- World with `!` (postfix and infix), `&`, continuations called at once with lazy promises, and a parallel
+  scheduler on the thread pool.
+- Built-in functions: `Console.print`, `Console.readLine`, `File.readText`, `File.writeText` and `Time.sleep`,
+  plus a small selection from `String`, `List`, `Int` and `Float` (see `src/Forg.Types/Prelude.fs`).
+- Elm-like error messages for parse errors, type errors, unknown names and fields (with suggestions), missing
+  patterns, World errors, too many arguments, `=` used instead of `==` and missing `;`.
 
-### Midlertidige avvik fra designet
-- **Operatorer (løst i 3b):** Operatorene brukte innebygde typebegrensninger i stedet for implicit-moduler.
-- **Strenger:** De bruker .NETs UTF-16-strenger internt. `String.length` teller kodepunkter.
-- **Feiltyper:** `/` og `%` gir `Result<a, String>`, og `File.readText` gir `Result<String, String>`.
-  Egne feiltyper kommer senere.
-- **EOF:** `Console.readLine` gir `""` ved slutten av input, ikke `Maybe`.
-- **Uferdige konstruksjoner:** Moduler som verdier, signaturer, `implicit`, `try`/`?`, `test`, `import`, `export`,
-  `private`-sjekk og turbofish er ikke implementert ennå.
-- **Halekall (løst):** Kompilatoren lager nå halekall; se «Forberedelse til self-hosting: halekall og strictness».
+### Temporary deviations from the design
+- **Operators (solved in 3b):** The operators used built-in type constraints instead of implicit modules.
+- **Strings:** They use .NET's UTF-16 strings internally. `String.length` counts code points.
+- **Error types:** `/` and `%` give `Result<a, String>`, and `File.readText` gives `Result<String, String>`.
+  Custom error types come later.
+- **EOF:** `Console.readLine` gives `""` at the end of input, not `Maybe`.
+- **Unfinished constructs:** Modules as values, signatures, `implicit`, `try`/`?`, `test`, `import`, `export`,
+  the `private` check and turbofish are not implemented yet.
+- **Tail calls (solved):** The compiler now makes tail calls; see "Preparing for self-hosting: tail calls and
+  strictness".
 
-### Milepæl 2: hva som virker
-- **Partiell evaluering:** Toppnivåverdier som ikke er funksjoner, regnes ut ved kompilering og bakes inn som
-  konstanter. Lukkede deluttrykk inne i funksjoner (uten frie variabler) foldes også.
-  - **Budsjetter:** 2 000 000 steg per toppnivåverdi og 100 000 per deluttrykk. Rekursjonsdybden er begrenset
-    til 100 000.
-  - **Når kompilatoren gir opp:** Verdier som er for store (over 2 000 elementer) eller uendelige, beholdes
-    som lazy runtime-kode. En advarsel gis bare når en toppnivåverdi ikke blir ferdig, eller når den krasjer.
-- **Compile-time-tester:** `test "navn" = …` kjøres med et budsjett på 50 000 000 steg, og `simulate` er på plass.
-- **Implementasjon:** Evaluatoren tolker kjerne-IR-en med runtime-bibliotekets egne verdier, så resultatet ved
-  kompilering og ved kjøring er likt per konstruksjon (`src/Forg.Core/PartialEval.fs`).
-- **Ikke gjort ennå:** inlining av konstanter på tvers av definisjoner, spesialisering av funksjoner for kjente
-  argumenter og planlegging av statiske effektgrafer ved kompilering.
+### Milestone 2: what works
+- **Partial evaluation:** Top-level values that are not functions are computed at compile time and baked in as
+  constants. Closed subexpressions inside functions (without free variables) are folded too.
+  - **Budgets:** 2 000 000 steps per top-level value and 100 000 per subexpression. Recursion depth is limited
+    to 100 000.
+  - **When the compiler gives up:** Values that are too large (over 2 000 elements) or infinite are kept
+    as lazy runtime code. A warning is given only when a top-level value does not finish, or when it crashes.
+- **Compile-time tests:** `test "name" = …` runs with a budget of 50 000 000 steps, and `simulate` is in place.
+- **Implementation:** The evaluator interprets the core IR with the runtime library's own values, so the result at
+  compile time and at run time is the same by construction (`src/Forg.Core/PartialEval.fs`).
+- **Not done yet:** inlining of constants across definitions, specialization of functions for known
+  arguments and scheduling of static effect graphs at compile time.
 
-### Milepæl 3a: hva som virker
-- **`try … catch (e -> …)` med `x?`:** Alle `?` i en `try` sjekkes før resten kjører, og kan derfor bare bruke navn
-  fra utenfor `try`. Kompilatoren gir en egen feilmelding ellers.
-- **Signaturer:** `S<a> = sig where [ … ]`.
-- **Moduler:** `module where [ … ] :: S<T>` er verdier. Signaturen bestemmer hvilke medlemmer som synes, og
-  `M.medlem` leser dem.
-- **Implicits:** `implicit`-moduler og implisitte parametre `{D::S<a>}` fylles inn av kompilatoren og kan
-  overstyres med `f {Modul} …`. Implisitte parametre sendes videre til andre funksjoner som trenger dem.
-- **Feilmeldinger:** for manglende og feil medlemmer, ukjente medlemmer, manglende og tvetydige implicits,
-  moduler uten signatur og `?` utenfor eller for dypt inne i en `try`.
+### Milestone 3a: what works
+- **`try … catch (e -> …)` with `x?`:** All `?` in a `try` are checked before the rest runs, and so can only use
+  names from outside the `try`. The compiler gives its own error message otherwise.
+- **Signatures:** `S<a> = sig where [ … ]`.
+- **Modules:** `module where [ … ] :: S<T>` are values. The signature decides which members are visible, and
+  `M.member` reads them.
+- **Implicits:** `implicit` modules and implicit parameters `{D::S<a>}` are filled in by the compiler and can be
+  overridden with `f {Module} …`. Implicit parameters are passed on to other functions that need them.
+- **Error messages:** for missing and wrong members, unknown members, missing and ambiguous implicits,
+  modules without a signature and `?` outside or too deep inside a `try`.
 
-### Avvik i milepæl 3a
-- **Implisitte parametre må deklareres:** De utledes ikke. Kode som bruker en implicit for en generisk type, må
-  selv ha en `{D::S<a>}`-parameter, ellers gir kompilatoren en feil.
-- **Samme feiltype i `try`:** Alle `?` i en `try` må ha samme feiltype. Det felles kravet `Show<e>` fra §6.3 er ikke
-  implementert.
+### Deviations in milestone 3a
+- **Implicit parameters must be declared:** They are not inferred. Code that uses an implicit for a generic type
+  must itself have a `{D::S<a>}` parameter, otherwise the compiler gives an error.
+- **Same error type in `try`:** All `?` in a `try` must have the same error type. The common constraint `Show<e>`
+  from §6.3 is not implemented.
 
-### Milepæl 3b: hva som virker
-- **Implicit-moduler med egne implisitte parametre:** For eksempel
-  `implicit DescribeList {D::Describe<a>} = module where [ … ] :: Describe<List<a>>`. Kompilatoren bygger
-  `DescribeList(DescribeInt)` selv, også i flere nivåer.
-- **Abstrakte typer:** `T :: type` i signaturer, `T = type …` inne i moduler og typealiaser på toppnivå.
-  - **Forsegling:** Navngitte moduler forsegles, så `IntSet.T` er ugjennomsiktig utenfor `IntSet`.
-  - **`S.T` i parametertyper:** `{S::Set<a>}` gjør `S.T` tilgjengelig i senere parametertyper.
-- **Funktorer:** funksjoner fra modul til modul, som `MakeSet {C::Compare<a>} = module where [ … ] :: Set<a>`.
-  `IntSet = MakeSet :: Set<Int>` finner `Compare<Int>` selv, og `MakeSet {Backwards}` gir den eksplisitt.
-- **Operatorer på egne typer:** `+ - *` og unær minus bruker `Num<a>`, `< <= > >=` bruker `Ord<a>` og `++` bruker
-  `Append<a>`. Signaturene og modulene for de innebygde typene (`NumInt`, `OrdString`, `AppendList` …) står i en
-  prelude skrevet i forg (`src/Forg.Types/Prelude.fs`).
-  - **Rask vei:** For innebygde typer brukes de innebygde operasjonene direkte.
-  - **Generisk kode:** Kode med `{N::Num<a>}` bruker modulen.
+### Milestone 3b: what works
+- **Implicit modules with their own implicit parameters:** For example
+  `implicit DescribeList {D::Describe<a>} = module where [ … ] :: Describe<List<a>>`. The compiler builds
+  `DescribeList(DescribeInt)` itself, also across several levels.
+- **Abstract types:** `T :: type` in signatures, `T = type …` inside modules and type aliases at top level.
+  - **Sealing:** Named modules are sealed, so `IntSet.T` is opaque outside `IntSet`.
+  - **`S.T` in parameter types:** `{S::Set<a>}` makes `S.T` available in later parameter types.
+- **Functors:** functions from module to module, such as `MakeSet {C::Compare<a>} = module where [ … ] :: Set<a>`.
+  `IntSet = MakeSet :: Set<Int>` finds `Compare<Int>` itself, and `MakeSet {Backwards}` gives it explicitly.
+- **Operators on custom types:** `+ - *` and unary minus use `Num<a>`, `< <= > >=` use `Ord<a>` and `++` uses
+  `Append<a>`. The signatures and modules for the built-in types (`NumInt`, `OrdString`, `AppendList` …) are in a
+  prelude written in forg (`src/Forg.Types/Prelude.fs`).
+  - **Fast path:** For built-in types the built-in operations are used directly.
+  - **Generic code:** Code with `{N::Num<a>}` uses the module.
 
-### Avvik etter milepæl 3b
-- **`==` og `!=` er strukturelle** for alle typer, også egne typer, uten noen `Eq`-modul.
-- **`/` og `%` virker bare på `Int` og `Float`.**
-- **Implisitte parametre utledes ikke.** Generisk kode som bruker operatorer uten `{N::Num<a>}`, virker bare
-  med innebygde typer. Kompilatoren forklarer dette i feilmeldingen.
-- **Funktorresultater er gjennomsiktige** til de bindes til et navn (`IntSet = …`). Først da forsegles de.
-  Forseglingen virker bare når den abstrakte typen ikke er generisk.
-- **Tester kan ikke ha `where`.**
+### Deviations after milestone 3b
+- **`==` and `!=` are structural** for all types, including custom types, without any `Eq` module.
+- **`/` and `%` only work on `Int` and `Float`.**
+- **Implicit parameters are not inferred.** Generic code that uses operators without `{N::Num<a>}` only works
+  with built-in types. The compiler explains this in the error message.
+- **Functor results are transparent** until they are bound to a name (`IntSet = …`). Only then are they sealed.
+  Sealing only works when the abstract type is not generic.
+- **Tests cannot have `where`.**
 
-### Milepæl 4: hva som virker
-- **`import dotnet "Namespace" where [ … ]`:** importerer de oppførte medlemmene. Typene utledes fra metadata.
-  - **Hva som kan importeres:** statiske og instansmetoder, konstruktører (`Type.new`), felt og properties.
-  - **Typeavbildning:**
+### Milestone 4: what works
+- **`import dotnet "Namespace" where [ … ]`:** imports the listed members. The types are inferred from metadata.
+  - **What can be imported:** static and instance methods, constructors (`Type.new`), fields and properties.
+  - **Type mapping:**
 
     | .NET | forg |
     |---|---|
-    | heltall | `Int` |
-    | `double` og `float` | `Float` |
+    | integers | `Int` |
+    | `double` and `float` | `Float` |
     | `string` | `String` |
     | `bool` | `Bool` |
-    | arrays og `IEnumerable<T>` | `List` |
-    | resultater som kan være `null` (fra nullability-metadata) | `Maybe` |
-    | `Task<T>` | venter på resultatet |
-    | andre klasser og structs | ugjennomsiktige typer (`StringBuilder`) |
-  - **Overloads:** Er det flere, velges én med en annotasjon (`Math.Max :: Int -> Int -> Int`). De bredeste
-    talltypene foretrekkes.
-  - **`pure`:** Medlemmer merket `pure` er vanlige funksjoner og kan kjøres ved kompilering. Med `Result<T, String>`
-    som resultattype blir unntak til `Err`.
-  - **Effekter:** Andre medlemmer er effekter. Effekter med resultat gir fortsettelsen en `Result<T, String>`.
-- **Serialisering per objekt:** Effekter på samme muterbare objekt (en .NET-instans eller en `Ref`)
-  kjøres én om gangen, i den rekkefølgen de ble lagt på World (§9.3).
-- **`Ref`:** `Ref.new`, `Ref.read`, `Ref.write` og `Ref.modify`. `modify` er atomisk og gir den nye verdien.
-- **Hendelser som lazy lister:**
-  - `Console.lines` gir input-linjene. Hver linje leses først når listen tvinges så langt.
-  - (De innebygde `Http.serve`, `Http.method`, `Http.path`, `Http.body` og `Http.respond` er erstattet av `lib/Http`.)
-- **I simuleringer:** .NET-effekter blir `DotNet`-hendelser med `Err` som resultat.
+    | arrays and `IEnumerable<T>` | `List` |
+    | results that can be `null` (from nullability metadata) | `Maybe` |
+    | `Task<T>` | waits for the result |
+    | other classes and structs | opaque types (`StringBuilder`) |
+  - **Overloads:** If there are several, one is chosen with an annotation (`Math.Max :: Int -> Int -> Int`). The
+    widest number types are preferred.
+  - **`pure`:** Members marked `pure` are ordinary functions and can run at compile time. With
+    `Result<T, String>` as the result type, exceptions become `Err`.
+  - **Effects:** Other members are effects. Effects with a result give the continuation a `Result<T, String>`.
+- **Serialization per object:** Effects on the same mutable object (a .NET instance or a `Ref`)
+  run one at a time, in the order they were put on World (§9.3).
+- **`Ref`:** `Ref.new`, `Ref.read`, `Ref.write` and `Ref.modify`. `modify` is atomic and gives the new value.
+- **Events as lazy lists:**
+  - `Console.lines` gives the input lines. Each line is read only when the list is forced that far.
+  - (The built-in `Http.serve`, `Http.method`, `Http.path`, `Http.body` and `Http.respond` are replaced by
+    `lib/Http`.)
+- **In simulations:** .NET effects become `DotNet` events with `Err` as the result.
 
-### Avvik i milepæl 4
-- **Bare oppførte medlemmer:** Bare medlemmene som står i `where [ … ]`, importeres, ikke hele navnerom.
-- **Interfaces:** De blir ugjennomsiktige typer, ikke signaturer.
-- **Ikke implementert ennå:** WIT-import og `export`. Det kommer med wasm-backenden.
-- **Feiltype:** Feil fra .NET er `String`, ikke en egen `DotNetError`-type.
-- **Unntak i rene kall:** Et unntak i et `pure`-kall uten `Result`-annotasjon er en kjørefeil.
-- **Ytelse:** Hvert importert medlem får en kompilert delegat (expression trees) og ferdigvalgte konverteringer,
-  så kall går ikke via `MethodInfo.Invoke`. Et kall koster likevel rundt 0,2 µs ekstra, fordi argumentene
-  konverteres og pakkes inn i objekter. Direkte `call` i den genererte koden ville fjerne det meste av resten.
+### Deviations in milestone 4
+- **Only listed members:** Only the members listed in `where [ … ]` are imported, not whole namespaces.
+- **Interfaces:** They become opaque types, not signatures.
+- **Not implemented yet:** WIT import and `export`. They come with the wasm backend.
+- **Error type:** Errors from .NET are `String`, not a separate `DotNetError` type.
+- **Exceptions in pure calls:** An exception in a `pure` call without a `Result` annotation is a runtime error.
+- **Performance:** Each imported member gets a compiled delegate (expression trees) and preselected conversions,
+  so calls do not go through `MethodInfo.Invoke`. A call still costs about 0.2 µs extra, because the arguments
+  are converted and boxed. A direct `call` in the generated code would remove most of the rest.
 
-### Milepæl 5 (første del): wasm-backend
-- **Kommandoer:**
-  - `forg build fil.forg --target wasm` gir `Modul.wasm`, som er en WasmGC-modul for WASI preview 1, og `Modul.mjs`.
-  - `forg run fil.forg --target wasm --host wasmtime|node` kjører den.
-  - Den samme `.wasm`-filen kjører på wasmtime (`wasmtime run -W gc=y,function-references=y --dir . Modul.wasm`) og
-    på Node 24 (`node Modul.mjs`, som bruker `node:wasi`).
-- **Ingen eksterne verktøy:** Kompilatoren skriver wasm-binærformatet selv (`src/Forg.Backend.Wasm/Wasm.fs`).
-- **Runtime-biblioteket** er skrevet som wasm-instruksjoner i en liten F#-DSL (`Runtime.fs`). Det inneholder thunks,
-  closures, data, show, likhet, lazy lister, World og WASI-I/O.
-- **Representasjon:** Samme som på .NET. Alt er `anyref`, thunks og closures er GC-structs, og strenger er UTF-8-arrays.
-- **Effekter** kjøres én om gangen i den rekkefølgen de legges på World, slik `simulate` gjør, men for ekte. Det er en
-  gyldig plan etter semantikken i §5, fordi barrierer og dataavhengigheter alltid respekteres.
-- **Tester:** Alle golden-programmene, unntatt .NET-importen, gir identisk utskrift på .NET, wasmtime og Node.
-  Testsuiten kjører dem på begge vertene.
+### Milestone 5 (first part): wasm backend
+- **Commands:**
+  - `forg build file.forg --target wasm` gives `Module.wasm`, which is a WasmGC module for WASI preview 1, and
+    `Module.mjs`.
+  - `forg run file.forg --target wasm --host wasmtime|node` runs it.
+  - The same `.wasm` file runs on wasmtime (`wasmtime run -W gc=y,function-references=y --dir . Module.wasm`) and
+    on Node 24 (`node Module.mjs`, which uses `node:wasi`).
+- **No external tools:** The compiler writes the wasm binary format itself (`src/Forg.Backend.Wasm/Wasm.fs`).
+- **The runtime library** is written as wasm instructions in a small F# DSL (`Runtime.fs`). It contains thunks,
+  closures, data, show, equality, lazy lists, World and WASI I/O.
+- **Representation:** The same as on .NET. Everything is `anyref`, thunks and closures are GC structs, and strings
+  are UTF-8 arrays.
+- **Effects** run one at a time in the order they are put on World, as `simulate` does, but for real. This is a
+  valid schedule under the semantics in §5, because barriers and data dependencies are always respected.
+- **Tests:** All the golden programs, except the .NET import, give identical output on .NET, wasmtime and Node.
+  The test suite runs them on both hosts.
 
-- **Heltall med vilkårlig presisjon** (`Bignum.fs`): `Int` er i64 så lenge tallet får plass. Ved overflyt, og for
-  store literaler, tar et bignum-bibliotek i wasm over. Hvert resultat gjøres så lite som mulig, så like tall alltid
-  har samme representasjon.
-  - Deling avkorter mot null, og resten har samme fortegn som dividenden, som i .NET.
-- **Eksakt formatering av desimaltall:** korteste form som leses tilbake til samme verdi (Burger & Dybvig), med .NETs
-  regler for vitenskapelig notasjon.
-  - Fast notasjon brukes når eksponenten er mellom −4 og 16, ellers formen `1E+17` eller `2.5E-05`.
-  - Spesialverdiene skrives `Infinity`, `-Infinity`, `NaN` og `-0.0`.
-- **`Int.toFloat` er korrekt avrundet på begge mål.** .NETs egen konvertering fra `BigInteger` til `double` avkorter, så
-  .NET-runtime-en avrunder nå selv.
-- Programmet `tests/programs/numbers.forg` sammenligner grensetilfellene på alle tre vertene.
+- **Arbitrary-precision integers** (`Bignum.fs`): `Int` is i64 as long as the number fits. On overflow, and for
+  large literals, a bignum library in wasm takes over. Each result is made as small as possible, so equal numbers
+  always have the same representation.
+  - Division truncates towards zero, and the remainder has the same sign as the dividend, as in .NET.
+- **Exact formatting of floating-point numbers:** the shortest form that reads back to the same value (Burger &
+  Dybvig), with .NET's rules for scientific notation.
+  - Fixed notation is used when the exponent is between −4 and 16, otherwise the form `1E+17` or `2.5E-05`.
+  - The special values are written `Infinity`, `-Infinity`, `NaN` and `-0.0`.
+- **`Int.toFloat` is correctly rounded on both targets.** .NET's own conversion from `BigInteger` to `double`
+  truncates, so the .NET runtime now rounds by itself.
+- The program `tests/programs/numbers.forg` compares the edge cases on all three hosts.
 
-### Avvik på wasm
-- **Strenger:** `String.toUpper` og `String.toLower` endrer bare ASCII, og `String.trim` fjerner bare ASCII-mellomrom.
-- **Ingen overlapp:** Effekter overlapper ikke ennå, heller ikke asynkron I/O.
-- **Ikke tilgjengelig på wasm:** `import dotnet`, `simulate` og `simulateValue` når programmet kjører. Compile-time-tester
-  med `simulate` virker, fordi de kjøres av kompilatoren. Kompilatoren peker på stedet i koden.
-- **Ikke implementert ennå:** WIT-import, `export`, DOM og JSPI.
+### Deviations on wasm
+- **Strings:** `String.toUpper` and `String.toLower` only change ASCII, and `String.trim` only removes ASCII
+  whitespace.
+- **No overlap:** Effects do not overlap yet, not even asynchronous I/O.
+- **Not available on wasm:** `import dotnet`, `simulate` and `simulateValue` when the program runs. Compile-time
+  tests with `simulate` work, because the compiler runs them. The compiler points to the place in the code.
+- **Not implemented yet:** WIT import, `export`, DOM and JSPI.
 
-### Forberedelse til self-hosting: programmer over flere filer
-- **Imports:** `import X;`, `import A.B.X;` og `exposing`, som beskrevet i §4.1b.
-- **Omdøping som kjenner skop:** Hver importert moduls toppnivånavn får modulnavnet som prefiks, men lokale variabler
-  med samme navn får være i fred (`src/Forg.Syntax/Modules.fs`).
-- **Navn i utskrift:** `show` viser konstruktører og records uten modulnavn, som i kildekoden.
-- **Feilmeldinger:** for manglende moduler (med forslag), feil modulnavn, import-sykler, private navn, ukjente navn i
-  `exposing`, og navn som finnes i en importert modul men brukes ukvalifisert.
-- **Rettet feil:** Typesjekkerens tellere var globale, så to kompileringer samtidig kunne ødelegge for hverandre.
-  De er nå trådlokale.
+### Preparing for self-hosting: multi-file programs
+- **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.
+- **Scope-aware renaming:** Each imported module's top-level names get the module name as a prefix, but local
+  variables with the same name are left alone (`src/Forg.Syntax/Modules.fs`).
+- **Names in output:** `show` shows constructors and records without the module name, as in the source code.
+- **Error messages:** for missing modules (with suggestions), wrong module names, import cycles, private names,
+  unknown names in `exposing`, and names that exist in an imported module but are used unqualified.
+- **Fixed bug:** The type checker's counters were global, so two compilations at the same time could break each
+  other. They are now thread-local.
 
-### Forberedelse til self-hosting: strengbiblioteket
-- **Strenger er sekvenser av Unicode-kodepunkter.** Lengder og indekser teller kodepunkter, likt på alle mål.
-  `String.length` teller derfor kodepunkter også på .NET, der den før talte grafemer.
-- **Nye funksjoner,** alle med dataene sist for `|>`:
-  - `String.codePoints`, `String.fromCodePoints` og `String.chars`. Ugyldige kodepunkter blir U+FFFD.
-  - `String.slice start end` begrenser indeksene til strengen.
-  - `String.contains`, `String.startsWith`, `String.endsWith`, `String.indexOf` (gir `Maybe<Int>`),
-    `String.replace` og `String.repeat`.
-  - `String.toFloat` godtar `[+-]sifre[.sifre][e[+-]sifre]` og er korrekt avrundet. På wasm brukes eksakt
-    bignum-aritmetikk; subnormale resultater kan der avvike med én enhet i siste plass.
-  - `Char.isDigit`, `isAlpha`, `isAlphaNum`, `isSpace`, `isUpper` og `isLower` tar et kodepunkt og bruker
-    ASCII-klasser, så svaret er likt på alle mål.
-- **Strenglitteraler** har fått escapen `\u{hex}`.
-- `tests/programs/strings.forg` sammenligner .NET, wasmtime og Node.
+### Preparing for self-hosting: the string library
+- **Strings are sequences of Unicode code points.** Lengths and indexes count code points, the same on all targets.
+  So `String.length` also counts code points on .NET, where it used to count graphemes.
+- **New functions,** all with the data last for `|>`:
+  - `String.codePoints`, `String.fromCodePoints` and `String.chars`. Invalid code points become U+FFFD.
+  - `String.slice start end` clamps the indexes to the string.
+  - `String.contains`, `String.startsWith`, `String.endsWith`, `String.indexOf` (gives `Maybe<Int>`),
+    `String.replace` and `String.repeat`.
+  - `String.toFloat` accepts `[+-]digits[.digits][e[+-]digits]` and is correctly rounded. On wasm it uses exact
+    bignum arithmetic; subnormal results can differ there by one unit in the last place.
+  - `Char.isDigit`, `isAlpha`, `isAlphaNum`, `isSpace`, `isUpper` and `isLower` take a code point and use
+    ASCII classes, so the answer is the same on all targets.
+- **String literals** have the escape `\u{hex}`.
+- `tests/programs/strings.forg` compares .NET, wasmtime and Node.
 
-### Forberedelse til self-hosting: samlinger
-- **Alltid tilgjengelig:** `Map<k, v>`, `Set<a>` og `Vector<a>` er moduler som alle programmer importerer, med typen
-  eksponert: `Map<String, Int>`, `Map.insert`, `Set.member`, `Vector.get`. Navnene `Map`, `Set` og `Vector` er
-  reservert for dem.
-- **Skrevet i forg** (`Prelude.modules` i `src/Forg.Types/Prelude.fs`), som AVL-trær. Kart og mengder er ordnet etter
-  `compare`, vektorer etter posisjon. Begge backendene kompilerer den samme koden, og konstruktørene er skjult for
-  programmer.
-- **Funksjoner:**
-  - `Map`: `empty`, `singleton`, `insert`, `get` (gir `Maybe`), `member`, `remove`, `update`, `size`, `isEmpty`,
-    `toList`, `fromList`, `keys`, `values`, `foldl`, `foldr`, `map`, `filter` og `union`.
-    `toList`/`fromList` bruker recorden `Map.Entry` (`{ key, value }`).
+### Preparing for self-hosting: collections
+- **Always available:** `Map<k, v>`, `Set<a>` and `Vector<a>` are modules that all programs import, with the type
+  exposed: `Map<String, Int>`, `Map.insert`, `Set.member`, `Vector.get`. The names `Map`, `Set` and `Vector` are
+  reserved for them.
+- **Written in forg** (`Prelude.modules` in `src/Forg.Types/Prelude.fs`), as AVL trees. Maps and sets are ordered by
+  `compare`, vectors by position. Both backends compile the same code, and the constructors are hidden from
+  programs.
+- **Functions:**
+  - `Map`: `empty`, `singleton`, `insert`, `get` (gives `Maybe`), `member`, `remove`, `update`, `size`, `isEmpty`,
+    `toList`, `fromList`, `keys`, `values`, `foldl`, `foldr`, `map`, `filter` and `union`.
+    `toList`/`fromList` use the record `Map.Entry` (`{ key, value }`).
   - `Set`: `empty`, `singleton`, `insert`, `remove`, `member`, `size`, `isEmpty`, `toList`, `fromList`, `union`,
-    `intersect`, `diff`, `filter`, `map` og `foldl`.
-  - `Vector`: `empty`, `length`, `get`, `set`, `push`, `fromList`, `toList`, `foldl`, `foldr`, `isEmpty` og `map`.
-- **`compare :: a -> a -> Int`** er en ny innebygd funksjon. Den gir en total ordning på alle verdier unntatt
-  funksjoner:
-  - tall
-  - strenger etter kodepunkt
-  - `False` før `True`
-  - data etter konstruktør og deretter felt for felt, så lister ordnes leksikografisk
+    `intersect`, `diff`, `filter`, `map` and `foldl`.
+  - `Vector`: `empty`, `length`, `get`, `set`, `push`, `fromList`, `toList`, `foldl`, `foldr`, `isEmpty` and `map`.
+- **`compare :: a -> a -> Int`** is a new built-in function. It gives a total order on all values except
+  functions:
+  - numbers
+  - strings by code point
+  - `False` before `True`
+  - data by constructor and then field by field, so lists are ordered lexicographically
 
-  Svaret er likt på .NET og wasm.
-- **Sammenligning og visning etter innhold:** `==`, `compare` og `show` ser på innholdet i en samling, ikke på formen
-  på treet. Samlingene vises som `Map.fromList [...]`, `Set.fromList [...]` og `Vector.fromList [...]`.
-- **Kostnad:** Modulene kompileres inn i hvert program, og det koster rundt 50 ms per kompilering.
+  The answer is the same on .NET and wasm.
+- **Comparison and display by content:** `==`, `compare` and `show` look at the contents of a collection, not at the
+  shape of the tree. The collections are shown as `Map.fromList [...]`, `Set.fromList [...]` and
+  `Vector.fromList [...]`.
+- **Cost:** The modules are compiled into every program, and that costs about 50 ms per compilation.
 
-### Forberedelse til self-hosting: halekall og strictness
-- **Halekall på begge mål:** Kall i haleposisjon (kroppen til en funksjon, grenene i `if` og `match`, kroppen i
-  `let`) bruker ikke stakken. På .NET blir det et `tail.`-kall rett til closurens kode, og på wasm `return_call_ref`.
-  wasmtime kjøres med `-W tail-call=y`, og Node støtter det uten flagg.
-- **Strictness-analyse** (`src/Forg.Core/Strictness.fs`): En parameter er strikt hvis funksjonskroppen alltid evaluerer
-  den. Ved fullstendige kall regnes argumentene til strikte parametre ut før kallet, i stedet for å bli thunks.
-  - Det gjelder funksjoner på toppnivå og lokale funksjoner (`where`, `let`).
-  - Akkumulatorer som `sumTo (n - 1) (acc + n)` bygger derfor ikke lange kjeder av thunks.
-  - Betydningen er den samme, fordi funksjonen uansett ville ha evaluert argumentet.
-- **Test:** `tests/programs/loops.forg` kjører løkker med én million iterasjoner: direkte rekursjon, akkumulator, gjensidig
-  rekursjon, `match` og lokale hjelpefunksjoner, og løkker over lazy lister. Den kjøres på .NET, wasmtime og Node.
-  Ti millioner iterasjoner går også uten at stakken vokser.
+### Preparing for self-hosting: tail calls and strictness
+- **Tail calls on both targets:** Calls in tail position (the body of a function, the branches of `if` and `match`,
+  the body of `let`) do not use the stack. On .NET this becomes a `tail.` call straight to the closure's code, and
+  on wasm `return_call_ref`. wasmtime runs with `-W tail-call=y`, and Node supports it without flags.
+- **Strictness analysis** (`src/Forg.Core/Strictness.fs`): A parameter is strict if the function body always
+  evaluates it. In full calls, the arguments to strict parameters are computed before the call, instead of becoming
+  thunks.
+  - This applies to top-level functions and local functions (`where`, `let`).
+  - So accumulators like `sumTo (n - 1) (acc + n)` do not build long chains of thunks.
+  - The meaning is the same, because the function would have evaluated the argument anyway.
+- **Test:** `tests/programs/loops.forg` runs loops with one million iterations: direct recursion, accumulator,
+  mutual recursion, `match` and local helper functions, and loops over lazy lists. It runs on .NET, wasmtime and
+  Node. Ten million iterations also work without the stack growing.
 
-### Parser-kombinatorer i forg (`lib/Parsec.forg`)
-- **Et bibliotek i FParsec-stil, skrevet i forg.** Det skal brukes til å skrive kompilatoren i forg.
-- **Input** er en `List<Int>` med kodepunkter. Å gå tilbake er da bare å ta vare på den gamle tilstanden.
-- **Semantikk som i FParsec:**
-  - `orElse` prøver neste alternativ bare når den første parseren feilet uten å konsumere input.
-  - `attempt` gjør en feil etter konsumering om til en feil uten konsumering.
-  - Feil fra samme posisjon slås sammen til «expected a, b or c». `label` tilsvarer `<?>`, og `quiet` fjerner
-    forventningene fra en parser som lyktes.
-- **Pipelines i stedet for egne operatorer:** `succeed f |> keep p |> skip q`. I tillegg finnes `map`, `map2`,
-  `map3`, `andThen`, `next` (FParsecs `>>.`), `between`, `choice`, `optional`, `many`, `many1`, `skipMany`, `sepBy`,
+### Parser combinators in forg (`lib/Parsec.forg`)
+- **A library in FParsec style, written in forg.** It is meant for writing the compiler in forg.
+- **Input** is a `List<Int>` of code points. Backtracking is then just keeping the old state.
+- **Semantics as in FParsec:**
+  - `orElse` tries the next alternative only when the first parser failed without consuming input.
+  - `attempt` turns a failure after consuming into a failure without consuming.
+  - Errors from the same position are merged into "expected a, b or c". `label` corresponds to `<?>`, and `quiet`
+    removes the expectations from a parser that succeeded.
+- **Pipelines instead of custom operators:** `succeed f |> keep p |> skip q`. There are also `map`, `map2`,
+  `map3`, `andThen`, `next` (FParsec's `>>.`), `between`, `choice`, `optional`, `many`, `many1`, `skipMany`, `sepBy`,
   `sepBy1`, `sepEndBy`, `chainl1`, `lookahead`, `notFollowedBy`, `position`, `eof`, `satisfy`, `char`, `string`,
-  `manySatisfy`, `many1Satisfy`, `spaces`, `spaces1`, `int` og `float`.
-- **Rekursive grammatikker** kan referere til seg selv direkte, fordi definisjonene er lazy. Det trengs ingen
-  `createParserForwardedToRef`.
-- `Parsec.parse p text` gir `Result<a, Problem>`, og `Parsec.describe` gir teksten
+  `manySatisfy`, `many1Satisfy`, `spaces`, `spaces1`, `int` and `float`.
+- **Recursive grammars** can refer to themselves directly, because the definitions are lazy. No
+  `createParserForwardedToRef` is needed.
+- `Parsec.parse p text` gives `Result<a, Problem>`, and `Parsec.describe` gives the text
   `line 3, column 7: expected a digit or `)``.
-- **Eksempler og tester:** `tests/programs/calculator.forg` (presedens, parenteser, høyreassosiativ `^`) og
-  `tests/programs/json.forg`. Begge kjøres på .NET, wasmtime og Node.
+- **Examples and tests:** `tests/programs/calculator.forg` (precedence, parentheses, right-associative `^`) and
+  `tests/programs/json.forg`. Both run on .NET, wasmtime and Node.
 
-### Biblioteksmapper og andre endringer
-- **Biblioteksmapper:** En import leses først relativt til filen som importerer, deretter fra hver biblioteksmappe gitt
-  med `-I mappe` eller `FORG_PATH`. Testene bruker `lib`.
-- **Annotert record-literal:** `({ ... } :: Pos)` velger record-typen når flere typer har de samme feltene.
-- **Bedre feilmeldinger:**
-  - et hint når et nøkkelord, som `then` eller `test`, brukes som navn
-  - et hint om `\{` når en `{` i en streng blir lest som en interpolasjon
-- **Rettet feil:** Typesjekkeren fant avhengigheter mellom definisjoner uten å ta hensyn til lokale navn.
-  - **Hva som skjedde:** En lokal parameter `value` i `Map`-modulen ble regnet som en referanse til et program sitt
-    toppnivå-`value`. Da ble `Map`-funksjonene monomorfe i det programmet.
-  - **Nå:** Avhengighetsanalysen tar hensyn til parametre, `let`, `where`, mønstre og lambdaer.
+### Library directories and other changes
+- **Library directories:** An import is first read relative to the importing file, then from each library directory
+  given with `-I dir` or `FORG_PATH`. The tests use `lib`.
+- **Annotated record literal:** `({ ... } :: Pos)` chooses the record type when several types have the same fields.
+- **Better error messages:**
+  - a hint when a keyword, such as `then` or `test`, is used as a name
+  - a hint about `\{` when a `{` in a string is read as an interpolation
+- **Fixed bug:** The type checker found dependencies between definitions without taking local names into account.
+  - **What happened:** A local parameter `value` in the `Map` module was counted as a reference to a program's
+    top-level `value`. Then the `Map` functions became monomorphic in that program.
+  - **Now:** The dependency analysis takes parameters, `let`, `where`, patterns and lambdas into account.
 
-### Self-hosting, steg 1: parseren i forg (`compiler/`)
-- **Filer:**
-  - `compiler/Ast.forg`: syntakstreet
-  - `compiler/Parse.forg`: hele grammatikken, skrevet på `lib/Parsec.forg`
-  - `compiler/Sexp.forg`: skriver treet som S-uttrykk
-  - `compiler/Forgc.forg`: hovedprogrammet
-- **Kjøring:** `forgc parse <fil> [-I mappe]` følger importene på samme måte som F#-kompilatoren og skriver ut hver
-  modul sortert på filsti: `dotnet out/Forgc.dll parse compiler/Forgc.forg -I lib`.
-- **Filer i tillegg:** `compiler/Util.forg` (lister, sortering, tekst) og `compiler/Diagnostics.forg` (posisjoner,
-  diagnoser og Elm-aktig utskrift, likt `Forg.Diagnostics`).
-- **Felles format:** `forg parse <fil> [-I mappe]` skriver samme format fra F#-parseren (`src/forg/Sexp.fs`).
-  Hver node har posisjonen sin (`@linje:kolonne-linje:kolonne`), så testene sjekker posisjonene også.
-- **Parsefeil:** `Parsec` har fått FParsec sin `<??>` (`context`), sluttposisjonen til siste token (`markEnd`,
-  `lastEnd`) og navnet på inputen (`parseNamed`, `inputName`). `forgc` gir derfor samme parsefeil som F#-kompilatoren,
-  med samme tekst og posisjon.
-- **Tester (`SelfHostedParser`):**
-  - `forgc` gir byte for byte samme tre som F#-parseren for alle filer i `tests/programs`, `tests/servers`,
-    `compiler` og `lib`.
-  - På wasmtime og Node gjelder det samme når `forgc` parser seg selv.
-  - Parsefeilene i `tests/errors` blir de samme fra `forgc` som fra F#-kompilatoren.
-- **Ytelsestester (`SelfHostedPerformance`):**
-  - Testene kjøres uten parallellitet, og hver måling er den raskeste av tre kjøringer.
-  - Den første testen sammenligner `forgc` som parser seg selv (`compiler/` og `lib/Parsec.forg`, 36 kB) med
-    `forg parse` på de samme filene, begge som egne prosesser.
-  - Grensen står i `Budget` i testene. Den var 12 ganger F#-tiden, men er hevet til 30 mens kompilatoren skrives
-    ferdig. Posisjonene i syntakstreet gjorde parseren tregere, og den skal optimaliseres når kompilatoren er ferdig.
-  - Den andre testen måler hvor lang tid F#-kompilatoren bruker på å kompilere `forgc`, fase for fase.
-  - Kjør med `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` for å se tallene.
-- **Tall ved innføring:**
+### Self-hosting, step 1: the parser in forg (`compiler/`)
+- **Files:**
+  - `compiler/Ast.forg`: the syntax tree
+  - `compiler/Parse.forg`: the whole grammar, written on `lib/Parsec.forg`
+  - `compiler/Sexp.forg`: writes the tree as S-expressions
+  - `compiler/Forgc.forg`: the main program
+- **Running:** `forgc parse <file> [-I dir]` follows the imports the same way as the F# compiler and prints each
+  module sorted by file path: `dotnet out/Forgc.dll parse compiler/Forgc.forg -I lib`.
+- **Additional files:** `compiler/Util.forg` (lists, sorting, text) and `compiler/Diagnostics.forg` (positions,
+  diagnostics and Elm-like output, like `Forg.Diagnostics`).
+- **Shared format:** `forg parse <file> [-I dir]` writes the same format from the F# parser (`src/forg/Sexp.fs`).
+  Each node has its position (`@line:column-line:column`), so the tests check the positions too.
+- **Parse errors:** `Parsec` has gained FParsec's `<??>` (`context`), the end position of the last token (`markEnd`,
+  `lastEnd`) and the name of the input (`parseNamed`, `inputName`). So `forgc` gives the same parse errors as the F#
+  compiler, with the same text and position.
+- **Tests (`SelfHostedParser`):**
+  - `forgc` gives byte for byte the same tree as the F# parser for all files in `tests/programs`, `tests/servers`,
+    `compiler` and `lib`.
+  - On wasmtime and Node the same holds when `forgc` parses itself.
+  - The parse errors in `tests/errors` are the same from `forgc` as from the F# compiler.
+- **Performance tests (`SelfHostedPerformance`):**
+  - The tests run without parallelism, and each measurement is the fastest of three runs.
+  - The first test compares `forgc` parsing itself (`compiler/` and `lib/Parsec.forg`, 36 kB) with
+    `forg parse` on the same files, both as separate processes.
+  - The limit is in `Budget` in the tests. It was 12 times the F# time, but is raised to 30 while the compiler is
+    being finished. The positions in the syntax tree made the parser slower, and it will be optimized when the
+    compiler is done.
+  - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
+  - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
+- **Numbers at introduction:**
 
-  | Måling | Tid |
+  | Measurement | Time |
   |---|---|
-  | `forgc` på .NET | 800 ms (110 ms oppstart) |
-  | `forgc` på wasmtime | 510 ms |
-  | `forgc` på Node | 370 ms (80 ms oppstart) |
-  | `forg parse` (F#) som prosess | 150 ms |
-  | `forg parse` (F#) i prosess, varm | 19 ms |
-  | F#-kompilatoren kompilerer `forgc`, varm | 92 ms: parse 30, typesjekk 9, partiell evaluering og strictness 9, CIL 19, wasm 24 |
+  | `forgc` on .NET | 800 ms (110 ms startup) |
+  | `forgc` on wasmtime | 510 ms |
+  | `forgc` on Node | 370 ms (80 ms startup) |
+  | `forg parse` (F#) as a process | 150 ms |
+  | `forg parse` (F#) in process, warm | 19 ms |
+  | The F# compiler compiles `forgc`, warm | 92 ms: parse 30, type check 9, partial evaluation and strictness 9, CIL 19, wasm 24 |
 
-  Selve parsingen i forg er altså omtrent 35 ganger tregere enn FParsec når oppstarten trekkes fra.
-- **Kompileringstid av seg selv:** Foreløpig kan `forgc` bare parse. Når typesjekker og backend er skrevet i forg,
-  utvides ytelsestesten til å sammenligne hele kompileringen.
-- **Modullasteren (`compiler/Modules.forg`):** Den leser importene, finner sykluser og manglende moduler, sjekker
-  `exposing` og `private` og skriver om navnene til kvalifiserte navn, akkurat som `Forg.Modules`.
-  - `forg resolve <fil>` og `forgc resolve <fil>` skriver hele programmet etter dette steget, eller feilene.
-  - Testene sammenligner begge for alle programmer, alle feiltester og kompilatoren selv.
-  - `compiler/Prelude.forg` genereres fra `Forg.Prelude` (innebygde funksjoner, typer, operatorer og kildekoden til
-    `Map`, `Set` og `Vector`). En test sjekker at filen er oppdatert; `FORG_UPDATE_GOLDEN=1` skriver den på nytt.
-- **Typesjekkeren (`compiler/Types.forg`, `compiler/Check.forg`, `compiler/Exhaustive.forg`):**
-  - Den følger `Forg.Check` funksjon for funksjon: HM med nivåer, skranker (`Num`, `Ord`, `Eq`, `Append`,
-    `WorldLike`), signaturer, abstrakte typer og forsegling, implisitte moduler, utsatte operatorer, `try`/`?`,
-    uttømmende `match` og de samme Elm-aktige feilmeldingene.
-  - F#-versjonen bruker muterbar union-find og unntak. I forg er det en tilstandsmonade (`Types.Step`): tilstanden
-    har typevariablene (lenke, nivå og skranker), og feil går som verdier (`Failure`).
-  - Tabellene som lowering trenger (felt, records, modulmedlemmer, implisitte argumenter) bruker nøkkelen
-    `Ast.exprKey`, som er sorten til noden pluss posisjonen.
-  - `forg types <fil>` og `forgc types <fil>` skriver typen til hvert globale navn, eller feilene. Testene sammenligner
-    dem for alle programmer og feiltester som ikke importerer fra .NET.
-  - **Gjenstår:** import fra .NET. Det skal komme via en leser for .NET-metadata skrevet i forg, slik at det også
-    virker når `forgc` kjører på wasm.
-- **Lowering og strictness (`compiler/Core.forg`, `compiler/Strictness.forg`):** De lager samme Core-program som
-  `Forg.Core` og `Forg.Strictness`, også med de samme variabelnumrene. `forg core <fil> [--strict]` og
-  `forgc core <fil> [--strict]` skriver programmet (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), og testene
-  sammenligner dem for alle programmer og for kompilatoren selv.
-- **Wasm-backenden (`compiler/Wasm.forg`, `WasmLib.forg`, `WasmRuntime.forg`, `WasmCodegen.forg`):**
-  - `forgc build <fil> --target wasm [-o mappe]` gir de samme bytene som `forg build --target wasm --no-eval`.
-    `--no-eval` slår av partiell evaluering i F#-kompilatoren, siden den ennå ikke finnes i `forgc`.
-  - Runtimen i `WasmRuntime.forg` ble oversatt maskinelt fra `Runtime.fs` og `Bignum.fs`. Strenger og
-    funksjonsreferanser registreres i samme rekkefølge som i F#, så indeksene blir de samme.
-  - Mappen `-o` må finnes fra før.
-- **Bootstrap på wasm:** `forgc`, kompilert av seg selv til wasm og kjørt på wasmtime, kompilerer seg selv til
-  nøyaktig de samme bytene. Testen `Bootstrap` sjekker fikspunktet: stage 2 og stage 3 skal være like.
-- **CIL-backenden (`compiler/Binary.forg`, `Cil.forg`, `Pe.forg`, `CilCodegen.forg`):**
-  - `forgc build <fil> [-o mappe] [--runtime Forg.Runtime.dll]` lager en .NET-assembly uten Reflection.Emit.
-    `Pe.forg` skriver PE-filen og ECMA-335-metadataene selv: tabeller, heaps (`#~`, `#Strings`, `#US`, `#GUID`,
-    `#Blob`) og metodekropper.
-  - Koden er den samme som fra `src/Forg.Backend.Cil/Cil.fs`: én statisk metode per lambda og per thunk,
-    `Forg.Runtime` for verdier og primitiver, og `tail.`-kall i haleposisjon. Bytene er ikke de samme som fra F#.
-  - Filen har én seksjon (`.text`) og ingen import-stub. `dotnet` trenger ikke stuben for en IL-only-assembly.
-  - Assemblyen refererer til `System.Runtime`, `System.Runtime.Numerics` og `Forg.Runtime`. `forgc` kopierer
-    `Forg.Runtime.dll` fra stien i `--runtime` (standard: `Forg.Runtime.dll` i arbeidsmappen) og skriver
-    `<navn>.runtimeconfig.json`.
-  - Tilstanden i kodegeneratoren oppdateres gjennom `match`, som tvinger den gamle verdien. Ellers holder hver nye
-    thunk på hele den forrige tilstanden, og det å bygge `forgc` brukte 5 minutter og 6 GB i stedet for ett minutt.
-- **Import fra .NET i `forgc` (`compiler/Metadata.forg`, `DotNet.forg`, `declareImports` i `Check.forg`):**
-  - `forgc` leser .NET-metadata selv, fra dll-ene i den delte .NET-runtimen. Det virker derfor også når `forgc`
-    kjører på wasm.
-  - **Hvor:** `--dotnet <mappe>` peker på mappen med dll-ene (for eksempel
-    `/usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16`). Uten flagget prøver `forgc` `10.0.60` ned til `10.0.0`
-    under de vanlige installasjonsmappene, siden `File.list` ikke viser mapper.
-  - **Hvilke dll-er:** bare når programmet har `import dotnet`, og da i rekkefølgen F#-kompilatoren bruker:
-    `System.Private.CoreLib`, navnerommet selv, `System.Runtime`, `System.Console`, `System.Collections`,
-    `System.Net.Http` og `System.Text.Json`.
-    - Mangler en importert type der, leser `forgc` alle dll-ene i `Microsoft.NETCore.App` og
-      `Microsoft.AspNetCore.App` (samme versjon). Det tilsvarer indeksen over rammeverket i `DotNet.fs`.
-    - Typer som er videresendt (`ExportedType`), følges til assemblyen der de er definert.
-    - Filer som ikke er .NET-assemblies, hoppes over.
+  So the parsing itself in forg is about 35 times slower than FParsec when startup is subtracted.
+- **Compiling itself:** For now `forgc` can only parse. When the type checker and backend are written in forg,
+  the performance test is extended to compare the whole compilation.
+- **The module loader (`compiler/Modules.forg`):** It reads the imports, finds cycles and missing modules, checks
+  `exposing` and `private` and rewrites the names to qualified names, just like `Forg.Modules`.
+  - `forg resolve <file>` and `forgc resolve <file>` print the whole program after this step, or the errors.
+  - The tests compare both for all programs, all error tests and the compiler itself.
+  - `compiler/Prelude.forg` is generated from `Forg.Prelude` (built-in functions, types, operators and the source
+    code of `Map`, `Set` and `Vector`). A test checks that the file is up to date; `FORG_UPDATE_GOLDEN=1` writes it
+    again.
+- **The type checker (`compiler/Types.forg`, `compiler/Check.forg`, `compiler/Exhaustive.forg`):**
+  - It follows `Forg.Check` function by function: HM with levels, constraints (`Num`, `Ord`, `Eq`, `Append`,
+    `WorldLike`), signatures, abstract types and sealing, implicit modules, deferred operators, `try`/`?`,
+    exhaustive `match` and the same Elm-like error messages.
+  - The F# version uses mutable union-find and exceptions. In forg it is a state monad (`Types.Step`): the state
+    holds the type variables (link, level and constraints), and errors are passed as values (`Failure`).
+  - The tables that lowering needs (fields, records, module members, implicit arguments) use the key
+    `Ast.exprKey`, which is the kind of the node plus its position.
+  - `forg types <file>` and `forgc types <file>` print the type of each global name, or the errors. The tests
+    compare them for all programs and error tests that do not import from .NET.
+  - **Remaining:** import from .NET. It will come via a reader for .NET metadata written in forg, so that it also
+    works when `forgc` runs on wasm.
+- **Lowering and strictness (`compiler/Core.forg`, `compiler/Strictness.forg`):** They produce the same Core program
+  as `Forg.Core` and `Forg.Strictness`, with the same variable numbers too. `forg core <file> [--strict]` and
+  `forgc core <file> [--strict]` print the program (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), and the tests
+  compare them for all programs and for the compiler itself.
+- **The wasm backend (`compiler/Wasm.forg`, `WasmLib.forg`, `WasmRuntime.forg`, `WasmCodegen.forg`):**
+  - `forgc build <file> --target wasm [-o dir]` gives the same bytes as `forg build --target wasm --no-eval`.
+    `--no-eval` turns off partial evaluation in the F# compiler, since it does not exist in `forgc` yet.
+  - The runtime in `WasmRuntime.forg` was machine-translated from `Runtime.fs` and `Bignum.fs`. Strings and
+    function references are registered in the same order as in F#, so the indexes are the same.
+  - The `-o` directory must already exist.
+- **Bootstrap on wasm:** `forgc`, compiled by itself to wasm and run on wasmtime, compiles itself to
+  exactly the same bytes. The `Bootstrap` test checks the fixed point: stage 2 and stage 3 must be equal.
+- **The CIL backend (`compiler/Binary.forg`, `Cil.forg`, `Pe.forg`, `CilCodegen.forg`):**
+  - `forgc build <file> [-o dir] [--runtime Forg.Runtime.dll]` makes a .NET assembly without Reflection.Emit.
+    `Pe.forg` writes the PE file and the ECMA-335 metadata itself: tables, heaps (`#~`, `#Strings`, `#US`, `#GUID`,
+    `#Blob`) and method bodies.
+  - The code is the same as from `src/Forg.Backend.Cil/Cil.fs`: one static method per lambda and per thunk,
+    `Forg.Runtime` for values and primitives, and `tail.` calls in tail position. The bytes are not the same as from F#.
+  - The file has one section (`.text`) and no import stub. `dotnet` does not need the stub for an IL-only assembly.
+  - The assembly references `System.Runtime`, `System.Runtime.Numerics` and `Forg.Runtime`. `forgc` copies
+    `Forg.Runtime.dll` from the path in `--runtime` (default: `Forg.Runtime.dll` in the working directory) and writes
+    `<name>.runtimeconfig.json`.
+  - The code generator's state is updated through `match`, which forces the old value. Otherwise each new
+    thunk holds on to the whole previous state, and building `forgc` took 5 minutes and 6 GB instead of one minute.
+- **Import from .NET in `forgc` (`compiler/Metadata.forg`, `DotNet.forg`, `declareImports` in `Check.forg`):**
+  - `forgc` reads .NET metadata itself, from the dlls in the shared .NET runtime. So it also works when `forgc`
+    runs on wasm.
+  - **Where:** `--dotnet <dir>` points to the directory with the dlls (for example
+    `/usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16`). Without the flag, `forgc` tries `10.0.60` down to
+    `10.0.0` under the usual install directories, since `File.list` does not list directories.
+  - **Which dlls:** only when the program has `import dotnet`, and then in the order the F# compiler uses:
+    `System.Private.CoreLib`, the namespace itself, `System.Runtime`, `System.Console`, `System.Collections`,
+    `System.Net.Http` and `System.Text.Json`.
+    - If an imported type is missing there, `forgc` reads all the dlls in `Microsoft.NETCore.App` and
+      `Microsoft.AspNetCore.App` (same version). This matches the index of the framework in `DotNet.fs`.
+    - Forwarded types (`ExportedType`) are followed to the assembly where they are defined.
+    - Files that are not .NET assemblies are skipped.
   - **Callbacks (§9.2):**
-    - Et delegatparameter blir en forg-funksjon når delegaten gir `Task` eller `Task<T>`.
-    - Typeargumentene til generiske delegater (`Func<HttpContext, Task>`) settes inn i `Invoke`.
-    - Delegater som .NET gir tilbake, kan ikke brukes.
-  - **Grensesnitt:** Medlemmene hentes fra grensesnittet og alle grensesnittene det arver, med typeargumentene satt
-    inn (`IHeaderDictionary.Keys` fra `IDictionary<string, StringValues>`).
-  - **Overloads og feilmeldinger:**
-    - Et medlem med `::` kan snevres inn til en subtype av parameteren (`TextWriter.Write :: StringWriter -> …`).
-    - Navn med `get_` og `set_` kan importeres.
-    - `char` rangeres sist blant overloads.
-    - Et medlem som finnes, men ikke kan brukes, får sin egen forklaring.
-  - `runtimeconfig.json` tar med `Microsoft.AspNetCore.App` når programmet bruker typer derfra.
-  - Semantikken er den samme som i `DotNet.fs`:
-    - Arvede instansmedlemmer er med, og et medlem som overstyres, telles bare én gang.
-    - Overloads sorteres stabilt etter den samme rangeringen, i metadata-rekkefølge.
-    - `Maybe` kommer fra `NullableAttribute`, `NullableContextAttribute` og `MaybeNullAttribute`.
-  - Runtimen binder medlemmet med en spec-streng som `Interop.cs` leser. Typene står der med enkle assemblynavn
-    (`System.Math, System.Private.CoreLib`), som `Type.GetType` godtar.
-  - `simulateValue` finnes nå også i evaluatoren i `forgc`, så testene i `lib/Http` kjøres ved kompilering.
-  - **Ved kompilering** kan ikke `forgc` kalle .NET. En global som trenger det, regnes ut når programmet kjører. En
-    test som trenger det, blir ikke kjørt, og `forgc` gir advarselen `TEST NOT RUN`.
-  - Wasm-runtimen løser nå opp absolutte stier mot mappene som er forhåndsåpnet. Med `wasmtime --dir /usr/lib/dotnet`
-    kan `forgc.wasm` dermed lese runtimen. Node-runneren åpner bare `.`.
-- **Bootstrap på .NET:** `forgc` kompilert av F#-kompilatoren bygger `forgc` (stage 2), og stage 2 bygger stage 3.
-  Stage 2 og stage 3 er like. Hvert steg tar rundt ett minutt.
-- **Runtime:** Fortsettelser etter en effekt og selve effektene kjører nå på egne tråder med 256 MB stakk
-  (`BigStack` i `Forg.Runtime`), som hovedtråden. Før kjørte de på trådpoolen med vanlig stakk, og lange late
-  kjeder ga stack overflow.
-- **`Bytes`:** en innebygd type for binærdata med oppslag i konstant tid. `Bytes.length :: Bytes -> Int`,
-  `Bytes.get :: Int -> Bytes -> Int` (feil utenfor området), `Bytes.toList :: Bytes -> List<Int>` og
-  `Bytes.fromList :: List<Int> -> Bytes` (tar hvert tall modulo 256). `show` gir `Bytes.fromList [1, 2]`.
-  - På .NET er verdien klassen `Bytes` i `Forg.Runtime`. På wasm og i evaluatoren ved kompilering er den en
-    konstruktør med navnet `<bytes>`, som ikke kan skrives i forg, rundt en byte-array eller en liste.
-  - En `Bytes`-verdi blir ikke til en konstant ved kompilering. Den regnes ut når programmet kjører.
-- **`File.readBytes`:** `String -> (Result<Bytes, String> -> World -> World) -> World -> World`, på `dotnet` og
-  `wasi`. `forgc` bruker den til å kopiere runtimen og til å lese .NET-metadata.
-- **F#-backenden for wasm** har ikke `Bytes` eller `File.readBytes`. Den bygger derfor ikke lenger `forgc`;
-  testene bygger `forgc.wasm` med `forgc`.
-- **Evaluering ved kompilering (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
-  - En lat tolk for Core, bygget som en abstrakt maskin (CEK) der fortsettelsen er en liste av rammer. Rekursjon i
-    programmet bruker derfor ikke stakken til `forgc`.
-  - Thunks ligger i en heap med tilstandene `Pending`, `Delayed`, `Ready` og `Busy`. En `Busy`-thunk som blir
-    tvunget igjen, gir «This value depends on itself». Avbrytes evalueringen, går thunken tilbake til `Pending`, slik
-    som i runtimen.
-  - Hvert funksjonskall legger en ramme på fortsettelsen, også i haleposisjon. Grensen er 100 000 kall, og budsjettene
-    er de samme som i F#: 2 000 000 steg for en global, 50 000 000 for en test.
-  - Alle rene innebygde funksjoner, `show`, `==` og `compare` følger runtimen. `simulate` kjører effektene mot en
-    simulert World med de samme hendelsene.
-  - Globale verdier beregnes og blir konstanter når det går. Testene kjøres, og det gir de samme feilene og
-    advarslene som i F#.
-  - **Gjenstår:** å folde lukkede deluttrykk inne i funksjoner (`foldClosed` i F#). Det er en optimalisering.
-  - `forgc check <fil> [--target …]` tilsvarer `forg check`. `ForgcErrors` sjekker den mot golden-filene i
+    - A delegate parameter becomes a forg function when the delegate gives `Task` or `Task<T>`.
+    - The type arguments of generic delegates (`Func<HttpContext, Task>`) are substituted into `Invoke`.
+    - Delegates that .NET gives back cannot be used.
+  - **Interfaces:** Members are taken from the interface and all the interfaces it inherits, with the type
+    arguments substituted (`IHeaderDictionary.Keys` from `IDictionary<string, StringValues>`).
+  - **Overloads and error messages:**
+    - A member with `::` can be narrowed to a subtype of the parameter (`TextWriter.Write :: StringWriter -> …`).
+    - Names with `get_` and `set_` can be imported.
+    - `char` is ranked last among overloads.
+    - A member that exists but cannot be used gets its own explanation.
+  - `runtimeconfig.json` includes `Microsoft.AspNetCore.App` when the program uses types from there.
+  - The semantics are the same as in `DotNet.fs`:
+    - Inherited instance members are included, and an overridden member is only counted once.
+    - Overloads are sorted stably by the same ranking, in metadata order.
+    - `Maybe` comes from `NullableAttribute`, `NullableContextAttribute` and `MaybeNullAttribute`.
+  - The runtime binds the member with a spec string that `Interop.cs` reads. The types are written there with
+    simple assembly names (`System.Math, System.Private.CoreLib`), which `Type.GetType` accepts.
+  - `simulateValue` now also exists in the evaluator in `forgc`, so the tests in `lib/Http` run at compile time.
+  - **At compile time** `forgc` cannot call .NET. A global that needs it is computed when the program runs. A
+    test that needs it is not run, and `forgc` gives the warning `TEST NOT RUN`.
+  - The wasm runtime now resolves absolute paths against the preopened directories. With
+    `wasmtime --dir /usr/lib/dotnet`, `forgc.wasm` can therefore read the runtime. The Node runner only opens `.`.
+- **Bootstrap on .NET:** `forgc` compiled by the F# compiler builds `forgc` (stage 2), and stage 2 builds stage 3.
+  Stage 2 and stage 3 are equal. Each step takes about one minute.
+- **Runtime:** Continuations after an effect and the effects themselves now run on their own threads with a 256 MB
+  stack (`BigStack` in `Forg.Runtime`), like the main thread. Before, they ran on the thread pool with a normal stack,
+  and long lazy chains gave a stack overflow.
+- **`Bytes`:** a built-in type for binary data with constant-time lookup. `Bytes.length :: Bytes -> Int`,
+  `Bytes.get :: Int -> Bytes -> Int` (error outside the range), `Bytes.toList :: Bytes -> List<Int>` and
+  `Bytes.fromList :: List<Int> -> Bytes` (takes each number modulo 256). `show` gives `Bytes.fromList [1, 2]`.
+  - On .NET the value is the class `Bytes` in `Forg.Runtime`. On wasm and in the compile-time evaluator it is a
+    constructor named `<bytes>`, which cannot be written in forg, around a byte array or a list.
+  - A `Bytes` value does not become a constant at compile time. It is computed when the program runs.
+- **`File.readBytes`:** `String -> (Result<Bytes, String> -> World -> World) -> World -> World`, on `dotnet` and
+  `wasi`. `forgc` uses it to copy the runtime and to read .NET metadata.
+- **The F# backend for wasm** does not have `Bytes` or `File.readBytes`. So it no longer builds `forgc`;
+  the tests build `forgc.wasm` with `forgc`.
+- **Compile-time evaluation (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
+  - A lazy interpreter for Core, built as an abstract machine (CEK) where the continuation is a list of frames. So
+    recursion in the program does not use the stack of `forgc`.
+  - Thunks live in a heap with the states `Pending`, `Delayed`, `Ready` and `Busy`. A `Busy` thunk that is
+    forced again gives "This value depends on itself". If evaluation is interrupted, the thunk goes back to
+    `Pending`, as in the runtime.
+  - Each function call pushes a frame on the continuation, also in tail position. The limit is 100 000 calls, and
+    the budgets are the same as in F#: 2 000 000 steps for a global, 50 000 000 for a test.
+  - All pure built-in functions, `show`, `==` and `compare` follow the runtime. `simulate` runs the effects against a
+    simulated World with the same events.
+  - Global values are computed and become constants when possible. The tests run, and this gives the same errors and
+    warnings as in F#.
+  - **Remaining:** folding closed subexpressions inside functions (`foldClosed` in F#). It is an optimization.
+  - `forgc check <file> [--target …]` corresponds to `forg check`. `ForgcErrors` checks it against the golden files in
     `tests/errors`.
-- **F#-kompilatoren er en bootstrapper:** Den skal bare kunne kompilere `compiler/Forgc.forg`. Nye språktrekk,
-  optimaliseringer og backender skrives bare i `forgc`.
-  - Testene som sammenligner med F#-utskriften (`SelfHostedParser`), var et verktøy mens kompilatoren ble oversatt.
-    De fjernes når de står i veien.
-  - `ForgcPrograms` bygger alle programmene med `forgc`, kjører dem på .NET, wasmtime og Node og sjekker
-    utskriften mot golden-filene. Disse testene og fikspunktene er de som skal bestå videre.
-  - wasmtime kjøres med `max-wasm-stack=268435456`, fordi `forgc` ennå har lange kjeder av late uttrykk.
-- **Rettet feil:** Posisjonen i `Parsec` ble bygget som en kjede av late uttrykk, én per tegn. En lang strengliteral
-  tømte stakken på wasmtime. `satisfy` regner nå ut posisjonen med en gang.
-- **Rettet feil:** `Console.print` på wasm mistet alt etter de første 64 kB når stdout var et rør under Node.
-  - **Hvorfor:** Node gir `EAGAIN` når røret er fullt, og da ble resten av teksten forkastet.
-  - **Nå:** Runtimen skriver på nytt til alt er skrevet. Den prøver igjen ved `EAGAIN` og bruker bare antallet
-    skrevne bytes når kallet lykkes.
+- **The F# compiler is a bootstrapper:** It only needs to compile `compiler/Forgc.forg`. New language features,
+  optimizations and backends are written only in `forgc`.
+  - The tests that compare with the F# output (`SelfHostedParser`) were a tool while the compiler was translated.
+    They are removed when they get in the way.
+  - `ForgcPrograms` builds all the programs with `forgc`, runs them on .NET, wasmtime and Node and checks
+    the output against the golden files. These tests and the fixed points are the ones that must keep passing.
+  - wasmtime runs with `max-wasm-stack=268435456`, because `forgc` still has long chains of lazy expressions.
+- **Fixed bug:** The position in `Parsec` was built as a chain of lazy expressions, one per character. A long string
+  literal exhausted the stack on wasmtime. `satisfy` now computes the position at once.
+- **Fixed bug:** `Console.print` on wasm lost everything after the first 64 kB when stdout was a pipe under Node.
+  - **Why:** Node gives `EAGAIN` when the pipe is full, and then the rest of the text was dropped.
+  - **Now:** The runtime writes again until everything is written. It retries on `EAGAIN` and only uses the number of
+    bytes written when the call succeeds.
 
-### Biblioteker med målfiler, callbacks, Json og Http (resten av milepæl 4)
-- **Biblioteksmapper med målfiler (§9.6):** `import Http` leser `Http.forg`, eller `Http/module.forg` og målfilen for
-  målet. Begge kompilatorene gjør det (`src/Forg.Syntax/Modules.fs` og `compiler/Modules.forg`), og testene sammenligner
-  `forg resolve` og `forgc resolve` som før.
-  - `--host wasmtime|node` finnes på `forg check`, `build`, `run` og `resolve` og på `forgc resolve`, sammen med
-    `--target`. `forg run --target wasm` bruker verten den kjører på.
-  - Målene et bibliotek støtter, regnes ut fra filene og bibliotekene det importerer, for `dotnet`, `wasi` på wasmtime,
-    `wasi` på Node og `browser`. Testene `tests/errors/library-not-on-target`, `library-missing-member` og
-    `library-wrong-type` viser feilmeldingene, og `tests/programs/targetfiles` velger målfil på .NET, wasmtime og Node.
-  - `forg parse` og `forgc parse` følger mapper og skriver `module.forg` og alle målfilene.
-- **Callbacks (§9.2) på .NET:** En delegattype som returnerer `Task` eller `Task<B>` blir en forg-funksjon med
-  `World` til slutt, og runtime lager delegaten (`src/Forg.Runtime/Callbacks.cs`). Testes av
-  `tests/programs/callbacks.forg` (`Task.Run`) og `CallbackRule` i testene.
-  - Delegater går bare fra forg til .NET. Et medlem som gir en delegat tilbake til forg (`IApplicationBuilder.Build`),
-    kan ikke importeres, og feilmeldingen sier hvorfor.
-  - Et argument til en callback som kan være `null` (`Nullable<T>`, eller en referansetype merket som nullable), blir
-    `Maybe`. Får et annet argument `null`, feiler `Task`-en med en melding som nevner argumentet.
-- **Mer fra `import dotnet`:**
-  - `get_X` og `set_X` kan importeres ved navn, så egenskaper kan settes (`HttpResponse.set_StatusCode`) og indeksere
-    leses (`IHeaderDictionary.get_Item`).
-  - Et interface har også medlemmene fra interfacene det arver (`IHeaderDictionary.Keys`).
-  - En annotasjon kan bruke en subklasse der .NET venter en basistype eller et interface, som
-    `RunExtensions.Run :: WebApplication -> …` der metoden tar `IApplicationBuilder`. Det gjelder også mottakeren av
-    en instansmetode (`TextWriter.Write :: StringWriter -> String -> World`).
-  - Når både en `char`- og en `string`-overload passer, velges `string`.
-  - Typer finnes i alle assemblies i de delte rammeverkene, også ASP.NET Core. Kompilatoren refererer
-    `Microsoft.AspNetCore.App`, og et program får det i `runtimeconfig.json` bare når det importerer noe derfra.
-- **`simulateValue`** er en ny innebygd funksjon i kjernen (§8.2).
-- **`lib/Json`** er ren forg og gir samme resultat på .NET, wasmtime og Node (`tests/programs/jsonlib.forg`).
-- **`lib/Http`** (`module.forg` og `dotnet.forg`) kjører på ASP.NET Core (Kestrel), og **`lib/HttpJson.forg`** kobler
-  Http og Json. `Servers` i testene starter `tests/servers/http.forg` og sender ekte forespørsler: ruting, 404,
-  headere, query, UTF-8 i kroppen, JSON, en handler som aldri svarer og en som krasjer.
-- **De innebygde `Http.*` og typen `Request` er fjernet.** Testen deres (`tests/servers/counter.forg`) er erstattet av
-  `tests/servers/http.forg`, og `tests/errors-wasm/http-not-on-wasi` viser nå feilen for biblioteket.
-- **Rettet feil:** En barriere (`!`) eller `&` skjulte feil i effektene før seg, så programmet endte med kode 0 selv
-  om en effekt hadde feilet. Feilen følger nå med videre, og effektene etter barrieren kjøres fortsatt (§5.6).
-- **Rettet feil:** Effekter på samme objekt ventet på hverandre i den rekkefølgen de ble lagt på World. En effekt etter
-  en `!` kunne da vente på en effekt som `!` selv ventet på, og programmet hang. Regelen i §9.3 er presisert. Ventingen
-  holder ingen tråd, så mange effekter på én `Ref` binder ikke opp trådpoolen (`tests/programs/contention.forg`).
-- **Abstrakte typer i `<Modul>Sig`** (`T :: type`) må defineres som en type i `module.forg` eller målfilen, ellers lister
-  `MISSING MEMBERS` dem. Typen er ikke forseglet: brukere av biblioteket ser hva `T` er.
+### Libraries with target files, callbacks, Json and Http (rest of milestone 4)
+- **Library directories with target files (§9.6):** `import Http` reads `Http.forg`, or `Http/module.forg` and the
+  target file for the target. Both compilers do this (`src/Forg.Syntax/Modules.fs` and `compiler/Modules.forg`), and
+  the tests compare `forg resolve` and `forgc resolve` as before.
+  - `--host wasmtime|node` exists on `forg check`, `build`, `run` and `resolve` and on `forgc resolve`, together with
+    `--target`. `forg run --target wasm` uses the host it runs on.
+  - The targets a library supports are computed from its files and the libraries it imports, for `dotnet`, `wasi` on
+    wasmtime, `wasi` on Node and `browser`. The tests `tests/errors/library-not-on-target`, `library-missing-member`
+    and `library-wrong-type` show the error messages, and `tests/programs/targetfiles` chooses a target file on .NET,
+    wasmtime and Node.
+  - `forg parse` and `forgc parse` follow directories and print `module.forg` and all the target files.
+- **Callbacks (§9.2) on .NET:** A delegate type that returns `Task` or `Task<B>` becomes a forg function with
+  `World` at the end, and the runtime makes the delegate (`src/Forg.Runtime/Callbacks.cs`). Tested by
+  `tests/programs/callbacks.forg` (`Task.Run`) and `CallbackRule` in the tests.
+  - Delegates only go from forg to .NET. A member that gives a delegate back to forg (`IApplicationBuilder.Build`)
+    cannot be imported, and the error message says why.
+  - An argument to a callback that can be `null` (`Nullable<T>`, or a reference type marked as nullable) becomes
+    `Maybe`. If another argument gets `null`, the `Task` fails with a message that names the argument.
+- **More from `import dotnet`:**
+  - `get_X` and `set_X` can be imported by name, so properties can be set (`HttpResponse.set_StatusCode`) and
+    indexers read (`IHeaderDictionary.get_Item`).
+  - An interface also has the members of the interfaces it inherits (`IHeaderDictionary.Keys`).
+  - An annotation can use a subclass where .NET expects a base type or an interface, such as
+    `RunExtensions.Run :: WebApplication -> …` where the method takes `IApplicationBuilder`. This also applies to the
+    receiver of an instance method (`TextWriter.Write :: StringWriter -> String -> World`).
+  - When both a `char` and a `string` overload fit, `string` is chosen.
+  - Types are found in all assemblies in the shared frameworks, including ASP.NET Core. The compiler references
+    `Microsoft.AspNetCore.App`, and a program gets it in `runtimeconfig.json` only when it imports something from
+    there.
+- **`simulateValue`** is a new built-in function in the core (§8.2).
+- **`lib/Json`** is pure forg and gives the same result on .NET, wasmtime and Node (`tests/programs/jsonlib.forg`).
+- **`lib/Http`** (`module.forg` and `dotnet.forg`) runs on ASP.NET Core (Kestrel), and **`lib/HttpJson.forg`**
+  connects Http and Json. `Servers` in the tests starts `tests/servers/http.forg` and sends real requests: routing,
+  404, headers, query, UTF-8 in the body, JSON, a handler that never responds and one that crashes.
+- **The built-in `Http.*` and the type `Request` are removed.** Their test (`tests/servers/counter.forg`) is replaced
+  by `tests/servers/http.forg`, and `tests/errors-wasm/http-not-on-wasi` now shows the error for the library.
+- **Fixed bug:** A barrier (`!`) or `&` hid errors in the effects before it, so the program ended with code 0 even
+  if an effect had failed. The error now carries on, and the effects after the barrier still run (§5.6).
+- **Fixed bug:** Effects on the same object waited for each other in the order they were put on World. An effect
+  after a `!` could then wait for an effect that the `!` itself was waiting for, and the program hung. The rule in
+  §9.3 is made precise. The waiting holds no thread, so many effects on one `Ref` do not tie up the thread pool
+  (`tests/programs/contention.forg`).
+- **Abstract types in `<Module>Sig`** (`T :: type`) must be defined as a type in `module.forg` or the target file,
+  otherwise `MISSING MEMBERS` lists them. The type is not sealed: users of the library see what `T` is.
 
-### Avvik fra designet for Http og Json
-- **Ruting:** Listeuttrykk har ikke `...rest`, så ruting skrives `match List.cons req.method req.path [ … ]` og ikke
-  `match [req.method, ...req.path] [ … ]`.
-- **`Http.pure` heter `Http.pureHandler`**, fordi `pure` er et nøkkelord.
-- **Signaturen** som målfilene sjekkes mot, finnes etter navnet (`<Modul>Sig`). En fil kan ikke annoteres med
-  `:: HttpSig`, slik skissen viser.
-- **`readText` står i `module.forg`.** `Request` har et ekstra felt, `readBody`, som målfilen fyller med effekten som
-  leser kroppen. Da kan `simulate`, `get` og `post` lage forespørsler uten vert. Feltet er en grunn til at brukerkode
-  ikke skal lage `Request`-literaler.
-- **`Config`** har også `address` (standard `0.0.0.0`). `HttpError` er `ReadError String | InvalidBody String`.
-- **500:** En handler som aldri svarer, gir 500 med teksten «The handler did not respond.». En handler som krasjer
-  før den svarer, gir 500 fra ASP.NET med tom kropp. Kan ikke serveren starte, avslutter programmet med kode 1.
-- **Stier og query:** `req.path` er URL-dekodet, også `%2F`. Kestrel dekoder `%25` før resten, så `%252F` blir også
-  `/`; biblioteket ser ikke den rå stien, fordi `IHttpRequestFeature.RawTarget` krever en generisk metode.
-  I query er `+` et mellomrom. `Http.simulate` dekoder på samme måte, og testene sjekker begge.
-- **Tester:** Http-testene ligger i `tests/servers/http.forg` og ikke i `lib/Http/tests.forg`, siden bare .NET finnes ennå.
-- **Implicits:** Implisitte parametre velges før typen er kjent. `HttpJson.read req (r -> …)` er derfor tvetydig til
-  fortsettelsen annoteres, som `(r::Result<List<Int>, Http.HttpError> -> …)`.
-- **Json** har i tillegg `pair`, `describe`, `toValue`, `fromValue` og hjelperne `string`, `float`, `int`, `bool`, `list`,
-  `andThen` og `map` for `FromJson`-instanser. `JsonError` er `SyntaxError String | Expected String Value |
-  MissingField String`. Heltall skrives uten desimaler, og `NaN` og uendelig blir `null`. Et surrogat uten partner
-  i en `\u`-escape blir U+FFFD.
-- **Node:** `wasi.node.forg` mangler. Det krever JS-import og asynkrone effekter på wasm (milepæl 5).
+### Deviations from the design for Http and Json
+- **Routing:** List expressions do not have `...rest`, so routing is written `match List.cons req.method req.path
+  [ … ]` and not `match [req.method, ...req.path] [ … ]`.
+- **`Http.pure` is named `Http.pureHandler`**, because `pure` is a keyword.
+- **The signature** that the target files are checked against is found by name (`<Module>Sig`). A file cannot be
+  annotated with `:: HttpSig`, as the sketch shows.
+- **`readText` is in `module.forg`.** `Request` has an extra field, `readBody`, that the target file fills with the
+  effect that reads the body. Then `simulate`, `get` and `post` can make requests without a host. The field is one
+  reason user code should not make `Request` literals.
+- **`Config`** also has `address` (default `0.0.0.0`). `HttpError` is `ReadError String | InvalidBody String`.
+- **500:** A handler that never responds gives 500 with the text "The handler did not respond.". A handler that
+  crashes before it responds gives 500 from ASP.NET with an empty body. If the server cannot start, the program
+  exits with code 1.
+- **Paths and query:** `req.path` is URL-decoded, including `%2F`. Kestrel decodes `%25` before the rest, so
+  `%252F` also becomes `/`; the library does not see the raw path, because `IHttpRequestFeature.RawTarget` requires
+  a generic method. In the query, `+` is a space. `Http.simulate` decodes the same way, and the tests check both.
+- **Tests:** The Http tests are in `tests/servers/http.forg` and not in `lib/Http/tests.forg`, since only .NET
+  exists yet.
+- **Implicits:** Implicit parameters are chosen before the type is known. So `HttpJson.read req (r -> …)` is
+  ambiguous until the continuation is annotated, as `(r::Result<List<Int>, Http.HttpError> -> …)`.
+- **Json** also has `pair`, `describe`, `toValue`, `fromValue` and the helpers `string`, `float`, `int`, `bool`,
+  `list`, `andThen` and `map` for `FromJson` instances. `JsonError` is `SyntaxError String | Expected String Value |
+  MissingField String`. Integers are written without decimals, and `NaN` and infinity become `null`. A surrogate
+  without a partner in a `\u` escape becomes U+FFFD.
+- **Node:** `wasi.node.forg` is missing. It requires JS import and asynchronous effects on wasm (milestone 5).
 
-Milepælene:
+The milestones:
 
-1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med
-   parallell scheduler og Elm-aktige feilmeldinger.
-2. Partiell evaluator med budsjett, compile-time-tester og `simulate`.
-3. Moduler som verdier, signaturer, abstrakte typer, implicits og `try`/`?`.
-4. .NET-import fra metadata, `export`, `Ref` og hendelseslister, callbacks (§9.2), biblioteker med målfiler (§9.6),
-   `lib/Json` og `lib/Http` for `dotnet`.
-5. Wasm-backend (WasmGC + WASI). Første del er gjort. Gjenstår: heltall med vilkårlig presisjon og eksakt
-   formatering av desimaltall, asynkron overlapp av effekter (JSPI/WASI 0.3), WIT-import, JS-import, `export`,
-   DOM og `lib/Http` på Node.
-6. Verktøy (LSP, grafvisualisering, REPL, formatter) og self-hosting.
+1. **Vertical slice to .NET:** parser, HM types, records, sum types, match, generics, lambdas, World runtime with
+   a parallel scheduler and Elm-like error messages.
+2. Partial evaluator with a budget, compile-time tests and `simulate`.
+3. Modules as values, signatures, abstract types, implicits and `try`/`?`.
+4. .NET import from metadata, `export`, `Ref` and event lists, callbacks (§9.2), libraries with target files (§9.6),
+   `lib/Json` and `lib/Http` for `dotnet`.
+5. Wasm backend (WasmGC + WASI). The first part is done. Remaining: arbitrary-precision integers and exact
+   formatting of floating-point numbers, asynchronous overlap of effects (JSPI/WASI 0.3), WIT import, JS import,
+   `export`, DOM and `lib/Http` on Node.
+6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.
