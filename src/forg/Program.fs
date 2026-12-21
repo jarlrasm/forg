@@ -13,6 +13,7 @@ Usage:
   forg build <file.forg> [-o <dir>] [--target dotnet|wasm]
                                           compile to <dir>/<Module>.dll or .wasm (default: ./out)
   forg parse <file.forg>                  print the syntax tree of a file and the files it imports
+  forg resolve <file.forg>                print the whole program after imports are resolved
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile and run
 
@@ -87,6 +88,15 @@ let main argv =
                 let tests = compiled.Program.Tests.Length
                 let passed = if tests > 0 then sprintf " %s passed." (plural tests "test") else ""
                 printfn "No errors in %s.%s" file passed
+                0
+            | Error ds -> report file source ds
+    | [ "resolve"; file ] ->
+        match readSource file with
+        | None -> 1
+        | Some source ->
+            match Modules.load Prelude.modules Driver.libraryDirs file source Parser.parseModule with
+            | Ok loaded ->
+                printf "%s" (Sexp.moduleText file loaded.Program)
                 0
             | Error ds -> report file source ds
     | [ "parse"; file ] ->

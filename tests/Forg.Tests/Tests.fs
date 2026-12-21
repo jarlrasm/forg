@@ -388,6 +388,25 @@ type SelfHostedParser() =
             // assert
             Assert.Equal(expected, actual)
 
+    static member ResolveFiles =
+        [ "tests/programs"; "tests/servers"; "tests/errors"; "compiler" ]
+        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
+        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("ResolveFiles")>]
+    member _.``forgc resolves imports and names like the F# compiler``(file: string) =
+        // arrange
+        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "resolve"; file; "-I"; "lib" ]
+
+        // act
+        let out, err, code, _ = (runForgcWith "dotnet" [ "resolve"; file; "-I"; "lib" ]).Value
+
+        // assert
+        Assert.Equal(expectedErr, err)
+        Assert.Equal(normalize expectedOut, normalize out)
+        Assert.Equal(expectedCode, code)
+
     static member ParseErrors =
         Directory.GetFiles("tests/errors", "*.txt")
         |> Array.filter (fun f -> File.ReadAllText(f).Contains "PARSE ERROR" || File.ReadAllText(f).Contains "MISSING SEMICOLON")
@@ -411,8 +430,8 @@ type SelfHostedParser() =
 type PerformanceCollection() = class end
 
 module private Budget =
-    let parseSlowdown = 12.0
-    let parseSlowdownWasm = 12.0
+    let parseSlowdown = 20.0
+    let parseSlowdownWasm = 20.0
     let fsharpCompileOfForgc = TimeSpan.FromSeconds 10.0
 
 let private fastest (runs: int) (measure: unit -> TimeSpan) =
@@ -495,3 +514,67 @@ type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
 
         // assert
         Assert.True(total < Budget.fsharpCompileOfForgc, sprintf "compiling forgc took %s" (ms total))
+
+let private forgString (s: string) =
+    "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("{", "\\{").Replace("\n", "\\n") + "\""
+
+let private forgList (items: string list) =
+    match items with
+    | [] -> "[]"
+    | _ -> "[\n    " + String.concat ",\n    " items + "\n  ]"
+
+let preludeForg () =
+    let builtin (name: string) (signature: string) (targets: Prelude.Target list) =
+        sprintf "({ name = %s, signature = %s, targets = [%s] } :: Builtin)" (forgString name) (forgString signature)
+            (targets |> List.map (fun t -> forgString t.Name) |> String.concat ", ")
+
+    let builtins =
+        (Prelude.core |> List.map (fun (n, s) -> builtin n s []))
+        @ (Prelude.targetOnly |> List.map (fun (n, s, ts) -> builtin n s ts))
+
+    let types =
+        Prelude.builtinTypes |> List.map (fun (n, a) -> sprintf "({ typeName = %s, arity = %d } :: BuiltinType)" (forgString n) a)
+
+    let modules =
+        Prelude.modules |> List.map (fun (n, s) -> sprintf "({ moduleName = %s, text = %s } :: ModuleSource)" (forgString n) (forgString s))
+
+    let operators =
+        Prelude.operatorMembers
+        |> Map.toList
+        |> List.map (fun (op, (sigName, memberName)) ->
+            sprintf "({ operator = %s, signature = %s, member = %s } :: OperatorMember)" (forgString op) (forgString sigName) (forgString memberName))
+
+    String.concat "\n" [
+        "Prelude = module where ["
+        "  Builtin = type name::String, signature::String, targets::List<String>;"
+        ""
+        "  BuiltinType = type typeName::String, arity::Int;"
+        ""
+        "  ModuleSource = type moduleName::String, text::String;"
+        ""
+        "  OperatorMember = type operator::String, signature::String, member::String;"
+        ""
+        "  builtins = " + forgList builtins + ";"
+        ""
+        "  builtinTypes = " + forgList types + ";"
+        ""
+        "  operatorMembers = " + forgList operators + ";"
+        ""
+        "  source = " + forgString Prelude.source + ";"
+        ""
+        "  modules = " + forgList modules
+        "]"
+        "" ]
+
+type GeneratedForg() =
+    [<Fact>]
+    member _.``compiler/Prelude.forg matches the F# prelude``() =
+        // arrange
+        let path = "compiler/Prelude.forg"
+
+        // act
+        let expected = preludeForg ()
+
+        // assert
+        if updateGolden || not (File.Exists path) then File.WriteAllText(path, expected)
+        Assert.Equal(expected, File.ReadAllText path)

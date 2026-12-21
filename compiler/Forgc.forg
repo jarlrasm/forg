@@ -3,6 +3,8 @@ Forgc = module where [
   import Parse;
   import Sexp;
   import Util;
+  import Modules;
+  import Prelude;
   import Diagnostics exposing [ Diagnostic ];
 
   Source = type | Source String String;
@@ -27,7 +29,17 @@ Forgc = module where [
     "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports";
 
   private start o::Options world::World =
-    if o.command == "parse" && o.file != "" then
+    if o.command == "resolve" && o.file != "" then
+      File.readText o.file (r ->
+        match r [
+          Ok text -> Modules.load preludeModules o.libraries o.file text (result ->
+            match result [
+              Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file loaded.program));
+              Err p -> report p.second p.first
+            ]);
+          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w ! Process.exit 1
+        ]) world
+    else if o.command == "parse" && o.file != "" then
       readFirst [o.file] (found ->
         match found [
           Just source -> load o.libraries [source] Map.empty Map.empty finish;
@@ -36,6 +48,11 @@ Forgc = module where [
     else Console.print usage world ! Process.exit (if o.command == "" then 0 else 1);
 
   Loaded = type modules::Map<String, Ast.Module>, sources::Map<String, String>;
+
+  private preludeModules = List.map (m::Prelude.ModuleSource -> ({ textName = m.moduleName, textSource = m.text } :: Modules.ModuleText)) Prelude.modules;
+
+  private linesOf sources::Map<String, String> file::String =
+    if String.startsWith Modules.preludePrefix file then [] else Util.lines (Util.withDefault "" (Map.get file sources));
 
   private finish loaded::Loaded world::World =
     Console.print (dropNewline (String.join "" (List.map (e::Map.Entry<String, Ast.Module> -> Sexp.moduleText e.key e.value) (Map.toList loaded.modules)))) world;
@@ -47,7 +64,7 @@ Forgc = module where [
     let errors = List.length (List.filter Diagnostics.isError ds) in
     let warnings = List.length ds - errors in
     let ws = if warnings > 0 then " and " ++ plural warnings "warning" else "" in
-    Console.printError (dropNewline (Diagnostics.render False (file -> Util.lines (Util.withDefault "" (Map.get file sources))) ds)) world
+    Console.printError (dropNewline (Diagnostics.render False (linesOf sources) ds)) world
       ! Console.printError "Found {plural errors "error"}{ws}."
       ! Process.exit 1;
 

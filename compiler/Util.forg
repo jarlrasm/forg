@@ -122,6 +122,14 @@ Util = module where [
       [] -> []
     ];
 
+  indexOf c::Int text::String = indexFrom c (String.codePoints text) 0;
+
+  private indexFrom c::Int cs::List<Int> i::Int =
+    match cs [
+      [] -> -1;
+      [x, ...rest] -> if x == c then i else indexFrom c rest (i + 1)
+    ];
+
   lastIndexOf c::Int text::String = lastIndexFrom c (String.codePoints text) 0 (-1);
 
   private lastIndexFrom c::Int cs::List<Int> i::Int found::Int =

@@ -210,7 +210,10 @@ Parsec = module where [
     Parser (s::State ->
       match s.input [
         [c, ...rest] ->
-          if pred c then Done c { s | input = rest, pos = advance s.pos c } True (none (advance s.pos c))
+          if pred c then
+            let next = advance s.pos c in
+            if next.offset + next.line + next.column > 0 then Done c { s | input = rest, pos = next } True (none next)
+            else Failed False (expecting s.pos name)
           else Failed False (expecting s.pos name);
         [] -> Failed False (expecting s.pos name)
       ]);

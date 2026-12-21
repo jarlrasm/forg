@@ -1,0 +1,432 @@
+Modules = module where [
+  import Ast;
+  import Util;
+  import Parse;
+  import Diagnostics exposing [ Diagnostic; Span ];
+
+  preludePrefix = "<prelude>/";
+
+  Loaded = type program::Ast.Module, files::List<String>, sources::Map<String, String>;
+
+  Exports = type
+    moduleName::String,
+    file::String,
+    values::Set<String>,
+    types::Set<String>,
+    ctors::Set<String>,
+    typeCtors::Map<String, List<String>>,
+    privates::Set<String>;
+
+  private code s::String = "`" ++ s ++ "`";
+
+  private exportsOf file::String m::Ast.Module =
+    List.foldl (d e::Exports ->
+      match d [
+        Ast.DValue v -> { e | values = Set.insert v.valueName.text e.values, privates = if v.isPrivate then Set.insert v.valueName.text e.privates else e.privates };
+        Ast.DType t -> match t.typeBody [
+          Ast.Sum cs ->
+            let names = List.map (c::Ast.Ctor -> c.ctorName.text) cs in
+            { e | types = Set.insert t.typeName.text e.types, ctors = List.foldl Set.insert e.ctors names, typeCtors = Map.insert t.typeName.text names e.typeCtors };
+          _ -> { e | types = Set.insert t.typeName.text e.types }
+        ];
+        Ast.DSigDecl s -> { e | types = Set.insert s.sigName.text e.types };
+        _ -> e
+      ])
+      ({ moduleName = m.moduleName.text, file = file, values = Set.empty, types = Set.empty, ctors = Set.empty, typeCtors = Map.empty, privates = Set.empty } :: Exports)
+      m.decls;
+
+  Renamer = type
+    own::Exports,
+    prefix::String,
+    exposedValues::Map<String, String>,
+    exposedTypes::Map<String, String>,
+    exposedCtors::Map<String, String>;
+
+  private rename n::Ast.Name text::String = { n | text = text };
+
+  private qualified n::Ast.Name = String.contains "." n.text;
+
+  private renameValue r::Renamer locals::Set<String> n::Ast.Name =
+    if qualified n || Set.member n.text locals then n
+    else if Set.member n.text r.own.values || Set.member n.text r.own.ctors then rename n (r.prefix ++ n.text)
+    else match Map.get n.text r.exposedValues [
+      Just q -> rename n q;
+      Nothing -> match Map.get n.text r.exposedCtors [
+        Just q -> rename n q;
+        Nothing -> n
+      ]
+    ];
+
+  private renameCtor r::Renamer n::Ast.Name =
+    if qualified n then n
+    else if Set.member n.text r.own.ctors then rename n (r.prefix ++ n.text)
+    else match Map.get n.text r.exposedCtors [
+      Just q -> rename n q;
+      Nothing -> n
+    ];
+
+  private renameType r::Renamer localTypes::Set<String> t::Ast.TypeExpr =
+    match t [
+      Ast.TName n args sp ->
+        let n2 =
+          if qualified n || Set.member n.text localTypes then n
+          else if Set.member n.text r.own.types then rename n (r.prefix ++ n.text)
+          else match Map.get n.text r.exposedTypes [
+            Just q -> rename n q;
+            Nothing -> n
+          ] in
+        Ast.TName n2 (List.map (renameType r localTypes) args) sp;
+      Ast.TVar _ -> t;
+      Ast.TFun a b sp -> Ast.TFun (renameType r localTypes a) (renameType r localTypes b) sp
+    ];
+
+  Bound = type renamedPattern::Ast.Pattern, bound::Set<String>;
+
+  private bound p::Ast.Pattern names::Set<String> = ({ renamedPattern = p, bound = names } :: Bound);
+
+  private renamePattern r::Renamer p::Ast.Pattern =
+    match p [
+      Ast.PVar n -> bound p (Set.singleton n.text);
+      Ast.PCon n args sp ->
+        let parts = List.map (renamePattern r) args in
+        bound (Ast.PCon (renameCtor r n) (List.map (b::Bound -> b.renamedPattern) parts) sp) (unionAll parts);
+      Ast.PList items rest sp ->
+        let parts = List.map (renamePattern r) items in
+        let restPart = match rest [ Just x -> Just (renamePattern r x); Nothing -> Nothing ] in
+        bound
+          (Ast.PList (List.map (b::Bound -> b.renamedPattern) parts) (match restPart [ Just b -> Just b.renamedPattern; Nothing -> Nothing ]) sp)
+          (unionAll (parts ++ Util.maybeToList restPart));
+      _ -> bound p Set.empty
+    ];
+
+  private unionAll parts::List<Bound> = List.foldl (b::Bound acc -> Set.union acc b.bound) Set.empty parts;
+
+  private addNames names::Set<String> ps::List<Ast.Param> = List.foldl (p::Ast.Param acc -> Set.insert p.paramName.text acc) names ps;
+
+  private renameParam r::Renamer types::Set<String> p::Ast.Param =
+    { p | paramType = match p.paramType [ Just t -> Just (renameType r types t); Nothing -> Nothing ] };
+
+  private renameExpr r::Renamer locals::Set<String> types::Set<String> e::Ast.Expr =
+    let go = renameExpr r locals types in
+    match e [
+      Ast.EVar n -> Ast.EVar (renameValue r locals n);
+      Ast.ECon n -> Ast.ECon (renameValue r locals n);
+      Ast.EString parts sp -> Ast.EString (List.map (p -> match p [ Ast.Interp x -> Ast.Interp (go x); _ -> p ]) parts) sp;
+      Ast.EApp a b sp -> Ast.EApp (go a) (go b) sp;
+      Ast.ELam ps body sp -> Ast.ELam (List.map (renameParam r types) ps) (renameExpr r (addNames locals ps) types body) sp;
+      Ast.EIf a b c sp -> Ast.EIf (go a) (go b) (go c) sp;
+      Ast.EMatch s arms sp ->
+        Ast.EMatch (go s) (List.map (a::Ast.Arm ->
+          let p = renamePattern r a.armPattern in
+          Ast.arm p.renamedPattern (renameExpr r (Set.union locals p.bound) types a.armBody)) arms) sp;
+      Ast.ELet d body sp ->
+        let inner = Set.insert d.valueName.text locals in
+        Ast.ELet (renameValueDecl r inner types False d) (renameExpr r inner types body) sp;
+      Ast.EBinOp op a b sp -> Ast.EBinOp op (go a) (go b) sp;
+      Ast.EBarrier a sp -> Ast.EBarrier (go a) sp;
+      Ast.ENeg a sp -> Ast.ENeg (go a) sp;
+      Ast.EField a f sp -> Ast.EField (go a) f sp;
+      Ast.ERecord fs sp -> Ast.ERecord (List.map (f::Ast.Field -> { f | fieldValue = go f.fieldValue }) fs) sp;
+      Ast.EUpdate x fs sp -> Ast.EUpdate (go x) (List.map (f::Ast.Field -> { f | fieldValue = go f.fieldValue }) fs) sp;
+      Ast.EList xs sp -> Ast.EList (List.map go xs) sp;
+      Ast.EAnnot x t sp -> Ast.EAnnot (go x) (renameType r types t) sp;
+      Ast.ETry a b sp -> Ast.ETry (go a) (go b) sp;
+      Ast.EQuestion a sp -> Ast.EQuestion (go a) sp;
+      Ast.EImplicitArg a sp -> Ast.EImplicitArg (go a) sp;
+      Ast.EModule ds sp ->
+        let innerLocals = boundValues locals ds in
+        let innerTypes = List.foldl (d acc -> match d [ Ast.DType t -> Set.insert t.typeName.text acc; _ -> acc ]) types ds in
+        Ast.EModule (renameDecls r innerLocals innerTypes False ds) sp;
+      _ -> e
+    ];
+
+  private boundValues locals::Set<String> ds::List<Ast.Decl> =
+    List.foldl (d acc -> match d [ Ast.DValue v -> Set.insert v.valueName.text acc; _ -> acc ]) locals ds;
+
+  private renameValueDecl r::Renamer locals::Set<String> types::Set<String> topLevel::Bool d::Ast.Value =
+    let inner = boundValues (addNames locals d.params) d.locals in
+    { d |
+      valueName = if topLevel then rename d.valueName (r.prefix ++ d.valueName.text) else d.valueName,
+      params = List.map (renameParam r types) d.params,
+      locals = renameDecls r inner types False d.locals,
+      body = renameExpr r inner types d.body };
+
+  private renameDecls r::Renamer locals::Set<String> types::Set<String> topLevel::Bool ds::List<Ast.Decl> =
+    let top = n::Ast.Name -> if topLevel then rename n (r.prefix ++ n.text) else n in
+    let ty = renameType r types in
+    Util.concatMap (d ->
+      match d [
+        Ast.DValue v -> [Ast.DValue (renameValueDecl r locals types topLevel v)];
+        Ast.DSig n t sp -> [Ast.DSig (top n) (ty t) sp];
+        Ast.DType t -> [Ast.DType { t |
+          typeName = top t.typeName,
+          typeBody = match t.typeBody [
+            Ast.Record fs -> Ast.Record (List.map (f::Ast.RecordField -> { f | recordFieldType = ty f.recordFieldType }) fs);
+            Ast.Sum cs -> Ast.Sum (List.map (c::Ast.Ctor -> ({
+              ctorName = top c.ctorName,
+              ctorFields = List.map (f::Ast.CtorField -> { f | ctorFieldType = ty f.ctorFieldType }) c.ctorFields
+            } :: Ast.Ctor)) cs);
+            Ast.Alias target -> Ast.Alias (ty target)
+          ] }];
+        Ast.DSigDecl s -> [Ast.DSigDecl { s | sigName = top s.sigName, members = List.map (m::Ast.Member -> { m | memberType = ty m.memberType }) s.members }];
+        Ast.DTest name nameSpan body sp -> [Ast.DTest name nameSpan (renameExpr r locals types body) sp];
+        Ast.DImport _ -> [d];
+        Ast.DModuleImport _ -> []
+      ]) ds;
+
+  private qualifiedUses ds::List<Ast.Decl> = Util.concatMap usesInDecl ds;
+
+  private usesInDecl d::Ast.Decl =
+    match d [
+      Ast.DValue v -> usesInValue v;
+      Ast.DTest _ _ body _ -> usesInExpr body;
+      _ -> []
+    ];
+
+  private usesInValue v::Ast.Value = usesInExpr v.body ++ qualifiedUses v.locals;
+
+  private named n::Ast.Name = if qualified n then [n] else [];
+
+  private usesInPattern p::Ast.Pattern =
+    match p [
+      Ast.PCon n args _ -> named n ++ Util.concatMap usesInPattern args;
+      Ast.PList items rest _ -> Util.concatMap usesInPattern (items ++ Util.maybeToList rest);
+      _ -> []
+    ];
+
+  private usesInExpr e::Ast.Expr =
+    match e [
+      Ast.EVar n -> named n;
+      Ast.ECon n -> named n;
+      Ast.EString parts _ -> Util.concatMap (p -> match p [ Ast.Interp x -> usesInExpr x; _ -> [] ]) parts;
+      Ast.EApp a b _ -> usesInExpr a ++ usesInExpr b;
+      Ast.ELam _ body _ -> usesInExpr body;
+      Ast.EIf a b c _ -> usesInExpr a ++ usesInExpr b ++ usesInExpr c;
+      Ast.EMatch s arms _ -> usesInExpr s ++ Util.concatMap (a::Ast.Arm -> usesInPattern a.armPattern ++ usesInExpr a.armBody) arms;
+      Ast.ELet d body _ -> usesInValue d ++ usesInExpr body;
+      Ast.EBinOp _ a b _ -> usesInExpr a ++ usesInExpr b;
+      Ast.EBarrier a _ -> usesInExpr a;
+      Ast.ENeg a _ -> usesInExpr a;
+      Ast.EField a _ _ -> usesInExpr a;
+      Ast.ERecord fs _ -> Util.concatMap (f::Ast.Field -> usesInExpr f.fieldValue) fs;
+      Ast.EUpdate x fs _ -> usesInExpr x ++ Util.concatMap (f::Ast.Field -> usesInExpr f.fieldValue) fs;
+      Ast.EList xs _ -> Util.concatMap usesInExpr xs;
+      Ast.EAnnot x _ _ -> usesInExpr x;
+      Ast.ETry a b _ -> usesInExpr a ++ usesInExpr b;
+      Ast.EQuestion a _ -> usesInExpr a;
+      Ast.EImplicitArg a _ -> usesInExpr a;
+      Ast.EModule ds _ -> qualifiedUses ds;
+      _ -> []
+    ];
+
+  private privateUse imported::Map<String, Exports> n::Ast.Name =
+    let dot = Util.indexOf 46 n.text in
+    if dot > 0 then
+      let m = String.slice 0 dot n.text in
+      let x = String.slice (dot + 1) 1000000 n.text in
+      match Map.get m imported [
+        Just e -> if Set.member x e.privates then
+            [Diagnostics.error "PRIVATE NAME" n.span "{code x} is private to the {code m} module:"
+              [Diagnostics.Text "Only code in {e.file} can use it."]
+              (Just "Remove `private` from its definition in {e.file} if other modules should use it.")]
+          else [];
+        Nothing -> []
+      ]
+    else [];
+
+  Exposure = type values::Map<String, String>, types::Map<String, String>, ctors::Map<String, String>, problems::List<Diagnostic>;
+
+  private expose exports::Map<String, Exports> exposure::Exposure i::Ast.ModuleImport =
+    let moduleName = Ast.moduleName i in
+    match Map.get moduleName exports [
+      Nothing -> exposure;
+      Just e -> List.foldl (n::Ast.Name x::Exposure -> exposeOne moduleName e n x) exposure i.exposed
+    ];
+
+  private exposeOne moduleName::String e::Exports n::Ast.Name x::Exposure =
+    let q = moduleName ++ "." ++ n.text in
+    if Set.member n.text e.privates then
+      { x | problems = x.problems ++ [Diagnostics.error "PRIVATE NAME" n.span "{code n.text} is private to the {code moduleName} module:" [Diagnostics.Text "Only code in {e.file} can use it."] Nothing] }
+    else if Set.member n.text e.values then { x | values = Map.insert n.text q x.values }
+    else if Set.member n.text e.types then
+      { x |
+        types = Map.insert n.text q x.types,
+        ctors = List.foldl (c acc -> Map.insert c (moduleName ++ "." ++ c) acc) x.ctors (Util.withDefault [] (Map.get n.text e.typeCtors)) }
+    else if Set.member n.text e.ctors then { x | ctors = Map.insert n.text q x.ctors }
+    else
+      let close = Diagnostics.suggestions n.text (List.filter (v -> Set.member v e.privates == False) (Set.toList e.values ++ Set.toList e.types)) in
+      { x | problems = x.problems ++ [Diagnostics.error "UNKNOWN EXPOSED NAME" n.span "The {code moduleName} module does not have anything called {code n.text}:"
+          (match close [ [] -> []; xs -> [Diagnostics.Text "These names seem close though:", Diagnostics.Block (String.join "\n" xs)] ])
+          Nothing] };
+
+  Renamed = type renamedDecls::List<Ast.Decl>, renameProblems::List<Diagnostic>;
+
+  private renameModule exports::Map<String, Exports> preludeNames::List<String> file::String m::Ast.Module prefix::String =
+    let imports = Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls in
+    let isPrelude = String.startsWith preludePrefix file in
+    let visiblePrelude = if isPrelude then [] else preludeNames in
+    let importedHere = List.foldl (n acc -> match Map.get n exports [ Just e -> Map.insert n e acc; Nothing -> acc ]) Map.empty (visiblePrelude ++ List.map Ast.moduleName imports) in
+    let preludeTypes = List.foldl (n acc ->
+        match Map.get n exports [
+          Just e -> if Set.member n e.types then Map.insert n (n ++ "." ++ n) acc else acc;
+          Nothing -> acc
+        ]) Map.empty visiblePrelude in
+    let exposure = List.foldl (i x -> expose exports x i) ({ values = Map.empty, types = preludeTypes, ctors = Map.empty, problems = [] } :: Exposure) imports in
+    let own = Util.withDefault (exportsOf file m) (Map.get m.moduleName.text exports) in
+    let r = ({ own = own, prefix = prefix, exposedValues = exposure.values, exposedTypes = exposure.types, exposedCtors = exposure.ctors } :: Renamer) in
+    ({
+      renamedDecls = renameDecls r Set.empty Set.empty True m.decls,
+      renameProblems = exposure.problems ++ Util.concatMap (privateUse importedHere) (qualifiedUses m.decls)
+    } :: Renamed);
+
+  LoadState = type
+    modules::Map<String, Ast.Module>,
+    order::List<String>,
+    byName::Map<String, String>,
+    problems::List<Diagnostic>,
+    sources::Map<String, String>;
+
+  private problem st::LoadState d::Diagnostic = { st | problems = st.problems ++ [d] };
+
+  ModuleText = type textName::String, textSource::String;
+
+  load prelude::List<ModuleText> libraries::List<String> rootFile::String rootSource::String k world::World =
+    let virtualFiles = List.foldl (p::ModuleText acc -> Map.insert (preludePrefix ++ p.textName ++ ".forg") p.textSource acc) Map.empty prelude in
+    let empty = ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFiles } :: LoadState) in
+    let preludeState = List.foldl (p::ModuleText st -> loadPrelude p st) empty prelude in
+    let withRoot = { preludeState | sources = Map.insert rootFile rootSource preludeState.sources } in
+    match Parse.parseModule rootFile rootSource [
+      Err d -> k (Err (Util.pair [d] withRoot.sources)) world;
+      Ok root -> visit virtualFiles libraries rootFile root [rootFile] withRoot (st -> finish prelude rootFile root st k) world
+    ];
+
+  private loadPrelude p::ModuleText st::LoadState =
+    let path = preludePrefix ++ p.textName ++ ".forg" in
+    if Map.member path st.modules then st
+    else match Parse.parseModule path p.textSource [
+      Err d -> problem st d;
+      Ok m -> let visited = { st | modules = Map.insert path m st.modules, byName = Map.insert p.textName path st.byName } in
+        { visited | order = visited.order ++ [path] }
+    ];
+
+  private visit virtualFiles::Map<String, String> libraries::List<String> file::String m::Ast.Module stack::List<String> st::LoadState k world::World =
+    visitImports virtualFiles libraries file (Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls) stack
+      { st | modules = Map.insert file m st.modules } k world;
+
+  private visitImports virtualFiles::Map<String, String> libraries::List<String> file::String imports::List<Ast.ModuleImport> stack::List<String> st::LoadState k world::World =
+    match imports [
+      [] -> k st world;
+      [imp, ...rest] ->
+        let continue = st2 -> visitImports virtualFiles libraries file rest stack st2 k in
+        let relative = String.join "/" (List.map (n::Ast.Name -> n.text) imp.path) ++ ".forg" in
+        let folder = folderOf file in
+        let local = if folder == "" then relative else folder ++ "/" ++ relative in
+        let candidates = List.cons local (List.map (d -> d ++ "/" ++ relative) libraries) in
+        locate virtualFiles st candidates (found ->
+          let path = match found [ Just f -> f.first; Nothing -> local ] in
+          let st1 = match found [ Just f -> { st | sources = Map.insert f.first f.second st.sources }; Nothing -> st ] in
+          if Util.contains path stack then
+            let cycle = dropUntil path (List.reverse stack) ++ [path] in
+            continue (problem st1 (Diagnostics.error "IMPORT CYCLE" imp.moduleImportSpan "These modules import each other in a circle:"
+              [Diagnostics.Block (String.join "\n  -> " cycle)]
+              (Just "Modules cannot import each other. Move what they share into a module that both import.")))
+          else if Map.member path st1.modules then continue st1
+          else match found [
+            Nothing -> notFound imp candidates path st1 continue;
+            Just f -> imported virtualFiles libraries imp path f.second stack st1 continue
+          ]) world
+    ];
+
+  private dropUntil x xs::List<String> =
+    match xs [
+      [] -> [];
+      [y, ...rest] -> if y == x then xs else dropUntil x rest
+    ];
+
+  private locate virtualFiles::Map<String, String> st::LoadState candidates::List<String> k world::World =
+    match candidates [
+      [] -> k Nothing world;
+      [c, ...rest] ->
+        match Map.get c virtualFiles [
+          Just text -> k (Just (Util.pair c text)) world;
+          Nothing -> match Map.get c st.modules [
+            Just _ -> k (Just (Util.pair c (Util.withDefault "" (Map.get c st.sources)))) world;
+            Nothing -> File.readText c (r ->
+              match r [
+                Ok text -> k (Just (Util.pair c text));
+                Err _ -> locate virtualFiles st rest k
+              ]) world
+          ]
+        ]
+    ];
+
+  private notFound imp::Ast.ModuleImport candidates::List<String> path::String st::LoadState k world::World =
+    let folder = folderOf path in
+    File.list (if folder == "" then "." else folder) (r ->
+      let available = match r [
+        Ok names -> Util.sortBy (a b -> compare a b < 0) (List.map dropExtension (List.filter (String.endsWith ".forg") names));
+        Err _ -> []
+      ] in
+      let name = Ast.moduleName imp in
+      let close = Diagnostics.suggestions name available in
+      k (problem st (Diagnostics.error "MODULE NOT FOUND" imp.moduleImportSpan
+        "I cannot find the module {code name}. I looked for {if List.length candidates == 1 then "this file" else "these files"}:"
+        ([Diagnostics.Block (String.join "\n" candidates)]
+          ++ (match close [ [] -> []; xs -> [Diagnostics.Text "These modules are in that folder:", Diagnostics.Block (String.join "\n" xs)] ]))
+        (Just "Imports are relative to the file that imports them (`import Compiler.Lexer;` reads Compiler/Lexer.forg), or to a library folder given with `-I folder` or FORG_PATH.")))) world;
+
+  private dropExtension name::String = String.slice 0 (String.length name - 5) name;
+
+  private imported virtualFiles::Map<String, String> libraries::List<String> imp::Ast.ModuleImport path::String text::String stack::List<String> st::LoadState k world::World =
+    let name = Ast.moduleName imp in
+    match Parse.parseModule path text [
+      Err d -> k (problem st d) world;
+      Ok m ->
+        if m.moduleName.text != name then
+          k (problem st (Diagnostics.error "MODULE NAME MISMATCH" m.moduleName.span
+            "This file is imported as {code name}, but the module in it is called {code m.moduleName.text}:"
+            [Diagnostics.Text "The name of the module has to match the name of its file."]
+            (Just "Rename the module to {name}, or the file to {m.moduleName.text}.forg."))) world
+        else match Map.get name st.byName [
+          Just other ->
+            if String.startsWith preludePrefix other then
+              k (problem st (Diagnostics.error "RESERVED MODULE NAME" m.moduleName.span
+                "{code name} is the name of a module that every program already has:"
+                [Diagnostics.Text "The built-in {code name} module is always imported, so another module cannot have that name."]
+                (Just "Rename this module (and its file), for example to `My{name}`."))) world
+            else if other != path then
+              k (problem st (Diagnostics.error "DUPLICATE MODULE NAME" imp.moduleImportSpan "Two different files define a module called {code name}:"
+                [Diagnostics.Block (other ++ "\n" ++ path)]
+                (Just "Modules are used by their name, so the names have to be different within one program."))) world
+            else visitNew virtualFiles libraries name path m stack st k world;
+          Nothing -> visitNew virtualFiles libraries name path m stack st k world
+        ]
+    ];
+
+  private visitNew virtualFiles::Map<String, String> libraries::List<String> name::String path::String m::Ast.Module stack::List<String> st::LoadState k world::World =
+    visit virtualFiles libraries path m (List.cons path stack) { st | byName = Map.insert name path st.byName } (st2::LoadState -> k { st2 | order = st2.order ++ [path] }) world;
+
+  private folderOf path::String = String.join "/" (Util.dropLast (String.split "/" path));
+
+  private finish prelude::List<ModuleText> rootFile::String root::Ast.Module st::LoadState k world::World =
+    match st.problems [
+      [_, ..._] -> k (Err (Util.pair st.problems st.sources)) world;
+      [] ->
+        let all = Map.toList (Map.insert rootFile root st.modules) in
+        let exports = List.foldl (e::Map.Entry<String, Ast.Module> acc -> Map.insert e.value.moduleName.text (exportsOf e.key e.value) acc) Map.empty all in
+        let preludeNames = List.map (p::ModuleText -> p.textName) prelude in
+        let rootRenamed = renameModule exports preludeNames rootFile root "" in
+        let importedRenamed = List.map (file ->
+            let m = Util.withDefault root (Map.get file st.modules) in
+            renameModule exports preludeNames file m (m.moduleName.text ++ ".")) st.order in
+        let problems = rootRenamed.renameProblems ++ Util.concatMap (r::Renamed -> r.renameProblems) importedRenamed in
+        match problems [
+          [_, ..._] -> k (Err (Util.pair problems st.sources)) world;
+          [] -> k (Ok ({
+              program = { root | decls = rootRenamed.renamedDecls ++ Util.concatMap (r::Renamed -> r.renamedDecls) importedRenamed },
+              files = List.cons rootFile st.order,
+              sources = st.sources
+            } :: Loaded)) world
+        ]
+    ]
+]
