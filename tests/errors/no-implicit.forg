@@ -1,0 +1,5 @@
+NoImplicit = module where [
+  Describe<a> = sig where [ describe :: a -> String ];
+  describeAll {D::Describe<a>} xs::List<a> = String.join ", " (List.map D.describe xs);
+  main world::World = Console.print (describeAll [1, 2, 3]) world
+]

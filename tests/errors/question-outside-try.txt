@@ -1,0 +1,12 @@
+-- MISPLACED ? --------------------------- tests/errors/question-outside-try.forg
+
+I found a `?` that is not inside a `try`:
+
+2│   half n::Int = (n / 2)?;
+                    ^^^^^^^
+
+A `?` takes the value out of an `Ok`. If it is an `Err`, the `catch` handler of
+the surrounding `try` is used instead, so there has to be one.
+
+Hint: Wrap the expression like `try ... catch (e -> ...)`, or use `match` on the
+`Result`.

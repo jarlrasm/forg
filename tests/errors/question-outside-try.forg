@@ -1,0 +1,4 @@
+QuestionOutsideTry = module where [
+  half n::Int = (n / 2)?;
+  main world::World = Console.print "{half 4}" world
+]

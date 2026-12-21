@@ -1,0 +1,12 @@
+-- ? TOO DEEP ------------------------------- tests/errors/question-too-deep.forg
+
+This `?` uses `s`, which is defined inside the `try`:
+
+3│     try List.map (s -> (String.toInt s |> toResult)?) xs catch (e -> [])
+                                        ^
+
+All the `?` values in a `try` are checked before the rest of it runs, so they
+can only use names from outside the `try`.
+
+Hint: Move the `try` further in, so it is inside the place that defines this
+name, or use `match` on the `Result`.

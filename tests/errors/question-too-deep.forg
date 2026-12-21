@@ -1,0 +1,6 @@
+QuestionTooDeep = module where [
+  sum xs::List<String> =
+    try List.map (s -> (String.toInt s |> toResult)?) xs catch (e -> [])
+    where [ toResult m = match m [ Just n -> Ok n; Nothing -> Err "nan" ] ];
+  main world::World = Console.print "{sum ["1"]}" world
+]

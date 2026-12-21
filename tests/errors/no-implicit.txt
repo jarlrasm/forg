@@ -1,0 +1,12 @@
+-- NO IMPLICIT FOUND ------------------------------ tests/errors/no-implicit.forg
+
+`describeAll` needs an implicit `Describe<Int>` module, but I cannot find one:
+
+4│   main world::World = Console.print (describeAll [1, 2, 3]) world
+                                        ^^^^^^^^^^^
+
+There is no module marked `implicit` with this signature in scope, and no
+implicit parameter for it.
+
+Hint: Define one like `implicit MyDescribe = module where [ ... ] ::
+Describe<Int>`, or pass a module explicitly like `describeAll {MyModule} ...`.

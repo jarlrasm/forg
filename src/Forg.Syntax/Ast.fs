@@ -63,6 +63,14 @@ type Expr =
     | EList of Expr list * Span
     /// `(e :: T)`
     | EAnnot of Expr * TypeExpr * Span
+    /// `try body catch handler`
+    | ETry of Expr * Expr * Span
+    /// postfix `?`: unwrap an `Ok` inside a `try`
+    | EQuestion of Expr * Span
+    /// `module where [ ... ]`
+    | EModule of Decl list * Span
+    /// `{M}` as an argument: pass an implicit module explicitly
+    | EImplicitArg of Expr * Span
 
     member e.Span =
         match e with
@@ -83,7 +91,11 @@ type Expr =
         | ERecord(_, s)
         | EUpdate(_, _, s)
         | EList(_, s)
-        | EAnnot(_, _, s) -> s
+        | EAnnot(_, _, s)
+        | ETry(_, _, s)
+        | EQuestion(_, s)
+        | EModule(_, s)
+        | EImplicitArg(_, s) -> s
 
 and StrPart =
     | Lit of string
@@ -91,7 +103,11 @@ and StrPart =
 
 and MatchArm = { Pattern: Pattern; Body: Expr }
 
-and Param = { Name: Name; Type: TypeExpr option }
+and Param =
+    { Name: Name
+      Type: TypeExpr option
+      /// `{S::Show<a>}`: filled in by the compiler from the implicit modules in scope
+      Implicit: bool }
 
 and ValueDecl =
     { Name: Name
@@ -99,6 +115,8 @@ and ValueDecl =
       Body: Expr
       Where: Decl list
       Private: bool
+      /// `implicit X = module ...`: a candidate for implicit parameters
+      Implicit: bool
       Span: Span }
 
 and CtorField = { Label: Name option; Type: TypeExpr }
@@ -115,10 +133,18 @@ and TypeDecl =
       Body: TypeBody
       Span: Span }
 
+and SigDecl =
+    { Name: Name
+      TParams: Name list
+      Members: (Name * TypeExpr) list
+      Span: Span }
+
 and Decl =
     | DValue of ValueDecl
     | DSig of Name * TypeExpr * Span
     | DType of TypeDecl
+    /// `Show<a> = sig where [ show :: a -> String ]`
+    | DSigDecl of SigDecl
     /// `test "name" = expr`, run at compile time
     | DTest of name: string * nameSpan: Span * body: Expr * span: Span
 

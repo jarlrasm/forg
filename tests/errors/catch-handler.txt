@@ -1,0 +1,17 @@
+-- TYPE MISMATCH -------------------------------- tests/errors/catch-handler.forg
+
+The `catch` handler is not what I expect:
+
+2│   half n::Int = try (n / 2)? catch (e -> "failed: {e}");
+                                       ^^^^^^^^^^^^^^^^^^
+
+It is:
+
+    String -> String
+
+But it has to take the error from the `?` and give the same type of value as the
+`try` body:
+
+    String -> Int
+
+The difference is that one has `Int` where the other has `String`.

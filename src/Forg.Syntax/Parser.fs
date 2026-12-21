@@ -225,16 +225,18 @@ let private braces: P<Expr> =
     getPosition
     >>= fun start ->
         sym "{"
-        >>. ((attempt (expr .>> symNot "|" "|>") .>>. sepBy1 recordField comma
-              |>> fun (r, fs) -> Choice1Of2(r, fs))
-             <|> (sepBy recordField comma |>> Choice2Of2))
-        .>> sym "}"
+        >>. ((attempt (expr .>> sym "}") |>> Choice3Of3)
+             <|> (((attempt (expr .>> symNot "|" "|>") .>>. sepBy1 recordField comma
+                    |>> fun (r, fs) -> Choice1Of3(r, fs))
+                   <|> (sepBy recordField comma |>> Choice2Of3))
+                  .>> sym "}"))
         >>= fun body ->
             spanFrom start
             |>> fun sp ->
                 match body with
-                | Choice1Of2(r, fs) -> EUpdate(r, fs, sp)
-                | Choice2Of2 fs -> ERecord(fs, sp)
+                | Choice1Of3(r, fs) -> EUpdate(r, fs, sp)
+                | Choice2Of3 fs -> ERecord(fs, sp)
+                | Choice3Of3 m -> EImplicitArg(m, sp)
 
 let private parens: P<Expr> =
     getPosition
@@ -270,21 +272,20 @@ let private atomStart: P<unit> =
     )
 
 let private postfixed (allowList: bool) : P<Expr> =
-    getPosition
-    >>= fun start ->
-        let field = lexeme (pchar '.') >>. lowerIdent
-        let bang = attempt (pchar '!' >>. notFollowedBy (pchar '=') >>. markEnd >>. ws >>. notFollowedBy atomStart)
+    let field =
+        lexeme (pchar '.') >>. lowerIdent
+        |>> fun f -> fun (acc: Expr) -> EField(acc, f, Span.Union(acc.Span, f.Span))
 
-        atom allowList .>>. many (field |>> Some <|> (bang >>% None)) >>= fun (a, suffixes) ->
-            spanFrom start
-            |>> fun sp ->
-                suffixes
-                |> List.fold
-                    (fun acc s ->
-                        match s with
-                        | Some f -> EField(acc, f, Span.Union(acc.Span, f.Span))
-                        | None -> EBarrier(acc, { sp with Start = acc.Span.Start }))
-                    a
+    let bang =
+        withSpan (attempt (pchar '!' >>. notFollowedBy (pchar '=') >>. markEnd >>. ws >>. notFollowedBy atomStart))
+        |>> fun (_, s) -> fun (acc: Expr) -> EBarrier(acc, Span.Union(acc.Span, s))
+
+    let question =
+        withSpan (lexeme (pchar '?'))
+        |>> fun (_, s) -> fun (acc: Expr) -> EQuestion(acc, Span.Union(acc.Span, s))
+
+    atom allowList .>>. many (field <|> bang <|> question)
+    |>> fun (a, suffixes) -> suffixes |> List.fold (fun acc f -> f acc) a
 
 let private application (allowList: bool) : P<Expr> =
     postfixed allowList .>>. many (postfixed allowList)
@@ -379,8 +380,10 @@ let private opExpr (allowList: bool) : P<Expr> =
     |>> fun (first, rest) -> buildOps first rest
 
 let private param: P<Param> =
-    lowerIdent .>>. opt (attempt colons >>. typeAtom)
-    |>> fun (n, t) -> { Name = n; Type = t }
+    (attempt (sym "{" >>. upperIdent .>> colons) .>>. typeExpr .>> sym "}"
+     |>> fun (n, t) -> { Name = n; Type = Some t; Implicit = true })
+    <|> (lowerIdent .>>. opt (attempt colons >>. typeAtom)
+         |>> fun (n, t) -> { Name = n; Type = t; Implicit = false })
 
 let private lambda: P<Expr> =
     getPosition
@@ -403,18 +406,29 @@ let private matchExpr: P<Expr> =
         keyword "match" >>. exprNoList .>>. (bracketBlock arm <??> "the branches of a `match`")
         >>= fun (e, arms) -> spanFrom start |>> fun sp -> EMatch(e, arms, sp)
 
+let private moduleExpr: P<Expr> =
+    withSpan (keyword "module" >>. keyword "where" >>. (bracketBlock decl <??> "the definitions of a module"))
+    |>> EModule
+
 let private whereBlock: P<Decl list> =
     keyword "where" >>. bracketBlock decl <??> "a `where` block"
 
-let private valueDeclAfterName (isPrivate: bool) (start: Position) (name: Name) : P<ValueDecl> =
-    many param .>> equals .>>. expr .>>. opt whereBlock >>= fun ((ps, body), wh) ->
+let private valueDeclAfterName (isPrivate: bool) (isImplicit: bool) (start: Position) (name: Name) : P<ValueDecl> =
+    many param .>> equals .>>. expr .>>. opt (colons >>. typeExpr) .>>. opt whereBlock
+    >>= fun (((ps, body), annotation), wh) ->
         spanFrom start
         |>> fun sp ->
+            let body =
+                match annotation with
+                | Some t -> EAnnot(body, t, Span.Union(body.Span, t.Span))
+                | None -> body
+
             { Name = name
               Params = ps
               Body = body
               Where = defaultArg wh []
               Private = isPrivate
+              Implicit = isImplicit
               Span = sp }
 
 let private letExpr: P<Expr> =
@@ -422,10 +436,16 @@ let private letExpr: P<Expr> =
     >>= fun start ->
         keyword "let" >>. getPosition >>= fun declStart ->
             lowerIdent >>= fun name ->
-                valueDeclAfterName false declStart name .>> keyword "in" .>>. expr >>= fun (d, body) ->
+                valueDeclAfterName false false declStart name .>> keyword "in" .>>. expr >>= fun (d, body) ->
                     spanFrom start |>> fun sp -> ELet(d, body, sp)
 
-do exprRef.Value <- choice [ lambda; ifExpr; matchExpr; letExpr; opExpr true ]
+let private tryExpr: P<Expr> =
+    getPosition
+    >>= fun start ->
+        (keyword "try" >>. expr .>> keyword "catch" .>>. expr <??> "a `try` expression")
+        >>= fun (body, handler) -> spanFrom start |>> fun sp -> ETry(body, handler, sp)
+
+do exprRef.Value <- choice [ lambda; ifExpr; matchExpr; letExpr; tryExpr; moduleExpr; opExpr true ]
 do exprNoListRef.Value <- opExpr false
 
 // ---------------------------------------------------------------------------
@@ -464,15 +484,33 @@ let private testDecl: P<Decl> =
             (equals >>. expr <??> sprintf "the test \"%s\"" name) >>= fun body ->
                 spanFrom start |>> fun sp -> DTest(name, nameSpan, body, sp)
 
+let private sigDecl: P<Decl> =
+    getPosition
+    >>= fun start ->
+        let tparams = lexeme (pchar '<') >>. sepBy1 lowerIdent comma .>> lexeme (pchar '>')
+        let memberDecl = lowerIdent .>> colons .>>. typeExpr <?> "a member like `show :: a -> String`"
+
+        attempt (upperIdent .>>. opt tparams .>> equals .>> keyword "sig") >>= fun (name, tps) ->
+            (keyword "where" >>. bracketBlock memberDecl <??> sprintf "the signature `%s`" name.Text) >>= fun members ->
+                spanFrom start
+                |>> fun sp ->
+                    DSigDecl
+                        { Name = name
+                          TParams = defaultArg tps []
+                          Members = members
+                          Span = sp }
+
 do
     declRef.Value <-
         typeDecl
+        <|> sigDecl
         <|> testDecl
         <|> (getPosition
              >>= fun start ->
-                 opt (keyword "private") .>>. lowerIdent >>= fun (priv, name) ->
+                 opt (keyword "private") .>>. opt (keyword "implicit") .>>. (lowerIdent <|> upperIdent)
+                 >>= fun ((priv, impl), name) ->
                      ((colons >>. typeExpr >>= fun t -> spanFrom start |>> fun sp -> DSig(name, t, sp))
-                      <|> (valueDeclAfterName priv.IsSome start name |>> DValue))
+                      <|> (valueDeclAfterName priv.IsSome impl.IsSome start name |>> DValue))
                      <??> sprintf "the definition of `%s`" name.Text)
         <?> "a definition"
 

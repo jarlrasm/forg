@@ -1,0 +1,11 @@
+-- MODULE NEEDS A SIGNATURE ---------- tests/errors/module-without-signature.forg
+
+I need to know the signature of this module:
+
+2│   Helpers = module where [ double n = n * 2 ];
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The signature says which members the module has and what their types are.
+Everything else in the module stays private.
+
+Hint: Add it after the module, like `module where [ ... ] :: Show<Person>`.

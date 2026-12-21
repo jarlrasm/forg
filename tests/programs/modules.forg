@@ -1,0 +1,43 @@
+# Signatures, modules as values, and implicit modules filled in by the compiler.
+Modules = module where [
+  Person = type name::String, age::Int;
+
+  Describe<a> = sig where [
+    describe :: a -> String;
+    plural :: String
+  ];
+
+  implicit DescribePerson = module where [
+    describe p = "{p.name} ({p.age})";
+    plural = "people"
+  ] :: Describe<Person>;
+
+  implicit DescribeInt = module where [
+    describe n = if n == 1 then "one" else "many: {n}";
+    plural = "numbers"
+  ] :: Describe<Int>;
+
+  # A second module for the same type, used only when passed explicitly.
+  Shouting = module where [
+    describe p = String.toUpper p.name ++ "!";
+    plural = "PEOPLE"
+  ] :: Describe<Person>;
+
+  # An implicit parameter: whoever calls this gets the module filled in.
+  listAll {D::Describe<a>} xs::List<a> =
+    "{D.plural}: {String.join ", " (List.map D.describe xs)}";
+
+  # Implicit parameters are passed on to other functions with implicit parameters.
+  twice {D::Describe<a>} x::a = listAll [x, x];
+
+  people = [{ name = "Ada", age = 36 }, { name = "Alan", age = 41 }];
+
+  test "implicit" = listAll [1, 2] == "numbers: one, many: 2";
+  test "explicit" = listAll {Shouting} people == "PEOPLE: ADA!, ALAN!";
+
+  main world::World =
+    Console.print (listAll people) world
+      ! Console.print (listAll {Shouting} people)
+      ! Console.print (twice 7)
+      ! Console.print (DescribePerson.describe { name = "Grace", age = 85 })
+]

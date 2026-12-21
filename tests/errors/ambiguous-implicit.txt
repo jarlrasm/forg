@@ -1,0 +1,13 @@
+-- AMBIGUOUS IMPLICIT ---------------------- tests/errors/ambiguous-implicit.forg
+
+There are several implicit modules that could be used for `describeAll` here:
+
+6│   main world::World = Console.print (describeAll [1, 2, 3]) world
+                                        ^^^^^^^^^^^
+
+These all match `Describe<Int>`:
+
+    Plain
+    Fancy
+
+Hint: Pass one explicitly, like `describeAll {Plain} ...`.

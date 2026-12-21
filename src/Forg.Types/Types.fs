@@ -138,6 +138,9 @@ type Reason =
     | RecordField of field: string * Span
     | MainType of Span
     | TestReason of name: string * Span
+    | CatchHandler of Span
+    | ModuleMember of name: string * signature: string * Span
+    | QuestionReason of Span
     | Generic of Span
 
 exception Mismatch of expected: Type * actual: Type

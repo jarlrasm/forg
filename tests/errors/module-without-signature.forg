@@ -1,0 +1,4 @@
+ModuleWithoutSignature = module where [
+  Helpers = module where [ double n = n * 2 ];
+  main world::World = Console.print "{Helpers.double 2}" world
+]

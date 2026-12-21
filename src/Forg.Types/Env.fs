@@ -47,6 +47,12 @@ type Checked =
       /// For each `ERecord` and `EUpdate`, the record type.
       RecordOf: Dictionary<Expr, RecordInfo>
       /// Types of top-level definitions.
-      Globals: Dictionary<string, Scheme> }
+      Globals: Dictionary<string, Scheme>
+      /// For each `M.member` (an `EVar`) that reads a module member: the module and the member's index.
+      MemberAccess: Dictionary<Expr, string * int>
+      /// For each `EModule`, its signature (which gives the order of its members).
+      ModuleOf: Dictionary<Expr, RecordInfo>
+      /// For each reference to a function with implicit parameters, the modules the compiler filled in.
+      ImplicitArgs: Dictionary<Expr, string list> }
 
 let refDict<'k, 'v when 'k: not struct> () = Dictionary<'k, 'v>(HashIdentity.Reference)

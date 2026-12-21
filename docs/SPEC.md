@@ -676,6 +676,28 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Ikke gjort ennå:** inlining av konstanter på tvers av definisjoner, spesialisering av funksjoner for kjente
   argumenter og planlegging av statiske effektgrafer ved kompilering.
 
+### Milepæl 3a: hva som virker
+- **`try … catch (e -> …)` med `x?`:** Alle `?` i en `try` sjekkes før resten kjører, og kan derfor bare bruke navn
+  fra utenfor `try`. Kompilatoren gir en egen feilmelding ellers.
+- **Signaturer:** `S<a> = sig where [ … ]`.
+- **Moduler:** `module where [ … ] :: S<T>` er verdier. Signaturen bestemmer hvilke medlemmer som synes, og
+  `M.medlem` leser dem.
+- **Implicits:** `implicit`-moduler og implisitte parametre `{D::S<a>}` fylles inn av kompilatoren og kan
+  overstyres med `f {Modul} …`. Implisitte parametre sendes videre til andre funksjoner som trenger dem.
+- **Feilmeldinger:** for manglende og feil medlemmer, ukjente medlemmer, manglende og tvetydige implicits,
+  moduler uten signatur og `?` utenfor eller for dypt inne i en `try`.
+
+### Avvik i milepæl 3a
+- **Implisitte parametre må deklareres:** De utledes ikke. Kode som bruker en implicit for en generisk type, må
+  selv ha en `{D::S<a>}`-parameter, ellers gir kompilatoren en feil.
+- **Implicit-moduler uten parametre:** Implicit-moduler kan ikke ha egne parametre ennå. Det betyr for eksempel at
+  `Show<List<a>>` ikke kan bygges fra `Show<a>`.
+- **Ingen abstrakte typer eller funktorer:** Abstrakte typemedlemmer (`T :: type`) og funktorer mangler.
+  Medlemstyper kan bare bruke signaturens parametre.
+- **Samme feiltype i `try`:** Alle `?` i en `try` må ha samme feiltype. Det felles kravet `Show<e>` fra §6.3 er ikke
+  implementert.
+- **Operatorer:** De bruker fortsatt de innebygde begrensningene, ikke implicit-moduler.
+
 Milepælene:
 
 1. **Vertikal skive til .NET:** parser, HM-typer, records, sumtyper, match, generics, lambdaer, World-runtime med

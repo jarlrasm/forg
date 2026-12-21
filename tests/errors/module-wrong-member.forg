@@ -1,0 +1,9 @@
+ModuleWrongMember = module where [
+  Shape<a> = sig where [ area :: a -> Float; name :: String ];
+  Square = type side::Float;
+  SquareShape = module where [
+    area s = s.side * s.side;
+    name = 4
+  ] :: Shape<Square>;
+  main world::World = Console.print SquareShape.name world
+]

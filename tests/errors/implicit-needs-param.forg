@@ -1,0 +1,7 @@
+ImplicitNeedsParam = module where [
+  Describe<a> = sig where [ describe :: a -> String ];
+  implicit Plain = module where [ describe n = "{n}" ] :: Describe<Int>;
+  describeAll {D::Describe<a>} xs::List<a> = String.join ", " (List.map D.describe xs);
+  describeTwice xs = describeAll xs ++ describeAll xs;
+  main world::World = Console.print (describeTwice [1, 2, 3]) world
+]

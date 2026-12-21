@@ -1,0 +1,23 @@
+-- AMBIGUOUS IMPLICIT -------------------- tests/errors/implicit-needs-param.forg
+
+I cannot tell which `Describe<a>` module to use for `describeAll`:
+
+5│   describeTwice xs = describeAll xs ++ describeAll xs;
+                        ^^^^^^^^^^^
+
+This code works for many types, so the module has to come from the caller.
+
+Hint: Add an implicit parameter like `{S::Describe<a>}` to the function this
+code is in.
+
+-- AMBIGUOUS IMPLICIT -------------------- tests/errors/implicit-needs-param.forg
+
+I cannot tell which `Describe<a>` module to use for `describeAll`:
+
+5│   describeTwice xs = describeAll xs ++ describeAll xs;
+                                          ^^^^^^^^^^^
+
+This code works for many types, so the module has to come from the caller.
+
+Hint: Add an implicit parameter like `{S::Describe<a>}` to the function this
+code is in.

@@ -1,0 +1,11 @@
+-- UNKNOWN MEMBER ----------------------- tests/errors/module-unknown-member.forg
+
+The `SquareShape` module (a `Shape`) does not have a `nmae` member:
+
+8│   main world::World = Console.print SquareShape.nmae world
+                                       ^^^^^^^^^^^^^^^^
+
+The `Shape` signature has these members:
+
+    area
+    name

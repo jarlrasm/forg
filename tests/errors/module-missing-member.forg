@@ -1,0 +1,8 @@
+ModuleMissingMember = module where [
+  Shape<a> = sig where [ area :: a -> Float; name :: String ];
+  Square = type side::Float;
+  SquareShape = module where [
+    area s = s.side * s.side
+  ] :: Shape<Square>;
+  main world::World = Console.print "{SquareShape.area { side = 2.0 }}" world
+]

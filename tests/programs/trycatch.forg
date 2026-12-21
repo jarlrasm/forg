@@ -1,0 +1,24 @@
+# `try ... catch` with `?`: each `?` takes the value out of an `Ok`; any `Err` goes to the handler.
+TryCatch = module where [
+  Config = type port::Int, name::String;
+
+  parsePort text::String =
+    match String.toInt text [ Just n -> Ok n; Nothing -> Err "not a number: {text}" ];
+
+  parse portText::String name::String =
+    try Ok { port = (parsePort portText)?, name = name }
+    catch (e -> Err "bad config: {e}");
+
+  safeDiv a::Int b::Int = try "{(a / b)?}" catch (e -> "cannot divide: {e}");
+
+  test "parses" = parse "8080" "web" == Ok { port = 8080, name = "web" };
+  test "reports" = parse "x" "web" == Err "bad config: not a number: x";
+
+  main world::World =
+    File.writeText "port.txt" "8080" world
+      ! File.readText "port.txt" (a ->
+        File.readText "missing.txt" (b ->
+          Console.print (try "both: {a?} {b?}" catch (e -> "failed: {String.length e > 0}"))
+            ! Console.print (try "port: {(parsePort a?)?}" catch (e -> e))
+            ! Console.print "{safeDiv 7 2} / {safeDiv 1 0}"))
+]

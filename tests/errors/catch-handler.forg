@@ -1,0 +1,4 @@
+CatchHandler = module where [
+  half n::Int = try (n / 2)? catch (e -> "failed: {e}");
+  main world::World = Console.print "{half 4}" world
+]

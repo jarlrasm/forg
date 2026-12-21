@@ -1,0 +1,12 @@
+-- MISSING MEMBERS ---------------------- tests/errors/module-missing-member.forg
+
+This module does not have everything the `Shape` signature needs:
+
+6│   ] :: Shape<Square>;
+          ^^^^^^^^^^^^^
+
+These members are missing:
+
+    name :: String
+
+Hint: Add a definition for each of them inside the module.

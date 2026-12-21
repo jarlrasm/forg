@@ -1,0 +1,17 @@
+-- TYPE MISMATCH -------------------------- tests/errors/module-wrong-member.forg
+
+The `name` member of this module does not match the `Shape` signature:
+
+6│     name = 4
+       ^^^^
+
+It is:
+
+    Int
+
+But the `Shape` signature says it should be:
+
+    String
+
+Hint: Use `show` or string interpolation like "{x}" to turn an `Int` into a
+`String`.

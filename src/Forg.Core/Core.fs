@@ -74,6 +74,40 @@ type Program =
 type private Lowerer(c: Checked) =
     let mutable next = 0
     let globalNames = c.Globals.Keys |> HashSet
+    /// The variable holding the unwrapped value of each `?` in the current `try`s.
+    let questionVars = refDict<Expr, VarId> ()
+
+    /// The `?` expressions of a `try` body, innermost first (not those of nested `try`s).
+    let rec questions (e: Expr) : Expr list =
+        let go = questions
+
+        match e with
+        | EQuestion(x, _) -> go x @ [ e ]
+        | ETry _
+        | EModule _ -> []
+        | EImplicitArg(x, _) -> go x
+        | EApp(a, b, _)
+        | EBinOp(_, a, b, _) -> go a @ go b
+        | ELam(_, b, _)
+        | EBarrier(b, _)
+        | ENeg(b, _)
+        | EField(b, _, _)
+        | EAnnot(b, _, _) -> go b
+        | EIf(a, b, c, _) -> go a @ go b @ go c
+        | EMatch(s, arms, _) -> go s @ (arms |> List.collect (fun a -> go a.Body))
+        | ELet(d, b, _) -> go d.Body @ go b
+        | ERecord(fs, _) -> fs |> List.collect (snd >> go)
+        | EUpdate(r, fs, _) -> go r @ (fs |> List.collect (snd >> go))
+        | EList(xs, _) -> List.collect go xs
+        | EString(parts, _) ->
+            parts
+            |> List.collect (function
+                | Interp x -> go x
+                | Lit _ -> [])
+        | EVar _
+        | ECon _
+        | EInt _
+        | EFloat _ -> []
 
     let fresh () =
         next <- next + 1
@@ -83,12 +117,15 @@ type private Lowerer(c: Checked) =
         let go = lowerExpr scope
 
         match e with
-        | EVar n ->
-            match scope.TryFind n.Text with
-            | Some v -> CLocal v
-            | None when globalNames.Contains n.Text -> CGlobal n.Text
-            | None -> CBuiltin n.Text
-        | ECon n -> constructor n.Text
+        | EVar n -> reference scope e n.Text
+        | ECon n when n.Text = "True" || n.Text = "False" || c.Ctors.ContainsKey n.Text -> constructor n.Text
+        | ECon n -> reference scope e n.Text
+        | EImplicitArg(x, _) -> go x
+        | EModule(decls, _) ->
+            let info = c.ModuleOf[e]
+            let scope', binds = group scope decls
+            let value = CCon(0, info.Name, Some info.FieldNames, info.FieldNames |> List.map (fun f -> CLocal scope'[f]))
+            if binds.IsEmpty then value else CLet(binds, value)
         | EInt(i, _) -> CInt i
         | EFloat(f, _) -> CFloat f
         | EString([], _) -> CString ""
@@ -151,6 +188,48 @@ type private Lowerer(c: Checked) =
             CUpdate(go r, fields |> List.map (fun (n, v) -> info.Index n.Text, go v))
         | EList(items, _) -> List.foldBack (fun x acc -> CCon(1, "Cons", None, [ go x; acc ])) items (CCon(0, "Nil", None, []))
         | EAnnot(x, _, _) -> go x
+        | EQuestion _ -> CLocal questionVars[e]
+        | ETry(body, handler, _) ->
+            // try body catch h  ==>  let h' = h in match q1 [Ok v1 -> match q2 [... body]; Err e -> h' e]
+            let h = fresh ()
+            let qs = questions body |> List.map (fun q -> q, fresh ())
+
+            for q, v in qs do
+                questionVars[q] <- v
+
+            let inner = go body
+
+            let chain =
+                List.foldBack
+                    (fun (q, v) acc ->
+                        let operand =
+                            match q with
+                            | EQuestion(x, _) -> go x
+                            | _ -> failwith "unreachable"
+
+                        let err = fresh ()
+                        CMatch(operand, [ CPCon(0, "Ok", [ CPBind v ]), acc; CPCon(1, "Err", [ CPBind err ]), CApp(CLocal h, CLocal err) ]))
+                    qs
+                    inner
+
+            CLet([ h, go handler ], chain)
+
+    and name (scope: Map<string, VarId>) (n: string) : CExpr =
+        match scope.TryFind n with
+        | Some v -> CLocal v
+        | None when globalNames.Contains n -> CGlobal n
+        | None -> CBuiltin n
+
+    /// A variable or module member, with any implicit modules the checker filled in.
+    and reference (scope: Map<string, VarId>) (e: Expr) (n: string) : CExpr =
+        let target =
+            match c.MemberAccess.TryGetValue e with
+            | true, (m, index) -> CField(name scope m, index)
+            | _ -> name scope n
+
+        match c.ImplicitArgs.TryGetValue e with
+        | true, args -> args |> List.fold (fun acc a -> CApp(acc, name scope a)) target
+        | _ -> target
 
     /// A constructor used as a value: a curried function building the data.
     and constructor (name: string) : CExpr =

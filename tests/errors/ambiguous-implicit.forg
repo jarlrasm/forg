@@ -1,0 +1,7 @@
+AmbiguousImplicit = module where [
+  Describe<a> = sig where [ describe :: a -> String ];
+  implicit Plain = module where [ describe n = "{n}" ] :: Describe<Int>;
+  implicit Fancy = module where [ describe n = "*{n}*" ] :: Describe<Int>;
+  describeAll {D::Describe<a>} xs::List<a> = String.join ", " (List.map D.describe xs);
+  main world::World = Console.print (describeAll [1, 2, 3]) world
+]
