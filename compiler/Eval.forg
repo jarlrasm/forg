@@ -670,7 +670,6 @@ Eval = module where [
       [a, b, c, d] -> match name [
         "Ref.modify" -> withResult d c (sim::Sim ->
           refOf a |> andThen (i -> readRef i |> andThen (old -> call b old |> andThen (updated -> writeRef i updated |> next (ret (Util.pair (Util.pair Nothing updated) sim))))));
-        "Http.respond" -> effect d (sim::Sim -> same sim (Just (event 6 "DotNet" [VStr "Http.respond"])));
         _ -> crash "Internal error: unknown builtin {name}."
       ];
       _ -> crash "Internal error: unknown builtin {name}."
@@ -706,9 +705,6 @@ Eval = module where [
       "List.head" -> whnf a |> map (d -> match d [ VData 1 _ [h, _] _ -> just h; _ -> nothing ]);
       "List.reverse" -> toList a |> map (xs -> fromList (List.reverse xs));
       "List.sum" -> toList a |> andThen (xs -> foldE xs (VInt 0) (acc x -> whnf x |> andThen (y -> number Core.Add acc y)));
-      "Http.method" -> crash "Http requests do not exist while compiling.";
-      "Http.path" -> crash "Http requests do not exist while compiling.";
-      "Http.body" -> crash "Http requests do not exist while compiling.";
       _ -> crash "Internal error: unknown builtin {name}."
     ];
 
@@ -770,7 +766,6 @@ Eval = module where [
       "File.list" -> withResult c b (sim::Sim -> str a |> map (folder ->
         Util.pair (Util.pair (Just (event 10 "ListFiles" [VStr folder]))
           (ok (stringList (List.map fileName (List.filter (f -> folderOf f == folder) sim.fileOrder))))) sim));
-      "Http.serve" -> withResult c b (sim::Sim -> ret (Util.pair (Util.pair Nothing nil) sim));
       _ -> crash "Internal error: unknown builtin {name}."
     ];
 
