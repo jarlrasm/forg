@@ -8,15 +8,15 @@ Sexp = module where [
 
   private node head::String items::List<String> =
     match items [
-      [] -> "(" ++ head ++ ")";
-      _ -> "(" ++ head ++ " " ++ String.join " " items ++ ")"
+      [] -> "({head})";
+      _ -> let inside = String.join " " items in "({head} {inside})"
     ];
 
   private at s::Span = "@{s.start.line}:{s.start.col}-{s.end.line}:{s.end.col}";
 
   private spanned head::String s::Span items::List<String> = node head (List.cons (at s) items);
 
-  private named n::Ast.Name = n.text ++ at n.span;
+  private named n::Ast.Name = "{n.text}{at n.span}";
 
   private flag name::String on::Bool = if on then [name] else [];
 
@@ -119,7 +119,8 @@ Sexp = module where [
     ];
 
   moduleText file::String m::Ast.Module =
-    "(file " ++ quote file ++ " " ++ named m.moduleName ++ "\n"
-      ++ String.join "" (List.map (d -> "  " ++ decl d ++ "\n") m.decls)
-      ++ ")\n"
+    let decls = String.join "" (List.map declLine m.decls) in
+    "(file {quote file} {named m.moduleName}\n{decls})\n";
+
+  private declLine d::Ast.Decl = "  {decl d}\n"
 ]
