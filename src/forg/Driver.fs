@@ -24,7 +24,7 @@ let compileFor (target: Prelude.Target) (file: string) (source: string) : Result
 
             if errors.IsEmpty then
                 Result.Ok
-                    { Program = program
+                    { Program = Strictness.annotate program
                       Module = checkedModule.Module
                       Warnings = warnings }
             else
@@ -124,7 +124,7 @@ let buildWasm (file: string) (source: string) (outDir: string) : Result<string *
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with
     | "node" -> "node", [ "--no-warnings"; System.IO.Path.ChangeExtension(wasm, ".mjs") ]
-    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y"; "--dir"; "."; wasm ]
+    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--dir"; "."; wasm ]
 
 /// Run a compiled .wasm file, passing stdio through. Returns its exit code.
 let runWasm (host: string) (wasm: string) =

@@ -99,7 +99,11 @@ public sealed class Native(Func<object, object> f) : Fn
 /// <summary>A compiled lambda: a static method plus its captured environment.</summary>
 public sealed class Closure(object[] env, Func<object[], object, object> code) : Fn
 {
-    public override object Apply(object arg) => code(env, arg);
+    // Public so compiled code can call Code(Env, arg) directly, as a tail call.
+    public readonly object[] Env = env;
+    public readonly Func<object[], object, object> Code = code;
+
+    public override object Apply(object arg) => Code(Env, arg);
 }
 
 /// <summary>A value built by a data constructor (records, sum types, lists, Maybe, Result).</summary>

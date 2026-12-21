@@ -279,7 +279,7 @@ type Runtime(b: Builder) =
         // locals: 2 closure
         def apply [ refNull T.Closure ] (
             [ L 0; Call force; RefCast(Idx T.Closure); S 2
-              L 2; StructGet(T.Closure, 1); L 1; L 2; StructGet(T.Closure, 0); CallRef T.Code ]
+              L 2; StructGet(T.Closure, 1); L 1; L 2; StructGet(T.Closure, 0); ReturnCallRef T.Code ]
         )
 
         def panic [] (

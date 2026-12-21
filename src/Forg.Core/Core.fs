@@ -58,6 +58,8 @@ type CExpr =
     | CUpdate of CExpr * (int * CExpr) list
     /// String interpolation: literal strings and values to show.
     | CConcat of Choice<string, CExpr> list
+    /// Evaluate now (to weak head normal form) instead of making a thunk: an argument for a strict parameter.
+    | CForce of CExpr
 
 type Program =
     { Name: string
@@ -417,7 +419,8 @@ let freeVars (e: CExpr) : VarId list =
 
             for p, body in arms do
                 go (patBinds p |> List.fold (fun acc v -> Set.add v acc) bound) body
-        | CField(x, _) -> go bound x
+        | CField(x, _)
+        | CForce x -> go bound x
         | CUpdate(x, fs) ->
             go bound x
             fs |> List.iter (snd >> go bound)

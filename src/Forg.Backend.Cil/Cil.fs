@@ -23,6 +23,9 @@ let private thunkEnv = typeof<Thunk>.GetField("Env")
 let private force = typeof<Thunk>.GetMethod("Force")
 let private closureCtor = typeof<Closure>.GetConstructor([| typeof<obj[]>; typeof<Func<obj[], obj, obj>> |])
 let private fnCall = typeof<Fn>.GetMethod("Call")
+let private closureCode = typeof<Closure>.GetField("Code")
+let private closureEnv = typeof<Closure>.GetField("Env")
+let private func2Invoke = typeof<Func<obj[], obj, obj>>.GetMethod("Invoke")
 let private dataCtor = typeof<Data>.GetConstructor([| typeof<int>; typeof<string>; typeof<obj[]>; typeof<string[]> |])
 let private dataTag = typeof<Data>.GetField("Tag")
 let private dataFields = typeof<Data>.GetField("Fields")
@@ -139,30 +142,7 @@ type private Compiler(name: string) =
             il.Emit(OpCodes.Newobj, func2Ctor)
             il.Emit(OpCodes.Newobj, closureCtor)
         | CLet(binds, body) ->
-            // Allocate a thunk per binding first, then fill in environments, so bindings can refer
-            // to each other (and themselves).
-            let locals =
-                binds
-                |> List.map (fun (v, x) ->
-                    let free = freeVars x
-                    let m = this.ThunkMethod(free, x)
-                    let l = il.DeclareLocal(typeof<obj>)
-                    il.Emit(OpCodes.Ldnull)
-                    il.Emit(OpCodes.Ldftn, m)
-                    il.Emit(OpCodes.Newobj, func1Ctor)
-                    il.Emit(OpCodes.Ldnull)
-                    il.Emit(OpCodes.Newobj, thunkCtor)
-                    il.Emit(OpCodes.Stloc, l)
-                    ctx.Vars[v] <- IlLocal l
-                    l, free)
-
-            for l, free in locals do
-                if not free.IsEmpty then
-                    il.Emit(OpCodes.Ldloc, l)
-                    il.Emit(OpCodes.Castclass, typeof<Thunk>)
-                    emitEnv ctx free
-                    il.Emit(OpCodes.Stfld, thunkEnv)
-
+            this.EmitBinds(ctx, binds)
             this.Emit(ctx, body)
         | CCon(tag, n, fieldNames, args) ->
             il.Emit(OpCodes.Ldc_I4, tag)
@@ -257,6 +237,9 @@ type private Compiler(name: string) =
             this.Emit(ctx, r)
             il.Emit(OpCodes.Ldc_I4, i)
             il.Emit(OpCodes.Call, prim "Field")
+        | CForce x ->
+            this.Emit(ctx, x)
+            il.Emit(OpCodes.Call, force)
         | CUpdate(r, fields) ->
             this.Emit(ctx, r)
 
@@ -283,6 +266,94 @@ type private Compiler(name: string) =
 
             il.Emit(OpCodes.Call, prim "Concat")
 
+    /// Recursive, lazy bindings: a thunk per binding, then their environments.
+    member this.EmitBinds(ctx: MethodCtx, binds: (VarId * CExpr) list) : unit =
+        let il = ctx.IL
+        // Allocate a thunk per binding first, then fill in environments, so bindings can refer
+        // to each other (and themselves).
+        let locals =
+            binds
+            |> List.map (fun (v, x) ->
+                let free = freeVars x
+                let m = this.ThunkMethod(free, x)
+                let l = il.DeclareLocal(typeof<obj>)
+                il.Emit(OpCodes.Ldnull)
+                il.Emit(OpCodes.Ldftn, m)
+                il.Emit(OpCodes.Newobj, func1Ctor)
+                il.Emit(OpCodes.Ldnull)
+                il.Emit(OpCodes.Newobj, thunkCtor)
+                il.Emit(OpCodes.Stloc, l)
+                ctx.Vars[v] <- IlLocal l
+                l, free)
+
+        for l, free in locals do
+            if not free.IsEmpty then
+                il.Emit(OpCodes.Ldloc, l)
+                il.Emit(OpCodes.Castclass, typeof<Thunk>)
+                emitEnv ctx free
+                il.Emit(OpCodes.Stfld, thunkEnv)
+
+    /// Emit `e` in tail position: every path ends with `ret`, and a call ends with a `tail.` call to the
+    /// closure's code, so loops written as recursion do not grow the stack.
+    member this.EmitTail(ctx: MethodCtx, e: CExpr) : unit =
+        let il = ctx.IL
+
+        match e with
+        | CApp(f, a) ->
+            let native = il.DefineLabel()
+            let fn = il.DeclareLocal(typeof<obj>)
+            this.Emit(ctx, f)
+            il.Emit(OpCodes.Call, force)
+            il.Emit(OpCodes.Stloc, fn)
+            il.Emit(OpCodes.Ldloc, fn)
+            il.Emit(OpCodes.Isinst, typeof<Closure>)
+            il.Emit(OpCodes.Brfalse, native)
+            il.Emit(OpCodes.Ldloc, fn)
+            il.Emit(OpCodes.Castclass, typeof<Closure>)
+            il.Emit(OpCodes.Ldfld, closureCode)
+            il.Emit(OpCodes.Ldloc, fn)
+            il.Emit(OpCodes.Castclass, typeof<Closure>)
+            il.Emit(OpCodes.Ldfld, closureEnv)
+            this.EmitLazy(ctx, a)
+            il.Emit(OpCodes.Tailcall)
+            il.Emit(OpCodes.Callvirt, func2Invoke)
+            il.Emit(OpCodes.Ret)
+            // A built-in function: an ordinary call.
+            il.MarkLabel native
+            il.Emit(OpCodes.Ldloc, fn)
+            this.EmitLazy(ctx, a)
+            il.Emit(OpCodes.Call, fnCall)
+            il.Emit(OpCodes.Ret)
+        | CIf(c, t, f) ->
+            let elseLabel = il.DefineLabel()
+            this.Emit(ctx, c)
+            il.Emit(OpCodes.Call, prim "IsTrue")
+            il.Emit(OpCodes.Brfalse, elseLabel)
+            this.EmitTail(ctx, t)
+            il.MarkLabel elseLabel
+            this.EmitTail(ctx, f)
+        | CLet(binds, body) ->
+            this.EmitBinds(ctx, binds)
+            this.EmitTail(ctx, body)
+        | CMatch(s, arms) ->
+            let value = il.DeclareLocal(typeof<obj>)
+            this.Emit(ctx, s)
+            il.Emit(OpCodes.Call, force)
+            il.Emit(OpCodes.Stloc, value)
+
+            for pat, body in arms do
+                let next = il.DefineLabel()
+                this.Test(ctx, value, pat, next)
+                this.EmitTail(ctx, body)
+                il.MarkLabel next
+
+            il.Emit(OpCodes.Ldstr, "Internal error: no branch of a match applied.")
+            il.Emit(OpCodes.Newobj, runtimeError)
+            il.Emit(OpCodes.Throw)
+        | _ ->
+            this.Emit(ctx, e)
+            il.Emit(OpCodes.Ret)
+
     /// Push `e` without evaluating it: cheap expressions directly, everything else as a thunk.
     member this.EmitLazy(ctx: MethodCtx, e: CExpr) : unit =
         match e with
@@ -295,6 +366,7 @@ type private Compiler(name: string) =
         | CBool _
         | CLam _ -> this.Emit(ctx, e)
         | CCon(_, _, _, args) when args.IsEmpty -> this.Emit(ctx, e)
+        | CForce _ -> this.Emit(ctx, e)
         | _ ->
             let free = freeVars e
             let m = this.ThunkMethod(free, e)
@@ -365,8 +437,7 @@ type private Compiler(name: string) =
         let vars = envVars free
         vars[param] <- Arg
         let ctx = { IL = m.GetILGenerator(); Vars = vars }
-        this.Emit(ctx, body)
-        ctx.IL.Emit(OpCodes.Ret)
+        this.EmitTail(ctx, body)
         m
 
     member this.ThunkMethod(free: VarId list, body: CExpr) : MethodInfo =

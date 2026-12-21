@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="Core.fs" />
     <Compile Include="PartialEval.fs" />
+    <Compile Include="Strictness.fs" />
   </ItemGroup>
 
   <ItemGroup>

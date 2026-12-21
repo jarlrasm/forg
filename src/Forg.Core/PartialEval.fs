@@ -119,6 +119,7 @@ let rec private eval (ctx: Ctx) (env: Map<VarId, obj>) (e: CExpr) : obj =
                 | Choice2Of2 x -> Prims.ShowInterpolated(eval ctx env x))
             |> List.toArray
             |> Prims.Concat
+        | CForce x -> Thunk.Force(eval ctx env x)
     finally
         ctx.Depth <- ctx.Depth - 1
 
@@ -238,6 +239,7 @@ let rec private foldClosed (ctx: Ctx) (e: CExpr) : CExpr =
         | CIf(c, t, f) -> CIf(go c, go t, go f)
         | CMatch(s, arms) -> CMatch(go s, arms |> List.map (fun (p, b) -> p, go b))
         | CField(r, i) -> CField(go r, i)
+        | CForce x -> CForce(go x)
         | CUpdate(r, fs) -> CUpdate(go r, fs |> List.map (fun (i, v) -> i, go v))
         | CConcat parts ->
             CConcat(

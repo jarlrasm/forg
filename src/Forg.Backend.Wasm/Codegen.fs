@@ -145,6 +145,7 @@ type private Compiler(name: string) =
                     armCode @ b.Str "Internal error: no branch of a match applied." @ [ Call rt.Panic; Unreachable ]
                 ) ]
         | CField(r, i) -> this.Expr(f, r) @ [ I32Const i; Call rt.Field ]
+        | CForce x -> this.Expr(f, x) @ [ Call rt.Force ]
         | CUpdate(r, fields) ->
             this.Expr(f, r)
             @ (fields |> List.collect (fun (i, v) -> [ I32Const i ] @ this.Lazy(f, v) @ [ Call rt.Update ]))
@@ -154,6 +155,35 @@ type private Compiler(name: string) =
                  | Choice1Of2 s -> b.Str s
                  | Choice2Of2 x -> this.Expr(f, x) @ [ Call rt.ShowInterp ]))
             @ [ ArrayNewFixed(T.Env, parts.Length); Call rt.ConcatParts ]
+
+    /// `e` in tail position: a call becomes `return_call_ref` to the closure's code, so loops written as
+    /// recursion do not grow the stack.
+    member this.Tail(f: Fn, e: CExpr) : Instr list =
+        match e with
+        | CApp(fn, a) ->
+            let closure = f.NewLocal(refNull T.Closure)
+
+            this.Expr(f, fn)
+            @ [ Call rt.Force; RefCast(Idx T.Closure); LocalTee closure; StructGet(T.Closure, 1) ]
+            @ this.Lazy(f, a)
+            @ [ LocalGet closure; StructGet(T.Closure, 0); ReturnCallRef T.Code ]
+        | CIf(c, t, e) -> this.Expr(f, c) @ [ Call rt.IsTrue; If(Result anyref, this.Tail(f, t), this.Tail(f, e)) ]
+        | CLet(binds, body) ->
+            // The bindings as for an ordinary let, then the body in tail position.
+            match this.Expr(f, CLet(binds, CBool false)) |> List.rev with
+            | _ :: _ :: bindsRev -> (List.rev bindsRev) @ this.Tail(f, body)
+            | _ -> this.Expr(f, e)
+        | CMatch(s, arms) ->
+            let value = f.NewLocal anyref
+
+            let armCode =
+                arms |> List.map (fun (pat, body) -> Block(NoResult, this.Test(f, value, pat) @ this.Tail(f, body) @ [ Br 1 ]))
+
+            this.Expr(f, s)
+            @ [ Call rt.Force
+                LocalSet value
+                Block(Result anyref, armCode @ b.Str "Internal error: no branch of a match applied." @ [ Call rt.Panic; Unreachable ]) ]
+        | _ -> this.Expr(f, e)
 
     /// Push `e` without evaluating it: cheap expressions directly, everything else as a thunk.
     member this.Lazy(f: Fn, e: CExpr) : Instr list =
@@ -167,6 +197,7 @@ type private Compiler(name: string) =
         | CBool _
         | CLam _ -> this.Expr(f, e)
         | CCon(_, _, _, []) -> this.Expr(f, e)
+        | CForce _ -> this.Expr(f, e)
         | _ ->
             let free = freeVars e
             let index = this.ThunkFn(free, e)
@@ -208,7 +239,7 @@ type private Compiler(name: string) =
             let vars = envVars free
             vars[param] <- Arg
             let f = { Vars = vars; Locals = List(); Params = 2 }
-            let code = this.Expr(f, body)
+            let code = this.Tail(f, body)
             b.Define(index, List.ofSeq f.Locals, code))
 
         index

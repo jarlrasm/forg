@@ -696,8 +696,7 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **EOF:** `Console.readLine` gir `""` ved slutten av input, ikke `Maybe`.
 - **Uferdige konstruksjoner:** Moduler som verdier, signaturer, `implicit`, `try`/`?`, `test`, `import`, `export`,
   `private`-sjekk og turbofish er ikke implementert ennå.
-- **Ingen halekall:** Kompilatoren lager ikke halekall ennå, så veldig dyp rekursjon i ren kode kan gå tom for stack.
-  Løkker gjennom effekter er trygge.
+- **Halekall (løst):** Kompilatoren lager nå halekall; se «Forberedelse til self-hosting: halekall og strictness».
 
 ### Milepæl 2: hva som virker
 - **Partiell evaluering:** Toppnivåverdier som ikke er funksjoner, regnes ut ved kompilering og bakes inn som
@@ -877,6 +876,19 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
 - **Sammenligning og visning etter innhold:** `==`, `compare` og `show` ser på innholdet i en samling, ikke på formen
   på treet. Samlingene vises som `Map.fromList [...]`, `Set.fromList [...]` og `Vector.fromList [...]`.
 - **Kostnad:** Modulene kompileres inn i hvert program, og det koster rundt 50 ms per kompilering.
+
+### Forberedelse til self-hosting: halekall og strictness
+- **Halekall på begge mål:** Kall i haleposisjon (kroppen til en funksjon, grenene i `if` og `match`, kroppen i
+  `let`) bruker ikke stakken. På .NET blir det et `tail.`-kall rett til closurens kode, og på wasm `return_call_ref`.
+  wasmtime kjøres med `-W tail-call=y`, og Node støtter det uten flagg.
+- **Strictness-analyse** (`src/Forg.Core/Strictness.fs`): En parameter er strikt hvis funksjonskroppen alltid evaluerer
+  den. Ved fullstendige kall regnes argumentene til strikte parametre ut før kallet, i stedet for å bli thunks.
+  - Det gjelder funksjoner på toppnivå og lokale funksjoner (`where`, `let`).
+  - Akkumulatorer som `sumTo (n - 1) (acc + n)` bygger derfor ikke lange kjeder av thunks.
+  - Betydningen er den samme, fordi funksjonen uansett ville ha evaluert argumentet.
+- **Test:** `tests/programs/loops.forg` kjører løkker med én million iterasjoner: direkte rekursjon, akkumulator, gjensidig
+  rekursjon, `match` og lokale hjelpefunksjoner, og løkker over lazy lister. Den kjøres på .NET, wasmtime og Node.
+  Ti millioner iterasjoner går også uten at stakken vokser.
 
 Milepælene:
 
