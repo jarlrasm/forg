@@ -23,7 +23,7 @@ Options for all commands:
   -I <folder>                             also look for imported modules in <folder> (FORG_PATH works too)
 
 Run a built program with: dotnet <dir>/<Module>.dll
-                      or: wasmtime run -W gc=y,function-references=y,tail-call=y --dir . <dir>/<Module>.wasm
+                      or: wasmtime run -W gc=y,function-references=y,tail-call=y,max-wasm-stack=268435456 --dir . <dir>/<Module>.wasm
                       or: node <dir>/<Module>.mjs
 """
 
@@ -68,6 +68,9 @@ let private readSource (file: string) =
 
 let rec private libraryOptions (args: string list) =
     match args with
+    | "--no-eval" :: rest ->
+        Driver.partialEvaluation <- false
+        libraryOptions rest
     | "-I" :: dir :: rest ->
         Driver.libraryDirs <- Driver.libraryDirs @ [ dir ]
         libraryOptions rest

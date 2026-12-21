@@ -448,6 +448,30 @@ type SelfHostedParser() =
         Assert.Equal(normalize expectedOut, normalize out)
         Assert.Equal(expectedCode, code)
 
+    static member WasmFiles =
+        [ "tests/programs" ]
+        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
+        |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("WasmFiles")>]
+    member _.``forgc builds the same wasm bytes as the F# compiler without compile-time evaluation``(file: string) =
+        // arrange
+        let fsharpOut = workDir ("wasm-fsharp-" + Path.GetFileNameWithoutExtension file)
+        let forgcOut = workDir ("wasm-forgc-" + Path.GetFileNameWithoutExtension file)
+        let _, expectedErr, expectedCode, _ = fsharpCli [ "build"; file; "-I"; "lib"; "-o"; fsharpOut; "--target"; "wasm"; "--no-eval" ]
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-o"; forgcOut; "--target"; "wasm" ]).Value
+
+        // assert
+        Assert.Equal(expectedErr, err)
+        Assert.Equal(expectedCode, code)
+
+        for wasm in Directory.GetFiles(fsharpOut, "*.wasm") do
+            Assert.Equal<byte[]>(File.ReadAllBytes wasm, File.ReadAllBytes(Path.Combine(forgcOut, Path.GetFileName wasm)))
+
     static member ParseErrors =
         Directory.GetFiles("tests/errors", "*.txt")
         |> Array.filter (fun f -> File.ReadAllText(f).Contains "PARSE ERROR" || File.ReadAllText(f).Contains "MISSING SEMICOLON")
@@ -466,6 +490,34 @@ type SelfHostedParser() =
         Assert.Equal(expectedErr, err)
         Assert.Equal(expectedOut, out)
         Assert.Equal(expectedCode, code)
+
+type Bootstrap() =
+    [<Fact>]
+    member _.``forgc compiled by itself on wasm reproduces itself byte for byte``() =
+        match findExe "wasmtime" with
+        | None -> ()
+        | Some wasmtime ->
+            // arrange
+            let reference = workDir "bootstrap-fsharp"
+            let stage1 = workDir "bootstrap-stage1"
+            let stage2 = "bin/bootstrap-stage2"
+            if Directory.Exists stage2 then Directory.Delete(stage2, true)
+            Directory.CreateDirectory stage2 |> ignore
+            fsharpCli [ "build"; forgcSource; "-I"; "lib"; "-o"; reference; "--target"; "wasm"; "--no-eval" ] |> ignore
+            (runForgcWith "dotnet" [ "build"; forgcSource; "-I"; "lib"; "-o"; stage1; "--target"; "wasm" ]).Value |> ignore
+            let _, args = Driver.wasmCommand "wasmtime" (Path.Combine(stage1, "Forgc.wasm"))
+            let wasmArgs = args |> List.map (fun a -> if a = "." then repoRoot else a)
+
+            // act
+            let _, err, code, _ = runIn repoRoot wasmtime (wasmArgs @ [ "build"; forgcSource; "-I"; "lib"; "-o"; stage2; "--target"; "wasm" ]) ""
+
+            // assert
+            Assert.True((code = 0), err)
+            let referenceBytes = File.ReadAllBytes(Path.Combine(reference, "Forgc.wasm"))
+            Assert.Equal<byte[]>(referenceBytes, File.ReadAllBytes(Path.Combine(stage1, "Forgc.wasm")))
+            let stage2Bytes = File.ReadAllBytes(Path.Combine(stage2, "Forgc.wasm"))
+            Directory.Delete(stage2, true)
+            Assert.Equal<byte[]>(referenceBytes, stage2Bytes)
 
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end

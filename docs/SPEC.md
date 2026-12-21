@@ -1140,6 +1140,15 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   `Forg.Core` og `Forg.Strictness`, også med de samme variabelnumrene. `forg core <fil> [--strict]` og
   `forgc core <fil> [--strict]` skriver programmet (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), og testene
   sammenligner dem for alle programmer og for kompilatoren selv.
+- **Wasm-backenden (`compiler/Wasm.forg`, `WasmLib.forg`, `WasmRuntime.forg`, `WasmCodegen.forg`):**
+  - `forgc build <fil> --target wasm [-o mappe]` gir de samme bytene som `forg build --target wasm --no-eval`.
+    `--no-eval` slår av partiell evaluering i F#-kompilatoren, siden den ennå ikke finnes i `forgc`.
+  - Runtimen i `WasmRuntime.forg` ble oversatt maskinelt fra `Runtime.fs` og `Bignum.fs`. Strenger og
+    funksjonsreferanser registreres i samme rekkefølge som i F#, så indeksene blir de samme.
+  - Mappen `-o` må finnes fra før.
+- **Bootstrap på wasm:** `forgc`, kompilert av seg selv til wasm og kjørt på wasmtime, kompilerer seg selv til
+  nøyaktig de samme bytene (testen `Bootstrap`). Det tar rundt 30 sekunder.
+  - wasmtime kjøres med `max-wasm-stack=268435456`, fordi `forgc` ennå har lange kjeder av late uttrykk.
 - **Rettet feil:** Posisjonen i `Parsec` ble bygget som en kjede av late uttrykk, én per tegn. En lang strengliteral
   tømte stakken på wasmtime. `satisfy` regner nå ut posisjonen med en gang.
 - **Rettet feil:** `Console.print` på wasm mistet alt etter de første 64 kB når stdout var et rør under Node.
