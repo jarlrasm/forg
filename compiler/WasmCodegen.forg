@@ -417,9 +417,25 @@ WasmCodegen = module where [
       Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e; Core.CLam _ _ -> expr e;
       Core.CCon _ _ _ _ -> expr e;
       Core.CForce _ -> expr e;
-      _ ->
-        let free = Strictness.freeVars e in
-        thunkFn free e |> andThen (index -> refFunc index |> andThen (r -> envOf free |> map (env -> [r] ++ env ++ [Call WasmRuntime.mkThunk])))
+      Core.CField (Core.CLocal _) i -> lazyField e i;
+      Core.CField (Core.CGlobal _) i -> lazyField e i;
+      _ -> delayed e
+    ];
+
+  private delayed e::CExpr =
+    let free = Strictness.freeVars e in
+    thunkFn free e |> andThen (index -> refFunc index |> andThen (r -> envOf free |> map (env -> [r] ++ env ++ [Call WasmRuntime.mkThunk])));
+
+  private lazyField e::CExpr i::Int =
+    match e [
+      Core.CField r _ -> expr r |> andThen (cr -> delayed e |> andThen (later -> newLocal a |> map (t ->
+        cr ++ [LocalSet t,
+          LocalGet t, RefTest (Idx tThunk),
+          If NoResult [LocalGet t, RefCast (Idx tThunk), StructGet tThunk 0, I32Const 2, I32Eq,
+            If NoResult [LocalGet t, RefCast (Idx tThunk), StructGet tThunk 3, LocalSet t] []] [],
+          LocalGet t, RefTest (Idx tData),
+          If (Result a) [LocalGet t, RefCast (Idx tData), StructGet tData 2, I32Const i, ArrayGet tEnv] later])));
+      _ -> delayed e
     ];
 
   private testPattern value::Int p::CPat =
@@ -564,6 +580,7 @@ WasmCodegen = module where [
     ({ globalType = a, globalMutable = True, init = [RefNull Any] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tEnv, globalMutable = True, init = [RefNull (Idx tEnv)] } :: Wasm.Global),
     ({ globalType = Wasm.refNull tEnv, globalMutable = True, init = [RefNull (Idx tEnv)] } :: Wasm.Global)
   ];
 

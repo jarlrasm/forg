@@ -212,6 +212,7 @@ type Runtime(b: Builder, jsMode: bool) =
     let emptyEnv = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
     let currentStack = b.Global(I32, [ I32Const 0 ])
     let nextStack = b.Global(I32, [ I32Const 0 ])
+    let smallInts = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
 
     let panicWith (msg: string) = b.Str msg @ [ Call panic; Unreachable ]
     let world = [ GlobalGet worldGlobal ]
@@ -291,7 +292,8 @@ type Runtime(b: Builder, jsMode: bool) =
         | other -> failwithf "unknown primitive %s" other
 
     member _.Init: Instr list =
-        [ I32Const 0; StructNew T.World; GlobalSet worldGlobal; I32Const 0; ArrayNewDefault T.Env; GlobalSet emptyEnv ]
+        [ I32Const 0; StructNew T.World; GlobalSet worldGlobal; I32Const 0; ArrayNewDefault T.Env; GlobalSet emptyEnv
+          I32Const 263168; ArrayNewDefault T.Env; GlobalSet smallInts ]
 
     member this.Define() =
         let def index locals body = b.Define(index, locals, body)
@@ -424,7 +426,16 @@ type Runtime(b: Builder, jsMode: bool) =
         )
         def floatOf [] [ L 0; forceI; RefCast(Idx T.Float); StructGet(T.Float, 0) ]
         def isTrue [] [ L 0; forceI; RefCast I31; I31GetU ]
-        def mkInt [] [ L 0; StructNew T.Int ]
+        def mkInt [ I32; anyref ] (
+            [ L 0; I64Const 1024L; I64Add; I64Const 263168L; I64LtU
+              If(
+                  Result anyref,
+                  [ L 0; I64Const 1024L; I64Add; I32WrapI64; S 1
+                    GlobalGet smallInts; L 1; ArrayGet T.Env; Tee 2; RefIsNull
+                    If(Result anyref, [ L 0; StructNew T.Int; S 2; GlobalGet smallInts; L 1; L 2; ArraySet T.Env; L 2 ], [ L 2 ]) ],
+                  [ L 0; StructNew T.Int ]
+              ) ]
+        )
         def mkFloat [] [ L 0; StructNew T.Float ]
         def mkData [] [ L 0; L 1; L 2; RefNull(Idx T.Env); StructNew T.Data ]
         def nil [] ([ I32Const 0 ; Seq(b.Str "Nil"); GlobalGet emptyEnv; Call mkData ])

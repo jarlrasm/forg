@@ -457,10 +457,30 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
         | CLam _ -> this.Expr(f, e)
         | CCon _ -> this.Expr(f, e)
         | CForce _ -> this.Expr(f, e)
-        | _ ->
-            let free = freeVars e
-            let index = this.ThunkFn(free, e)
-            [ b.RefFunc index ] @ envOf f free @ [ Call rt.MkThunk ]
+        | CField((CLocal _ | CGlobal _) as r, i) ->
+            let record = this.Expr(f, r)
+            let later = this.Delayed(f, e)
+            let t = f.NewLocal anyref
+
+            record
+            @ [ LocalSet t
+                LocalGet t
+                RefTest(Idx T.Thunk)
+                If(
+                    NoResult,
+                    [ LocalGet t; RefCast(Idx T.Thunk); StructGet(T.Thunk, 0); I32Const 2; I32Eq
+                      If(NoResult, [ LocalGet t; RefCast(Idx T.Thunk); StructGet(T.Thunk, 3); LocalSet t ], []) ],
+                    []
+                )
+                LocalGet t
+                RefTest(Idx T.Data)
+                If(Result anyref, [ LocalGet t; RefCast(Idx T.Data); StructGet(T.Data, 2); I32Const i; ArrayGet T.Env ], later) ]
+        | _ -> this.Delayed(f, e)
+
+    member this.Delayed(f: Fn, e: CExpr) : Instr list =
+        let free = freeVars e
+        let index = this.ThunkFn(free, e)
+        [ b.RefFunc index ] @ envOf f free @ [ Call rt.MkThunk ]
 
     member this.Test(f: Fn, value: int, pat: CPat) : Instr list =
         match pat with

@@ -15,9 +15,9 @@ WasmRuntime = module where [
 
   arityOf name::String = match Util.find (p::Util.Pair<String, Int> -> p.first == name) builtinArity [ Just p -> p.second; Nothing -> 0 ];
 
-  remSmall = 0; remMag = 1; worldGlobal = 2; inPos = 3; inLen = 4; emptyEnv = 5;
+  remSmall = 0; remMag = 1; worldGlobal = 2; inPos = 3; inLen = 4; emptyEnv = 5; smallInts = 6;
 
-  init = [I32Const 0, StructNew tWorld, GlobalSet worldGlobal, I32Const 0, ArrayNewDefault tEnv, GlobalSet emptyEnv];
+  init = [I32Const 0, StructNew tWorld, GlobalSet worldGlobal, I32Const 0, ArrayNewDefault tEnv, GlobalSet emptyEnv, I32Const 263168, ArrayNewDefault tEnv, GlobalSet smallInts];
 
   private world = [GlobalGet worldGlobal];
   private arg i::Int = [L 0, I32Const i, ArrayGet tEnv];
@@ -391,7 +391,7 @@ WasmRuntime = module where [
     def intOf [] ([(L 0), forceI, (S 0), (L 0), (RefTest (Idx tBig)), (If NoResult (panicWith "This number is too large here: it has to fit in 64 bits.") []), (L 0), (RefCast (Idx tInt)), (StructGet tInt 0)]),
     def floatOf [] [(L 0), forceI, (RefCast (Idx tFloat)), (StructGet tFloat 0)],
     def isTrue [] [(L 0), forceI, (RefCast I31), I31GetU],
-    def mkInt [] [(L 0), (StructNew tInt)],
+    def mkInt [I32, anyref] ([(L 0), (I64Const 1024), I64Add, (I64Const 263168), I64LtU, (If (Result a) [(L 0), (I64Const 1024), I64Add, I32WrapI64, (S 1), (GlobalGet smallInts), (L 1), (ArrayGet tEnv), (Tee 2), RefIsNull, (If (Result a) [(L 0), (StructNew tInt), (S 2), (GlobalGet smallInts), (L 1), (L 2), (ArraySet tEnv), (L 2)] [(L 2)])] [(L 0), (StructNew tInt)])]),
     def mkFloat [] [(L 0), (StructNew tFloat)],
     def mkData [] [(L 0), (L 1), (L 2), (RefNull (Idx tEnv)), (StructNew tData)],
     def nil [] ([(I32Const 0), (Seq (strI "Nil")), (GlobalGet emptyEnv), (Call mkData)]),
