@@ -25,7 +25,7 @@ Options for all commands:
   --host <host>                           the host a wasm program runs on; picks library files like wasi.node.forg
 
 Run a built program with: dotnet <dir>/<Module>.dll
-                      or: wasmtime run -W gc=y,function-references=y,tail-call=y,max-wasm-stack=268435456 --dir . <dir>/<Module>.wasm
+                      or: wasmtime run -W gc=y,function-references=y,tail-call=y --dir . <dir>/<Module>.wasm
                       or: node <dir>/<Module>.mjs
 """
 

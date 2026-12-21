@@ -74,7 +74,7 @@ node out/HelloWorld.mjs
 ```
 
 ```bash
-wasmtime run -W gc=y,function-references=y,tail-call=y,max-wasm-stack=268435456 --dir . out/HelloWorld.wasm
+wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/HelloWorld.wasm
 ```
 
 ---

@@ -137,7 +137,7 @@ let buildWasm (file: string) (source: string) (outDir: string) = buildWasmOn Non
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with
     | "node" -> "node", [ "--no-warnings"; System.IO.Path.ChangeExtension(wasm, ".mjs") ]
-    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y,max-wasm-stack=268435456"; "--dir"; "."; wasm ]
+    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--dir"; "."; wasm ]
 
 let runWasm (host: string) (wasm: string) =
     let exe, args = wasmCommand host wasm

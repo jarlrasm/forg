@@ -59,7 +59,7 @@ Core = module where [
 
   map f g::Gen<a> = andThen (x -> ret (f x)) g;
 
-  fresh = Gen (n -> Generated (n + 1) (n + 1));
+  fresh = Gen (n -> match n + 1 [ m -> Generated m m ]);
 
   mapGen f xs =
     match xs [

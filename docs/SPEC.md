@@ -1407,7 +1407,12 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
     simulated World with the same events.
   - Global values are computed and become constants when possible. The tests run, and this gives the same errors and
     warnings as in F#.
-  - **Remaining:** folding closed subexpressions inside functions (`foldClosed` in F#). It is an optimization.
+  - Closed subexpressions inside functions are folded too (`foldClosed`), as in F#, with one difference:
+    `forgc` does not try expressions that contain a lambda.
+    - **Why:** In the compiler, most closed subexpressions build parsers and other functions, which cannot become
+      constants. Trying them all made `forgc check` of itself three times slower (19 s to 61 s).
+    - **Now:** With the filter it costs about 3 s. An attempt leaves no trace in the evaluator's heap, since a
+      successful one becomes a constant.
   - `forgc check <file> [--target …]` corresponds to `forg check`. `ForgcErrors` checks it against the golden files in
     `tests/errors`.
 - **The F# compiler is a bootstrapper:** It only needs to compile `compiler/Forgc.forg`. New language features,
@@ -1416,7 +1421,10 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
     They are removed when they get in the way.
   - `ForgcPrograms` builds all the programs with `forgc`, runs them on .NET, wasmtime and Node and checks
     the output against the golden files. These tests and the fixed points are the ones that must keep passing.
-  - wasmtime runs with `max-wasm-stack=268435456`, because `forgc` still has long chains of lazy expressions.
+  - wasmtime runs with its default stack. `forgc` used to need `max-wasm-stack=268435456`, because counters and
+    state in a few places were updated lazily and built chains as long as the program: the variable counter in
+    `Core.fresh`, the state of the wasm code generator, and the folds in `WasmCodegen.resolve` and `finish`. They
+    now force the old value with `match` at each step, and `forgc.wasm` builds itself with the default stack.
 - **Fixed bug:** The position in `Parsec` was built as a chain of lazy expressions, one per character. A long string
   literal exhausted the stack on wasmtime. `satisfy` now computes the position at once.
 - **Fixed bug:** `Console.print` on wasm lost everything after the first 64 kB when stdout was a pipe under Node.

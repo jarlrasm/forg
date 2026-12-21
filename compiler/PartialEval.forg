@@ -3,6 +3,7 @@ PartialEval = module where [
   import Core exposing [ CExpr ];
   import Eval exposing [ Value; E; St; Res; Reason ];
   import Diagnostics exposing [ Diagnostic; Span ];
+  import Strictness;
 
   globalBudget = 2000000;
   subexpressionBudget = 100000;
@@ -57,11 +58,98 @@ PartialEval = module where [
       errors = List.filter Diagnostics.isError testDiagnostics
     } :: Optimized);
 
+  private isTrivial e::CExpr =
+    match e [
+      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CBuiltin _ -> True; Core.CInt _ -> True;
+      Core.CFloat _ -> True; Core.CString _ -> True; Core.CBool _ -> True; Core.CLam _ _ -> True;
+      Core.CCon _ _ _ [] -> True;
+      _ -> False
+    ];
+
+  Folded = type folded::CExpr, foldState::St;
+
+  private foldedAs e::CExpr s::St = ({ folded = e, foldState = s } :: Folded);
+
+  private foldClosed e::CExpr s::St =
+    if isTrivial e || hasLambda e || Strictness.freeVars e != [] then foldInside e s
+    else match Eval.runE (Eval.evalIn Map.empty e |> Eval.andThen (v -> Eval.reify maxNodes v)) { s | steps = 0, limit = subexpressionBudget, depth = 0 } [
+      Eval.Fine r _ -> match r.first [
+        Eval.Reified c -> foldedAs c s;
+        Eval.NotReified -> foldInside e s
+      ];
+      Eval.Stop _ _ -> foldInside e s
+    ];
+
+  private hasLambda e::CExpr =
+    match e [
+      Core.CLam _ _ -> True;
+      Core.CApp f a -> hasLambda f || hasLambda a;
+      Core.CLet binds body -> hasLambda body || Util.any (b::Core.Bind -> hasLambda b.bindValue) binds;
+      Core.CCon _ _ _ args -> Util.any hasLambda args;
+      Core.CPrim _ args -> Util.any hasLambda args;
+      Core.CIf c t f -> hasLambda c || hasLambda t || hasLambda f;
+      Core.CMatch x cases -> hasLambda x || Util.any (c::Core.Case -> hasLambda c.caseBody) cases;
+      Core.CField r _ -> hasLambda r;
+      Core.CForce x -> hasLambda x;
+      Core.CUpdate r sets -> hasLambda r || Util.any (u::Core.FieldSet -> hasLambda u.setValue) sets;
+      Core.CConcat parts -> Util.any (p -> match p [ Core.PExpr x -> hasLambda x; _ -> False ]) parts;
+      _ -> False
+    ];
+
+  private foldAll es::List<CExpr> s::St acc::List<CExpr> =
+    match es [
+      [] -> foldedAs (Core.CCon 0 "" Nothing (List.reverse acc)) s;
+      [x, ...rest] -> match foldClosed x s [ f -> foldAll rest f.foldState (List.cons f.folded acc) ]
+    ];
+
+  private listOf f::Folded = match f.folded [ Core.CCon _ _ _ xs -> xs; _ -> [] ];
+
+  private foldInside e::CExpr s::St =
+    match e [
+      Core.CApp f a -> match (foldAll [f, a] s []) [ r -> match listOf r [ [g, b] -> foldedAs (Core.CApp g b) r.foldState; _ -> foldedAs e s ] ];
+      Core.CLam v b -> match foldClosed b s [ r -> foldedAs (Core.CLam v r.folded) r.foldState ];
+      Core.CLet binds body ->
+        match (foldAll (List.map (b::Core.Bind -> b.bindValue) binds ++ [body]) s []) [ r ->
+          let xs = listOf r in
+          foldedAs (Core.CLet (List.map (p::Util.Pair<Core.Bind, CExpr> -> { p.first | bindValue = p.second }) (Util.zip binds xs)) (Util.withDefault body (Util.last xs))) r.foldState ];
+      Core.CCon t n names args -> match (foldAll args s []) [ r -> foldedAs (Core.CCon t n names (listOf r)) r.foldState ];
+      Core.CPrim op args -> match (foldAll args s []) [ r -> foldedAs (Core.CPrim op (listOf r)) r.foldState ];
+      Core.CIf c t f -> match (foldAll [c, t, f] s []) [ r -> match listOf r [ [a, b, d] -> foldedAs (Core.CIf a b d) r.foldState; _ -> foldedAs e s ] ];
+      Core.CMatch scrutinee cases ->
+        match (foldAll (List.cons scrutinee (List.map (c::Core.Case -> c.caseBody) cases)) s []) [ r -> match listOf r [
+          [x, ...bodies] -> foldedAs (Core.CMatch x (List.map (p::Util.Pair<Core.Case, CExpr> -> { p.first | caseBody = p.second }) (Util.zip cases bodies))) r.foldState;
+          [] -> foldedAs e s
+        ] ];
+      Core.CField r0 i -> match foldClosed r0 s [ r -> foldedAs (Core.CField r.folded i) r.foldState ];
+      Core.CForce x -> match foldClosed x s [ r -> foldedAs (Core.CForce r.folded) r.foldState ];
+      Core.CUpdate r0 sets ->
+        match (foldAll (List.cons r0 (List.map (u::Core.FieldSet -> u.setValue) sets)) s []) [ r -> match listOf r [
+          [x, ...values] -> foldedAs (Core.CUpdate x (List.map (p::Util.Pair<Core.FieldSet, CExpr> -> { p.first | setValue = p.second }) (Util.zip sets values))) r.foldState;
+          [] -> foldedAs e s
+        ] ];
+      Core.CConcat parts ->
+        match (foldAll (Util.concatMap (p -> match p [ Core.PExpr x -> [x]; _ -> [] ]) parts) s []) [ r ->
+          foldedAs (Core.CConcat (replaceExprs parts (listOf r))) r.foldState ];
+      _ -> foldedAs e s
+    ];
+
+  private replaceExprs parts::List<Core.Piece> xs::List<CExpr> =
+    match parts [
+      [] -> [];
+      [p, ...rest] -> match p [
+        Core.PExpr _ -> match xs [ [x, ...more] -> List.cons (Core.PExpr x) (replaceExprs rest more); [] -> List.cons p (replaceExprs rest xs) ];
+        other -> List.cons other (replaceExprs rest xs)
+      ]
+    ];
+
+  private keepFolded g::Core.Global s::St keep =
+    match foldClosed g.globalExpr s [ r -> keep { g | globalExpr = r.folded } [] r.foldState ];
+
   private globalStep p::Core.Program ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> =
     let g = ig.second in
     let keep = gl::Core.Global ws::List<Diagnostic> s::St -> Util.pair (Util.pair (List.cons gl acc.first.first) (ws ++ acc.first.second)) s in
     match g.globalExpr [
-      Core.CLam _ _ -> keep g [] acc.second;
+      Core.CLam _ _ -> keepFolded g acc.second keep;
       _ ->
         let span = Util.withDefault Diagnostics.noSpan (Map.get g.globalName p.spans) in
         let value = Eval.VThunk (ig.first + 1) in
@@ -72,9 +160,9 @@ PartialEval = module where [
             match reified.first [
               Done r -> match r.first [
                 Eval.Reified c -> keep { g | globalExpr = c } [] reified.second;
-                Eval.NotReified -> keep g [] reified.second
+                Eval.NotReified -> keepFolded g reified.second keep
               ];
-              _ -> keep g [] reified.second
+              _ -> keepFolded g reified.second keep
             ];
           GaveUp (Eval.Foreign _) -> keep g [] forced.second;
           GaveUp r -> keep g [warning "GAVE UP AT COMPILE TIME" span

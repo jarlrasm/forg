@@ -8,7 +8,7 @@ WasmCodegen = module where [
 
   Location = type | Arg | EnvSlot Int | Local Int;
 
-  Job = type | LambdaJob Int List<Int> Int CExpr | ThunkJob Int List<Int> CExpr;
+  Job = type | LambdaJob String Int List<Int> Int CExpr | ThunkJob String Int List<Int> CExpr;
 
   Fn = type vars::Map<Int, Location>, localTypes::List<ValType>, localCount::Int, params::Int;
 
@@ -30,7 +30,8 @@ WasmCodegen = module where [
     globalNames::Map<String, Int>,
     front::List<Job>,
     back::List<Job>,
-    failure::Maybe<Util.Pair<String, String>>;
+    failure::Maybe<Util.Pair<String, String>>,
+    owner::String;
 
   Out<x> = type | Out x Cg;
 
@@ -66,19 +67,21 @@ WasmCodegen = module where [
       match Map.get text s.dataIndex [
         Just i -> ret [I32Const 0, I32Const (List.length bytes), ArrayNewData tStr i];
         Nothing ->
-          let i = s.dataCount in
-          modify (x::Cg -> { x | data = List.cons bytes x.data, dataCount = x.dataCount + 1, dataIndex = Map.insert text i x.dataIndex })
-            |> next (ret [I32Const 0, I32Const (List.length bytes), ArrayNewData tStr i])
+          C (x::Cg -> match x.dataCount [ i -> match List.cons bytes x.data [ data -> match Map.insert text i x.dataIndex [ index ->
+            Out [I32Const 0, I32Const (List.length bytes), ArrayNewData tStr i] { x | data = data, dataCount = i + 1, dataIndex = index } ] ] ])
       ]);
 
   private refFunc index::Int =
-    modify (s::Cg -> if Set.member index s.declaredSet then s else { s | declared = List.cons index s.declared, declaredSet = Set.insert index s.declaredSet })
-      |> next (ret (RefFunc index));
+    C (s::Cg ->
+      if Set.member index s.declaredSet then Out (RefFunc index) s
+      else match List.cons index s.declared [ declared -> match Set.insert index s.declaredSet [ set ->
+        Out (RefFunc index) { s | declared = declared, declaredSet = set } ] ]);
+
+  private runtimeCount = List.length WasmRuntime.allDeclarations;
 
   private declareTyped name::String typ::Int =
-    get |> andThen (s::Cg ->
-      modify (x::Cg -> { x | programFns = List.cons (Util.pair name typ) x.programFns, fnCount = x.fnCount + 1 })
-        |> next (ret (List.length WasmRuntime.allDeclarations + s.fnCount)));
+    C (s::Cg -> match s.fnCount [ n -> match List.cons (Util.pair name typ) s.programFns [ fns ->
+      Out (runtimeCount + n) { s | programFns = fns, fnCount = n + 1 } ] ]);
 
   private declareFn name::String ps::List<ValType> rs::List<ValType> =
     get |> andThen (s::Cg ->
@@ -86,18 +89,20 @@ WasmCodegen = module where [
       modify (x::Cg -> { x | types = r.first }) |> next (declareTyped name r.second));
 
   private newGlobal t::ValType init::List<Instr> =
-    get |> andThen (s::Cg ->
-      modify (x::Cg -> { x | globals = List.cons ({ globalType = t, globalMutable = True, init = init } :: Wasm.Global) x.globals, globalCount = x.globalCount + 1 })
-        |> next (ret s.globalCount));
+    C (s::Cg -> match s.globalCount [ n -> match List.cons ({ globalType = t, globalMutable = True, init = init } :: Wasm.Global) s.globals [ gs ->
+      Out n { s | globals = gs, globalCount = n + 1 } ] ]);
 
-  private newLocal t::ValType =
-    get |> andThen (s::Cg ->
-      let index = s.fn.params + s.fn.localCount in
-      modify (x::Cg -> { x | fn = { x.fn | localTypes = List.cons t x.fn.localTypes, localCount = x.fn.localCount + 1 } }) |> next (ret index));
+  private newLocal t::ValType = C (s::Cg -> localIn t s s.fn);
 
-  private setVar v::Int l::Location = modify (s::Cg -> { s | fn = { s.fn | vars = Map.insert v l s.fn.vars } });
+  private localIn t::ValType s::Cg f::Fn =
+    match f.localCount [ n -> match List.cons t f.localTypes [ types ->
+      Out (f.params + n) { s | fn = { f | localTypes = types, localCount = n + 1 } } ] ];
 
-  private enqueue job::Job = modify (s::Cg -> { s | back = List.cons job s.back });
+  private setVar v::Int l::Location = C (s::Cg -> varIn v l s s.fn);
+
+  private varIn v::Int l::Location s::Cg f::Fn = match Map.insert v l f.vars [ vars -> Out True { s | fn = { f | vars = vars } } ];
+
+  private enqueue job::Job = C (s::Cg -> match List.cons job s.back [ back -> Out True { s | back = back } ]);
 
   private builtinGlobal n::String =
     get |> andThen (s::Cg ->
@@ -107,7 +112,7 @@ WasmCodegen = module where [
           if String.startsWith "interop:" n then fail "Imported .NET members (`import dotnet`) are not available on wasm." "import" |> next (ret 0)
           else if Util.any (p::Util.Pair<String, Int> -> p.first == n) WasmRuntime.builtinArity == False then fail "`{n}` is not available on wasm yet." n |> next (ret 0)
           else newGlobal a [RefNull Any] |> andThen (g ->
-            modify (x::Cg -> { x | builtins = Map.insert n g x.builtins, builtinOrder = x.builtinOrder ++ [n] }) |> next (ret g))
+            C (x::Cg -> match Map.insert n g x.builtins [ builtins -> match (x.builtinOrder ++ [n]) [ order -> Out g { x | builtins = builtins, builtinOrder = order } ] ]))
       ]);
 
   private loadVar v::Int =
@@ -261,10 +266,12 @@ WasmCodegen = module where [
     ];
 
   private lambda free::List<Int> param::Int body::CExpr =
-    declareTyped "lambda" tCode |> andThen (index -> enqueue (LambdaJob index free param body) |> next (ret index));
+    get |> andThen (s::Cg -> declareTyped (s.owner ++ "$lambda") tCode |> andThen (index -> enqueue (LambdaJob s.owner index free param body) |> next (ret index)));
 
   private thunkFn free::List<Int> body::CExpr =
-    declareTyped "thunk" tThunkCode |> andThen (index -> enqueue (ThunkJob index free body) |> next (ret index));
+    get |> andThen (s::Cg -> declareTyped (s.owner ++ "$thunk") tThunkCode |> andThen (index -> enqueue (ThunkJob s.owner index free body) |> next (ret index)));
+
+  private ownedBy name::String = modify (s::Cg -> { s | owner = name });
 
   private define index::Int code::List<Instr> =
     modify (s::Cg -> { s | bodies = Map.insert index (Util.pair s.fn.localTypes code) s.bodies });
@@ -275,14 +282,17 @@ WasmCodegen = module where [
       modify (x::Cg -> { x | fn = f }) |> next m |> andThen (code -> get |> andThen (after::Cg ->
         modify (x::Cg -> { x | fn = saved }) |> next (ret (Util.pair (List.reverse after.fn.localTypes) code)))));
 
+  private storeBody index::Int r::Util.Pair<List<ValType>, List<Instr>> =
+    C (s::Cg -> match Map.insert index r s.bodies [ bodies -> Out True { s | bodies = bodies } ]);
+
   private runJob job::Job =
     match job [
-      LambdaJob index free param body ->
+      LambdaJob owner index free param body -> ownedBy owner |> next (
         withFn ({ vars = Map.insert param Arg (envVars free), localTypes = [], localCount = 0, params = 2 } :: Fn) (tail body)
-          |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> modify (s::Cg -> { s | bodies = Map.insert index r s.bodies }));
-      ThunkJob index free body ->
+          |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
+      ThunkJob owner index free body -> ownedBy owner |> next (
         withFn ({ vars = envVars free, localTypes = [], localCount = 0, params = 1 } :: Fn) (expr body)
-          |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> modify (s::Cg -> { s | bodies = Map.insert index r s.bodies }))
+          |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r))
     ];
 
   private drain =
@@ -297,9 +307,16 @@ WasmCodegen = module where [
 
   Resolved = type instrs::List<Instr>, cg::Cg;
 
-  private resolve is::List<Instr> s::Cg =
-    let r = List.foldl (i acc::Resolved -> let one = resolveOne i acc.cg in { one | instrs = one.instrs ++ acc.instrs }) ({ instrs = [], cg = s } :: Resolved) is in
-    { r | instrs = List.reverse r.instrs };
+  private resolve is::List<Instr> s::Cg = resolveFrom is s [];
+
+  private resolveFrom is::List<Instr> s::Cg acc::List<Instr> =
+    match is [
+      [] -> ({ instrs = List.reverse acc, cg = s } :: Resolved);
+      [i, ...rest] -> resolveStep rest (resolveOne i s) acc
+    ];
+
+  private resolveStep rest::List<Instr> one::Resolved acc::List<Instr> =
+    match one.cg [ c -> resolveFrom rest c (List.foldl (x a -> List.cons x a) acc one.instrs) ];
 
   private one i::Instr s::Cg = ({ instrs = [i], cg = s } :: Resolved);
 
@@ -346,11 +363,11 @@ WasmCodegen = module where [
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
       globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
-      globalNames = Map.empty, front = [], back = [], failure = Nothing
+      globalNames = Map.empty, front = [], back = [], failure = Nothing, owner = ""
     } :: Cg) in
     let program =
       collect (g::Core.Global -> newGlobal a [RefNull Any] |> andThen (i -> modify (s::Cg -> { s | globalNames = Map.insert g.globalName i s.globalNames }) |> next (ret []))) p.globals
-        |> next (collect (g::Core.Global -> thunkFn [] g.globalExpr |> map (i -> [I32Const i])) p.globals)
+        |> next (collect (g::Core.Global -> ownedBy g.globalName |> next (thunkFn [] g.globalExpr) |> map (i -> [I32Const i])) p.globals)
         |> andThen (bodies -> declareFn "_start" [] [] |> andThen (start -> drain |> next (ret (Util.pair bodies start)))) in
     match run program start0 [
       Out r s1 -> match s1.failure [
@@ -359,10 +376,17 @@ WasmCodegen = module where [
       ]
     ];
 
+  private resolveDefs ds::List<Def> s::Cg acc::List<Def> =
+    match ds [
+      [] -> Util.pair acc s;
+      [d, ...rest] -> resolveDef d rest (resolve d.defBody s) acc
+    ];
+
+  private resolveDef d::Def rest::List<Def> r::Resolved acc::List<Def> =
+    match r.cg [ c -> resolveDefs rest c (List.cons { d | defBody = r.instrs } acc) ];
+
   private finish p::Core.Program bodies::List<Instr> start::Int s1::Cg =
-    let runtimeDefs = List.foldl (d::Def acc::Util.Pair<List<Def>, Cg> ->
-        let r = resolve d.defBody acc.second in
-        Util.pair (List.cons { d | defBody = r.instrs } acc.first) r.cg) (Util.pair [] s1) WasmRuntime.definitions in
+    let runtimeDefs = resolveDefs WasmRuntime.definitions s1 [] in
     let s2 = runtimeDefs.second in
     let initCode =
       collect (n -> get |> andThen (s::Cg ->
