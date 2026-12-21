@@ -25,15 +25,32 @@ let private dataTag = typeof<Data>.GetField("Tag")
 let private dataFields = typeof<Data>.GetField("Fields")
 let private func1Ctor = typeof<Func<obj[], obj>>.GetConstructors()[0]
 let private func2Ctor = typeof<Func<obj[], obj, obj>>.GetConstructors()[0]
-let private bigFromLong = typeof<BigInteger>.GetConstructor([| typeof<int64> |])
 let private parseInt = typeof<Builtins>.GetMethod("ParseInt")
 let private builtinGet = typeof<Builtins>.GetMethod("Get")
 let private prim name = typeof<Prims>.GetMethod(name: string)
 let private effect name = typeof<Effects>.GetMethod(name: string)
+let private primTrue = typeof<Prims>.GetField("True")
+let private primFalse = typeof<Prims>.GetField("False")
+let private intOf = typeof<Prims>.GetMethod("IntOf")
+let private intEquals = typeof<Prims>.GetMethod("IntEquals")
+let rec private lambdas (e: CExpr) : VarId list * CExpr =
+    match e with
+    | CLam(v, body) ->
+        let ps, b = lambdas body
+        v :: ps, b
+    | _ -> [], e
+
+let rec private spine (e: CExpr) (args: CExpr list) =
+    match e with
+    | CApp(f, a) -> spine f (a :: args)
+    | f -> f, args
+
+let private lazyField = typeof<Prims>.GetMethod("LazyField")
 let private runtimeError = typeof<ForgRuntimeException>.GetConstructor([| typeof<string> |])
 
 type private Location =
     | Arg
+    | Param of int
     | EnvSlot of int
     | IlLocal of LocalBuilder
 
@@ -51,16 +68,47 @@ type private Compiler(name: string) =
     let globals = Dictionary<string, FieldBuilder>()
     let builtins = Dictionary<string, FieldBuilder>()
     let mutable methodCount = 0
+    let mutable currentGlobal = ""
 
     let newMethod (prefix: string) (parameters: Type[]) =
         methodCount <- methodCount + 1
 
         program.DefineMethod(
-            sprintf "%s_%d" prefix methodCount,
+            sprintf "%s_%s_%d" currentGlobal prefix methodCount,
             MethodAttributes.Private ||| MethodAttributes.Static,
             typeof<obj>,
             parameters
         )
+
+    let ints = Dictionary<BigInteger, FieldBuilder>()
+    let directs = Dictionary<string, MethodBuilder * VarId list * CExpr>()
+    let delegates = Dictionary<MethodInfo, FieldBuilder * ConstructorInfo>()
+
+    let intField (i: BigInteger) =
+        match ints.TryGetValue i with
+        | true, f -> f
+        | _ ->
+            let f = program.DefineField(sprintf "I_%d" ints.Count, typeof<obj>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            ints[i] <- f
+            f
+
+    let delegateField (m: MethodInfo) (ctor: ConstructorInfo) =
+        match delegates.TryGetValue m with
+        | true, (f, _) -> f
+        | _ ->
+            let f = program.DefineField("D_" + m.Name, ctor.DeclaringType, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            delegates[m] <- (f, ctor)
+            f
+
+    let nullaries = Dictionary<int * string * string list option, FieldBuilder>()
+
+    let nullaryField (key: int * string * string list option) =
+        match nullaries.TryGetValue key with
+        | true, f -> f
+        | _ ->
+            let f = program.DefineField(sprintf "C_%d" nullaries.Count, typeof<obj>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            nullaries[key] <- f
+            f
 
     let builtinField (n: string) =
         match builtins.TryGetValue n with
@@ -75,6 +123,7 @@ type private Compiler(name: string) =
     let loadVar (ctx: MethodCtx) (v: VarId) =
         match ctx.Vars[v] with
         | Arg -> ctx.IL.Emit(OpCodes.Ldarg_1)
+        | Param i -> ctx.IL.Emit(OpCodes.Ldarg, int16 i)
         | EnvSlot i ->
             ctx.IL.Emit(OpCodes.Ldarg_0)
             ctx.IL.Emit(OpCodes.Ldc_I4, i)
@@ -107,20 +156,14 @@ type private Compiler(name: string) =
         | CLocal v -> loadVar ctx v
         | CGlobal n -> il.Emit(OpCodes.Ldsfld, globals[n])
         | CBuiltin n -> il.Emit(OpCodes.Ldsfld, builtinField n)
-        | CInt i when i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) ->
-            il.Emit(OpCodes.Ldc_I8, int64 i)
-            il.Emit(OpCodes.Newobj, bigFromLong)
-            il.Emit(OpCodes.Box, typeof<BigInteger>)
-        | CInt i ->
-            il.Emit(OpCodes.Ldstr, string i)
-            il.Emit(OpCodes.Call, parseInt)
+        | CInt i -> il.Emit(OpCodes.Ldsfld, intField i)
         | CFloat f ->
             il.Emit(OpCodes.Ldc_R8, f)
             il.Emit(OpCodes.Box, typeof<float>)
         | CString s -> il.Emit(OpCodes.Ldstr, s)
-        | CBool b ->
-            il.Emit(if b then OpCodes.Ldc_I4_1 else OpCodes.Ldc_I4_0)
-            il.Emit(OpCodes.Box, typeof<bool>)
+        | CBool b -> il.Emit(OpCodes.Ldsfld, (if b then primTrue else primFalse))
+        | CApp _ when this.EmitDirect(ctx, e, false) -> ()
+        | CApp _ when this.EmitApplied(ctx, e, false) -> ()
         | CApp(f, a) ->
             this.Emit(ctx, f)
             this.EmitLazy(ctx, a)
@@ -129,13 +172,12 @@ type private Compiler(name: string) =
             let free = freeVars e
             let m = this.Lambda(free, v, body)
             emitEnv ctx free
-            il.Emit(OpCodes.Ldnull)
-            il.Emit(OpCodes.Ldftn, m)
-            il.Emit(OpCodes.Newobj, func2Ctor)
+            il.Emit(OpCodes.Ldsfld, delegateField m func2Ctor)
             il.Emit(OpCodes.Newobj, closureCtor)
         | CLet(binds, body) ->
             this.EmitBinds(ctx, binds)
             this.Emit(ctx, body)
+        | CCon(tag, n, fieldNames, []) -> il.Emit(OpCodes.Ldsfld, nullaryField (tag, n, fieldNames))
         | CCon(tag, n, fieldNames, args) ->
             il.Emit(OpCodes.Ldc_I4, tag)
             il.Emit(OpCodes.Ldstr, n)
@@ -164,8 +206,12 @@ type private Compiler(name: string) =
 
             il.Emit(OpCodes.Newobj, dataCtor)
         | CPrim(op, args) ->
-            for a in args do
-                this.EmitLazy(ctx, a)
+            args
+            |> List.iteri (fun i a ->
+                match op with
+                | Add | Sub | Mul | Div | Mod | Eq | Neq | Lt | Le | Gt | Ge -> this.EmitStrict(ctx, a)
+                | Append when i = 0 -> this.EmitStrict(ctx, a)
+                | _ -> this.EmitLazy(ctx, a))
 
             let m =
                 match op with
@@ -234,11 +280,15 @@ type private Compiler(name: string) =
             il.Emit(OpCodes.Call, force)
         | CUpdate(r, fields) ->
             this.Emit(ctx, r)
+            il.Emit(OpCodes.Call, prim "Copy")
 
             for i, v in fields do
+                il.Emit(OpCodes.Dup)
+                il.Emit(OpCodes.Castclass, typeof<Data>)
+                il.Emit(OpCodes.Ldfld, dataFields)
                 il.Emit(OpCodes.Ldc_I4, i)
                 this.EmitLazy(ctx, v)
-                il.Emit(OpCodes.Call, prim "Update")
+                il.Emit(OpCodes.Stelem_Ref)
         | CConcat parts ->
             il.Emit(OpCodes.Ldc_I4, parts.Length)
             il.Emit(OpCodes.Newarr, typeof<obj>)
@@ -266,9 +316,7 @@ type private Compiler(name: string) =
                 let free = freeVars x
                 let m = this.ThunkMethod(free, x)
                 let l = il.DeclareLocal(typeof<obj>)
-                il.Emit(OpCodes.Ldnull)
-                il.Emit(OpCodes.Ldftn, m)
-                il.Emit(OpCodes.Newobj, func1Ctor)
+                il.Emit(OpCodes.Ldsfld, delegateField m func1Ctor)
                 il.Emit(OpCodes.Ldnull)
                 il.Emit(OpCodes.Newobj, thunkCtor)
                 il.Emit(OpCodes.Stloc, l)
@@ -286,6 +334,8 @@ type private Compiler(name: string) =
         let il = ctx.IL
 
         match e with
+        | CApp _ when this.EmitDirect(ctx, e, true) -> ()
+        | CApp _ when this.EmitApplied(ctx, e, true) -> ()
         | CApp(f, a) ->
             let native = il.DefineLabel()
             let fn = il.DeclareLocal(typeof<obj>)
@@ -340,6 +390,102 @@ type private Compiler(name: string) =
             this.Emit(ctx, e)
             il.Emit(OpCodes.Ret)
 
+    member this.EmitDirect(ctx: MethodCtx, e: CExpr, tail: bool) : bool =
+        match spine e [] with
+        | CGlobal n, args when directs.ContainsKey n && args.Length >= (let _, ps, _ = directs[n] in ps.Length) ->
+            let m, ps, _ = directs[n]
+            let il = ctx.IL
+            let now, rest = List.splitAt ps.Length args
+
+            for a in now do
+                this.EmitLazy(ctx, a)
+
+            if tail && rest.IsEmpty then
+                il.Emit(OpCodes.Tailcall)
+                il.Emit(OpCodes.Call, m)
+                il.Emit(OpCodes.Ret)
+            else
+                il.Emit(OpCodes.Call, m)
+
+                for a in rest do
+                    this.EmitLazy(ctx, a)
+                    il.Emit(OpCodes.Call, fnCall)
+
+                if tail then il.Emit(OpCodes.Ret)
+
+            true
+        | _ -> false
+
+    member this.EmitApplied(ctx: MethodCtx, e: CExpr, tail: bool) : bool =
+        match spine e [] with
+        | (CLam _ as f), args ->
+            let ps, body = lambdas f
+            let n = min ps.Length args.Length
+            let bound, unbound = List.splitAt n ps
+            let given, extra = List.splitAt n args
+
+            for p, a in List.zip bound given do
+                let l = ctx.IL.DeclareLocal(typeof<obj>)
+                this.EmitLazy(ctx, a)
+                ctx.IL.Emit(OpCodes.Stloc, l)
+                ctx.Vars[p] <- IlLocal l
+
+            let rest = List.foldBack (fun p b -> CLam(p, b)) unbound body
+            let applied = List.fold (fun acc a -> CApp(acc, a)) rest extra
+            if tail then this.EmitTail(ctx, applied) else this.Emit(ctx, applied)
+            true
+        | _ -> false
+
+    member this.Curried(m: MethodBuilder, arity: int) : FieldBuilder =
+        let rec step (i: int) : FieldBuilder =
+            let w = newMethod "curried" [| typeof<obj[]>; typeof<obj> |]
+            let il = w.GetILGenerator()
+
+            if i = arity then
+                for j in 0 .. arity - 2 do
+                    il.Emit(OpCodes.Ldarg_0)
+                    il.Emit(OpCodes.Ldc_I4, j)
+                    il.Emit(OpCodes.Ldelem_Ref)
+
+                il.Emit(OpCodes.Ldarg_1)
+                il.Emit(OpCodes.Tailcall)
+                il.Emit(OpCodes.Call, m)
+                il.Emit(OpCodes.Ret)
+            else
+                let next = step (i + 1)
+                il.Emit(OpCodes.Ldc_I4, i)
+                il.Emit(OpCodes.Newarr, typeof<obj>)
+
+                for j in 0 .. i - 2 do
+                    il.Emit(OpCodes.Dup)
+                    il.Emit(OpCodes.Ldc_I4, j)
+                    il.Emit(OpCodes.Ldarg_0)
+                    il.Emit(OpCodes.Ldc_I4, j)
+                    il.Emit(OpCodes.Ldelem_Ref)
+                    il.Emit(OpCodes.Stelem_Ref)
+
+                il.Emit(OpCodes.Dup)
+                il.Emit(OpCodes.Ldc_I4, i - 1)
+                il.Emit(OpCodes.Ldarg_1)
+                il.Emit(OpCodes.Stelem_Ref)
+                il.Emit(OpCodes.Ldsfld, next)
+                il.Emit(OpCodes.Newobj, closureCtor)
+                il.Emit(OpCodes.Ret)
+
+            delegateField w func2Ctor
+
+        step 1
+
+    member this.EmitStrict(ctx: MethodCtx, e: CExpr) : unit =
+        match e with
+        | CInt _
+        | CFloat _
+        | CString _
+        | CBool _ -> this.Emit(ctx, e)
+        | _ ->
+            this.Emit(ctx, e)
+            ctx.IL.Emit(OpCodes.Call, force)
+
     member this.EmitLazy(ctx: MethodCtx, e: CExpr) : unit =
         match e with
         | CLocal _
@@ -352,12 +498,14 @@ type private Compiler(name: string) =
         | CLam _ -> this.Emit(ctx, e)
         | CCon(_, _, _, args) when args.IsEmpty -> this.Emit(ctx, e)
         | CForce _ -> this.Emit(ctx, e)
+        | CField((CLocal _ | CGlobal _) as r, i) ->
+            this.Emit(ctx, r)
+            ctx.IL.Emit(OpCodes.Ldc_I4, i)
+            ctx.IL.Emit(OpCodes.Call, lazyField)
         | _ ->
             let free = freeVars e
             let m = this.ThunkMethod(free, e)
-            ctx.IL.Emit(OpCodes.Ldnull)
-            ctx.IL.Emit(OpCodes.Ldftn, m)
-            ctx.IL.Emit(OpCodes.Newobj, func1Ctor)
+            ctx.IL.Emit(OpCodes.Ldsfld, delegateField m func1Ctor)
             emitEnv ctx free
             ctx.IL.Emit(OpCodes.Newobj, thunkCtor)
 
@@ -378,7 +526,7 @@ type private Compiler(name: string) =
         | CPInt i ->
             il.Emit(OpCodes.Ldloc, value)
             this.Emit(ctx, CInt i)
-            il.Emit(OpCodes.Call, prim "Equal")
+            il.Emit(OpCodes.Call, intEquals)
             il.Emit(OpCodes.Brfalse, fail)
         | CPString s ->
             il.Emit(OpCodes.Ldloc, value)
@@ -436,7 +584,27 @@ type private Compiler(name: string) =
         for n, _ in p.Globals do
             globals[n] <- program.DefineField("G_" + n, typeof<obj>, FieldAttributes.Public ||| FieldAttributes.Static)
 
-        let bodies = p.Globals |> List.map (fun (n, e) -> n, this.ThunkMethod([], e))
+        for n, e in p.Globals do
+            match lambdas e with
+            | [], _ -> ()
+            | ps, body ->
+                let m =
+                    program.DefineMethod(n + "_direct", MethodAttributes.Private ||| MethodAttributes.Static, typeof<obj>, Array.create ps.Length typeof<obj>)
+
+                directs[n] <- (m, ps, body)
+
+        let bodies =
+            p.Globals
+            |> List.map (fun (n, e) ->
+                currentGlobal <- n
+
+                match directs.TryGetValue n with
+                | true, (m, ps, body) ->
+                    let vars = Dictionary<VarId, Location>()
+                    ps |> List.iteri (fun i v -> vars[v] <- Param i)
+                    this.EmitTail({ IL = m.GetILGenerator(); Vars = vars }, body)
+                    n, Choice2Of2(this.Curried(m, ps.Length))
+                | _ -> n, Choice1Of2(this.ThunkMethod([], e)))
 
         let cctor = program.DefineTypeInitializer()
         let il = cctor.GetILGenerator()
@@ -446,12 +614,54 @@ type private Compiler(name: string) =
             il.Emit(OpCodes.Call, builtinGet)
             il.Emit(OpCodes.Stsfld, f)
 
-        for n, m in bodies do
+        let bodyDelegates =
+            bodies
+            |> List.map (function
+                | n, Choice1Of2 m -> n, Choice1Of2(delegateField m func1Ctor)
+                | n, Choice2Of2 curried -> n, Choice2Of2 curried)
+
+        for KeyValue(i, f) in ints do
+            if i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) then
+                il.Emit(OpCodes.Ldc_I8, int64 i)
+                il.Emit(OpCodes.Call, intOf)
+            else
+                il.Emit(OpCodes.Ldstr, string i)
+                il.Emit(OpCodes.Call, parseInt)
+
+            il.Emit(OpCodes.Stsfld, f)
+
+        for KeyValue((tag, n, fieldNames), f) in nullaries do
+            il.Emit(OpCodes.Ldc_I4, tag)
+            il.Emit(OpCodes.Ldstr, n)
+            il.Emit(OpCodes.Ldc_I4_0)
+            il.Emit(OpCodes.Newarr, typeof<obj>)
+
+            match fieldNames with
+            | None -> il.Emit(OpCodes.Ldnull)
+            | Some _ ->
+                il.Emit(OpCodes.Ldc_I4_0)
+                il.Emit(OpCodes.Newarr, typeof<string>)
+
+            il.Emit(OpCodes.Newobj, dataCtor)
+            il.Emit(OpCodes.Stsfld, f)
+
+        for KeyValue(m, (f, ctor)) in delegates do
             il.Emit(OpCodes.Ldnull)
             il.Emit(OpCodes.Ldftn, m)
-            il.Emit(OpCodes.Newobj, func1Ctor)
-            il.Emit(OpCodes.Ldnull)
-            il.Emit(OpCodes.Newobj, thunkCtor)
+            il.Emit(OpCodes.Newobj, ctor)
+            il.Emit(OpCodes.Stsfld, f)
+
+        for n, body in bodyDelegates do
+            match body with
+            | Choice1Of2 d ->
+                il.Emit(OpCodes.Ldsfld, d)
+                il.Emit(OpCodes.Ldnull)
+                il.Emit(OpCodes.Newobj, thunkCtor)
+            | Choice2Of2 curried ->
+                il.Emit(OpCodes.Ldnull)
+                il.Emit(OpCodes.Ldsfld, curried)
+                il.Emit(OpCodes.Newobj, closureCtor)
+
             il.Emit(OpCodes.Stsfld, globals[n])
 
         il.Emit(OpCodes.Ret)

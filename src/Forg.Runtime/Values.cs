@@ -29,6 +29,10 @@ public sealed class Thunk
 
     public static Thunk Evaluated(object value) => new(value);
 
+    public bool IsDone => Volatile.Read(ref _state) == Done;
+
+    public object Value => _value!;
+
     public static Thunk FromTask(Task<object> task) => new(_ => Effects.Await(task), null);
 
     public static object Force(object o)
@@ -276,6 +280,9 @@ public static class Prims
 
     public static object IntOf(long v) => Int(new BigInteger(v));
 
+    public static bool IntEquals(object value, object constant) =>
+        ReferenceEquals(value, constant) || value is BigInteger x && constant is BigInteger y && x.Equals(y);
+
     public static readonly object True = true;
     public static readonly object False = false;
 
@@ -353,6 +360,14 @@ public static class Prims
     public static bool IsTrue(object b) => (bool)F(b);
 
     public static object Field(object record, int index) => ((Data)F(record)).Fields[index];
+
+    private static readonly Func<object[]?, object> FieldCode = env => Field(env![0], (int)env[1]);
+
+    public static object LazyField(object record, int index)
+    {
+        var r = record is Thunk t && t.IsDone ? t.Value : record;
+        return r is Data d ? d.Fields[index] : new Thunk(FieldCode, [record, index]);
+    }
 
     public static object Copy(object record)
     {
