@@ -13,7 +13,14 @@ public static class Callbacks
         var invoke = delegateType.GetMethod("Invoke")!;
         var parameters = invoke.GetParameters().Select(p => Expression.Parameter(p.ParameterType, p.Name)).ToArray();
         var fromNet = invoke.GetParameters()
-            .Select(p => (Func<object?, object>)(v => Interop.FromNet(v, p.ParameterType, false, delegateType.Name)))
+            .Select(p =>
+            {
+                var maybe = IsNullable(p);
+                var label = $"The argument {p.Name} of {delegateType.Name}";
+                return (Func<object?, object>)(v => maybe || v is not null
+                    ? Interop.FromNet(v, p.ParameterType, maybe, label)
+                    : throw new ForgRuntimeException($"{label} was null."));
+            })
             .ToArray();
         var args = Expression.NewArrayInit(typeof(object),
             parameters.Select(p => (Expression)Expression.Convert(p, typeof(object))));
@@ -37,6 +44,25 @@ public static class Callbacks
         }
 
         return Expression.Lambda(delegateType, body, parameters).Compile();
+    }
+
+    private static readonly NullabilityInfoContext Nullability = new();
+
+    private static bool IsNullable(ParameterInfo p)
+    {
+        if (Nullable.GetUnderlyingType(p.ParameterType) is not null) return true;
+        if (p.ParameterType.IsValueType) return false;
+        if (p.Member is MethodInfo m && m.DeclaringType is { IsConstructedGenericType: true } owner &&
+            owner.GetGenericTypeDefinition().GetMethod(m.Name)?.GetParameters()[p.Position].ParameterType.IsGenericParameter == true)
+            return false;
+        try
+        {
+            lock (Nullability) return Nullability.Create(p).ReadState == NullabilityState.Nullable;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static object Apply(object function, Func<object?, object>[] fromNet, object?[] args)

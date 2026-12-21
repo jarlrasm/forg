@@ -313,6 +313,31 @@ type Servers() =
         finally
             server.Kill()
 
+    [<Fact>]
+    member _.``a nullable callback argument becomes a Maybe``() =
+        // arrange
+        let seen = ref null
+        let remember = Forg.Runtime.Fn.Of(Func<obj, obj, obj>(fun v w -> seen.Value <- Forg.Runtime.Thunk.Force v; w))
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<Nullable<int>, Threading.Tasks.Task>>, remember) :?> Func<Nullable<int>, Threading.Tasks.Task>
+
+        // act
+        callback.Invoke(Nullable()).Wait()
+
+        // assert
+        Assert.Equal(box Forg.Runtime.Data.Nothing, seen.Value)
+
+    [<Fact>]
+    member _.``null for a callback argument that cannot be null fails the task with a clear message``() =
+        // arrange
+        let ignoreIt = Forg.Runtime.Fn.Of(Func<obj, obj, obj>(fun _ w -> w))
+        let callback = Forg.Runtime.Callbacks.Create(typeof<Func<string, Threading.Tasks.Task>>, ignoreIt) :?> Func<string, Threading.Tasks.Task>
+
+        // act
+        let error = Assert.ThrowsAny<exn>(fun () -> callback.Invoke(null).Wait())
+
+        // assert
+        Assert.Contains("was null", error.InnerException.Message)
+
 type CompileTime() =
     let compile name =
         let file = Path.Combine(dir "programs", name + ".forg")

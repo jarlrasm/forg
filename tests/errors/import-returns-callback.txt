@@ -1,0 +1,10 @@
+-- UNKNOWN .NET MEMBER ---------------- tests/errors/import-returns-callback.forg
+
+The .NET type `IApplicationBuilder` has no member `Build` that forg can use:
+
+3│     IApplicationBuilder.Build
+       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+It exists, but it uses types forg cannot convert: generic methods, `out`
+parameters, pointers, or a delegate that .NET gives back to forg. Delegates can
+only be passed from forg to .NET.

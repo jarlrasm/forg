@@ -1582,12 +1582,15 @@ type Checker(m: Module, target: Prelude.Target) =
                         let all = DotNet.candidates opaque t memberName
 
                         if all.IsEmpty then
-                            let close = suggestions memberName (DotNet.memberNames t)
+                            let names = DotNet.memberNames t
+                            let close = suggestions memberName names |> List.filter (fun n -> n <> memberName)
 
                             fail (
                                 error "UNKNOWN .NET MEMBER" entry.Name.Span
                                     (sprintf "The .NET type %s has no member %s that forg can use:" (code typeName) (code memberName))
                                     (match close with
+                                     | _ when List.contains memberName names ->
+                                         [ Text "It exists, but it uses types forg cannot convert: generic methods, `out` parameters, pointers, or a delegate that .NET gives back to forg. Delegates can only be passed from forg to .NET." ]
                                      | [] -> [ Text "It may not exist, or use types forg cannot convert (generic methods, `out` parameters, pointers)." ]
                                      | xs -> [ Text "These names seem close though:"; Block(String.concat "\n" xs) ])
                                     None

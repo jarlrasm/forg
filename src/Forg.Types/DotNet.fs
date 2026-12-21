@@ -38,24 +38,49 @@ let taskResult (t: System.Type) : System.Type option option =
 let isCallback (t: System.Type) =
     typeof<Delegate>.IsAssignableFrom t && t <> typeof<Delegate> && t <> typeof<MulticastDelegate>
 
-let rec mapType (opaque: System.Type -> Type) (t: System.Type) : Type option =
+let private nullability = NullabilityInfoContext()
+
+let private declaredGeneric (p: ParameterInfo) =
+    match p.Member with
+    | :? MethodInfo as m when m.DeclaringType.IsConstructedGenericType ->
+        let definition = m.DeclaringType.GetGenericTypeDefinition().GetMethod(m.Name)
+        not (isNull definition) && definition.GetParameters().[p.Position].ParameterType.IsGenericParameter
+    | _ -> false
+
+let isNullableParameter (p: ParameterInfo) =
+    not (isNull (Nullable.GetUnderlyingType p.ParameterType))
+    || (not p.ParameterType.IsValueType
+        && not (declaredGeneric p)
+        && (try
+                nullability.Create(p).ReadState = NullabilityState.Nullable
+            with _ ->
+                false))
+
+let rec private mapDirected (toNet: bool) (opaque: System.Type -> Type) (t: System.Type) : Type option =
     let t = Option.ofObj (Nullable.GetUnderlyingType t) |> Option.defaultValue t
 
-    if isCallback t then callbackType opaque t
+    if isCallback t then (if toNet then callbackType opaque t else None)
     elif integers.Contains t then Some tInt
     elif floats.Contains t then Some tFloat
     elif t = typeof<string> || t = typeof<char> then Some tString
     elif t = typeof<bool> then Some tBool
-    elif t.IsArray && t.GetArrayRank() = 1 then mapType opaque (t.GetElementType()) |> Option.map tList
+    elif t.IsArray && t.GetArrayRank() = 1 then mapDirected toNet opaque (t.GetElementType()) |> Option.map tList
     elif t.IsGenericType && listLike.Contains(t.GetGenericTypeDefinition()) then
-        mapType opaque (t.GetGenericArguments()[0]) |> Option.map tList
+        mapDirected toNet opaque (t.GetGenericArguments()[0]) |> Option.map tList
     elif t.IsGenericType || t.IsGenericParameter || t.IsPointer || t.IsByRef || t = typeof<Void> || t = typeof<obj> then None
     elif typeof<Task>.IsAssignableFrom t then None
     else Some(opaque t)
 
 and private callbackType (opaque: System.Type -> Type) (t: System.Type) : Type option =
     let invoke = t.GetMethod "Invoke"
-    let parameters = invoke.GetParameters() |> Array.map (fun p -> if p.ParameterType.IsByRef then None else mapType opaque p.ParameterType)
+
+    let parameters =
+        invoke.GetParameters()
+        |> Array.map (fun p ->
+            if p.ParameterType.IsByRef then None
+            else
+                mapDirected false opaque p.ParameterType
+                |> Option.map (fun ft -> if isNullableParameter p then tMaybe ft else ft))
 
     if parameters |> Array.exists Option.isNone then
         None
@@ -65,12 +90,14 @@ and private callbackType (opaque: System.Type -> Type) (t: System.Type) : Type o
         let result =
             match taskResult invoke.ReturnType with
             | Some None -> Some tEffect
-            | Some(Some r) -> mapType opaque r |> Option.map (fun b -> TFn(TFn(b, tEffect), tEffect))
+            | Some(Some r) -> mapDirected true opaque r |> Option.map (fun b -> TFn(TFn(b, tEffect), tEffect))
             | None -> None
 
         result |> Option.map (fun r -> List.foldBack (fun a acc -> TFn(a, acc)) args r)
 
-let private nullability = NullabilityInfoContext()
+let mapType (opaque: System.Type -> Type) (t: System.Type) : Type option = mapDirected false opaque t
+
+let mapParameterType (opaque: System.Type -> Type) (t: System.Type) : Type option = mapDirected true opaque t
 
 let private frameworkTypes =
     lazy
@@ -153,7 +180,7 @@ let candidates (opaque: System.Type -> Type) (t: System.Type) (name: string) : C
                 Some(Some(if maybe then tMaybe ft else ft), maybe)
 
     let fromParameters kind (m: MemberInfo) (owner: System.Type) (instance: bool) (ps: ParameterInfo[]) (ret: (Type option * bool) option) =
-        let mapped = ps |> Array.map (fun p -> if p.ParameterType.IsByRef || p.IsOut then None else mapType opaque p.ParameterType)
+        let mapped = ps |> Array.map (fun p -> if p.ParameterType.IsByRef || p.IsOut then None else mapParameterType opaque p.ParameterType)
 
         match ret with
         | Some(result, maybe) when mapped |> Array.forall Option.isSome ->

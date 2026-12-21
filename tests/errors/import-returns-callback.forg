@@ -1,0 +1,7 @@
+ImportReturnsCallback = module where [
+  import dotnet "Microsoft.AspNetCore.Builder" where [
+    IApplicationBuilder.Build
+  ];
+
+  main world::World = Console.print "unused" world
+]
