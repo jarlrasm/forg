@@ -1,0 +1,10 @@
+{"name":"forg","lazy":true,"version":0.5,"targets":["dotnet","wasm"],"tags":{}}  not a person: the field "age" is missing
+[1,2500,-0.25,1E+300,"tab\tand \"quotes\" æ 😀",null]  not a person: expected an object, but got [1,2500,-0.25,1E+300,"tab\tand \"quotes\" æ 😀",null]
+{"b":2,"a":1}  not a person: the field "name" is missing
+{"name":"Ada","age":36,"tags":["math","engines"]}  person Ada, 36: {"name":"Ada","age":36,"tags":["math","engines"]}
+{"name":"Ada","age":36.5,"tags":[]}  not a person: expected a whole number, but got 36.5
+{"name":"Ada","tags":[]}  not a person: the field "age" is missing
+"control \u0001 \u001f"  not a person: expected an object, but got "control \u0001 \u001f"
+error: line 1, column 9: expected a string
+error: line 1, column 4: expected `,` or `]`
+error: line 1, column 14: expected `"`, `\` or a character
