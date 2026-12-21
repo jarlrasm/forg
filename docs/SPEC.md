@@ -1306,9 +1306,11 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   - The first test compares `forgc` parsing itself (`compiler/` and `lib/Parsec.forg`, 36 kB) with
     `forg parse` on the same files, both as separate processes.
   - The limit is in `Budget` in the tests. It was 12 times the F# time, was raised to 30 while the compiler was being
-    finished, then lowered to 20 on .NET and 25 on wasm, and is now 10 on .NET. In December 2026 (`compiler/` and
-    `lib/Parsec.forg`, about 400 kB) the ratio was 5.8 on .NET, 19.4 on wasmtime and 6.8 on Node, with other work on
-    the machine. Before the second round of .NET work it was 11.0 on .NET.
+    finished, then lowered to 20 on .NET and 25 on wasm, and is now 7 on .NET and 22 on wasm. In December 2026
+    (`compiler/` and `lib/Parsec.forg`, about 400 kB) the ratio was 4.2 on .NET, 14.7 on wasmtime and 5.1 on Node,
+    with other work on the machine. Before the second round of work it was 11.0 on .NET, 19.6 on wasmtime and 6.1 on
+    Node. Parsec scanning runs of characters in one loop and evaluating its accumulators with postfix `!` helped every
+    target.
   - What made it faster on .NET, found with `dotnet-trace` and by counting the objects each kind of code allocates:
     - Thunks no longer take a lock.
     - `True`/`False`, small integers and constructors without fields are shared values, and integer constants are
@@ -1334,7 +1336,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
       pending, `-1` done, otherwise the id of the thread that runs it. This cut `forgc` parsing itself from 5.2 GB
       to 3.9 GB allocated and from 1.1 GB to 0.9 GB peak memory.
   - Both .NET backends (`src/Forg.Backend.Cil` and `compiler/CilCodegen.forg`) do all of this. `forgc` builds itself
-    on .NET in about 11 s, down from 37 s on the same machine.
+    on .NET in about 10 s, down from 37 s on the same machine.
   - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
   - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
 - **Numbers at introduction:**
