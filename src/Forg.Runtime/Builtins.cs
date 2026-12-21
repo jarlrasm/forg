@@ -199,20 +199,6 @@ public static class Builtins
                 Environment.Exit((int)Int(code));
             },
             sim => Simulation.Exit(Int(code)))),
-
-        ["Http.serve"] = Fn.Of((port, k, w) => Effects.WithResult(w, "Http.serve",
-            () => Http.Serve((int)Int(port)),
-            sim => (null, Data.Nil),
-            k)),
-        ["Http.method"] = Fn.Of(r => ((Request)F(r)).Method),
-        ["Http.path"] = Fn.Of(r => ((Request)F(r)).Path),
-        ["Http.body"] = Fn.Of(r => ((Request)F(r)).Body),
-        ["Http.respond"] = Fn.Of((r, status, text, w) =>
-        {
-            var req = (Request)F(r);
-            return Effects.Do(w, "Http.respond", () => req.Respond((int)Int(status), Str(text)),
-                sim => Simulation.DotNet("Http.respond"), req);
-        }),
     };
 
     private static byte[] Bytes(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();

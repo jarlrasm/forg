@@ -72,7 +72,6 @@ let core =
 let targetOnly =
     let stdin = [ DotNet; Wasi ]
     let files = [ DotNet; Wasi ]
-    let server = [ DotNet ]
     let processes = [ DotNet; Wasi ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
@@ -82,12 +81,7 @@ let targetOnly =
       "File.writeBytes", "String -> List<Int> -> World -> World", files
       "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
-      "Process.exit", "Int -> World -> World", processes
-      "Http.serve", "Int -> (List<Request> -> World -> World) -> World -> World", server
-      "Http.method", "Request -> String", server
-      "Http.path", "Request -> String", server
-      "Http.body", "Request -> String", server
-      "Http.respond", "Request -> Int -> String -> World -> World", server ]
+      "Process.exit", "Int -> World -> World", processes ]
 
 let builtinTypes =
     [ "Int", 0
@@ -99,8 +93,7 @@ let builtinTypes =
       "Maybe", 1
       "Result", 2
       "Event", 0
-      "Ref", 1
-      "Request", 0 ]
+      "Ref", 1 ]
 
 let source =
     """

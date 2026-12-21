@@ -194,42 +194,6 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
         | Ok _ -> failwithf "%s was expected to fail on wasm" name
         | Error ds -> golden (Path.Combine(dir "errors-wasm", name + ".txt")) (Driver.renderDiagnostics false rel source ds)
 
-type Servers() =
-    [<Fact>]
-    member _.``requests arrive as a lazy list and are answered``() =
-        let file = Path.Combine(dir "servers", "counter.forg")
-        let work = workDir "counter"
-
-        let dll =
-            match Driver.build (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
-            | Ok(dll, _) -> dll
-            | Error _ -> failwith "counter.forg did not compile"
-
-        let psi = ProcessStartInfo("dotnet")
-        psi.ArgumentList.Add dll
-        psi.UseShellExecute <- false
-        psi.RedirectStandardOutput <- true
-        psi.RedirectStandardError <- true
-        use server = Process.Start psi
-
-        try
-            use client = new System.Net.Http.HttpClient()
-            let url (path: string) = "http://localhost:18765" + path
-
-            let rec first attempts =
-                try
-                    client.GetStringAsync(url "/a").Result
-                with _ when attempts > 0 ->
-                    Threading.Thread.Sleep 200
-                    first (attempts - 1)
-
-            Assert.Equal("GET /a visitor 1", first 50)
-            let post = client.PostAsync(url "/b", new System.Net.Http.StringContent("hi")).Result
-            Assert.Equal("POST /b visitor 2", post.Content.ReadAsStringAsync().Result)
-            Assert.Equal("GET /c visitor 3", client.GetStringAsync(url "/c").Result)
-        finally
-            server.Kill()
-
 type CallbackRule() =
     let shout =
         Forg.Runtime.Fn.Of(
@@ -261,7 +225,7 @@ type CallbackRule() =
         // assert
         Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
 
-type HttpLibrary() =
+type Servers() =
     [<Fact>]
     member _.``lib/Http serves real requests on ASP.NET Core``() =
         // arrange

@@ -1,4 +1,6 @@
 HttpNotOnWasi = module where [
+  import Http;
+
   main world::World =
-    Http.serve 8080 (requests -> w -> w) world
+    Http.serve 8080 (Http.pureHandler (req -> Http.notFound)) world
 ]

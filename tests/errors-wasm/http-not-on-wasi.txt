@@ -1,14 +1,10 @@
 -- NOT ON THIS TARGET ------------------- tests/errors-wasm/http-not-on-wasi.forg
 
-`Http.serve` does not exist on the `wasi` target:
+The library `Http` has no implementation for wasi:
 
-3│     Http.serve 8080 (requests -> w -> w) world
-       ^^^^^^^^^^
+2│   import Http;
+     ^^^^^^^^^^^
 
-It only exists on: dotnet.
+It supports: dotnet.
 
-Everything in the core library works on every target, but this one needs
-something that not every platform has.
-
-Hint: Use only core builtins in code meant for every target, or pass the effect
-in from target-specific code.
+Hint: Build for a target it supports, or leave Http out of code meant for wasi.
