@@ -82,9 +82,56 @@ Forgc = module where [
       [] -> k DotNet.empty;
       namespaces -> findFramework o (found ->
         match found [
-          Just dir -> readAssemblies dir (Util.distinct (Util.concatMap DotNet.searchOrder namespaces)) [] (assemblies -> k (DotNet.universe assemblies));
+          Just dir -> readAssemblies dir netCore (Util.distinct (Util.concatMap DotNet.searchOrder namespaces)) [] (assemblies ->
+            let u = DotNet.universe assemblies in
+            if Util.all (t::Util.Pair<String, String> -> Util.isJust (DotNet.findType u t.first t.second)) (importedTypes loaded.program) then k u
+            else readFrameworks [Util.pair dir netCore, Util.pair (String.replace netCore aspNetCore dir) aspNetCore] (Map.keys u.loaded) [] (more -> k (DotNet.add u more)));
           Nothing -> w -> Console.printError "forgc: I cannot find the .NET runtime that `import dotnet` reads types from. Pass its folder with `--dotnet <folder>`, like `--dotnet /usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.0`." w ! Process.exit 1
         ])
+    ];
+
+  private netCore = "Microsoft.NETCore.App";
+  private aspNetCore = "Microsoft.AspNetCore.App";
+
+  private importedTypes program::Ast.Module =
+    Util.concatMap (d -> match d [
+      Ast.DImport i -> List.map (e::Ast.Entry -> Util.pair i.namespace (String.slice 0 (Util.indexOf 46 e.entryName.text) e.entryName.text)) i.entries;
+      _ -> []
+    ]) program.decls;
+
+  private readFrameworks folders::List<Util.Pair<String, String>> loadedNames::List<String> done::List<Metadata.Assembly> k =
+    match folders [
+      [] -> k done;
+      [folder, ...rest] -> File.list folder.first (r ->
+        match r [
+          Ok files ->
+            let names = Util.concatMap (f -> if String.endsWith ".dll" f then [String.slice 0 (String.length f - 4) f] else []) files in
+            readAssemblies folder.first folder.second (List.filter (n -> Util.contains n loadedNames == False) names) [] (more ->
+              readFrameworks rest (loadedNames ++ List.map (a::Metadata.Assembly -> a.assemblyName) more) (done ++ more) k);
+          Err _ -> readFrameworks rest loadedNames done k
+        ])
+    ];
+
+  private frameworksFor u::DotNet.Universe imports::Map<String, String> =
+    let used = Util.distinct (Util.concatMap (spec -> List.map (DotNet.frameworkOf u) (specAssemblies spec)) (Map.values imports)) in
+    List.cons netCore (List.filter (f -> f != netCore) used);
+
+  private specAssemblies spec::String =
+    match String.split ";" spec [
+      [_, owner, _, ps, ..._] -> List.map assemblyOfQualified (List.cons owner (List.filter (p -> p != "") (String.split "|" ps)));
+      _ -> []
+    ];
+
+  private assemblyOfQualified name::String = outerAssembly (String.codePoints name) 0 [] [];
+
+  private outerAssembly cs::List<Int> depth::Int current::List<Int> last::List<Int> =
+    match cs [
+      [] -> String.trim (String.fromCodePoints (List.reverse (if current == [] then last else current)));
+      [c, ...rest] ->
+        if c == 91 then outerAssembly rest (depth + 1) [] last
+        else if c == 93 then outerAssembly rest (depth - 1) [] last
+        else if c == 44 && depth == 0 then outerAssembly rest depth [] (if current == [] then last else current)
+        else outerAssembly rest depth (List.cons c current) last
     ];
 
   private frameworkRoots = [
@@ -110,13 +157,13 @@ Forgc = module where [
         ])
     ];
 
-  private readAssemblies dir::String names::List<String> done::List<Metadata.Assembly> k =
+  private readAssemblies dir::String framework::String names::List<String> done::List<Metadata.Assembly> k =
     match names [
       [] -> k (List.reverse done);
       [name, ...rest] -> File.readBytes (dir ++ "/" ++ name ++ ".dll") (r ->
         match r [
-          Ok bytes -> readAssemblies dir rest (List.cons (Metadata.read name bytes) done) k;
-          Err _ -> readAssemblies dir rest done k
+          Ok bytes -> if Metadata.isManaged bytes then readAssemblies dir framework rest (List.cons (Metadata.read name framework bytes) done) k else readAssemblies dir framework rest done k;
+          Err _ -> readAssemblies dir framework rest done k
         ])
     ];
 
@@ -128,14 +175,14 @@ Forgc = module where [
       Err ds -> report loaded.sources ds
     ];
 
-  Compiled = type | Compiled Core.Program List<Diagnostic> | Failed List<Diagnostic>;
+  Compiled = type | Compiled Core.Program List<Diagnostic> List<String> | Failed List<Diagnostic>;
 
   private compileProgram o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check o.target u loaded.program [
       Ok c ->
         let optimized = PartialEval.optimize (Core.lower c) in
         match optimized.errors [
-          [] -> Compiled (Strictness.annotate optimized.program) optimized.warnings;
+          [] -> Compiled (Strictness.annotate optimized.program) optimized.warnings (frameworksFor u c.imports);
           errors -> Failed (errors ++ optimized.warnings)
         ];
       Err ds -> Failed ds
@@ -149,7 +196,7 @@ Forgc = module where [
 
   private checkOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match compileProgram o u loaded [
-      Compiled program warnings -> w ->
+      Compiled program warnings _ -> w ->
         let notRun = List.length (List.filter (d::Diagnostic -> d.title == "TEST NOT RUN") warnings) in
         let tests = List.length program.tests - notRun in
         let passed = (if tests > 0 then " {plural tests "test"} passed." else "") ++ (if notRun > 0 then " {plural notRun "test"} not run." else "") in
@@ -160,25 +207,25 @@ Forgc = module where [
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w ! Process.exit 1
     else match compileProgram o u loaded [
-      Compiled program warnings -> w -> printWarnings loaded.sources warnings w ! emitProgram o loaded program;
+      Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w ! emitProgram o loaded program frameworks;
       Failed ds -> report loaded.sources ds
     ];
 
-  private emitProgram o::Options loaded::Modules.Loaded program::Core.Program =
+  private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
     if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then
       report loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
         "This module has no `main` definition, so there is nothing to run." []
         (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
     else if o.target == "wasi" then emitWasm o loaded program
-    else emitDotnet o program;
+    else emitDotnet o program frameworks;
 
-  private emitDotnet o::Options program::Core.Program =
+  private emitDotnet o::Options program::Core.Program frameworks::List<String> =
     File.readBytes o.runtime (r ->
       match r [
         Ok runtime ->
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
           File.writeBytes dll (CilCodegen.compile program)
-            ! File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") CilCodegen.runtimeConfig
+            ! File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") (CilCodegen.runtimeConfig frameworks)
             ! File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
             ! Console.print "Built {dll}";
         Err _ -> w -> Console.printError "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`." w ! Process.exit 1

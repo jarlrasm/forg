@@ -605,6 +605,21 @@ Eval = module where [
           Nothing -> nil
         ])));
 
+  private simulateValue input::Value eff::Value =
+    strings input |> andThen (lines -> newRef nothing |> andThen (r -> refOf r |> andThen (cell -> get |> andThen (s::St ->
+      let id = s.next + 1 in
+      let continuation = VFn (Native (v -> ret (VFn (Native (w ->
+        readRef cell |> andThen (current -> whnf current |> andThen (c ->
+          match c [
+            VData 1 "Nothing" _ _ -> writeRef cell (just v);
+            _ -> ret True
+          ])) |> next (ret w)))))) in
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False } :: Sim) x.sims })
+        |> next (call eff continuation)
+        |> andThen (f -> call f (VWorld id))
+        |> andThen whnf
+        |> next (readRef cell)))));
+
   private refOf v::Value = whnf v |> andThen (x -> match x [ VRef i -> ret i; _ -> crash "Internal error: expected a Ref." ]);
 
   private newRef v::Value = get |> andThen (s::St -> modify (x::St -> { x | next = s.next + 1, refs = Map.insert (s.next + 1) v x.refs }) |> next (ret (VRef (s.next + 1))));
@@ -715,6 +730,7 @@ Eval = module where [
       "List.take" -> int a |> andThen (n -> lazyTake n b);
       "List.cons" -> ret (cons a b);
       "simulate" -> simulate a b;
+      "simulateValue" -> simulateValue a b;
       "Console.print" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
       "Console.printError" -> effect b (sim::Sim -> str a |> map (t -> Util.pair (Just (event 7 "PrintError" [VStr t])) sim));
       "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) sim));

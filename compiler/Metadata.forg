@@ -7,6 +7,7 @@ Metadata = module where [
 
   Assembly = type
     assemblyName::String,
+    frameworkName::String,
     asmBytes::Bytes,
     stringHeap::Int,
     blobHeap::Int,
@@ -28,6 +29,7 @@ Metadata = module where [
   assemblyRef = 35;
   exportedType = 39;
   nestedClass = 41;
+  interfaceImpl = 9;
 
   typeDefOrRef = [typeDef, typeRef, typeSpec];
   private hasConstant = [field, param, property];
@@ -152,7 +154,18 @@ Metadata = module where [
 
   private bitsOf v::Int n::Int = if n == 0 then [] else List.cons (Util.floorMod v 2) (bitsOf (Util.floorDiv v 2) (n - 1));
 
-  read name::String b::Bytes =
+  isManaged b::Bytes =
+    Bytes.length b > 64 && u8 b 0 == 77 && u8 b 1 == 90 && managedAt b (u32 b 60);
+
+  private managedAt b::Bytes pe::Int =
+    if pe + 248 > Bytes.length b then False
+    else if u8 b pe != 80 || u8 b (pe + 1) != 69 then False
+    else
+      let optional = pe + 24 in
+      let directories = if u16 b optional == 523 then optional + 112 else optional + 96 in
+      directories + 120 <= Bytes.length b && u32 b (directories + 14 * 8) != 0;
+
+  read name::String framework::String b::Bytes =
     let pe = u32 b 60 in
     let sectionCount = u16 b (pe + 6) in
     let optional = pe + 24 in
@@ -183,6 +196,7 @@ Metadata = module where [
         Util.pair (acc.first + rows * rowSize) (Map.insert t info acc.second)) (Util.pair first Map.empty) ids in
     ({
       assemblyName = name,
+      frameworkName = framework,
       asmBytes = b,
       stringHeap = streamAt "#Strings",
       blobHeap = streamAt "#Blob",

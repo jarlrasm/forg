@@ -1182,13 +1182,29 @@ Testene kjøres med `dotnet test`. Golden-filene oppdateres med `FORG_UPDATE_GOL
   - **Hvilke dll-er:** bare når programmet har `import dotnet`, og da i rekkefølgen F#-kompilatoren bruker:
     `System.Private.CoreLib`, navnerommet selv, `System.Runtime`, `System.Console`, `System.Collections`,
     `System.Net.Http` og `System.Text.Json`.
+    - Mangler en importert type der, leser `forgc` alle dll-ene i `Microsoft.NETCore.App` og
+      `Microsoft.AspNetCore.App` (samme versjon). Det tilsvarer indeksen over rammeverket i `DotNet.fs`.
     - Typer som er videresendt (`ExportedType`), følges til assemblyen der de er definert.
+    - Filer som ikke er .NET-assemblies, hoppes over.
+  - **Callbacks (§9.2):**
+    - Et delegatparameter blir en forg-funksjon når delegaten gir `Task` eller `Task<T>`.
+    - Typeargumentene til generiske delegater (`Func<HttpContext, Task>`) settes inn i `Invoke`.
+    - Delegater som .NET gir tilbake, kan ikke brukes.
+  - **Grensesnitt:** Medlemmene hentes fra grensesnittet og alle grensesnittene det arver, med typeargumentene satt
+    inn (`IHeaderDictionary.Keys` fra `IDictionary<string, StringValues>`).
+  - **Overloads og feilmeldinger:**
+    - Et medlem med `::` kan snevres inn til en subtype av parameteren (`TextWriter.Write :: StringWriter -> …`).
+    - Navn med `get_` og `set_` kan importeres.
+    - `char` rangeres sist blant overloads.
+    - Et medlem som finnes, men ikke kan brukes, får sin egen forklaring.
+  - `runtimeconfig.json` tar med `Microsoft.AspNetCore.App` når programmet bruker typer derfra.
   - Semantikken er den samme som i `DotNet.fs`:
     - Arvede instansmedlemmer er med, og et medlem som overstyres, telles bare én gang.
     - Overloads sorteres stabilt etter den samme rangeringen, i metadata-rekkefølge.
     - `Maybe` kommer fra `NullableAttribute`, `NullableContextAttribute` og `MaybeNullAttribute`.
   - Runtimen binder medlemmet med en spec-streng som `Interop.cs` leser. Typene står der med enkle assemblynavn
     (`System.Math, System.Private.CoreLib`), som `Type.GetType` godtar.
+  - `simulateValue` finnes nå også i evaluatoren i `forgc`, så testene i `lib/Http` kjøres ved kompilering.
   - **Ved kompilering** kan ikke `forgc` kalle .NET. En global som trenger det, regnes ut når programmet kjører. En
     test som trenger det, blir ikke kjørt, og `forgc` gir advarselen `TEST NOT RUN`.
   - Wasm-runtimen løser nå opp absolutte stier mot mappene som er forhåndsåpnet. Med `wasmtime --dir /usr/lib/dotnet`
