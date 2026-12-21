@@ -6,6 +6,7 @@ Check = module where [
   import Exhaustive;
   import Modules;
   import Diagnostics exposing [ Diagnostic; Span ];
+  import DotNet;
   import Types exposing [ Type; Scheme; Constraint; Failure; Unifier; Step; Printer ];
 
   CtorInfo = type ctorName::String, ctorType::String, tag::Int, arity::Int, siblings::List<Exhaustive.Sibling>, ctorScheme::Scheme, hidden::Bool;
@@ -52,6 +53,7 @@ Check = module where [
     sigAbstract::Map<String, List<String>>,
     aliases::Map<String, AliasDef>,
     opaqueTypes::Map<String, Type>,
+    dotnetTypes::Map<String, String>,
     imports::Map<String, String>,
     memberAccess::Map<String, Util.Pair<String, Int>>,
     moduleOf::Map<String, RecordInfo>,
@@ -1523,14 +1525,170 @@ Check = module where [
           _ -> if Util.contains x.target targets then x.notOnTarget else Map.insert name targets x.notOnTarget
         ] }));
 
-  private declareImports decls::List<Ast.Decl> =
+  private declareImports u::DotNet.Universe decls::List<Ast.Decl> =
     Types.each (d -> match d [
       Ast.DImport imp -> Types.each (entry::Ast.Entry ->
-          report (error "NOT SUPPORTED YET" entry.entryName.span "forgc cannot import from .NET yet:" [] Nothing)
-            |> Types.next (modify (x::St -> { x | builtins = Map.insert entry.entryName.text (Types.mono Types.Unknown) x.builtins, builtinOrder = x.builtinOrder ++ [entry.entryName.text] })))
+          importEntry u imp.namespace entry
+            |> catching (diagnostic -> report diagnostic |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown))))
         imp.entries;
       _ -> ret True
     ]) decls;
+
+  private setBuiltin name::String scheme::Scheme =
+    modify (x::St -> { x | builtins = Map.insert name scheme x.builtins, builtinOrder = if Map.member name x.builtins then x.builtinOrder else x.builtinOrder ++ [name] });
+
+  private opaqueNet name::String full::String =
+    state |> Types.andThen (s::St ->
+      match Map.get name s.dotnetTypes [
+        Just existing -> ret (if existing == full then Types.Con name [] else Types.Con full []);
+        Nothing ->
+          if Map.member name s.typeArity then ret (Types.Con name [])
+          else modify (x::St -> { x | dotnetTypes = Map.insert name full x.dotnetTypes }) |> Types.next (setTypeArity name 0) |> Types.next (ret (Types.Con name []))
+      ]);
+
+  private netType m::DotNet.Mapped =
+    match m [
+      DotNet.MInt -> ret Types.tInt;
+      DotNet.MFloat -> ret Types.tFloat;
+      DotNet.MString -> ret Types.tString;
+      DotNet.MBool -> ret Types.tBool;
+      DotNet.MList x -> netType x |> Types.map Types.tList;
+      DotNet.MOpaque name full -> opaqueNet name full;
+      DotNet.MMaybe x -> netType x |> Types.map Types.tMaybe;
+      DotNet.MEffect -> ret Types.tEffect;
+      DotNet.MTaskOf x -> netType x |> Types.map (b -> Types.Fn (Types.Fn b Types.tEffect) Types.tEffect);
+      DotNet.MFn a r -> netType a |> Types.andThen (ta -> netType r |> Types.map (tr -> Types.Fn ta tr))
+    ];
+
+  private netTypes ms::List<DotNet.Mapped> =
+    match ms [
+      [] -> ret [];
+      [m, ...rest] -> netType m |> Types.andThen (x -> netTypes rest |> Types.map (xs -> List.cons x xs))
+    ];
+
+  Typed = type typedCandidate::DotNet.Candidate, typedParams::List<Type>, typedResult::Maybe<Type>, plain::Type;
+
+  private typed c::DotNet.Candidate =
+    netTypes c.mappedParams |> Types.andThen (ps ->
+      (match c.mappedResult [
+        Just r -> netType r |> Types.map (t -> Just (if c.isMaybe then Types.tMaybe t else t));
+        Nothing -> ret Nothing
+      ]) |> Types.map (r -> ({ typedCandidate = c, typedParams = ps, typedResult = r, plain = arrowsTo ps (Util.withDefault Types.tWorld r) } :: Typed)));
+
+  private typedAll cs::List<DotNet.Candidate> =
+    match cs [
+      [] -> ret [];
+      [c, ...rest] -> typed c |> Types.andThen (x -> typedAll rest |> Types.map (xs -> List.cons x xs))
+    ];
+
+  private arrowsTo ps::List<Type> result::Type = List.foldl (p acc -> Types.Fn p acc) result (List.reverse ps);
+
+  private distinctBy key xs = distinctFrom key xs Set.empty [];
+
+  private distinctFrom key xs seen acc =
+    match xs [
+      [] -> List.reverse acc;
+      [x, ...rest] -> let k = key x in if Set.member k seen then distinctFrom key rest seen acc else distinctFrom key rest (Set.insert k seen) (List.cons x acc)
+    ];
+
+  private importEntry u::DotNet.Universe ns::String entry::Ast.Entry =
+    let entryText = entry.entryName.text in
+    let dot = Util.indexOf 46 entryText in
+    let typeName = String.slice 0 dot entryText in
+    let memberName = String.slice (dot + 1) (String.length entryText) entryText in
+    match DotNet.findType u ns typeName [
+      Nothing -> fail (error "UNKNOWN .NET TYPE" entry.entryName.span "I cannot find a .NET type {code typeName} in the namespace {code ns}:" []
+        (Just "Check the spelling, and that the type is public and part of the .NET framework."));
+      Just t ->
+        match DotNet.candidates u t memberName [
+          [] ->
+            let names = DotNet.memberNames u t in
+            let close = List.filter (n -> n != memberName) (Diagnostics.suggestions memberName names) in
+            fail (error "UNKNOWN .NET MEMBER" entry.entryName.span "The .NET type {code typeName} has no member {code memberName} that forg can use:"
+              (if Util.contains memberName names then
+                [text "It exists, but it uses types forg cannot convert: generic methods, `out` parameters, pointers, or a delegate that .NET gives back to forg. Delegates can only be passed from forg to .NET."]
+              else match close [
+                [] -> [text "It may not exist, or use types forg cannot convert (generic methods, `out` parameters, pointers)."];
+                xs -> [text "These names seem close though:", block (String.join "\n" xs)]
+              ])
+              Nothing);
+          found -> typedAll found |> Types.andThen (all -> Types.unifier |> Types.andThen (un ->
+            let describe = c::Typed -> Types.showIn un c.plain in
+            choose u entry entryText all describe |> Types.andThen (choice::Util.Pair<Typed, Bool> ->
+              let chosen = choice.first in
+              if entry.isPure && chosen.typedResult == Nothing then
+                fail (error "PURE WITHOUT RESULT" entry.entrySpan "{code entryText} does not return anything, so it cannot be `pure`:"
+                  [text "A pure function is only useful for its result. Something that returns nothing is only useful for its effect."]
+                  (Just "Remove `pure`, so that it becomes an effect that runs when the World does."))
+              else
+                let forgType = match chosen.typedResult [
+                  Just r -> if entry.isPure then arrowsTo chosen.typedParams (if choice.second then Types.tResult r Types.tString else r)
+                    else arrowsTo chosen.typedParams (Types.Fn (Types.Fn (Types.tResult r Types.tString) Types.tEffect) Types.tEffect);
+                  Nothing -> arrowsTo chosen.typedParams Types.tEffect
+                ] in
+                setBuiltin entryText (Types.mono forgType)
+                  |> Types.next (modify (x::St -> { x | imports = Map.insert entryText (DotNet.spec u chosen.typedCandidate entry.isPure choice.second) x.imports })))))
+        ]
+    ];
+
+  private choose u::DotNet.Universe entry::Ast.Entry entryText::String all::List<Typed> describe =
+    match entry.entryType [
+      Just te -> flexible Map.empty te |> Types.andThen (c::Converted -> Types.arrows c.converted |> Types.andThen (pr::Util.Pair<List<Type>, Type> ->
+        Types.resolve pr.second |> Types.andThen (result ->
+          let wrapped = entry.isPure && (match result [ Types.Con "Result" [_, Types.Con "String" []] -> True; _ -> False ]) in
+          let plainWanted = if wrapped then (match result [ Types.Con "Result" [r, _] -> arrowsTo pr.first r; _ -> c.converted ]) else c.converted in
+          Types.resolve plainWanted |> Types.andThen (wanted ->
+            narrowedAll u all wanted |> Types.andThen (ms ->
+              match ms [
+                [m, ..._] -> ret (Util.pair m wrapped);
+                [] -> fail (error "NO MATCHING .NET OVERLOAD" (Ast.typeSpan te) "None of the overloads of {code entryText} has this type:"
+                  [text "The ones forg can use are:", block (String.join "\n" (Util.distinct (List.map describe all)))]
+                  (Just "Write one of them after `::`. For a pure function, `Result<a, String>` as the result turns exceptions into `Err`."))
+              ])))));
+      Nothing -> match distinctBy describe all [
+        [one] -> ret (Util.pair one False);
+        many ->
+          let first = match many [ [f, ..._] -> describe f; [] -> "" ] in
+          fail (error "AMBIGUOUS .NET MEMBER" entry.entryName.span "{code entryText} has several overloads, so I need to know which one you mean:"
+            [block (String.join "\n" (List.map describe many))]
+            (Just "Add the type of the one you want, like `{entryText} :: {first}`."))
+      ]
+    ];
+
+  private narrowedAll u::DotNet.Universe all::List<Typed> wanted::Type =
+    match all [
+      [] -> ret [];
+      [c, ...rest] -> narrowed u c wanted |> Types.andThen (m -> narrowedAll u rest wanted |> Types.map (ms -> Util.maybeToList m ++ ms))
+    ];
+
+  private narrowed u::DotNet.Universe c::Typed wanted::Type =
+    Types.arrows c.plain |> Types.andThen (have::Util.Pair<List<Type>, Type> -> Types.arrows wanted |> Types.andThen (want::Util.Pair<List<Type>, Type> ->
+      resolveAll have.first |> Types.andThen (hs -> resolveAll want.first |> Types.andThen (ws ->
+        Types.resolve have.second |> Types.andThen (hr -> Types.resolve want.second |> Types.andThen (wr -> state |> Types.map (s::St ->
+          if List.length hs == List.length ws && hr == wr && Util.all (p::Util.Pair<Type, Type> -> fits u s p.first p.second) (Util.zip hs ws)
+          then Just { c | typedParams = List.take (List.length c.typedParams) ws }
+          else Nothing)))))));
+
+  private resolveAll ts::List<Type> =
+    match ts [
+      [] -> ret [];
+      [t, ...rest] -> Types.resolve t |> Types.andThen (x -> resolveAll rest |> Types.map (xs -> List.cons x xs))
+    ];
+
+  private fits u::DotNet.Universe s::St have::Type want::Type =
+    have == want || (match have [
+      Types.Con h [] -> match want [
+        Types.Con w [] -> match Map.get h s.dotnetTypes [
+          Just ht -> match Map.get w s.dotnetTypes [
+            Just wt -> DotNet.assignable u ht wt;
+            Nothing -> False
+          ];
+          Nothing -> False
+        ];
+        _ -> False
+      ];
+      _ -> False
+    ]);
 
   private checkTests env::Env decls::List<Ast.Decl> =
     let testEnv = { env | typeVars = Map.empty, implicitParams = [] } in
@@ -1667,11 +1825,11 @@ Check = module where [
 
   private unknownArg = ({ argName = "?", args = [] } :: ImplicitArg);
 
-  private checkAll program::Ast.Module =
+  private checkAll u::DotNet.Universe program::Ast.Module =
     let decls = program.decls in
     Types.setLevel 0
       |> Types.next (declareTypes decls)
-      |> Types.next (declareImports decls)
+      |> Types.next (declareImports u decls)
       |> Types.next (Types.each (b::Prelude.Builtin -> declareBuiltin b.name b.signature b.targets) Prelude.builtins)
       |> Types.next (inferGroup emptyEnv decls)
       |> Types.andThen (env::Env ->
@@ -1685,15 +1843,15 @@ Check = module where [
     diagnostics = [], ctors = Map.empty, ctorOrder = [], records = Map.empty, recordOrder = [], typeArity = Map.empty, typeOrder = [],
     fieldIndex = Map.empty, recordOf = Map.empty, globals = Map.empty, builtins = Map.empty, builtinOrder = [], notOnTarget = Map.empty,
     skolemId = 0, tries = [], signatures = Map.empty, preludeRecords = Set.empty, recordHint = Nothing, sigAbstract = Map.empty,
-    aliases = Map.empty, opaqueTypes = Map.empty, imports = Map.empty, memberAccess = Map.empty, moduleOf = Map.empty, pendingRev = [],
+    aliases = Map.empty, opaqueTypes = Map.empty, dotnetTypes = Map.empty, imports = Map.empty, memberAccess = Map.empty, moduleOf = Map.empty, pendingRev = [],
     implicitSlots = Map.empty, operatorSlots = Map.empty, deferredRev = [], deferredCount = 0, implicitModules = [], serial = 0,
     target = target,
     topLevelNames = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) program.decls
   } :: St);
 
-  check target::String m::Ast.Module =
+  check target::String u::DotNet.Universe m::Ast.Module =
     let program = { m | decls = Parse.parseDecls "<prelude>" Prelude.source ++ m.decls } in
-    match Types.runStep (checkAll program) (Types.emptyUnifier (initialState target program)) [
+    match Types.runStep (checkAll u program) (Types.emptyUnifier (initialState target program)) [
       Types.Failed _ u -> Err u.checker.diagnostics;
       Types.Done chosen u ->
         let s = u.checker in

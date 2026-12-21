@@ -1,0 +1,278 @@
+Metadata = module where [
+  import Util;
+  import Binary;
+  import Pe exposing [ Column ];
+
+  TableInfo = type tableRows::Int, tableStart::Int, rowSize::Int, columnOffsets::List<Int>, columnSizes::List<Int>;
+
+  Assembly = type
+    assemblyName::String,
+    frameworkName::String,
+    asmBytes::Bytes,
+    stringHeap::Int,
+    blobHeap::Int,
+    tableInfo::Map<Int, TableInfo>;
+
+  module_ = 0;
+  typeRef = 1;
+  typeDef = 2;
+  field = 4;
+  methodDef = 6;
+  param = 8;
+  memberRef = 10;
+  customAttribute = 12;
+  propertyMap = 21;
+  property = 23;
+  methodSemantics = 24;
+  typeSpec = 27;
+  assembly = 32;
+  assemblyRef = 35;
+  exportedType = 39;
+  nestedClass = 41;
+  interfaceImpl = 9;
+
+  typeDefOrRef = [typeDef, typeRef, typeSpec];
+  private hasConstant = [field, param, property];
+  hasCustomAttribute = [methodDef, field, typeRef, typeDef, param, 9, memberRef, module_, 14, property, 20, 17, 26, typeSpec, assembly, assemblyRef, 38, exportedType, 40, 42, 44, 43];
+  private hasFieldMarshal = [field, param];
+  private hasDeclSecurity = [typeDef, methodDef, assembly];
+  memberRefParent = [typeDef, typeRef, 26, methodDef, typeSpec];
+  private hasSemantics = [20, property];
+  private methodDefOrRef = [methodDef, memberRef];
+  private memberForwarded = [field, methodDef];
+  implementation = [38, assemblyRef, exportedType];
+  customAttributeType = [-1, -1, methodDef, memberRef, -1];
+  resolutionScope = [module_, 26, assemblyRef, typeRef];
+  private typeOrMethodDef = [typeDef, methodDef];
+
+  private schema t::Int =
+    match t [
+      0 -> [Pe.U16, Pe.StrIdx, Pe.GuidIdx, Pe.GuidIdx, Pe.GuidIdx];
+      1 -> [Pe.CodedIdx resolutionScope, Pe.StrIdx, Pe.StrIdx];
+      2 -> [Pe.U32, Pe.StrIdx, Pe.StrIdx, Pe.CodedIdx typeDefOrRef, Pe.TableIdx field, Pe.TableIdx methodDef];
+      3 -> [Pe.TableIdx field];
+      4 -> [Pe.U16, Pe.StrIdx, Pe.BlobIdx];
+      5 -> [Pe.TableIdx methodDef];
+      6 -> [Pe.U32, Pe.U16, Pe.U16, Pe.StrIdx, Pe.BlobIdx, Pe.TableIdx param];
+      7 -> [Pe.TableIdx param];
+      8 -> [Pe.U16, Pe.U16, Pe.StrIdx];
+      9 -> [Pe.TableIdx typeDef, Pe.CodedIdx typeDefOrRef];
+      10 -> [Pe.CodedIdx memberRefParent, Pe.StrIdx, Pe.BlobIdx];
+      11 -> [Pe.U16, Pe.CodedIdx hasConstant, Pe.BlobIdx];
+      12 -> [Pe.CodedIdx hasCustomAttribute, Pe.CodedIdx customAttributeType, Pe.BlobIdx];
+      13 -> [Pe.CodedIdx hasFieldMarshal, Pe.BlobIdx];
+      14 -> [Pe.U16, Pe.CodedIdx hasDeclSecurity, Pe.BlobIdx];
+      15 -> [Pe.U16, Pe.U32, Pe.TableIdx typeDef];
+      16 -> [Pe.U32, Pe.TableIdx field];
+      17 -> [Pe.BlobIdx];
+      18 -> [Pe.TableIdx typeDef, Pe.TableIdx 20];
+      19 -> [Pe.TableIdx 20];
+      20 -> [Pe.U16, Pe.StrIdx, Pe.CodedIdx typeDefOrRef];
+      21 -> [Pe.TableIdx typeDef, Pe.TableIdx property];
+      22 -> [Pe.TableIdx property];
+      23 -> [Pe.U16, Pe.StrIdx, Pe.BlobIdx];
+      24 -> [Pe.U16, Pe.TableIdx methodDef, Pe.CodedIdx hasSemantics];
+      25 -> [Pe.TableIdx typeDef, Pe.CodedIdx methodDefOrRef, Pe.CodedIdx methodDefOrRef];
+      26 -> [Pe.StrIdx];
+      27 -> [Pe.BlobIdx];
+      28 -> [Pe.U16, Pe.CodedIdx memberForwarded, Pe.StrIdx, Pe.TableIdx 26];
+      29 -> [Pe.U32, Pe.TableIdx field];
+      30 -> [Pe.U32, Pe.U32];
+      31 -> [Pe.U32];
+      32 -> [Pe.U32, Pe.U16, Pe.U16, Pe.U16, Pe.U16, Pe.U32, Pe.BlobIdx, Pe.StrIdx, Pe.StrIdx];
+      33 -> [Pe.U32];
+      34 -> [Pe.U32, Pe.U32, Pe.U32];
+      35 -> [Pe.U16, Pe.U16, Pe.U16, Pe.U16, Pe.U32, Pe.BlobIdx, Pe.StrIdx, Pe.StrIdx, Pe.BlobIdx];
+      36 -> [Pe.U32, Pe.TableIdx assemblyRef];
+      37 -> [Pe.U32, Pe.U32, Pe.U32, Pe.TableIdx assemblyRef];
+      38 -> [Pe.U32, Pe.StrIdx, Pe.BlobIdx];
+      39 -> [Pe.U32, Pe.U32, Pe.StrIdx, Pe.StrIdx, Pe.CodedIdx implementation];
+      40 -> [Pe.U32, Pe.U32, Pe.StrIdx, Pe.CodedIdx implementation];
+      41 -> [Pe.TableIdx typeDef, Pe.TableIdx typeDef];
+      42 -> [Pe.U16, Pe.U16, Pe.CodedIdx typeOrMethodDef, Pe.StrIdx];
+      43 -> [Pe.CodedIdx methodDefOrRef, Pe.BlobIdx];
+      44 -> [Pe.TableIdx 42, Pe.CodedIdx typeDefOrRef];
+      _ -> []
+    ];
+
+  u8 b::Bytes at::Int = Bytes.get at b;
+
+  little b::Bytes at::Int n::Int = if n == 0 then 0 else u8 b at + 256 * little b (at + 1) (n - 1);
+
+  u16 b::Bytes at::Int = little b at 2;
+  u32 b::Bytes at::Int = little b at 4;
+
+  Section = type virtualAddress::Int, virtualSize::Int, rawPointer::Int;
+
+  private sections b::Bytes at::Int count::Int =
+    if count == 0 then []
+    else List.cons ({ virtualAddress = u32 b (at + 12), virtualSize = u32 b (at + 8), rawPointer = u32 b (at + 20) } :: Section) (sections b (at + 40) (count - 1));
+
+  private offsetOf ss::List<Section> rva::Int =
+    match Util.find (s::Section -> rva >= s.virtualAddress && rva < s.virtualAddress + Util.max s.virtualSize 1) ss [
+      Just s -> rva - s.virtualAddress + s.rawPointer;
+      Nothing -> rva
+    ];
+
+  Stream = type streamName::String, streamOffset::Int, streamSize::Int;
+
+  private cString b::Bytes at::Int = String.fromCodePoints (decodeUtf8 (cBytes b at []));
+
+  private cBytes b::Bytes at::Int acc::List<Int> =
+    match u8 b at [
+      0 -> List.reverse acc;
+      c -> cBytes b (at + 1) (List.cons c acc)
+    ];
+
+  decodeUtf8 bs::List<Int> =
+    match bs [
+      [] -> [];
+      [c, ...rest] ->
+        if c < 128 then List.cons c (decodeUtf8 rest)
+        else if c < 224 then continuation (c - 192) 1 rest
+        else if c < 240 then continuation (c - 224) 2 rest
+        else continuation (c - 240) 3 rest
+    ];
+
+  private continuation value::Int count::Int rest::List<Int> =
+    if count == 0 then List.cons value (decodeUtf8 rest)
+    else match rest [
+      [] -> [value];
+      [c, ...more] -> continuation (value * 64 + c - 128) (count - 1) more
+    ];
+
+  private streams b::Bytes root::Int at::Int count::Int =
+    if count == 0 then []
+    else
+      let name = cString b (at + 8) in
+      let next = at + 8 + Binary.align 4 (String.length name + 1) in
+      List.cons ({ streamName = name, streamOffset = root + u32 b at, streamSize = u32 b (at + 4) } :: Stream) (streams b root next (count - 1));
+
+  private present valid::List<Int> = Util.concatMap (ib::Util.Pair<Int, Int> -> if ib.second == 1 then [ib.first] else []) (Util.indexed valid);
+
+  private bits b::Bytes at::Int = Util.concatMap (i -> bitsOf (u8 b (at + i)) 8) (List.range 0 7);
+
+  private bitsOf v::Int n::Int = if n == 0 then [] else List.cons (Util.floorMod v 2) (bitsOf (Util.floorDiv v 2) (n - 1));
+
+  isManaged b::Bytes =
+    Bytes.length b > 64 && u8 b 0 == 77 && u8 b 1 == 90 && managedAt b (u32 b 60);
+
+  private managedAt b::Bytes pe::Int =
+    if pe + 248 > Bytes.length b then False
+    else if u8 b pe != 80 || u8 b (pe + 1) != 69 then False
+    else
+      let optional = pe + 24 in
+      let directories = if u16 b optional == 523 then optional + 112 else optional + 96 in
+      directories + 120 <= Bytes.length b && u32 b (directories + 14 * 8) != 0;
+
+  read name::String framework::String b::Bytes =
+    let pe = u32 b 60 in
+    let sectionCount = u16 b (pe + 6) in
+    let optional = pe + 24 in
+    let optionalSize = u16 b (pe + 20) in
+    let directories = if u16 b optional == 523 then optional + 112 else optional + 96 in
+    let ss = sections b (optional + optionalSize) sectionCount in
+    let cli = offsetOf ss (u32 b (directories + 14 * 8)) in
+    let root = offsetOf ss (u32 b (cli + 8)) in
+    let versionLength = u32 b (root + 12) in
+    let streamList = streams b root (root + 20 + versionLength) (u16 b (root + 18 + versionLength)) in
+    let streamAt = n::String -> Util.withDefault 0 (Util.find (s::Stream -> s.streamName == n) streamList |> (m -> match m [ Just s -> Just s.streamOffset; Nothing -> Nothing ])) in
+    let tablesAt = match streamAt "#~" [ 0 -> streamAt "#-"; o -> o ] in
+    let heapSizes = u8 b (tablesAt + 6) in
+    let ids = present (bits b (tablesAt + 8)) in
+    let counts = List.foldl (ii::Util.Pair<Int, Int> acc -> Map.insert ii.second (u32 b (tablesAt + 24 + 4 * ii.first)) acc) Map.empty (Util.indexed ids) in
+    let sizes = ({
+      rowCounts = counts,
+      wideStrings = Util.floorMod heapSizes 2 == 1,
+      wideGuids = Util.floorMod (Util.floorDiv heapSizes 2) 2 == 1,
+      wideBlobs = Util.floorMod (Util.floorDiv heapSizes 4) 2 == 1
+    } :: Pe.Sizes) in
+    let first = tablesAt + 24 + 4 * List.length ids in
+    let infos = List.foldl (t acc::Util.Pair<Int, Map<Int, TableInfo>> ->
+        let columnSizes = List.map (c -> Pe.columnSize sizes c) (schema t) in
+        let rows = Util.withDefault 0 (Map.get t counts) in
+        let rowSize = List.sum columnSizes in
+        let info = ({ tableRows = rows, tableStart = acc.first, rowSize = rowSize, columnOffsets = offsetsOf columnSizes 0, columnSizes = columnSizes } :: TableInfo) in
+        Util.pair (acc.first + rows * rowSize) (Map.insert t info acc.second)) (Util.pair first Map.empty) ids in
+    ({
+      assemblyName = name,
+      frameworkName = framework,
+      asmBytes = b,
+      stringHeap = streamAt "#Strings",
+      blobHeap = streamAt "#Blob",
+      tableInfo = infos.second
+    } :: Assembly);
+
+  private offsetsOf sizes::List<Int> at::Int =
+    match sizes [
+      [] -> [];
+      [s, ...rest] -> List.cons at (offsetsOf rest (at + s))
+    ];
+
+  rows a::Assembly t::Int = match Map.get t a.tableInfo [ Just i -> i.tableRows; Nothing -> 0 ];
+
+  cell a::Assembly t::Int row::Int col::Int =
+    match Map.get t a.tableInfo [
+      Just i -> match List.head (Util.drop col i.columnOffsets) [
+        Just offset -> little a.asmBytes (i.tableStart + (row - 1) * i.rowSize + offset) (Util.withDefault 2 (List.head (Util.drop col i.columnSizes)));
+        Nothing -> 0
+      ];
+      Nothing -> 0
+    ];
+
+  string a::Assembly offset::Int = cString a.asmBytes (a.stringHeap + offset);
+
+  stringIs a::Assembly offset::Int expected::List<Int> = bytesAre a.asmBytes (a.stringHeap + offset) expected;
+
+  private bytesAre b::Bytes at::Int expected::List<Int> =
+    match expected [
+      [] -> u8 b at == 0;
+      [c, ...rest] -> if u8 b at == c then bytesAre b (at + 1) rest else False
+    ];
+
+  Blob = type blobStart::Int, blobLength::Int;
+
+  blob a::Assembly offset::Int =
+    let at = a.blobHeap + offset in
+    let n = compressed a.asmBytes at in
+    ({ blobStart = n.second, blobLength = n.first } :: Blob);
+
+  compressed b::Bytes at::Int =
+    let c = u8 b at in
+    if c < 128 then Util.pair c (at + 1)
+    else if c < 192 then Util.pair ((c - 128) * 256 + u8 b (at + 1)) (at + 2)
+    else Util.pair ((c - 192) * 16777216 + u8 b (at + 1) * 65536 + u8 b (at + 2) * 256 + u8 b (at + 3)) (at + 4);
+
+  Coded = type codedTable::Int, codedRow::Int;
+
+  decode tables::List<Int> value::Int =
+    let size = Pe.power2 (Pe.tagBits tables) in
+    ({ codedTable = Util.withDefault (-1) (List.head (Util.drop (Util.floorMod value size) tables)), codedRow = Util.floorDiv value size } :: Coded);
+
+  encode tables::List<Int> table::Int row::Int = Pe.coded tables table row;
+
+  listEnd a::Assembly t::Int row::Int col::Int target::Int =
+    if row >= rows a t then rows a target + 1 else cell a t (row + 1) col;
+
+  findSorted a::Assembly t::Int col::Int key::Int =
+    let low = lowerBound a t col key 1 (rows a t + 1) in
+    collectEqual a t col key low [];
+
+  private lowerBound a::Assembly t::Int col::Int key::Int lo::Int hi::Int =
+    if lo >= hi then lo
+    else
+      let mid = Util.floorDiv (lo + hi) 2 in
+      if cell a t mid col < key then lowerBound a t col key (mid + 1) hi else lowerBound a t col key lo mid;
+
+  private collectEqual a::Assembly t::Int col::Int key::Int row::Int acc::List<Int> =
+    if row <= rows a t && cell a t row col == key then collectEqual a t col key (row + 1) (List.cons row acc)
+    else List.reverse acc;
+
+  ownerOf a::Assembly listColumn::Int row::Int = ownerSearch a listColumn row 1 (rows a typeDef);
+
+  private ownerSearch a::Assembly listColumn::Int row::Int lo::Int hi::Int =
+    if lo >= hi then lo
+    else
+      let mid = Util.floorDiv (lo + hi + 1) 2 in
+      if cell a typeDef mid listColumn <= row then ownerSearch a listColumn row mid hi else ownerSearch a listColumn row lo (mid - 1)
+]
