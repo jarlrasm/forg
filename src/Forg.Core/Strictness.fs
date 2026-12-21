@@ -161,7 +161,18 @@ let annotate (p: Program) : Program =
 
             List.fold (fun acc a -> CApp(acc, a)) (rewrite head) args''
         | CLam(v, b) -> CLam(v, rewrite b)
-        | CLet(binds, body) -> CLet(binds |> List.map (fun (v, x) -> v, rewrite x), rewrite body)
+        | CLet(binds, body) ->
+            let forcedByBody = evaluated strict arity body
+            let usedByBinds = binds |> List.collect (snd >> freeVars) |> Set.ofList
+            let isStrict v x = forcedByBody.Contains v && not (usedByBinds.Contains v) && not (isValue x)
+
+            let bind (v, x) =
+                match rewrite x with
+                | CForce _ as forced -> v, forced
+                | x' when isStrict v x -> v, CForce x'
+                | x' -> v, x'
+
+            CLet(List.map bind binds, rewrite body)
         | CCon(t, n, names, args) -> CCon(t, n, names, List.map rewrite args)
         | CPrim(op, args) -> CPrim(op, List.map rewrite args)
         | CIf(a, b, c) -> CIf(rewrite a, rewrite b, rewrite c)

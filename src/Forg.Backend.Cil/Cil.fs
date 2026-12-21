@@ -92,13 +92,26 @@ type private Compiler(name: string) =
             ints[i] <- f
             f
 
-    let delegateField (m: MethodInfo) (ctor: ConstructorInfo) =
-        match delegates.TryGetValue m with
-        | true, (f, _) -> f
-        | _ ->
-            let f = program.DefineField("D_" + m.Name, ctor.DeclaringType, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
-            delegates[m] <- (f, ctor)
-            f
+    let loadDelegate (il: ILGenerator) (m: MethodInfo) (ctor: ConstructorInfo) =
+        let f =
+            match delegates.TryGetValue m with
+            | true, (f, _) -> f
+            | _ ->
+                let f = program.DefineField("D_" + m.Name, ctor.DeclaringType, FieldAttributes.Private ||| FieldAttributes.Static)
+                delegates[m] <- (f, ctor)
+                f
+
+        let ready = il.DefineLabel()
+        il.Emit(OpCodes.Ldsfld, f)
+        il.Emit(OpCodes.Dup)
+        il.Emit(OpCodes.Brtrue, ready)
+        il.Emit(OpCodes.Pop)
+        il.Emit(OpCodes.Ldnull)
+        il.Emit(OpCodes.Ldftn, m)
+        il.Emit(OpCodes.Newobj, ctor)
+        il.Emit(OpCodes.Dup)
+        il.Emit(OpCodes.Stsfld, f)
+        il.MarkLabel ready
 
     let nullaries = Dictionary<int * string * string list option, FieldBuilder>()
 
@@ -172,7 +185,7 @@ type private Compiler(name: string) =
             let free = freeVars e
             let m = this.Lambda(free, v, body)
             emitEnv ctx free
-            il.Emit(OpCodes.Ldsfld, delegateField m func2Ctor)
+            loadDelegate il m func2Ctor
             il.Emit(OpCodes.Newobj, closureCtor)
         | CLet(binds, body) ->
             this.EmitBinds(ctx, binds)
@@ -310,13 +323,14 @@ type private Compiler(name: string) =
 
     member this.EmitBinds(ctx: MethodCtx, binds: (VarId * CExpr) list) : unit =
         let il = ctx.IL
+        let eager, deferred = binds |> List.partition (fun (_, x) -> match x with CForce _ -> true | _ -> false)
         let locals =
-            binds
+            deferred
             |> List.map (fun (v, x) ->
                 let free = freeVars x
                 let m = this.ThunkMethod(free, x)
                 let l = il.DeclareLocal(typeof<obj>)
-                il.Emit(OpCodes.Ldsfld, delegateField m func1Ctor)
+                loadDelegate il m func1Ctor
                 il.Emit(OpCodes.Ldnull)
                 il.Emit(OpCodes.Newobj, thunkCtor)
                 il.Emit(OpCodes.Stloc, l)
@@ -329,6 +343,12 @@ type private Compiler(name: string) =
                 il.Emit(OpCodes.Castclass, typeof<Thunk>)
                 emitEnv ctx free
                 il.Emit(OpCodes.Stfld, thunkEnv)
+
+        for v, x in eager do
+            let l = il.DeclareLocal(typeof<obj>)
+            this.Emit(ctx, x)
+            il.Emit(OpCodes.Stloc, l)
+            ctx.Vars[v] <- IlLocal l
 
     member this.EmitTail(ctx: MethodCtx, e: CExpr) : unit =
         let il = ctx.IL
@@ -436,8 +456,8 @@ type private Compiler(name: string) =
             true
         | _ -> false
 
-    member this.Curried(m: MethodBuilder, arity: int) : FieldBuilder =
-        let rec step (i: int) : FieldBuilder =
+    member this.Curried(m: MethodBuilder, arity: int) : MethodBuilder =
+        let rec step (i: int) : MethodBuilder =
             let w = newMethod "curried" [| typeof<obj[]>; typeof<obj> |]
             let il = w.GetILGenerator()
 
@@ -468,11 +488,11 @@ type private Compiler(name: string) =
                 il.Emit(OpCodes.Ldc_I4, i - 1)
                 il.Emit(OpCodes.Ldarg_1)
                 il.Emit(OpCodes.Stelem_Ref)
-                il.Emit(OpCodes.Ldsfld, next)
+                loadDelegate il next func2Ctor
                 il.Emit(OpCodes.Newobj, closureCtor)
                 il.Emit(OpCodes.Ret)
 
-            delegateField w func2Ctor
+            w
 
         step 1
 
@@ -505,7 +525,7 @@ type private Compiler(name: string) =
         | _ ->
             let free = freeVars e
             let m = this.ThunkMethod(free, e)
-            ctx.IL.Emit(OpCodes.Ldsfld, delegateField m func1Ctor)
+            loadDelegate ctx.IL m func1Ctor
             emitEnv ctx free
             ctx.IL.Emit(OpCodes.Newobj, thunkCtor)
 
@@ -606,63 +626,75 @@ type private Compiler(name: string) =
                     n, Choice2Of2(this.Curried(m, ps.Length))
                 | _ -> n, Choice1Of2(this.ThunkMethod([], e)))
 
+        let builtinInits =
+            [ for KeyValue(n, f) in builtins ->
+                  fun (il: ILGenerator) ->
+                      il.Emit(OpCodes.Ldstr, n)
+                      il.Emit(OpCodes.Call, builtinGet)
+                      il.Emit(OpCodes.Stsfld, f) ]
+
+        let intInits =
+            [ for KeyValue(i, f) in ints ->
+                  fun (il: ILGenerator) ->
+                      if i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) then
+                          il.Emit(OpCodes.Ldc_I8, int64 i)
+                          il.Emit(OpCodes.Call, intOf)
+                      else
+                          il.Emit(OpCodes.Ldstr, string i)
+                          il.Emit(OpCodes.Call, parseInt)
+
+                      il.Emit(OpCodes.Stsfld, f) ]
+
+        let nullaryInits =
+            [ for KeyValue((tag, n, fieldNames), f) in nullaries ->
+                  fun (il: ILGenerator) ->
+                      il.Emit(OpCodes.Ldc_I4, tag)
+                      il.Emit(OpCodes.Ldstr, n)
+                      il.Emit(OpCodes.Ldc_I4_0)
+                      il.Emit(OpCodes.Newarr, typeof<obj>)
+
+                      match fieldNames with
+                      | None -> il.Emit(OpCodes.Ldnull)
+                      | Some _ ->
+                          il.Emit(OpCodes.Ldc_I4_0)
+                          il.Emit(OpCodes.Newarr, typeof<string>)
+
+                      il.Emit(OpCodes.Newobj, dataCtor)
+                      il.Emit(OpCodes.Stsfld, f) ]
+
+        let globalInits =
+            [ for n, body in bodies ->
+                  fun (il: ILGenerator) ->
+                      match body with
+                      | Choice1Of2 m ->
+                          loadDelegate il m func1Ctor
+                          il.Emit(OpCodes.Ldnull)
+                          il.Emit(OpCodes.Newobj, thunkCtor)
+                      | Choice2Of2 curried ->
+                          il.Emit(OpCodes.Ldnull)
+                          loadDelegate il curried func2Ctor
+                          il.Emit(OpCodes.Newobj, closureCtor)
+
+                      il.Emit(OpCodes.Stsfld, globals[n]) ]
+
+        let initChunks =
+            builtinInits @ intInits @ nullaryInits @ globalInits
+            |> List.chunkBySize 64
+            |> List.mapi (fun i inits ->
+                let m = program.DefineMethod(sprintf "init_%d" i, MethodAttributes.Private ||| MethodAttributes.Static, typeof<Void>, Type.EmptyTypes)
+                let il = m.GetILGenerator()
+
+                for init in inits do
+                    init il
+
+                il.Emit(OpCodes.Ret)
+                m)
+
         let cctor = program.DefineTypeInitializer()
         let il = cctor.GetILGenerator()
 
-        for KeyValue(n, f) in builtins do
-            il.Emit(OpCodes.Ldstr, n)
-            il.Emit(OpCodes.Call, builtinGet)
-            il.Emit(OpCodes.Stsfld, f)
-
-        let bodyDelegates =
-            bodies
-            |> List.map (function
-                | n, Choice1Of2 m -> n, Choice1Of2(delegateField m func1Ctor)
-                | n, Choice2Of2 curried -> n, Choice2Of2 curried)
-
-        for KeyValue(i, f) in ints do
-            if i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) then
-                il.Emit(OpCodes.Ldc_I8, int64 i)
-                il.Emit(OpCodes.Call, intOf)
-            else
-                il.Emit(OpCodes.Ldstr, string i)
-                il.Emit(OpCodes.Call, parseInt)
-
-            il.Emit(OpCodes.Stsfld, f)
-
-        for KeyValue((tag, n, fieldNames), f) in nullaries do
-            il.Emit(OpCodes.Ldc_I4, tag)
-            il.Emit(OpCodes.Ldstr, n)
-            il.Emit(OpCodes.Ldc_I4_0)
-            il.Emit(OpCodes.Newarr, typeof<obj>)
-
-            match fieldNames with
-            | None -> il.Emit(OpCodes.Ldnull)
-            | Some _ ->
-                il.Emit(OpCodes.Ldc_I4_0)
-                il.Emit(OpCodes.Newarr, typeof<string>)
-
-            il.Emit(OpCodes.Newobj, dataCtor)
-            il.Emit(OpCodes.Stsfld, f)
-
-        for KeyValue(m, (f, ctor)) in delegates do
-            il.Emit(OpCodes.Ldnull)
-            il.Emit(OpCodes.Ldftn, m)
-            il.Emit(OpCodes.Newobj, ctor)
-            il.Emit(OpCodes.Stsfld, f)
-
-        for n, body in bodyDelegates do
-            match body with
-            | Choice1Of2 d ->
-                il.Emit(OpCodes.Ldsfld, d)
-                il.Emit(OpCodes.Ldnull)
-                il.Emit(OpCodes.Newobj, thunkCtor)
-            | Choice2Of2 curried ->
-                il.Emit(OpCodes.Ldnull)
-                il.Emit(OpCodes.Ldsfld, curried)
-                il.Emit(OpCodes.Newobj, closureCtor)
-
-            il.Emit(OpCodes.Stsfld, globals[n])
+        for m in initChunks do
+            il.Emit(OpCodes.Call, m)
 
         il.Emit(OpCodes.Ret)
 

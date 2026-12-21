@@ -97,7 +97,18 @@ public sealed class Bytes(byte[] data)
 
 public static class Budget
 {
-    [ThreadStatic] public static Action? Tick;
+    [ThreadStatic] private static Action? _tick;
+    private static bool _everSet;
+
+    public static Action? Tick
+    {
+        get => _everSet ? _tick : null;
+        set
+        {
+            if (value is not null) _everSet = true;
+            _tick = value;
+        }
+    }
 }
 
 public abstract class Fn
@@ -139,9 +150,16 @@ public sealed class Data(int tag, string name, object[] fields, string[]? fieldN
 
     public Data WithField(int index, object value)
     {
-        var copy = (object[])Fields.Clone();
-        copy[index] = value;
-        return new Data(Tag, Name, copy, FieldNames);
+        var copy = Copy();
+        copy.Fields[index] = value;
+        return copy;
+    }
+
+    public Data Copy()
+    {
+        var fields = new object[Fields.Length];
+        for (var i = 0; i < fields.Length; i++) fields[i] = Fields[i];
+        return new Data(Tag, Name, fields, FieldNames);
     }
 
     public static readonly Data Nil = new(0, "Nil", []);
@@ -371,8 +389,7 @@ public static class Prims
 
     public static object Copy(object record)
     {
-        var d = (Data)F(record);
-        return new Data(d.Tag, d.Name, (object[])d.Fields.Clone(), d.FieldNames);
+        return ((Data)F(record)).Copy();
     }
 
     public static object Update(object record, int index, object value) =>

@@ -53,8 +53,8 @@ public static class Builtins
         }),
 
         ["show"] = Fn.Of(v => Prims.Show(v)),
-        ["compare"] = Fn.Of((a, b) => new BigInteger(Prims.Compare(a, b))),
-        ["String.length"] = Fn.Of(s => new BigInteger(CodePoints(Str(s)).Length)),
+        ["compare"] = Fn.Of((a, b) => Prims.IntOf(Prims.Compare(a, b))),
+        ["String.length"] = Fn.Of(s => Prims.IntOf(CodePointCount(Str(s)))),
         ["String.trim"] = Fn.Of(s => Str(s).Trim()),
         ["String.toUpper"] = Fn.Of(s => Str(s).ToUpperInvariant()),
         ["String.toLower"] = Fn.Of(s => Str(s).ToLowerInvariant()),
@@ -63,7 +63,7 @@ public static class Builtins
         ["String.toInt"] = Fn.Of(s => BigInteger.TryParse(Str(s).Trim(), System.Globalization.NumberStyles.AllowLeadingSign,
             System.Globalization.CultureInfo.InvariantCulture, out var i) ? Data.Just(i) : Data.Nothing),
         ["String.fromInt"] = Fn.Of(i => Int(i).ToString(System.Globalization.CultureInfo.InvariantCulture)),
-        ["String.codePoints"] = Fn.Of(s => Data.FromEnumerable(CodePoints(Str(s)).Select(c => (object)new BigInteger(c)))),
+        ["String.codePoints"] = Fn.Of(s => CodePointList(Str(s))),
         ["String.fromCodePoints"] = Fn.Of(xs => FromCodePoints(Data.Enumerate(xs).Select(Int))),
         ["String.chars"] = Fn.Of(s => Data.FromEnumerable(Str(s).EnumerateRunes().Select(r => (object)r.ToString()))),
         ["String.slice"] = Fn.Of((start, end, s) =>
@@ -231,7 +231,33 @@ public static class Builtins
 
     private static byte[] ByteArray(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
 
-    private static int[] CodePoints(string s) => s.EnumerateRunes().Select(r => r.Value).ToArray();
+    private static int[] CodePoints(string s)
+    {
+        var result = new int[CodePointCount(s)];
+        var n = 0;
+        foreach (var r in s.EnumerateRunes()) result[n++] = r.Value;
+        return result;
+    }
+
+    private static int CodePointCount(string s)
+    {
+        var count = s.Length;
+        for (var i = 1; i < s.Length; i++)
+            if (char.IsSurrogatePair(s[i - 1], s[i]))
+            {
+                count--;
+                i++;
+            }
+        return count;
+    }
+
+    private static object CodePointList(string s)
+    {
+        var cps = CodePoints(s);
+        object list = Data.Nil;
+        for (var i = cps.Length - 1; i >= 0; i--) list = Data.Cons(Prims.IntOf(cps[i]), list);
+        return list;
+    }
 
     private static string FromCodePoints(IEnumerable<BigInteger> cps)
     {

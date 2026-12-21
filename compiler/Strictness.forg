@@ -155,6 +155,12 @@ Strictness = module where [
     let strict = fixpoint fns start in
     { p | globals = List.map (g::Core.Global -> { g | globalExpr = rewrite strict fns g.globalExpr }) p.globals };
 
+  private strictBind forcedByBody::Set<Int> usedByBinds::Set<Int> v::Int original::CExpr rewritten::CExpr =
+    match rewritten [
+      Core.CForce _ -> rewritten;
+      _ -> if Set.member v forcedByBody && Set.member v usedByBinds == False && isValue original == False then Core.CForce rewritten else rewritten
+    ];
+
   private rewrite strict::Map<String, Set<Int>> fns::Map<String, FnDef> e::CExpr =
     let go = rewrite strict fns in
     match e [
@@ -170,7 +176,10 @@ Strictness = module where [
         ] in
         List.foldl (a acc -> Core.CApp acc a) (go sp.first) forced;
       Core.CLam v b -> Core.CLam v (go b);
-      Core.CLet binds body -> Core.CLet (List.map (b::Core.Bind -> { b | bindValue = go b.bindValue }) binds) (go body);
+      Core.CLet binds body ->
+        let forcedByBody = evaluated strict fns body in
+        let usedByBinds = Set.fromList (Util.concatMap (b::Core.Bind -> freeVars b.bindValue) binds) in
+        Core.CLet (List.map (b::Core.Bind -> { b | bindValue = strictBind forcedByBody usedByBinds b.bindVar b.bindValue (go b.bindValue) }) binds) (go body);
       Core.CCon t n names args -> Core.CCon t n names (List.map go args);
       Core.CPrim op args -> Core.CPrim op (List.map go args);
       Core.CIf a b c -> Core.CIf (go a) (go b) (go c);
