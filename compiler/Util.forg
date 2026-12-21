@@ -21,7 +21,7 @@ Util = module where [
       Nothing -> False
     ];
 
-  concatMap f xs = List.foldl (x acc -> acc ++ f x) [] xs;
+  concatMap f xs = List.foldl (x acc -> f x ++ acc) [] (List.reverse xs);
 
   any pred xs =
     match xs [
@@ -97,6 +97,12 @@ Util = module where [
     ];
 
   private half n::Int = divide n 2;
+
+  floorDiv a::Int b::Int =
+    let q = divide a b in
+    if (a - q * b != 0) && ((a < 0) != (b < 0)) then q - 1 else q;
+
+  floorMod a::Int b::Int = a - b * floorDiv a b;
 
   private mergeSorted less xs ys =
     match xs [

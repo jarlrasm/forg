@@ -14,6 +14,8 @@ let mutable libraryDirs: string list =
     | "" -> []
     | path -> path.Split(System.IO.Path.PathSeparator, System.StringSplitOptions.RemoveEmptyEntries) |> List.ofArray
 
+let mutable partialEvaluation = true
+
 let platform (target: Prelude.Target) (host: string option) : Modules.Platform = { Target = target.Name; Host = host }
 
 let load (target: Prelude.Target) (host: string option) (file: string) (source: string) =
@@ -28,7 +30,8 @@ let compileOn (target: Prelude.Target) (host: string option) (file: string) (sou
         match Check.check target m with
         | Result.Error ds -> Result.Error ds
         | Result.Ok checkedModule ->
-            let program, warnings, errors = PartialEval.optimize (Core.lower checkedModule)
+            let program, warnings, errors =
+                if partialEvaluation then PartialEval.optimize (Core.lower checkedModule) else Core.lower checkedModule, [], []
 
             if errors.IsEmpty then
                 Result.Ok
@@ -131,7 +134,7 @@ let buildWasm (file: string) (source: string) (outDir: string) = buildWasmOn Non
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with
     | "node" -> "node", [ "--no-warnings"; System.IO.Path.ChangeExtension(wasm, ".mjs") ]
-    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--dir"; "."; wasm ]
+    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y,max-wasm-stack=268435456"; "--dir"; "."; wasm ]
 
 let runWasm (host: string) (wasm: string) =
     let exe, args = wasmCommand host wasm

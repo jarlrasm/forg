@@ -10,6 +10,18 @@ Parse = module where [
       Err p -> Err (toDiagnostic file text p)
     ];
 
+  parseDecls file::String text::String =
+    match Parsec.parseNamed file (ws |> next (sepEndBy decl semi) |> skip eof) text [
+      Ok ds -> ds;
+      Err _ -> []
+    ];
+
+  parseType file::String text::String =
+    match Parsec.parseNamed file (ws |> next typeExpr |> skip eof) text [
+      Ok t -> t;
+      Err _ -> Ast.TName (Ast.name "?" Diagnostics.noSpan) [] Diagnostics.noSpan
+    ];
+
   keywords = Set.fromList [
     "module", "where", "type", "sig", "let", "in", "if", "then", "else", "match", "import", "exposing", "pure",
     "private", "implicit", "test", "try", "catch", "export"

@@ -1,0 +1,349 @@
+Types = module where [
+  import Util;
+  import Diagnostics exposing [ Diagnostic ];
+
+  Constraint = type | CNum | COrd | CEq | CAppend | CWorldLike;
+
+  Type = type | Con String List<Type> | Fn Type Type | Var Int | Skolem String Int | Unknown;
+
+  VarInfo = type link::Maybe<Type>, level::Int, constraints::List<Constraint>;
+
+  Scheme = type vars::List<Int>, schemeType::Type;
+
+  mono t::Type = ({ vars = [], schemeType = t } :: Scheme);
+
+  tInt = Con "Int" [];
+  tFloat = Con "Float" [];
+  tString = Con "String" [];
+  tBool = Con "Bool" [];
+  tWorld = Con "World" [];
+  tList a::Type = Con "List" [a];
+  tMaybe a::Type = Con "Maybe" [a];
+  tResult a::Type e::Type = Con "Result" [a, e];
+  tEffect = Fn tWorld tWorld;
+
+  Failure = type | Raised Diagnostic | Mismatch | ConstraintFailed Constraint Type | InfiniteType Int Type;
+
+  Unifier<c> = type vars::Map<Int, VarInfo>, nextId::Int, level::Int, visibleArity::Map<String, Int>, checker::c;
+
+  emptyUnifier c = ({ vars = Map.empty, nextId = 0, level = 0, visibleArity = Map.empty, checker = c } :: Unifier<c>);
+
+  Outcome<c, a> = type | Done a Unifier<c> | Failed Failure Unifier<c>;
+
+  Step<c, a> = type | Step (Unifier<c> -> Outcome<c, a>);
+
+  runStep m::Step<c, a> u::Unifier<c> = match m [ Step f -> f u ];
+
+  ret x = Step (u -> Done x u);
+
+  andThen f m::Step<c, a> =
+    Step (u -> match runStep m u [
+      Done x u2 -> runStep (f x) u2;
+      Failed e u2 -> Failed e u2
+    ]);
+
+  next n::Step<c, b> m::Step<c, a> = andThen (_ -> n) m;
+
+  map f m::Step<c, a> = andThen (x -> ret (f x)) m;
+
+  failWith e::Failure = Step (u -> Failed e u);
+
+  raise d::Diagnostic = failWith (Raised d);
+
+  recover handler m::Step<c, a> =
+    Step (u -> match runStep m u [
+      Failed e u2 -> runStep (handler e) u2;
+      done -> done
+    ]);
+
+  unifier = Step (u -> Done u u);
+
+  setUnifier u::Unifier<c> = Step (_ -> Done True u);
+
+  level = map (u::Unifier<c> -> u.level) unifier;
+
+  checker = map (u::Unifier<c> -> u.checker) unifier;
+
+  modifyChecker f = andThen (u::Unifier<c> -> setUnifier { u | checker = f u.checker }) unifier;
+
+  setLevel n::Int = andThen (u::Unifier<c> -> setUnifier { u | level = n }) unifier;
+
+  each f xs = List.foldl (x acc -> acc |> next (f x |> map (_ -> True))) (ret True) xs;
+
+  mapEach f xs =
+    match xs [
+      [] -> ret [];
+      [x, ...rest] -> f x |> andThen (y -> mapEach f rest |> map (ys -> List.cons y ys))
+    ];
+
+  foldEach f acc xs =
+    match xs [
+      [] -> ret acc;
+      [x, ...rest] -> f acc x |> andThen (acc2 -> foldEach f acc2 rest)
+    ];
+
+  freshVar = Step (u::Unifier<c> ->
+    let id = u.nextId + 1 in
+    Done (Var id) { u | nextId = id, vars = Map.insert id ({ link = Nothing, level = u.level, constraints = [] } :: VarInfo) u.vars });
+
+  freshConstrained c::Constraint =
+    freshVar |> andThen (t -> match t [
+      Var id -> updateVar id (info::VarInfo -> { info | constraints = [c] }) |> next (ret t);
+      _ -> ret t
+    ]);
+
+  varInfo u::Unifier<c> id::Int = Util.withDefault ({ link = Nothing, level = 0, constraints = [] } :: VarInfo) (Map.get id u.vars);
+
+  updateVar id::Int f = andThen (u::Unifier<c> -> setUnifier { u | vars = Map.insert id (f (varInfo u id)) u.vars }) unifier;
+
+  pruneIn u::Unifier<c> t::Type =
+    match t [
+      Var id -> match (varInfo u id).link [
+        Just l -> pruneIn u l;
+        Nothing -> t
+      ];
+      _ -> t
+    ];
+
+  prune t::Type = map (u -> pruneIn u t) unifier;
+
+  resolveIn u::Unifier<c> t::Type =
+    match pruneIn u t [
+      Con n args -> Con n (List.map (resolveIn u) args);
+      Fn a b -> Fn (resolveIn u a) (resolveIn u b);
+      other -> other
+    ];
+
+  resolve t::Type = map (u -> resolveIn u t) unifier;
+
+  private occursAdjust v::Int t::Type =
+    prune t |> andThen (p ->
+      match p [
+        Var w ->
+          if w == v then failWith (InfiniteType v t)
+          else andThen (u -> if (varInfo u w).level > (varInfo u v).level then updateVar w (i::VarInfo -> { i | level = (varInfo u v).level }) else ret True) unifier;
+        Con _ args -> each (occursAdjust v) args;
+        Fn a b -> occursAdjust v a |> next (occursAdjust v b);
+        _ -> ret True
+      ]);
+
+  private isOneOf name::String names::List<String> = Util.contains name names;
+
+  private satisfies c::Constraint t::Type =
+    prune t |> andThen (p ->
+      match p [
+        Unknown -> ret True;
+        Var v -> andThen (u ->
+          if Util.contains c (varInfo u v).constraints then ret True
+          else updateVar v (i::VarInfo -> { i | constraints = List.cons c i.constraints }) |> next (ret True)) unifier;
+        Con n args -> match c [
+          CNum -> ret (List.length args == 0 && isOneOf n ["Int", "Float"]);
+          COrd -> ret (List.length args == 0 && isOneOf n ["Int", "Float", "String"]);
+          CAppend -> ret ((n == "String" && List.length args == 0) || (n == "List" && List.length args == 1));
+          CEq -> if n == "World" && List.length args == 0 then ret False else allSatisfy CEq args;
+          CWorldLike -> ret (n == "World" && List.length args == 0)
+        ];
+        Fn a b -> match c [
+          CWorldLike ->
+            unifyRaw a tWorld |> next (unifyRaw b tWorld) |> next (ret True)
+              |> recover (e -> match e [ Mismatch -> ret False; other -> failWith other ]);
+          _ -> ret False
+        ];
+        Skolem _ _ -> ret (c == CEq)
+      ]);
+
+  private allSatisfy c::Constraint ts::List<Type> =
+    match ts [
+      [] -> ret True;
+      [t, ...rest] -> satisfies c t |> andThen (ok -> if ok then allSatisfy c rest else ret False)
+    ];
+
+  private bindVar a::Int t::Type =
+    occursAdjust a t
+      |> next unifier
+      |> andThen (u ->
+        let constraints = (varInfo u a).constraints in
+        updateVar a (i::VarInfo -> { i | link = Just t })
+          |> next (each (c -> satisfies c t |> andThen (ok -> if ok then ret True else failWith (ConstraintFailed c t))) constraints));
+
+  unifyRaw expected::Type actual::Type =
+    prune expected |> andThen (e ->
+      prune actual |> andThen (a ->
+        match e [
+          Unknown -> ret True;
+          Var x -> match a [
+            Unknown -> ret True;
+            Var y -> if x == y then ret True else bindVar x a;
+            _ -> bindVar x a
+          ];
+          _ -> match a [
+            Unknown -> ret True;
+            Var y -> bindVar y e;
+            _ -> unifyShapes expected actual e a
+          ]
+        ]));
+
+  private unifyShapes expected::Type actual::Type e::Type a::Type =
+    match e [
+      Con n1 a1 -> match a [
+        Con n2 a2 -> if n1 == n2 && List.length a1 == List.length a2 then each (p::Util.Pair<Type, Type> -> unifyRaw p.first p.second) (Util.zip a1 a2) else failWith Mismatch;
+        _ -> failWith Mismatch
+      ];
+      Fn x1 y1 -> match a [
+        Fn x2 y2 -> unifyRaw x1 x2 |> next (unifyRaw y1 y2);
+        _ -> failWith Mismatch
+      ];
+      Skolem _ i -> match a [
+        Skolem _ j -> if i == j then ret True else failWith Mismatch;
+        _ -> failWith Mismatch
+      ];
+      _ -> failWith Mismatch
+    ];
+
+  generalize t::Type =
+    unifier |> map (u::Unifier<c> -> ({ vars = Util.distinct (genericVars u u.level t), schemeType = t } :: Scheme));
+
+  private genericVars u::Unifier<c> lvl::Int t::Type =
+    match pruneIn u t [
+      Var v -> if (varInfo u v).level > lvl then [v] else [];
+      Con _ args -> Util.concatMap (genericVars u lvl) args;
+      Fn a b -> genericVars u lvl a ++ genericVars u lvl b;
+      _ -> []
+    ];
+
+  instantiate s::Scheme =
+    match s.vars [
+      [] -> ret s.schemeType;
+      _ -> copyType s.vars s.schemeType Map.empty |> map (r::Util.Pair<Type, Map<Int, Type>> -> r.first)
+    ];
+
+  private copyType vars::List<Int> t::Type seen::Map<Int, Type> =
+    prune t |> andThen (p ->
+      match p [
+        Var v ->
+          if Util.contains v vars then
+            match Map.get v seen [
+              Just existing -> ret (Util.pair existing seen);
+              Nothing -> unifier |> andThen (u ->
+                freshVar |> andThen (fresh -> match fresh [
+                  Var f -> updateVar f (i::VarInfo -> { i | constraints = (varInfo u v).constraints }) |> next (ret (Util.pair fresh (Map.insert v fresh seen)));
+                  _ -> ret (Util.pair fresh seen)
+                ]))
+            ]
+          else ret (Util.pair p seen);
+        Con n args -> copyList vars args seen |> map (r::Util.Pair<List<Type>, Map<Int, Type>> -> Util.pair (Con n r.first) r.second);
+        Fn a b -> copyType vars a seen |> andThen (ra::Util.Pair<Type, Map<Int, Type>> ->
+          copyType vars b ra.second |> map (rb::Util.Pair<Type, Map<Int, Type>> -> Util.pair (Fn ra.first rb.first) rb.second));
+        other -> ret (Util.pair other seen)
+      ]);
+
+  private copyList vars::List<Int> ts::List<Type> seen::Map<Int, Type> =
+    match ts [
+      [] -> ret (Util.pair [] seen);
+      [t, ...rest] -> copyType vars t seen |> andThen (r::Util.Pair<Type, Map<Int, Type>> ->
+        copyList vars rest r.second |> map (rs::Util.Pair<List<Type>, Map<Int, Type>> -> Util.pair (List.cons r.first rs.first) rs.second))
+    ];
+
+  arrowsIn u::Unifier<c> t::Type =
+    match pruneIn u t [
+      Fn a b -> let rest = arrowsIn u b in Util.pair (List.cons a rest.first) rest.second;
+      other -> Util.pair [] other
+    ];
+
+  arrows t::Type = map (u -> arrowsIn u t) unifier;
+
+  fnOf params::List<Type> result::Type = List.foldl (p acc -> Fn p acc) result (List.reverse params);
+
+  firstDifferenceIn u::Unifier<c> a::Type b::Type =
+    match pruneIn u a [
+      Var _ -> Nothing;
+      Unknown -> Nothing;
+      pa -> match pruneIn u b [
+        Var _ -> Nothing;
+        Unknown -> Nothing;
+        pb -> match pa [
+          Con n1 a1 -> match pb [
+            Con n2 a2 -> if n1 == n2 && List.length a1 == List.length a2 then firstOf u (Util.zip a1 a2) else Just (Util.pair pa pb);
+            _ -> Just (Util.pair pa pb)
+          ];
+          Fn x1 y1 -> match pb [
+            Fn x2 y2 -> match firstDifferenceIn u x1 x2 [
+              Just d -> Just d;
+              Nothing -> firstDifferenceIn u y1 y2
+            ];
+            _ -> Just (Util.pair pa pb)
+          ];
+          Skolem _ i -> match pb [
+            Skolem _ j -> if i == j then Nothing else Just (Util.pair pa pb);
+            _ -> Just (Util.pair pa pb)
+          ];
+          _ -> Just (Util.pair pa pb)
+        ]
+      ]
+    ];
+
+  private firstOf u::Unifier<c> pairs::List<Util.Pair<Type, Type>> =
+    match pairs [
+      [] -> Nothing;
+      [p, ...rest] -> match firstDifferenceIn u p.first p.second [
+        Just d -> Just d;
+        Nothing -> firstOf u rest
+      ]
+    ];
+
+  Printer = type names::Map<Int, String>, count::Int;
+
+  newPrinter = ({ names = Map.empty, count = 0 } :: Printer);
+
+  Printed = type text::String, printer::Printer;
+
+  private nameOf p::Printer id::Int =
+    match Map.get id p.names [
+      Just n -> ({ text = n, printer = p } :: Printed);
+      Nothing ->
+        let n = if p.count < 26 then String.fromCodePoints [97 + p.count] else "t{p.count}" in
+        ({ text = n, printer = { p | names = Map.insert id n p.names, count = p.count + 1 } } :: Printed)
+    ];
+
+  printType u::Unifier<c> p::Printer t::Type = printGo u p t False;
+
+  private printGo u::Unifier<c> p::Printer t::Type inArrowLeft::Bool =
+    match pruneIn u t [
+      Con n [] -> ({ text = n, printer = p } :: Printed);
+      Con n args ->
+        let short = match String.split "." n [ [m, x] -> if m == x then x else n; _ -> n ] in
+        let shown = match Map.get short u.visibleArity [ Just k -> List.take k args; Nothing -> args ] in
+        match shown [
+          [] -> ({ text = short, printer = p } :: Printed);
+          _ -> let parts = printAll u p shown in ({ text = short ++ "<" ++ String.join ", " parts.first ++ ">", printer = parts.second } :: Printed)
+        ];
+      Fn a b ->
+        let left = printGo u p a True in
+        let right = printGo u left.printer b False in
+        let s = left.text ++ " -> " ++ right.text in
+        ({ text = if inArrowLeft then "(" ++ s ++ ")" else s, printer = right.printer } :: Printed);
+      Var v -> nameOf p v;
+      Skolem n _ -> ({ text = n, printer = p } :: Printed);
+      Unknown -> ({ text = "?", printer = p } :: Printed)
+    ];
+
+  private printAll u::Unifier<c> p::Printer ts::List<Type> =
+    match ts [
+      [] -> Util.pair [] p;
+      [t, ...rest] ->
+        let first = printGo u p t False in
+        let others = printAll u first.printer rest in
+        Util.pair (List.cons first.text others.first) others.second
+    ];
+
+  showIn u::Unifier<c> t::Type = (printType u newPrinter t).text;
+
+  constraintText c::Constraint =
+    match c [
+      CNum -> "a number (`Int` or `Float`)";
+      COrd -> "something comparable (`Int`, `Float` or `String`)";
+      CEq -> "something that can be compared with `==` (not a function)";
+      CAppend -> "something that can be appended (`String` or a `List`)";
+      CWorldLike -> "a `World` or an effect (`World -> World`)"
+    ]
+]

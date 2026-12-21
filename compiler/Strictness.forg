@@ -1,0 +1,162 @@
+Strictness = module where [
+  import Core exposing [ CExpr; CPat ];
+  import Util;
+
+  FnDef = type params::List<Int>, body::CExpr;
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private globalKey name::String = "g:" ++ name;
+  private localKey v::Int = "l:{v}";
+
+  private collect fns::Map<String, FnDef> key::Maybe<String> e::CExpr =
+    let go = x acc -> collect acc Nothing x in
+    let lam = lambdas e in
+    match key [
+      Just k -> match lam.first [
+        [_, ..._] -> go lam.second (Map.insert k ({ params = lam.first, body = lam.second } :: FnDef) fns);
+        [] -> collectInner fns e
+      ];
+      Nothing -> collectInner fns e
+    ];
+
+  private collectInner fns::Map<String, FnDef> e::CExpr =
+    let go = x acc -> collect acc Nothing x in
+    let all = xs acc -> List.foldl (x a -> go x a) acc xs in
+    match e [
+      Core.CLet binds body -> go body (List.foldl (b::Core.Bind acc -> collect acc (Just (localKey b.bindVar)) b.bindValue) fns binds);
+      Core.CApp a b -> go b (go a fns);
+      Core.CLam _ b -> go b fns;
+      Core.CCon _ _ _ args -> all args fns;
+      Core.CPrim _ args -> all args fns;
+      Core.CIf a b c -> go c (go b (go a fns));
+      Core.CMatch s cases -> all (List.map (c::Core.Case -> c.caseBody) cases) (go s fns);
+      Core.CField r _ -> go r fns;
+      Core.CForce r -> go r fns;
+      Core.CUpdate r sets -> all (List.map (s::Core.FieldSet -> s.setValue) sets) (go r fns);
+      Core.CConcat parts -> all (Util.concatMap (p -> match p [ Core.PExpr x -> [x]; _ -> [] ]) parts) fns;
+      _ -> fns
+    ];
+
+  private keyOf e::CExpr =
+    match e [
+      Core.CGlobal n -> Just (globalKey n);
+      Core.CLocal v -> Just (localKey v);
+      _ -> Nothing
+    ];
+
+  patBinds p::CPat =
+    match p [
+      Core.CPBind v -> [v];
+      Core.CPCon _ _ args -> Util.concatMap patBinds args;
+      _ -> []
+    ];
+
+  private unions sets::List<Set<Int>> = List.foldl (s acc -> Set.union acc s) Set.empty sets;
+
+  private intersectAll sets::List<Set<Int>> =
+    match sets [
+      [] -> Set.empty;
+      [first, ...rest] -> List.foldl (s acc -> Set.intersect acc s) first rest
+    ];
+
+  private isStrictOp op =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True; Core.Div -> True; Core.Mod -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      _ -> False
+    ];
+
+  private arityOf fns::Map<String, FnDef> k::String = match Map.get k fns [ Just f -> Just (List.length f.params); Nothing -> Nothing ];
+
+  private evaluated strict::Map<String, Set<Int>> fns::Map<String, FnDef> e::CExpr =
+    let go = evaluated strict fns in
+    match e [
+      Core.CLocal v -> Set.singleton v;
+      Core.CForce x -> go x;
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        let fromArgs = match keyOf sp.first [
+          Just k -> match Map.get k strict [
+            Just s -> if arityOf fns k == Just (List.length sp.second) then
+                unions (List.map (ia::Util.Pair<Int, CExpr> -> go ia.second) (List.filter (ia::Util.Pair<Int, CExpr> -> Set.member ia.first s) (Util.indexed sp.second)))
+              else Set.empty;
+            Nothing -> Set.empty
+          ];
+          Nothing -> Set.empty
+        ] in
+        Set.union (go sp.first) fromArgs;
+      Core.CPrim op args ->
+        if isStrictOp op then unions (List.map go args)
+        else match args [ [first, ..._] -> go first; [] -> Set.empty ];
+      Core.CIf c t f -> Set.union (go c) (Set.intersect (go t) (go f));
+      Core.CMatch s cases ->
+        Set.union (go s) (intersectAll (List.map (c::Core.Case -> Set.diff (go c.caseBody) (Set.fromList (patBinds c.casePattern))) cases));
+      Core.CLet binds body -> Set.diff (go body) (Set.fromList (List.map (b::Core.Bind -> b.bindVar) binds));
+      Core.CField r _ -> go r;
+      Core.CUpdate r _ -> go r;
+      Core.CConcat parts -> unions (Util.concatMap (p -> match p [ Core.PExpr x -> [go x]; _ -> [] ]) parts);
+      _ -> Set.empty
+    ];
+
+  private isValue e::CExpr =
+    match e [
+      Core.CInt _ -> True; Core.CFloat _ -> True; Core.CString _ -> True; Core.CBool _ -> True;
+      Core.CLam _ _ -> True; Core.CGlobal _ -> True; Core.CBuiltin _ -> True;
+      Core.CCon _ _ _ [] -> True;
+      _ -> False
+    ];
+
+  private allIndices n::Int = if n > 0 then Set.fromList (List.range 0 (n - 1)) else Set.empty;
+
+  private fixpoint fns::Map<String, FnDef> strict::Map<String, Set<Int>> =
+    let step = List.foldl (e::Map.Entry<String, FnDef> acc::Util.Pair<Map<String, Set<Int>>, Bool> ->
+        let ev = evaluated acc.first fns e.value.body in
+        let now = Set.fromList (List.map (iv::Util.Pair<Int, Int> -> iv.first) (List.filter (iv::Util.Pair<Int, Int> -> Set.member iv.second ev) (Util.indexed e.value.params))) in
+        if Just now != Map.get e.key acc.first then Util.pair (Map.insert e.key now acc.first) True else acc)
+      (Util.pair strict False) (Map.toList fns) in
+    if step.second then fixpoint fns step.first else step.first;
+
+  annotate p::Core.Program =
+    let fns = List.foldl (g::Core.Global acc -> collect acc (Just (globalKey g.globalName)) g.globalExpr) Map.empty p.globals in
+    let start = Map.map (f::FnDef -> allIndices (List.length f.params)) fns in
+    let strict = fixpoint fns start in
+    { p | globals = List.map (g::Core.Global -> { g | globalExpr = rewrite strict fns g.globalExpr }) p.globals };
+
+  private rewrite strict::Map<String, Set<Int>> fns::Map<String, FnDef> e::CExpr =
+    let go = rewrite strict fns in
+    match e [
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        let args = List.map go sp.second in
+        let forced = match keyOf sp.first [
+          Just k -> if arityOf fns k == Just (List.length sp.second) then
+              let s = Util.withDefault Set.empty (Map.get k strict) in
+              List.map (ia::Util.Pair<Int, CExpr> -> if Set.member ia.first s && isValue ia.second == False then Core.CForce ia.second else ia.second) (Util.indexed args)
+            else args;
+          Nothing -> args
+        ] in
+        List.foldl (a acc -> Core.CApp acc a) (go sp.first) forced;
+      Core.CLam v b -> Core.CLam v (go b);
+      Core.CLet binds body -> Core.CLet (List.map (b::Core.Bind -> { b | bindValue = go b.bindValue }) binds) (go body);
+      Core.CCon t n names args -> Core.CCon t n names (List.map go args);
+      Core.CPrim op args -> Core.CPrim op (List.map go args);
+      Core.CIf a b c -> Core.CIf (go a) (go b) (go c);
+      Core.CMatch s cases -> Core.CMatch (go s) (List.map (c::Core.Case -> { c | caseBody = go c.caseBody }) cases);
+      Core.CField r i -> Core.CField (go r) i;
+      Core.CUpdate r sets -> Core.CUpdate (go r) (List.map (s::Core.FieldSet -> { s | setValue = go s.setValue }) sets);
+      Core.CConcat parts -> Core.CConcat (List.map (p -> match p [ Core.PExpr x -> Core.PExpr (go x); other -> other ]) parts);
+      Core.CForce x -> Core.CForce (go x);
+      _ -> e
+    ]
+]

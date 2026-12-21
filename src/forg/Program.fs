@@ -15,6 +15,8 @@ Usage:
   forg parse <file.forg>                  print the syntax tree of a file and the files it imports
   forg resolve <file.forg> [--target dotnet|wasm|browser] [--host wasmtime|node]
                                           print the whole program after imports are resolved
+  forg types <file.forg>                  print the type of every top-level definition
+  forg core <file.forg> [--strict]        print the program in the core language, before optimisation
   forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile and run
 
@@ -23,7 +25,7 @@ Options for all commands:
   --host <host>                           the host a wasm program runs on; picks library files like wasi.node.forg
 
 Run a built program with: dotnet <dir>/<Module>.dll
-                      or: wasmtime run -W gc=y,function-references=y,tail-call=y --dir . <dir>/<Module>.wasm
+                      or: wasmtime run -W gc=y,function-references=y,tail-call=y,max-wasm-stack=268435456 --dir . <dir>/<Module>.wasm
                       or: node <dir>/<Module>.mjs
 """
 
@@ -74,6 +76,9 @@ let private readSource (file: string) =
 
 let rec private libraryOptions (args: string list) =
     match args with
+    | "--no-eval" :: rest ->
+        Driver.partialEvaluation <- false
+        libraryOptions rest
     | "-I" :: dir :: rest ->
         Driver.libraryDirs <- Driver.libraryDirs @ [ dir ]
         libraryOptions rest
@@ -97,6 +102,34 @@ let main argv =
                 let passed = if tests > 0 then sprintf " %s passed." (plural tests "test") else ""
                 printfn "No errors in %s.%s" file passed
                 0
+            | Error ds -> report file source ds
+    | "core" :: file :: flags ->
+        match readSource file with
+        | None -> 1
+        | Some source ->
+            match Driver.load Prelude.DotNet (hostOption flags) file source with
+            | Ok loaded ->
+                match Check.check Prelude.DotNet loaded.Program with
+                | Ok c ->
+                    let lowered = Core.lower c
+                    let shown = if List.contains "--strict" flags then Strictness.annotate lowered else lowered
+                    printf "%s" (CoreText.programText shown)
+                    0
+                | Error ds -> report file source ds
+            | Error ds -> report file source ds
+    | [ "types"; file ] ->
+        match readSource file with
+        | None -> 1
+        | Some source ->
+            match Driver.load Prelude.DotNet None file source with
+            | Ok loaded ->
+                match Check.check Prelude.DotNet loaded.Program with
+                | Ok c ->
+                    for KeyValue(n, s) in c.Globals do
+                        printfn "%s :: %s" n (Types.show s.Type)
+
+                    0
+                | Error ds -> report file source ds
             | Error ds -> report file source ds
     | "resolve" :: file :: rest ->
         match targetOption rest, readSource file with

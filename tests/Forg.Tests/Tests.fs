@@ -534,6 +534,71 @@ type SelfHostedParser() =
         Assert.Equal(normalize expectedOut, normalize out)
         Assert.Equal(expectedCode, code)
 
+    static member TypeFiles =
+        [ "tests/programs"; "tests/servers"; "tests/errors" ]
+        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
+        |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("TypeFiles")>]
+    member _.``forgc infers the same types and reports the same type errors as the F# compiler``(file: string) =
+        // arrange
+        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "types"; file; "-I"; "lib" ]
+
+        // act
+        let out, err, code, _ = (runForgcWith "dotnet" [ "types"; file; "-I"; "lib" ]).Value
+
+        // assert
+        Assert.Equal(expectedErr, err)
+        Assert.Equal(normalize expectedOut, normalize out)
+        Assert.Equal(expectedCode, code)
+
+    static member CoreFiles =
+        ([ "tests/programs"; "tests/servers" ]
+         |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
+         |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet")))
+        @ [ forgcSource ]
+        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("CoreFiles")>]
+    member _.``forgc lowers to the same core program with the same strictness as the F# compiler``(file: string) =
+        // arrange
+        let expectedOut, expectedErr, expectedCode, _ = fsharpCli [ "core"; file; "-I"; "lib"; "--strict" ]
+
+        // act
+        let out, err, code, _ = (runForgcWith "dotnet" [ "core"; file; "-I"; "lib"; "--strict" ]).Value
+
+        // assert
+        Assert.Equal(expectedErr, err)
+        Assert.Equal(normalize expectedOut, normalize out)
+        Assert.Equal(expectedCode, code)
+
+    static member WasmFiles =
+        [ "tests/programs" ]
+        |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
+        |> List.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> List.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("WasmFiles")>]
+    member _.``forgc builds the same wasm bytes as the F# compiler without compile-time evaluation``(file: string) =
+        // arrange
+        let fsharpOut = workDir ("wasm-fsharp-" + Path.GetFileNameWithoutExtension file)
+        let forgcOut = workDir ("wasm-forgc-" + Path.GetFileNameWithoutExtension file)
+        let _, expectedErr, expectedCode, _ = fsharpCli [ "build"; file; "-I"; "lib"; "-o"; fsharpOut; "--target"; "wasm"; "--no-eval" ]
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-o"; forgcOut; "--target"; "wasm" ]).Value
+
+        // assert
+        Assert.Equal(expectedErr, err)
+        Assert.Equal(expectedCode, code)
+
+        for wasm in Directory.GetFiles(fsharpOut, "*.wasm") do
+            Assert.Equal<byte[]>(File.ReadAllBytes wasm, File.ReadAllBytes(Path.Combine(forgcOut, Path.GetFileName wasm)))
+
     static member ParseErrors =
         Directory.GetFiles("tests/errors", "*.txt")
         |> Array.filter (fun f -> File.ReadAllText(f).Contains "PARSE ERROR" || File.ReadAllText(f).Contains "MISSING SEMICOLON")
@@ -552,6 +617,72 @@ type SelfHostedParser() =
         Assert.Equal(expectedErr, err)
         Assert.Equal(expectedOut, out)
         Assert.Equal(expectedCode, code)
+
+type Bootstrap() =
+    [<Fact>]
+    member _.``forgc compiled by itself on wasm reaches a fixpoint``() =
+        match findExe "wasmtime" with
+        | None -> ()
+        | Some wasmtime ->
+            // arrange
+            let stage1 = workDir "bootstrap-stage1"
+            let inRepo name =
+                let d = "bin/" + name
+                if Directory.Exists d then Directory.Delete(d, true)
+                Directory.CreateDirectory d |> ignore
+                d
+
+            let stage2 = inRepo "bootstrap-stage2"
+            let stage3 = inRepo "bootstrap-stage3"
+            (runForgcWith "dotnet" [ "build"; forgcSource; "-I"; "lib"; "-o"; stage1; "--target"; "wasm" ]).Value |> ignore
+
+            let runOnWasm (compiler: string) (outDir: string) =
+                let _, args = Driver.wasmCommand "wasmtime" compiler
+                let wasmArgs = args |> List.map (fun a -> if a = "." then repoRoot else a)
+                runIn repoRoot wasmtime (wasmArgs @ [ "build"; forgcSource; "-I"; "lib"; "-o"; outDir; "--target"; "wasm" ]) ""
+
+            // act
+            let _, err2, code2, _ = runOnWasm (Path.Combine(stage1, "Forgc.wasm")) stage2
+            let _, err3, code3, _ = runOnWasm (Path.GetFullPath(Path.Combine(stage2, "Forgc.wasm"))) stage3
+
+            // assert
+            Assert.True((code2 = 0), err2)
+            Assert.True((code3 = 0), err3)
+            let stage2Bytes = File.ReadAllBytes(Path.Combine(stage2, "Forgc.wasm"))
+            let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.wasm"))
+            Directory.Delete("bin", true)
+            Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
+
+type ForgcPrograms() =
+    static member Cases =
+        Directory.GetFiles("tests/programs", "*.forg")
+        |> Array.sort
+        |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import dotnet"))
+        |> Array.collect (fun f ->
+            let file = f.Replace('\\', '/')
+            [| [| box file; box "wasmtime" |]; [| box file; box "node" |] |])
+
+    [<Theory>]
+    [<MemberData("Cases")>]
+    member _.``a program built by forgc prints its golden output``(file: string, host: string) =
+        // arrange
+        let name = Path.GetFileNameWithoutExtension file
+        let out = workDir ("forgc-program-" + name + "-" + host)
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-o"; out; "--target"; "wasm" ]).Value
+        Assert.True((code = 0), err)
+        let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne
+        let input = Path.ChangeExtension(file, ".in")
+        let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+
+        // act
+        match runWasm host wasm stdin with
+        | None -> ()
+        | Some(output, runErr, runCode) ->
+            // assert
+            Assert.True((runCode = 0), runErr)
+            let wasiGolden = Path.ChangeExtension(file, ".wasi.out")
+            let golden = if File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
+            Assert.Equal(normalize (File.ReadAllText golden), normalize output)
 
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end
