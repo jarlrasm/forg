@@ -1,5 +1,3 @@
-/// The core IR: an untyped, lazy lambda calculus with resolved names. Produced from the checked
-/// syntax tree; consumed by the backends (and later by the partial evaluator).
 module Forg.Core
 
 open System.Numerics
@@ -22,11 +20,8 @@ type PrimOp =
     | Gt
     | Ge
     | Append
-    /// `&`
     | Merge
-    /// infix `!`
     | Then
-    /// postfix `!`
     | Barrier
 
 type CPat =
@@ -45,10 +40,8 @@ type CExpr =
     | CFloat of float
     | CString of string
     | CBool of bool
-    /// Apply a function to a (lazy) argument.
     | CApp of CExpr * CExpr
     | CLam of VarId * CExpr
-    /// Recursive, lazy bindings.
     | CLet of (VarId * CExpr) list * CExpr
     | CCon of tag: int * name: string * fieldNames: string list option * args: CExpr list
     | CPrim of PrimOp * CExpr list
@@ -56,24 +49,15 @@ type CExpr =
     | CMatch of CExpr * (CPat * CExpr) list
     | CField of CExpr * int
     | CUpdate of CExpr * (int * CExpr) list
-    /// String interpolation: literal strings and values to show.
     | CConcat of Choice<string, CExpr> list
-    /// Evaluate now (to weak head normal form) instead of making a thunk: an argument for a strict parameter.
     | CForce of CExpr
 
 type Program =
     { Name: string
-      /// Top-level definitions, in source order.
       Globals: (string * CExpr) list
-      /// Where each top-level definition is, for messages.
       Spans: Map<string, Forg.Diagnostics.Span>
-      /// Compile-time tests: name, span of the name, body.
       Tests: (string * Forg.Diagnostics.Span * CExpr) list }
 
-// ---------------------------------------------------------------------------
-// Lowering
-
-/// The name a constructor or record has at run time (shown by `show`): without the module prefix.
 let private unqualified (name: string) =
     match name.LastIndexOf '.' with
     | -1 -> name
@@ -83,16 +67,12 @@ type private Lowerer(c: Checked) =
     let mutable next = 0
     let globalNames = c.Globals.Keys |> HashSet
 
-    /// Hidden constructors (of Map, Set, Vector) keep their module name at run time, so the runtime can
-    /// recognise them (to show and compare them by their contents); others are shown without it.
     let runtimeName (ctor: string) =
         match c.Ctors.TryGetValue ctor with
         | true, info when info.Hidden -> ctor
         | _ -> unqualified ctor
-    /// The variable holding the unwrapped value of each `?` in the current `try`s.
     let questionVars = refDict<Expr, VarId> ()
 
-    /// The `?` expressions of a `try` body, innermost first (not those of nested `try`s).
     let rec questions (e: Expr) : Expr list =
         let go = questions
 
@@ -168,7 +148,6 @@ type private Lowerer(c: Checked) =
             let scope', binds = group scope [ DValue d ]
             CLet(binds, lowerExpr scope' body)
         | EBinOp(op, l, r, _) when c.OperatorImplicits.ContainsKey e ->
-            // An operator on a user-defined type: call the member of the implicit module.
             let m, index = c.OperatorImplicits[e]
             let call = CApp(CApp(CField(implicitArg scope m, index), go l), go r)
 
@@ -220,7 +199,6 @@ type private Lowerer(c: Checked) =
         | EAnnot(x, _, _) -> go x
         | EQuestion _ -> CLocal questionVars[e]
         | ETry(body, handler, _) ->
-            // try body catch h  ==>  let h' = h in match q1 [Ok v1 -> match q2 [... body]; Err e -> h' e]
             let h = fresh ()
             let qs = questions body |> List.map (fun q -> q, fresh ())
 
@@ -251,11 +229,9 @@ type private Lowerer(c: Checked) =
         | None when c.Imports.ContainsKey n -> CBuiltin("interop:" + c.Imports[n])
         | None -> CBuiltin n
 
-    /// A module filled in for an implicit parameter, applied to its own implicit modules.
     and implicitArg (scope: Map<string, VarId>) (a: ImplicitArg) : CExpr =
         a.Args |> List.fold (fun acc x -> CApp(acc, implicitArg scope x)) (name scope a.Name)
 
-    /// A variable or module member, with any implicit modules the checker filled in.
     and reference (scope: Map<string, VarId>) (e: Expr) (n: string) : CExpr =
         let target =
             match c.MemberAccess.TryGetValue e with
@@ -266,7 +242,6 @@ type private Lowerer(c: Checked) =
         | true, args -> args |> List.fold (fun acc a -> CApp(acc, implicitArg scope a)) target
         | _ -> target
 
-    /// A constructor used as a value: a curried function building the data.
     and constructor (name: string) : CExpr =
         match name with
         | "True" -> CBool true
@@ -328,7 +303,6 @@ type private Lowerer(c: Checked) =
 
         List.foldBack (fun (_, v) acc -> CLam(v, acc)) vars inner
 
-    /// A recursive group of definitions (`where` or `let`).
     and group (scope: Map<string, VarId>) (decls: Decl list) : Map<string, VarId> * (VarId * CExpr) list =
         let values =
             decls
@@ -373,9 +347,6 @@ type private Lowerer(c: Checked) =
           Tests = tests }
 
 let lower (c: Checked) : Program = Lowerer(c).Lower()
-
-// ---------------------------------------------------------------------------
-// Free variables (used by closure conversion in the backends)
 
 let rec patBinds (p: CPat) : VarId list =
     match p with

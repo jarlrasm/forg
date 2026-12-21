@@ -1,4 +1,3 @@
-/// Hindley-Milner type inference with Elm-style error messages.
 module Forg.Check
 
 open System.Collections.Generic
@@ -13,10 +12,6 @@ let private fail d = raise (TypeErr d)
 
 let private code (s: string) = "`" + s + "`"
 
-// ---------------------------------------------------------------------------
-// Messages
-
-/// Extra hints for common mistakes, based on the two types that did not match.
 let private hintFor (expected: Type) (actual: Type) : string option =
     match resolve expected, resolve actual with
     | TCon("World", []), TFn(TCon("World", []), TCon("World", [])) ->
@@ -273,16 +268,10 @@ let private unknownName (kind: string) (name: Name) (candidates: string seq) : D
 
     error (if kind = "type" then "UNKNOWN TYPE" else "UNKNOWN NAME") name.Span intro details hint
 
-// ---------------------------------------------------------------------------
-// The checker
-
 type private Env =
     { Locals: Map<string, Scheme>
-      /// Type variables in scope from annotations, by name.
       TypeVars: Map<string, Type>
-      /// How many leading implicit parameters each function in scope has.
       ImplicitCounts: Map<string, int>
-      /// Implicit parameters in scope (`{S::Show<a>}`), which can fill in other implicit parameters.
       ImplicitParams: (string * Type) list }
 
 let private emptyEnv =
@@ -291,7 +280,6 @@ let private emptyEnv =
       ImplicitCounts = Map.empty
       ImplicitParams = [] }
 
-/// An implicit parameter that has to be filled in once the types are known.
 type private Pending =
     { Required: Type
       Function: string
@@ -299,7 +287,6 @@ type private Pending =
       LocalCandidates: (string * Type) list
       mutable Chosen: ImplicitArg option }
 
-/// Could these two types be made equal? (No side effects; type variables match anything.)
 let rec private couldMatch (a: Type) (b: Type) =
     match prune a, prune b with
     | TVar _, _
@@ -311,7 +298,6 @@ let rec private couldMatch (a: Type) (b: Type) =
     | TSkolem(_, i), TSkolem(_, j) -> i = j
     | _ -> false
 
-/// Does the type contain a type variable that has been generalised (is polymorphic)?
 let rec private hasGenericVar (t: Type) =
     match prune t with
     | TVar v -> v.Level > TypeState.Level
@@ -328,39 +314,24 @@ type Checker(m: Module, target: Prelude.Target) =
     let recordOf = refDict<Expr, RecordInfo> ()
     let globals = Dictionary<string, Scheme>()
     let builtins = Dictionary<string, Scheme>()
-    /// Target-only builtins that do not exist on this target, with the targets they do exist on.
     let notOnTarget = Dictionary<string, Prelude.Target list>()
     let mutable skolemId = 0
-    /// The enclosing `try` expressions: their error type and the local names in scope at the `try`.
     let mutable tries: (Type * Map<string, Scheme>) list = []
     let signatures = Dictionary<string, RecordInfo>()
-    /// Record types declared in the prelude.
     let preludeRecords = HashSet<string>()
     let mutable recordHint: RecordInfo option = None
-    /// Abstract type members of each signature, in order (they follow the signature's own parameters).
     let sigAbstract = Dictionary<string, string list>()
-    /// Type aliases: parameters and the type they stand for.
     let aliases = Dictionary<string, Name list * TypeExpr>()
-    /// Abstract types of sealed modules, like `IntSet.T`.
     let opaqueTypes = Dictionary<string, Type>()
-    /// Imported .NET members: forg name -> runtime spec.
     let imports = Dictionary<string, string>()
-    /// .NET types used by imports, by forg name.
     let dotnetTypes = Dictionary<string, System.Type>()
     let memberAccess = refDict<Expr, string * int> ()
     let moduleOf = refDict<Expr, RecordInfo> ()
     let pending = List<Pending>()
     let implicitSlots = refDict<Expr, Pending list> ()
-    /// Operators on user-defined types: the implicit module to call, and the member index.
     let operatorSlots = refDict<Expr, Pending * int> ()
-    /// Operators whose operand type is decided at the end of their definition group, once it is known:
-    /// the environment, the operator expression, its symbol, the built-in constraint, the operand type
-    /// and the span to blame.
     let deferredOps = List<Env * Expr * string * Constraint * Type * Span>()
-    /// Modules marked `implicit`, with their number of implicit parameters.
     let implicitModules = List<string * Scheme * int>()
-
-    // ---- types ------------------------------------------------------------
 
     let rec convertType (vars: Dictionary<string, Type>) (makeVar: string -> Type) (t: TypeExpr) : Type =
         match t with
@@ -425,7 +396,6 @@ type Checker(m: Module, target: Prelude.Target) =
                       Type = List.foldBack (fun f acc -> TFn(f, acc)) fields result }
                   Hidden = hidden }
 
-        // Built-in sum types.
         TypeState.Level <- 1
         let a = freshVar ()
         let e = freshVar ()
@@ -460,7 +430,6 @@ type Checker(m: Module, target: Prelude.Target) =
                 | DType t -> Some t
                 | _ -> None)
 
-        // First register all names, so types can refer to each other.
         for t in typeDecls do
             match t.Body with
             | Alias target -> aliases[t.Name.Text] <- (t.TParams, target)
@@ -557,7 +526,6 @@ type Checker(m: Module, target: Prelude.Target) =
                                     (Some "Constructor names must be unique within a module.")
                             )
 
-                        // The constructors of the prelude's types (Map, Set, Vector) are hidden from programs.
                         let hidden = t.Span.File.StartsWith Modules.preludePrefix
                         addCtor t.Name.Text i siblings hidden ids (c.Fields |> List.map (fun f -> convert f.Type)) result)
                 | Alias _ -> ()
@@ -566,9 +534,6 @@ type Checker(m: Module, target: Prelude.Target) =
 
         TypeState.Level <- 0
 
-    // ---- names ------------------------------------------------------------
-
-    /// Every top-level name in the program (including imported modules), known before checking.
     let topLevelNames =
         m.Decls
         |> List.choose (function
@@ -589,7 +554,6 @@ type Checker(m: Module, target: Prelude.Target) =
                 | true, s -> Some s
                 | _ -> None
 
-    /// A variable, or `M.member` for a module value `M`.
     let lookupVar (env: Env) (e: Expr) (n: Name) : Type =
         match notOnTarget.TryGetValue n.Text with
         | true, targets when not (env.Locals.ContainsKey n.Text || globals.ContainsKey n.Text) ->
@@ -644,7 +608,6 @@ type Checker(m: Module, target: Prelude.Target) =
                     )
             | None -> fail (unknownName "variable" n (allNames env))
 
-    /// The candidates and resolution of implicit parameters happen at the end (see Run), once types are known.
     let implicitCount (env: Env) (name: string) = env.ImplicitCounts.TryFind name |> Option.defaultValue 0
 
     let lookupCtor (n: Name) : CtorInfo =
@@ -664,7 +627,6 @@ type Checker(m: Module, target: Prelude.Target) =
                     names |> List.forall (fun n -> List.contains n r.FieldNames))
             |> List.ofSeq
 
-        // A record type of the prelude (Map.Entry) never makes a program's own records ambiguous.
         let candidates =
             match candidates |> List.filter (fun r -> not (preludeRecords.Contains r.Name)) with
             | [] -> candidates
@@ -705,8 +667,6 @@ type Checker(m: Module, target: Prelude.Target) =
              | xs -> [ Text "Maybe you want one of these?"; Block(String.concat "\n" xs) ])
             None
 
-    // ---- patterns ---------------------------------------------------------
-
     let rec checkPattern (bindings: Dictionary<string, Type>) (p: Pattern) (expected: Type) : unit =
         let bind (n: Name) t =
             if bindings.ContainsKey n.Text then
@@ -744,8 +704,6 @@ type Checker(m: Module, target: Prelude.Target) =
                 checkPattern bindings i a
 
             rest |> Option.iter (fun r -> checkPattern bindings r (tList a))
-
-    // ---- expressions ------------------------------------------------------
 
     let rec infer (env: Env) (e: Expr) : Type =
         match e with
@@ -909,7 +867,6 @@ type Checker(m: Module, target: Prelude.Target) =
                 let st, members = info.Instantiate()
                 unifyRaw st t
 
-                // Abstract type members: inside the module they are known (`T = type Tree<a>`).
                 let abstractNames = sigAbstract.TryGetValue sigName |> function | true, ns -> ns | _ -> []
 
                 let slots =
@@ -1013,7 +970,6 @@ type Checker(m: Module, target: Prelude.Target) =
                         (Some "Wrap the expression like `try ... catch (e -> ...)`, or use `match` on the `Result`.")
                 )
             | (errType, outerLocals) :: _ ->
-                // The value is checked before the rest of the `try` runs, so it can only use names from outside it.
                 let rec names e =
                     match e with
                     | EVar n -> [ n ]
@@ -1064,7 +1020,6 @@ type Checker(m: Module, target: Prelude.Target) =
                 unify (QuestionReason x.Span) (tResult ok errType) (infer env x)
                 ok
 
-    /// Applications are checked as a whole (`f a b c`) so messages can say "the 2nd argument to `f`".
     and inferApp (env: Env) (e: Expr) : Type =
         let rec spine e acc =
             match e with
@@ -1132,8 +1087,6 @@ type Checker(m: Module, target: Prelude.Target) =
 
         t
 
-    /// A reference to a function with leading implicit parameters: use the explicitly given modules,
-    /// and leave the rest to be filled in once all types are known.
     and withImplicits (env: Env) (head: Expr) (name: string) (t: Type) (explicitArgs: Expr list) : Type =
         let count = implicitCount env name
 
@@ -1176,8 +1129,6 @@ type Checker(m: Module, target: Prelude.Target) =
         if slots.Count > 0 then implicitSlots[head] <- List.ofSeq slots
         t
 
-    /// Is this operand of a user-defined type (or a type with an implicit parameter in scope), so that the
-    /// operator has to use an implicit module instead of the built-in operation?
     and userOperand (env: Env) (c: Constraint) (t: Type) : bool =
         let builtin =
             match c, prune t with
@@ -1204,7 +1155,6 @@ type Checker(m: Module, target: Prelude.Target) =
                 | _ -> false)
         | _ -> false
 
-    /// Record that the operator `e` calls `member` of an implicit `sigName<t>` module.
     and operatorModule (env: Env) (e: Expr) (opText: string) (sigName: string) (memberName: string) (t: Type) =
         let slot =
             { Required = TCon(sigName, [ t ])
@@ -1216,8 +1166,6 @@ type Checker(m: Module, target: Prelude.Target) =
         pending.Add slot
         operatorSlots[e] <- (slot, signatures[sigName].Index memberName)
 
-    /// Decide the operators recorded since `start`: an implicit module for user-defined types,
-    /// otherwise the built-in operation (which needs the operand type to satisfy the constraint).
     and settleOperators (start: int) =
         let items = [ for i in start .. deferredOps.Count - 1 -> deferredOps[i] ]
         deferredOps.RemoveRange(start, deferredOps.Count - start)
@@ -1239,7 +1187,6 @@ type Checker(m: Module, target: Prelude.Target) =
             let tl = infer env l
 
             if Prelude.operatorMembers.ContainsKey op.Text then
-                // Built-in operation or implicit module: decided once the operand type is known.
                 unify (OperatorRight(op.Text, r.Span)) tl (infer env r)
                 deferredOps.Add(env, e, op.Text, c, tl, l.Span)
                 result tl
@@ -1269,7 +1216,6 @@ type Checker(m: Module, target: Prelude.Target) =
             unify (OperatorRight(op.Text, r.Span)) tBool (infer env r)
             tBool
         | "|>" ->
-            // x |> f  is  f x
             let tx = infer env l
             let tf = infer env r
             let result = freshVar ()
@@ -1299,9 +1245,6 @@ type Checker(m: Module, target: Prelude.Target) =
             t
         | other -> failwithf "unknown operator %s" other
 
-    // ---- definitions --------------------------------------------------------
-
-    /// The type of a definition: parameters -> body, with its `where` block in scope.
     and inferValue (env: Env) (d: ValueDecl) (vars: Dictionary<string, Type>) : Type =
         let pts =
             d.Params
@@ -1311,7 +1254,6 @@ type Checker(m: Module, target: Prelude.Target) =
                     | Some t -> flexible vars t
                     | None -> freshVar ()
 
-                // `{S::Set<a>}` makes the abstract types of S available as `S.T`.
                 match prune t with
                 | TCon(sigName, args) when sigAbstract.ContainsKey sigName ->
                     let names = sigAbstract[sigName]
@@ -1338,8 +1280,6 @@ type Checker(m: Module, target: Prelude.Target) =
         let tb = infer env'' d.Body
         List.foldBack (fun (_, t) acc -> TFn(t, acc)) pts tb
 
-    /// Check a group of definitions (a module, a `where` block or a `let`). Mutually recursive
-    /// definitions are found with Tarjan's algorithm and generalised together.
     and inferGroup (env: Env) (decls: Decl list) : Env =
         let values =
             decls
@@ -1354,7 +1294,6 @@ type Checker(m: Module, target: Prelude.Target) =
                 | _ -> None)
             |> Map.ofList
 
-        // Duplicates
         let seen = HashSet<string>()
 
         for v in values do
@@ -1374,7 +1313,6 @@ type Checker(m: Module, target: Prelude.Target) =
         let values = values |> List.distinctBy (fun v -> v.Name.Text)
         let names = values |> List.map (fun v -> v.Name.Text) |> Set.ofList
 
-        // Dependencies between definitions in this group.
         let rec patternNames (p: Pattern) : string list =
             match p with
             | PVar n -> [ n.Text ]
@@ -1446,7 +1384,6 @@ type Checker(m: Module, target: Prelude.Target) =
 
         let deps = values |> List.map (fun v -> v.Name.Text, declRefs Set.empty v |> List.distinct) |> Map.ofList
 
-        // Tarjan's strongly connected components, in dependency order.
         let index = Dictionary<string, int>()
         let low = Dictionary<string, int>()
         let stack = Stack<string>()
@@ -1490,7 +1427,6 @@ type Checker(m: Module, target: Prelude.Target) =
             let group = comp |> List.map (fun n -> byName[n])
             TypeState.Level <- TypeState.Level + 1
 
-            // Signatures: a rigid version to check the body against, and a scheme for everyone else.
             let sigTypes =
                 group
                 |> List.choose (fun d ->
@@ -1558,7 +1494,6 @@ type Checker(m: Module, target: Prelude.Target) =
                         | Some(_, _, flex) -> generalize flex
                         | None -> generalize placeholders[d.Name.Text]
 
-                // Seal named modules: outside, their abstract types are opaque (`IntSet.T`).
                 let scheme =
                     match prune scheme.Type with
                     | TCon(sigName, args) when sigAbstract.ContainsKey sigName && System.Char.IsUpper d.Name.Text[0] ->
@@ -1607,7 +1542,6 @@ type Checker(m: Module, target: Prelude.Target) =
 
         env
 
-    /// Give imported .NET members forg types, from their metadata.
     member _.DeclareImports() =
         let opaque (t: System.Type) : Type =
             let name = t.Name
@@ -1658,7 +1592,6 @@ type Checker(m: Module, target: Prelude.Target) =
                         let p = Printer()
                         let describe (c: DotNet.Candidate) = p.Print c.Plain
 
-                        // Pick the overload: by annotation if given, otherwise there must be only one.
                         let chosen, wrapResult =
                             match entry.Type with
                             | Some te ->
@@ -1711,7 +1644,6 @@ type Checker(m: Module, target: Prelude.Target) =
                         imports[entry.Name.Text] <- DotNet.spec chosen entry.Pure wrapResult
                     with TypeErr d ->
                         diagnostics.Add d
-                        // Uses of a failed import should not give more errors.
                         builtins[entry.Name.Text] <- mono TError
             | _ -> ()
 
@@ -1730,8 +1662,6 @@ type Checker(m: Module, target: Prelude.Target) =
         for name, sigText in Prelude.core do
             declareBuiltin name sigText
 
-        // Target-only builtins get their types on every target, so a use on the wrong target gives
-        // one clear error instead of an unknown name.
         for name, sigText, targets in Prelude.targetOnly do
             declareBuiltin name sigText
             if not (List.contains target targets) then notOnTarget[name] <- targets
@@ -1757,11 +1687,8 @@ type Checker(m: Module, target: Prelude.Target) =
 
         settleOperators 0
 
-        // Fill in implicit parameters, now that all types are known.
         let printer = Printer()
 
-        /// Find the module for `req`. Implicit modules with implicit parameters of their own are
-        /// applied to modules found the same way.
         let rec resolveImplicit (p: Pending) (req: Type) (depth: int) : Result<ImplicitArg, Diagnostic> =
             let sigText = printer.Print req
 
@@ -1815,7 +1742,6 @@ type Checker(m: Module, target: Prelude.Target) =
                         else
                             sprintf "%s needs an implicit module, and to build it I need a %s module, but I cannot find one:" (code p.Function) (code sigText)
 
-                    // Modules with the right signature that are not marked `implicit`.
                     let explicitOnly =
                         globals
                         |> Seq.filter (fun kv -> System.Char.IsUpper kv.Key[0] && couldMatch req (instantiate kv.Value))
@@ -1903,6 +1829,5 @@ type Checker(m: Module, target: Prelude.Target) =
                   OperatorImplicits = operatorImplicits
                   Imports = imports }
 
-/// Type check a module for a target, together with the prelude (Prelude.source), whose definitions become part of it.
 let check (target: Prelude.Target) (m: Module) =
     Checker({ m with Decls = Parser.parseDecls "<prelude>" Prelude.source @ m.Decls }, target).Run()

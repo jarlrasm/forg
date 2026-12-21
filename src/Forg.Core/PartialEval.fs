@@ -1,10 +1,3 @@
-/// Compile-time evaluation: computes what can be computed while compiling, and runs `test`s.
-///
-/// The evaluator interprets the core IR using the runtime's own values (Forg.Runtime), so compile-time
-/// and run-time results are the same by construction. Effects are safe: the only way to get a World at
-/// compile time is `simulate`, whose world records effects instead of running them.
-///
-/// Every evaluation has a budget of steps. When it runs out, the expression is left for run time.
 module Forg.PartialEval
 
 open System
@@ -15,19 +8,16 @@ open Forg.Diagnostics
 open Forg.Core
 open Forg.Runtime
 
-/// Why an evaluation was stopped.
 type GaveUpReason =
     | TooManySteps of int64
     | TooDeep of int
 
 exception private OutOfBudget of GaveUpReason
 
-/// Steps for a top-level value, a sub-expression inside a function, and a test.
 let globalBudget = 2_000_000L
 let subexpressionBudget = 100_000L
 let testBudget = 50_000_000L
 
-/// How big a computed value may be before we keep the expression instead (to keep programs small).
 let private maxNodes = 2_000
 let private maxDepth = 100_000
 
@@ -135,7 +125,6 @@ and private delay (ctx: Ctx) (env: Map<VarId, obj>) (e: CExpr) : obj =
     | CLam _ -> eval ctx env e
     | _ -> thunk (fun () -> eval ctx env e)
 
-/// Match a (forced) value against a pattern, returning the extended environment.
 and private matchPattern (value: obj) (pat: CPat) (env: Map<VarId, obj>) : Map<VarId, obj> option =
     match pat with
     | CPAny -> Some env
@@ -162,7 +151,6 @@ and private matchPattern (value: obj) (pat: CPat) (env: Map<VarId, obj>) : Map<V
                         | _ -> matchPattern (Thunk.Force d.Fields[i]) sub env)
                 (Some env)
 
-/// Turn a computed value back into an expression, if it is plain data of reasonable size.
 let rec private reify (nodes: int ref) (value: obj) : CExpr option =
     nodes.Value <- nodes.Value - 1
 
@@ -215,7 +203,6 @@ let private isTrivial (e: CExpr) =
     | CCon(_, _, _, []) -> true
     | _ -> false
 
-/// Replace closed sub-expressions (no free variables) with their values where possible.
 let rec private foldClosed (ctx: Ctx) (e: CExpr) : CExpr =
     let tryFold () =
         if isTrivial e || not (freeVars e).IsEmpty then
@@ -278,8 +265,6 @@ let private testFailure (ctx: Ctx) (name: string) (span: Span) (body: CExpr) : D
 
     error "TEST FAILED" span (sprintf "The test \"%s\" failed:" name) details None
 
-/// Evaluate what can be evaluated at compile time and run the tests.
-/// Returns the improved program, warnings, and errors from failing tests.
 let optimize (p: Program) : Program * Diagnostic list * Diagnostic list =
     let mutable result = p
     let warnings = List<Diagnostic>()
@@ -344,7 +329,6 @@ let optimize (p: Program) : Program * Diagnostic list * Diagnostic list =
 
         result <- { p with Globals = globals }
 
-    // Deep recursion needs a big stack.
     let thread = Thread(work, 512 * 1024 * 1024)
     thread.Start()
     thread.Join()

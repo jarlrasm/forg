@@ -1,5 +1,3 @@
-# A web server that counts its visitors. Requests arrive as a lazy list; each response is
-# sent as soon as it is ready, while the server keeps waiting for the next request.
 Counter = module where [
   main world::World =
     Ref.new 0 (visits -> Http.serve 18765 (requests -> handle visits requests)) world;

@@ -1,5 +1,3 @@
-# Reads names until an empty line. The loop only continues once each line has been read,
-# because the `if` needs the value.
 ReadLine = module where [
   main world::World =
     Console.print "Who is there?" world ! greetAll;

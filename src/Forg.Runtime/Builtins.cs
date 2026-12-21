@@ -2,20 +2,14 @@ using System.Numerics;
 
 namespace Forg.Runtime;
 
-/// <summary>
-/// The standard library functions implemented in the runtime. Their types are declared in the
-/// compiler's prelude (Forg.Types/Prelude.fs); the two lists must agree.
-/// </summary>
 public static class Builtins
 {
     private static object F(object o) => Thunk.Force(o);
     private static string Str(object o) => (string)F(o);
     private static BigInteger Int(object o) => (BigInteger)F(o);
 
-    /// <summary>Builtins that exist on every target (Prelude.core).</summary>
     private static readonly Dictionary<string, object> Core = new()
     {
-        // --- effects (each with a real action and a simulated one, see Simulation) ---
         ["Console.print"] = Fn.Of((s, w) => Effects.Do(w, "Console.print",
             () => Console.Out.WriteLine(Str(s)),
             sim => Simulation.Print(Str(s)))),
@@ -24,7 +18,6 @@ public static class Builtins
             sim => Simulation.Sleep(Int(ms)))),
         ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
 
-        // --- mutable references (effects on one Ref never overlap) ---
         ["Ref.new"] = Fn.Of((value, k, w) => Effects.WithResult(w, "Ref.new",
             () => new Ref(value),
             sim => (null, new Ref(value)),
@@ -48,7 +41,6 @@ public static class Builtins
             var re = (Ref)F(r);
             object Modify()
             {
-                // Evaluate the new value fully here, so later effects never see a half-done update.
                 var next = F(Fn.Call(f, re.Value));
                 re.Value = next;
                 return next;
@@ -56,7 +48,6 @@ public static class Builtins
             return Effects.WithResult(w, "Ref.modify", Modify, sim => (null, Modify()), k, re);
         }),
 
-        // --- strings ---
         ["show"] = Fn.Of(v => Prims.Show(v)),
         ["compare"] = Fn.Of((a, b) => new BigInteger(Prims.Compare(a, b))),
         ["String.length"] = Fn.Of(s => new BigInteger(CodePoints(Str(s)).Length)),
@@ -92,14 +83,12 @@ public static class Builtins
         ["String.repeat"] = Fn.Of((n, s) => Int(n) <= 0 ? "" : string.Concat(Enumerable.Repeat(Str(s), (int)Int(n)))),
         ["String.toFloat"] = Fn.Of(s =>
         {
-            // Digits, an optional fraction and an optional exponent; the same syntax as on wasm.
             var text = Str(s).Trim();
             return System.Text.RegularExpressions.Regex.IsMatch(text, @"^[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
                 ? Data.Just(double.Parse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture))
                 : Data.Nothing;
         }),
 
-        // --- characters (ASCII classes, on code points) ---
         ["Char.isDigit"] = Fn.Of(c => IsAscii(c, ch => ch is >= '0' and <= '9')),
         ["Char.isAlpha"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z')),
         ["Char.isAlphaNum"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')),
@@ -107,8 +96,6 @@ public static class Builtins
         ["Char.isUpper"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'A' and <= 'Z')),
         ["Char.isLower"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z')),
 
-        // --- numbers ---
-        // Correctly rounded (the explicit BigInteger -> double conversion truncates large values).
         ["Int.toFloat"] = Fn.Of(i =>
         {
             var b = Int(i);
@@ -124,7 +111,6 @@ public static class Builtins
             var o => throw new ForgRuntimeException($"Internal error: cannot negate {o.GetType().Name}")
         }),
 
-        // --- lists (lazy) ---
         ["List.length"] = Fn.Of(xs => new BigInteger(Data.Enumerate(xs).Count())),
         ["List.head"] = Fn.Of(xs => F(xs) is Data { Tag: 1 } d ? Data.Just(d.Fields[0]) : Data.Nothing),
         ["List.map"] = Fn.Of((f, xs) => Map(f, xs)),
@@ -143,13 +129,8 @@ public static class Builtins
         ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate((object)BigInteger.Zero, Prims.Add)),
     };
 
-    /// <summary>
-    /// Builtins that only exist on some targets (Prelude.targetOnly, which says which). The type checker
-    /// rejects them on other targets, so a backend for such a target never sees them.
-    /// </summary>
     private static readonly Dictionary<string, object> TargetOnly = new()
     {
-        // --- standard input (dotnet, wasi) ---
         ["Console.readLine"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.readLine",
             () => Console.In.ReadLine() ?? "",
             sim => (Simulation.ReadLine, sim.Input.Count > 0 ? sim.Input.Dequeue() : ""),
@@ -159,7 +140,6 @@ public static class Builtins
             sim => (null, Data.FromEnumerable(sim.Input.ToList().Select(s => (object)s))),
             k)),
 
-        // --- files (dotnet, wasi) ---
         ["File.readText"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.readText",
             () =>
             {
@@ -183,7 +163,6 @@ public static class Builtins
                 return Simulation.WriteFile(Str(path), Str(text));
             })),
 
-        // --- HTTP server (dotnet) ---
         ["Http.serve"] = Fn.Of((port, k, w) => Effects.WithResult(w, "Http.serve",
             () => Http.Serve((int)Int(port)),
             sim => (null, Data.Nil),
@@ -201,7 +180,6 @@ public static class Builtins
 
     private static int[] CodePoints(string s) => s.EnumerateRunes().Select(r => r.Value).ToArray();
 
-    /// Code points that are not valid Unicode scalar values become U+FFFD.
     private static string FromCodePoints(IEnumerable<BigInteger> cps)
     {
         var sb = new System.Text.StringBuilder();

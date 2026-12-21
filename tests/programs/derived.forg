@@ -1,5 +1,3 @@
-# Implicit modules with implicit parameters: Describe<List<a>> is built from Describe<a>,
-# so the compiler can find modules for List<Int>, List<List<Int>> and Maybe<List<Int>>.
 Derived = module where [
   Describe<a> = sig where [ describe :: a -> String ];
 

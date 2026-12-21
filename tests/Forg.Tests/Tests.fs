@@ -6,7 +6,6 @@ open System.Diagnostics
 open Xunit
 open Forg
 
-/// Golden files are regenerated instead of compared when FORG_UPDATE_GOLDEN=1.
 let private updateGolden = Environment.GetEnvironmentVariable "FORG_UPDATE_GOLDEN" = "1"
 
 let private repoRoot =
@@ -17,7 +16,6 @@ let private repoRoot =
 
     up (DirectoryInfo AppContext.BaseDirectory)
 
-// Source paths in messages are relative to the repository root, and imports are read relative to them.
 do Directory.SetCurrentDirectory repoRoot
 
 do Driver.libraryDirs <- [ "lib" ]
@@ -39,7 +37,6 @@ let private golden (path: string) (actual: string) =
 
     Assert.Equal(normalize (File.ReadAllText path), actual)
 
-/// A fresh directory for one test's build output and working files.
 let private workDir (name: string) =
     let d = Path.Combine(Path.GetTempPath(), "forg-tests", name + "-" + string Environment.ProcessId)
     if Directory.Exists d then Directory.Delete(d, true)
@@ -57,7 +54,6 @@ let private build (name: string) =
     | Ok(dll, _) -> dll, work
     | Error ds -> failwithf "%s did not compile:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
 
-/// Run a compiled program; returns (stdout, stderr, exit code, elapsed time).
 let private run (dll: string) (work: string) (stdin: string option) (dumpGraph: bool) =
     let psi = ProcessStartInfo("dotnet")
     psi.ArgumentList.Add dll
@@ -84,7 +80,6 @@ let private run (dll: string) (work: string) (stdin: string option) (dumpGraph: 
 type Programs() =
     static member Names = sources "programs"
 
-    /// Compile and run every program in tests/programs, comparing stdout with <name>.out.
     [<Theory>]
     [<MemberData("Names")>]
     member _.``program output matches golden file``(name: string) =
@@ -97,7 +92,6 @@ type Programs() =
 
     [<Fact>]
     member _.``independent effects run in parallel``() =
-        // Three 500 ms sleeps with no dependencies between them.
         let dll, work = build "parallel"
         let _, _, _, warmup = run dll work None false
         let _, _, code, elapsed = run dll work None false
@@ -115,11 +109,9 @@ type Programs() =
             |> Array.filter (fun l -> l.Contains "File.readText")
             |> Array.map (fun l -> l.Substring(l.IndexOf "<-").Trim())
 
-        // Both reads depend on the same barrier only, not on each other.
         Assert.Equal(2, reads.Length)
         Assert.Equal(reads[0], reads[1])
 
-/// Find a program on PATH (or where the wasmtime installer and snap put it).
 let private findExe (name: string) =
     let home = Environment.GetFolderPath Environment.SpecialFolder.UserProfile
 
@@ -128,7 +120,6 @@ let private findExe (name: string) =
     |> Array.map (fun d -> Path.Combine(d, name))
     |> Array.tryFind File.Exists
 
-/// Run a compiled .wasm file on a host; None if the host is not installed.
 let private runWasm (host: string) (wasm: string) (stdin: string option) =
     match findExe host with
     | None -> None
@@ -161,7 +152,6 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
         sources "programs"
         |> Array.collect (fun n -> [| [| n[0]; box "wasmtime" |]; [| n[0]; box "node" |] |])
 
-    /// Every program gives the same output on wasm as on .NET (the same golden files), on both hosts.
     [<Theory>]
     [<MemberData("Names")>]
     member _.``program output on wasm matches golden file``(name: string, host: string) =
@@ -179,7 +169,6 @@ type Wasm(output: Xunit.Abstractions.ITestOutputHelper) =
 
             let goldenFile = Path.Combine(dir "programs", name + ".out")
 
-            // The expected output comes from .NET; make it if this test runs before the .NET one.
             if not (File.Exists goldenFile) then
                 let dll, dotnetWork = build name
                 let out, _, _, _ = run dll dotnetWork stdin false
@@ -226,7 +215,6 @@ type Servers() =
             use client = new System.Net.Http.HttpClient()
             let url (path: string) = "http://localhost:18765" + path
 
-            // Wait for the server to start listening.
             let rec first attempts =
                 try
                     client.GetStringAsync(url "/a").Result
@@ -258,7 +246,6 @@ type CompileTime() =
         | Core.CCon(1, "Cons", _, [ Core.CInt one; _ ]) -> Assert.Equal(System.Numerics.BigInteger.One, one)
         | other -> failwithf "squares was not computed: %A" other
 
-        // An infinite list stays lazy.
         match globals["naturals"] with
         | Core.CCon _ -> failwith "naturals should not be expanded"
         | _ -> ()
@@ -270,7 +257,6 @@ type CompileTime() =
 type Errors() =
     static member Names = sources "errors"
 
-    /// Check every file in tests/errors and compare the rendered messages with <name>.txt.
     [<Theory>]
     [<MemberData("Names")>]
     member _.``error message matches golden file``(name: string) =
@@ -278,7 +264,6 @@ type Errors() =
         let source = File.ReadAllText file
         let rel = relative file
 
-        // A first line `# target: <name>` checks the file for that target instead of .NET.
         let target =
             let first = (source.Split '\n').[0].Trim()
 
@@ -298,12 +283,10 @@ type Errors() =
         golden (Path.Combine(dir "errors", name + ".txt")) (Driver.renderDiagnostics false rel source ds)
 
 type BuiltinLists() =
-    /// Every runtime builtin is in exactly one Prelude list, and in the matching runtime table.
     [<Fact>]
     member _.``core and target-only builtins agree with the runtime``() =
         let core = Prelude.core |> List.map fst |> Set.ofList
         let targetOnly = Prelude.targetOnly |> List.map (fun (n, _, _) -> n) |> Set.ofList
-        // `negate` is used by the compiler for unary minus, not by programs.
         let runtimeCore = Forg.Runtime.Builtins.CoreNames |> Set.ofSeq |> Set.remove "negate"
         let runtimeTargetOnly = Forg.Runtime.Builtins.TargetOnlyNames |> Set.ofSeq
 

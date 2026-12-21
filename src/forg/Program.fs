@@ -41,7 +41,6 @@ let private report file source (ds: Diagnostics.Diagnostic list) =
     eprintfn "Found %s%s." (plural errors "error") ws
     1
 
-/// The value of `--target`, if it names a known target. `wasi` and `wasm` are the same target.
 let private targetOption (rest: string list) : Result<Prelude.Target, string> =
     let rec find =
         function

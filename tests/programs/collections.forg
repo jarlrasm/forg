@@ -1,8 +1,6 @@
-# Persistent collections, always available: Map, Set and Vector (written in forg, in the prelude).
 Collections = module where [
   Word = type word::String, count::Int;
 
-  # Count words: a Map from word to count.
   countWords text::String =
     List.foldl (w m -> Map.update w (c -> match c [ Just n -> Just (n + 1); Nothing -> Just 1 ]) m) Map.empty
       (List.filter (w -> w != "") (String.split " " text));

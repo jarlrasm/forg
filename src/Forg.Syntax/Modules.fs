@@ -1,11 +1,3 @@
-/// Programs in several files: loading imported modules and merging them into one program.
-///
-/// `import Compiler.Lexer;` reads Compiler/Lexer.forg (relative to the importing file), whose module must be
-/// called `Lexer`. Its top-level names are used as `Lexer.tokenize`, `Lexer.Token`, `Lexer.Ident ...`, or
-/// unqualified when listed after `exposing` (a type brings its constructors along).
-///
-/// The whole program is compiled together: every imported module's top-level names get the module name as a
-/// prefix, by a renaming that knows about local scopes, so local variables with the same name are left alone.
 module Forg.Modules
 
 open System
@@ -15,21 +7,18 @@ open Forg.Diagnostics
 open Forg.Ast
 
 type Loaded =
-    { /// The root module with every imported module's declarations added (renamed).
+    {
       Program: Module
-      /// The files that were read, by the name used in diagnostics.
       Files: string list }
 
 let private code (s: string) = "`" + s + "`"
 
-/// What a module defines at the top level.
 type private Exports =
     { Module: string
       File: string
       Values: Set<string>
       Types: Set<string>
       Ctors: Set<string>
-      /// The constructors of each type.
       TypeCtors: Map<string, string list>
       Private: Set<string> }
 
@@ -66,11 +55,9 @@ let private exportsOf (file: string) (m: Module) : Exports =
       TypeCtors = typeCtors |> Seq.map (fun kv -> kv.Key, kv.Value) |> Map.ofSeq
       Private = Set.ofSeq privates }
 
-/// Renames the names of one module. `prefix` is "" for the root module, "M." for an imported module M.
 type private Renamer(own: Exports, prefix: string, imported: Map<string, Exports>, exposedValues: Map<string, string>,
                      exposedTypes: Map<string, string>, exposedCtors: Map<string, string>, diagnostics: List<Diagnostic>) =
 
-    /// A qualified name `M.x`: check that M is imported here and that x is not private.
     let checkQualified (n: Name) =
         let dot = n.Text.IndexOf '.'
 
@@ -184,14 +171,12 @@ type private Renamer(own: Exports, prefix: string, imported: Map<string, Exports
         | EQuestion(a, sp) -> EQuestion(go a, sp)
         | EImplicitArg(a, sp) -> EImplicitArg(go a, sp)
         | EModule(ds, sp) ->
-            // The members of a module literal are local to it; so are its abstract types.
             let locals' = this.Bound locals ds
             let types' = ds |> List.fold (fun acc d -> match d with | DType t -> Set.add t.Name.Text acc | _ -> acc) types
             EModule(this.Decls locals' types' false ds, sp)
 
     member this.Param (types: Set<string>) (p: Param) = { p with Type = p.Type |> Option.map (this.Type types) }
 
-    /// The names a group of local declarations binds.
     member _.Bound (locals: Set<string>) (ds: Decl list) =
         ds
         |> List.fold
@@ -242,18 +227,14 @@ type private Renamer(own: Exports, prefix: string, imported: Map<string, Exports
             | DImport _ -> Some d
             | DModuleImport _ -> None)
 
-/// Where the modules of the prelude live (they are not files on disk).
 let preludePrefix = "<prelude>/"
 
-/// Load a module and every module it imports, and merge them into one program.
-/// `prelude` lists modules (name, source) that every module imports, with the type of the same name
-/// exposed (like `Map`): `Map<String, Int>` and `Map.insert`.
 let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile: string) (rootSource: string) (parse: string -> string -> Result<Module, Diagnostic>) : Result<Loaded, Diagnostic list> =
     let diagnostics = List<Diagnostic>()
     let virtualFiles = prelude |> List.map (fun (name, source) -> preludePrefix + name + ".forg", source) |> Map.ofList
-    let modules = Dictionary<string, string * Module>() // file -> (file, module)
+    let modules = Dictionary<string, string * Module>()
     let order = List<string>()
-    let byName = Dictionary<string, string>() // module name -> file
+    let byName = Dictionary<string, string>()
 
     let rec visit (file: string) (m: Module) (stack: string list) =
         modules[file] <- (file, m)
@@ -333,7 +314,6 @@ let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile:
                                     order.Add path
             | _ -> ()
 
-    // The prelude modules first, so programs can use them without importing them.
     for name, source in prelude do
         let path = preludePrefix + name + ".forg"
 
@@ -374,7 +354,6 @@ let load (prelude: (string * string) list) (libraryDirs: string list) (rootFile:
                 let exposedTypes = Dictionary<string, string>()
                 let exposedCtors = Dictionary<string, string>()
 
-                // Every module sees the prelude's types by name: `Map<k, v>` is `Map.Map<k, v>`.
                 for n in preludeNames do
                     if exports[n].Types.Contains n then exposedTypes[n] <- n + "." + n
 

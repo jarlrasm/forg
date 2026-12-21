@@ -1,5 +1,3 @@
-# The string library: code points, slicing, searching, replacing, parsing floats, character classes.
-# Lengths and indices count Unicode code points, the same on every target.
 Strings = module where [
   main world::World = Console.lines (lines -> each lines) world;
 

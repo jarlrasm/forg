@@ -1,4 +1,3 @@
-# Records, sum types, pattern matching and string interpolation.
 Records = module where [
   Person = type name::String, age::Int;
   Shape = type | Circle radius::Float | Rect w::Float h::Float;

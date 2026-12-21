@@ -1,14 +1,11 @@
-/// Structured compiler diagnostics and an Elm-style renderer.
 module Forg.Diagnostics
 
 open System
 open System.Text
 
-/// 1-based line and column.
 [<Struct>]
 type Pos = { Line: int; Col: int }
 
-/// A region of a source file. `End` is exclusive.
 type Span =
     { File: string
       Start: Pos
@@ -31,7 +28,6 @@ let noSpan =
       Start = { Line = 0; Col = 0 }
       End = { Line = 0; Col = 0 } }
 
-/// A paragraph in a diagnostic: flowing text, or an indented block (types, code, suggestions).
 type Para =
     | Text of string
     | Block of string
@@ -42,14 +38,10 @@ type Severity =
 
 type Diagnostic =
     { Severity: Severity
-      /// Upper-case category, e.g. "TYPE MISMATCH".
       Title: string
       Span: Span
-      /// What went wrong, shown above the source excerpt.
       Intro: string
-      /// Explanation shown below the source excerpt.
       Details: Para list
-      /// A concrete suggestion, if there is one.
       Hint: string option }
 
 let error title span intro details hint =
@@ -60,11 +52,7 @@ let error title span intro details hint =
       Details = details
       Hint = hint }
 
-/// Thrown to abort a phase with a set of diagnostics.
 exception CompileErrors of Diagnostic list
-
-// ---------------------------------------------------------------------------
-// Rendering
 
 let private width = 80
 
@@ -163,7 +151,6 @@ let private renderOne (colors: Colors) (getLines: string -> string[]) (d: Diagno
 
     sb.ToString()
 
-/// Render diagnostics as text. `getLines` returns the source lines of a file.
 let render (useColor: bool) (getLines: string -> string[]) (ds: Diagnostic list) =
     let colors = if useColor then ansi else plain
 
@@ -172,10 +159,6 @@ let render (useColor: bool) (getLines: string -> string[]) (ds: Diagnostic list)
     |> List.map (renderOne colors getLines)
     |> String.concat ""
 
-// ---------------------------------------------------------------------------
-// Helpers for writing good messages
-
-/// Levenshtein distance, used for "did you mean" suggestions.
 let editDistance (a: string) (b: string) =
     let d = Array2D.zeroCreate (a.Length + 1) (b.Length + 1)
 
@@ -192,11 +175,9 @@ let editDistance (a: string) (b: string) =
 
     d[a.Length, b.Length]
 
-/// The closest candidates to `name`, best first.
 let suggestions (name: string) (candidates: string seq) =
     let limit = max 1 (name.Length / 3)
 
-    // For `Module.member`, compare only the member names within the same module.
     let distance (c: string) =
         let dn = name.LastIndexOf '.'
         let dc = c.LastIndexOf '.'

@@ -1,5 +1,3 @@
-# Loops written as recursion: calls in tail position do not grow the stack, on every target.
-# The counts come from the input, so the loops run when the program runs, not while compiling.
 Loops = module where [
   main world::World = Console.readLine (line -> run (parse line)) world;
 
@@ -7,17 +5,13 @@ Loops = module where [
 
   run n = Console.print "{countDown n} {sumTo n 0} {isEven n} {collatz 27 0} {walk n}";
 
-  # A plain self-recursive loop.
   countDown n::Int = if n == 0 then "done" else countDown (n - 1);
 
-  # An accumulator.
   sumTo n::Int acc::Int = if n == 0 then acc else sumTo (n - 1) (acc + n);
 
-  # Mutual recursion.
   isEven n::Int = if n == 0 then True else isOdd (n - 1);
   isOdd n::Int = if n == 0 then False else isEven (n - 1);
 
-  # A loop through match and a local helper.
   collatz n::Int steps::Int =
     match n [
       1 -> steps;
@@ -25,6 +19,5 @@ Loops = module where [
     ]
     where [ next k = if isEven k then half k else 3 * k + 1; half k = match k / 2 [ Ok h -> h; Err _ -> 0 ] ];
 
-  # A loop over a lazy list.
   walk n::Int = go (List.range 1 n) 0 where [ go xs count = match xs [ [] -> count; [_, ...rest] -> go rest (count + 1) ] ]
 ]

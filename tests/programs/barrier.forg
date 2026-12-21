@@ -1,4 +1,3 @@
-# `!` makes each print wait for the ones before it.
 Barrier = module where [
   main world::World =
     Console.print "one" world ! Console.print "two" ! Console.print "three" ! countdown 3;

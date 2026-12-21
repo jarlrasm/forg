@@ -1,4 +1,3 @@
-/// Compiles the core IR to a WasmGC module that runs with WASI preview 1 (wasmtime, Node).
 module Forg.Backend.Wasm.Codegen
 
 open System
@@ -10,11 +9,8 @@ open Forg.Backend.Wasm.Wasm
 open Forg.Backend.Wasm.Builder
 open Forg.Backend.Wasm.Runtime
 
-/// Something the program uses that the wasm target does not have: a message, and the name used
-/// (a built-in, or "import" for .NET imports), so the error can point at it.
 exception NotOnWasm of string * string option
 
-/// Where a variable lives in the function being generated.
 type private Location =
     | Arg
     | EnvSlot of int
@@ -23,7 +19,6 @@ type private Location =
 type private Fn =
     { Vars: Dictionary<VarId, Location>
       Locals: List<ValType>
-      /// Number of parameters (locals are numbered after them).
       Params: int }
 
     member f.NewLocal(t: ValType) =
@@ -74,7 +69,6 @@ type private Compiler(name: string) =
         | CBuiltin n -> [ GlobalGet(builtinGlobal n) ]
         | CInt i when i >= BigInteger(Int64.MinValue) && i <= BigInteger(Int64.MaxValue) -> [ I64Const(int64 i); StructNew T.Int ]
         | CInt i ->
-            // A big literal: sign and 32-bit limbs, least significant first.
             let magnitude = BigInteger.Abs i
             let bytes = magnitude.ToByteArray(isUnsigned = true, isBigEndian = false)
             let padded = Array.append bytes (Array.zeroCreate ((4 - bytes.Length % 4) % 4))
@@ -92,7 +86,6 @@ type private Compiler(name: string) =
             let index = this.Lambda(free, v, body)
             [ b.RefFunc index ] @ envOf f free @ [ StructNew T.Closure ]
         | CLet(binds, body) ->
-            // A thunk per binding first, then their environments, so they can refer to each other.
             let locals =
                 binds
                 |> List.map (fun (v, x) ->
@@ -134,7 +127,6 @@ type private Compiler(name: string) =
             let armCode =
                 arms
                 |> List.map (fun (pat, body) ->
-                    // Inside the arm's block: `br 0` tries the next arm, `br 1` leaves the match with a value.
                     Block(NoResult, this.Test(f, value, pat) @ this.Expr(f, body) @ [ Br 1 ]))
 
             this.Expr(f, s)
@@ -156,8 +148,6 @@ type private Compiler(name: string) =
                  | Choice2Of2 x -> this.Expr(f, x) @ [ Call rt.ShowInterp ]))
             @ [ ArrayNewFixed(T.Env, parts.Length); Call rt.ConcatParts ]
 
-    /// `e` in tail position: a call becomes `return_call_ref` to the closure's code, so loops written as
-    /// recursion do not grow the stack.
     member this.Tail(f: Fn, e: CExpr) : Instr list =
         match e with
         | CApp(fn, a) ->
@@ -169,7 +159,6 @@ type private Compiler(name: string) =
             @ [ LocalGet closure; StructGet(T.Closure, 0); ReturnCallRef T.Code ]
         | CIf(c, t, e) -> this.Expr(f, c) @ [ Call rt.IsTrue; If(Result anyref, this.Tail(f, t), this.Tail(f, e)) ]
         | CLet(binds, body) ->
-            // The bindings as for an ordinary let, then the body in tail position.
             match this.Expr(f, CLet(binds, CBool false)) |> List.rev with
             | _ :: _ :: bindsRev -> (List.rev bindsRev) @ this.Tail(f, body)
             | _ -> this.Expr(f, e)
@@ -185,7 +174,6 @@ type private Compiler(name: string) =
                 Block(Result anyref, armCode @ b.Str "Internal error: no branch of a match applied." @ [ Call rt.Panic; Unreachable ]) ]
         | _ -> this.Expr(f, e)
 
-    /// Push `e` without evaluating it: cheap expressions directly, everything else as a thunk.
     member this.Lazy(f: Fn, e: CExpr) : Instr list =
         match e with
         | CLocal _
@@ -203,7 +191,6 @@ type private Compiler(name: string) =
             let index = this.ThunkFn(free, e)
             [ b.RefFunc index ] @ envOf f free @ [ Call rt.MkThunk ]
 
-    /// Test the forced value in local `value`; `br 0` (out of the arm's block) when it does not match.
     member this.Test(f: Fn, value: int, pat: CPat) : Instr list =
         match pat with
         | CPAny -> []
@@ -224,7 +211,6 @@ type private Compiler(name: string) =
                    match sub with
                    | CPAny -> []
                    | CPBind v ->
-                       // Bind without forcing: the field stays lazy.
                        let l = f.NewLocal anyref
                        f.Vars[v] <- Local l
                        fields @ [ I32Const i; ArrayGet T.Env; LocalSet l ]
@@ -261,7 +247,6 @@ type private Compiler(name: string) =
         let bodies = p.Globals |> List.map (fun (n, e) -> n, this.ThunkFn([], e))
         let start = b.Declare("_start", [], [])
 
-        // Generate function bodies until no new functions appear.
         while pending.Count > 0 do
             pending.Dequeue () ()
 
@@ -297,7 +282,6 @@ type private Compiler(name: string) =
 
         encode (b.Build([ "_start", start ], MemoryPages))
 
-/// A Node.js script that runs the module with WASI.
 let private nodeRunner (wasmFile: string) =
     $"""import {{ readFile }} from 'node:fs/promises';
 import {{ WASI }} from 'node:wasi';
@@ -309,8 +293,6 @@ const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
 process.exitCode = wasi.start(instance);
 """
 
-/// Compile a program to `<outDir>/<name>.wasm`, with a Node runner `<name>.mjs` next to it.
-/// Run it with `wasmtime run --dir . <name>.wasm` or `node --no-warnings <name>.mjs`.
 let compile (p: Program) (outDir: string) : string =
     Directory.CreateDirectory(outDir) |> ignore
     let bytes = Compiler(p.Name).Compile p

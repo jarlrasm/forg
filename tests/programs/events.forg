@@ -1,5 +1,3 @@
-# Events as lazy lists: each line of input is read when the list is forced that far.
-# Refs: the three updates can run in parallel, but updates of one Ref never overlap.
 Events = module where [
   main world::World =
     counter world ! Console.lines (lines -> numbered 1 lines);

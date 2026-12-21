@@ -1,4 +1,3 @@
-/// The compiler pipeline: parse, check, lower, evaluate at compile time, emit.
 module Forg.Driver
 
 open System.Diagnostics
@@ -15,8 +14,6 @@ let mutable libraryDirs: string list =
     | "" -> []
     | path -> path.Split(System.IO.Path.PathSeparator, System.StringSplitOptions.RemoveEmptyEntries) |> List.ofArray
 
-/// Parse, type check for `target`, lower, evaluate at compile time and run the tests.
-/// On failure the diagnostics include errors and any warnings.
 let compileFor (target: Prelude.Target) (file: string) (source: string) : Result<Compiled, Diagnostic list> =
     match Modules.load Prelude.modules libraryDirs file source Parser.parseModule with
     | Result.Error ds -> Result.Error ds
@@ -36,10 +33,8 @@ let compileFor (target: Prelude.Target) (file: string) (source: string) : Result
             else
                 Result.Error(errors @ warnings)
 
-/// Compile for .NET.
 let compile (file: string) (source: string) = compileFor Prelude.DotNet file source
 
-/// Compile a source file to a .NET assembly in `outDir`. Returns the path of the dll and any warnings.
 let build (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
     match compile file source with
     | Result.Error ds -> Result.Error ds
@@ -55,7 +50,6 @@ let build (file: string) (source: string) (outDir: string) : Result<string * Dia
         else
             Result.Ok(Backend.Cil.compile compiled.Program outDir, compiled.Warnings)
 
-/// The first place a name is used in a module, for messages.
 let private findUse (m: Ast.Module) (name: string) : Span option =
     let rec expr (e: Ast.Expr) : Span option =
         let first xs = xs |> List.tryPick id
@@ -99,7 +93,6 @@ let private findUse (m: Ast.Module) (name: string) : Span option =
 
     decls m.Decls
 
-/// Compile a source file to WebAssembly in `outDir`. Returns the path of the .wasm file and any warnings.
 let buildWasm (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
     match compileFor Prelude.Wasi file source with
     | Result.Error ds -> Result.Error ds
@@ -126,13 +119,11 @@ let buildWasm (file: string) (source: string) (outDir: string) : Result<string *
                 :: compiled.Warnings
             )
 
-/// The command that runs a compiled .wasm file on a host ("wasmtime" or "node").
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with
     | "node" -> "node", [ "--no-warnings"; System.IO.Path.ChangeExtension(wasm, ".mjs") ]
     | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--dir"; "."; wasm ]
 
-/// Run a compiled .wasm file, passing stdio through. Returns its exit code.
 let runWasm (host: string) (wasm: string) =
     let exe, args = wasmCommand host wasm
     let psi = ProcessStartInfo(exe)
@@ -145,18 +136,15 @@ let runWasm (host: string) (wasm: string) =
     p.WaitForExit()
     p.ExitCode
 
-/// Render diagnostics for a source file.
 let renderDiagnostics (useColor: bool) (file: string) (source: string) (ds: Diagnostic list) =
     let split (s: string) = s.Replace("\r\n", "\n").Split('\n')
     let lines = split source
 
-    // Diagnostics in imported modules show lines from their files.
     render useColor (fun f ->
         if f = file then lines
         elif System.IO.File.Exists f then split (System.IO.File.ReadAllText f)
         else [||]) ds
 
-/// Run a compiled program with `dotnet`, passing stdio through. Returns its exit code.
 let runDll (dll: string) (dumpGraph: bool) (args: string list) =
     let psi = ProcessStartInfo("dotnet")
     psi.ArgumentList.Add dll

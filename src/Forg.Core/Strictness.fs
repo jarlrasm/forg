@@ -1,8 +1,3 @@
-/// A simple strictness analysis. A parameter is strict if evaluating the function's body (to weak head
-/// normal form) always evaluates that parameter. Arguments for strict parameters of a saturated call can
-/// then be evaluated before the call instead of being passed as thunks. This keeps accumulators in loops
-/// like `sumTo (n - 1) (acc + n)` from building long chains of thunks, without changing what programs mean:
-/// the function would have evaluated the argument anyway.
 module Forg.Strictness
 
 open System.Collections.Generic
@@ -12,7 +7,6 @@ type private FnKey =
     | Global of string
     | Local of VarId
 
-/// The parameters and body of a function written as nested lambdas.
 let rec private lambdas (e: CExpr) : VarId list * CExpr =
     match e with
     | CLam(v, body) ->
@@ -25,7 +19,6 @@ let rec private spine (e: CExpr) (args: CExpr list) =
     | CApp(f, a) -> spine f (a :: args)
     | f -> f, args
 
-/// Add a program's functions, including local ones (`where`, `let`), to `fns`.
 let rec private collect (fns: Dictionary<FnKey, VarId list * CExpr>) (key: FnKey option) (e: CExpr) =
     let go = collect fns None
 
@@ -71,7 +64,6 @@ let private keyOf (e: CExpr) =
     | CLocal v -> Some(Local v)
     | _ -> None
 
-/// The variables that are certainly evaluated when `e` is evaluated.
 let rec private evaluated (strict: Dictionary<FnKey, Set<int>>) (arity: FnKey -> int option) (e: CExpr) : Set<VarId> =
     let go = evaluated strict arity
 
@@ -126,7 +118,6 @@ let private isValue (e: CExpr) =
     | CCon(_, _, _, []) -> true
     | _ -> false
 
-/// Evaluate the arguments of strict parameters in saturated calls before the call.
 let annotate (p: Program) : Program =
     let fns = Dictionary<FnKey, VarId list * CExpr>()
 
@@ -138,7 +129,6 @@ let annotate (p: Program) : Program =
         | true, (ps, _) -> Some ps.Length
         | _ -> None
 
-    // The greatest fixpoint: start by assuming every parameter is strict, and remove those that are not.
     let strict = Dictionary<FnKey, Set<int>>()
 
     for KeyValue(k, (ps, _)) in fns do

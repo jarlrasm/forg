@@ -1,4 +1,3 @@
-# Signatures, modules as values, and implicit modules filled in by the compiler.
 Modules = module where [
   Person = type name::String, age::Int;
 
@@ -17,17 +16,14 @@ Modules = module where [
     plural = "numbers"
   ] :: Describe<Int>;
 
-  # A second module for the same type, used only when passed explicitly.
   Shouting = module where [
     describe p = String.toUpper p.name ++ "!";
     plural = "PEOPLE"
   ] :: Describe<Person>;
 
-  # An implicit parameter: whoever calls this gets the module filled in.
   listAll {D::Describe<a>} xs::List<a> =
     "{D.plural}: {String.join ", " (List.map D.describe xs)}";
 
-  # Implicit parameters are passed on to other functions with implicit parameters.
   twice {D::Describe<a>} x::a = listAll [x, x];
 
   people = [{ name = "Ada", age = 36 }, { name = "Alan", age = 41 }];

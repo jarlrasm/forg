@@ -1,5 +1,3 @@
-# Abstract types and functors. `MakeSet` is a function from a module to a module.
-# `IntSet.T` is abstract: outside `IntSet`, only its own functions can create or inspect sets.
 Functors = module where [
   Compare<a> = sig where [ compare :: a -> a -> Int ];
 
@@ -38,7 +36,6 @@ Functors = module where [
   IntSet = MakeSet :: Set<Int>;
   ReverseSet = MakeSet {Backwards};
 
-  # Works with any set module; `S.T` is that module's abstract type.
   addAll {S::Set<a>} xs::List<a> s::S.T = List.foldl S.add s xs;
 
   numbers :: IntSet.T;

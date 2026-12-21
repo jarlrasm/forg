@@ -1,9 +1,3 @@
-/// Compiles the core IR to a .NET assembly with System.Reflection.Emit.PersistedAssemblyBuilder.
-///
-/// Representation: every value is an `object`. Lazy values are `Thunk`s, functions are `Fn`s, data is
-/// `Data`, Int is `BigInteger`, Float is `double`, Bool is `bool` and String is `string`.
-/// Every lambda body and every thunk body becomes a static method that takes its captured variables
-/// as an `object[]` environment.
 module Forg.Backend.Cil
 
 open System
@@ -38,7 +32,6 @@ let private prim name = typeof<Prims>.GetMethod(name: string)
 let private effect name = typeof<Effects>.GetMethod(name: string)
 let private runtimeError = typeof<ForgRuntimeException>.GetConstructor([| typeof<string> |])
 
-/// Where a variable lives inside the method being generated.
 type private Location =
     | Arg
     | EnvSlot of int
@@ -88,7 +81,6 @@ type private Compiler(name: string) =
             ctx.IL.Emit(OpCodes.Ldelem_Ref)
         | IlLocal l -> ctx.IL.Emit(OpCodes.Ldloc, l)
 
-    /// Build the environment array for a closure or thunk capturing `vars`.
     let emitEnv (ctx: MethodCtx) (vars: VarId list) =
         match vars with
         | [] -> ctx.IL.Emit(OpCodes.Ldnull)
@@ -266,11 +258,8 @@ type private Compiler(name: string) =
 
             il.Emit(OpCodes.Call, prim "Concat")
 
-    /// Recursive, lazy bindings: a thunk per binding, then their environments.
     member this.EmitBinds(ctx: MethodCtx, binds: (VarId * CExpr) list) : unit =
         let il = ctx.IL
-        // Allocate a thunk per binding first, then fill in environments, so bindings can refer
-        // to each other (and themselves).
         let locals =
             binds
             |> List.map (fun (v, x) ->
@@ -293,8 +282,6 @@ type private Compiler(name: string) =
                 emitEnv ctx free
                 il.Emit(OpCodes.Stfld, thunkEnv)
 
-    /// Emit `e` in tail position: every path ends with `ret`, and a call ends with a `tail.` call to the
-    /// closure's code, so loops written as recursion do not grow the stack.
     member this.EmitTail(ctx: MethodCtx, e: CExpr) : unit =
         let il = ctx.IL
 
@@ -318,7 +305,6 @@ type private Compiler(name: string) =
             il.Emit(OpCodes.Tailcall)
             il.Emit(OpCodes.Callvirt, func2Invoke)
             il.Emit(OpCodes.Ret)
-            // A built-in function: an ordinary call.
             il.MarkLabel native
             il.Emit(OpCodes.Ldloc, fn)
             this.EmitLazy(ctx, a)
@@ -354,7 +340,6 @@ type private Compiler(name: string) =
             this.Emit(ctx, e)
             il.Emit(OpCodes.Ret)
 
-    /// Push `e` without evaluating it: cheap expressions directly, everything else as a thunk.
     member this.EmitLazy(ctx: MethodCtx, e: CExpr) : unit =
         match e with
         | CLocal _
@@ -376,7 +361,6 @@ type private Compiler(name: string) =
             emitEnv ctx free
             ctx.IL.Emit(OpCodes.Newobj, thunkCtor)
 
-    /// Test the (forced) value in `value` against a pattern, binding variables; jump to `fail` on mismatch.
     member this.Test(ctx: MethodCtx, value: LocalBuilder, pat: CPat, fail: Label) : unit =
         let il = ctx.IL
 
@@ -420,7 +404,6 @@ type private Compiler(name: string) =
                 match sub with
                 | CPAny -> ()
                 | CPBind v ->
-                    // Bind without forcing: the field stays lazy.
                     let l = il.DeclareLocal(typeof<obj>)
                     loadField ()
                     il.Emit(OpCodes.Stloc, l)
@@ -451,7 +434,6 @@ type private Compiler(name: string) =
         for n, _ in p.Globals do
             globals[n] <- program.DefineField("G_" + n, typeof<obj>, FieldAttributes.Public ||| FieldAttributes.Static)
 
-        // Each global is a thunk, created in the static constructor.
         let bodies = p.Globals |> List.map (fun (n, e) -> n, this.ThunkMethod([], e))
 
         let cctor = program.DefineTypeInitializer()
@@ -500,7 +482,6 @@ type private Compiler(name: string) =
         use fs = File.Create(outputPath)
         blob.WriteContentTo(fs)
 
-
 let private runtimeConfig =
     """{
   "runtimeOptions": {
@@ -509,8 +490,6 @@ let private runtimeConfig =
   }
 }"""
 
-/// Compile a program to `<outDir>/<name>.dll`, with the runtime library and a runtimeconfig next to it.
-/// Run it with `dotnet <name>.dll`.
 let compile (p: Program) (outDir: string) : string =
     Directory.CreateDirectory(outDir) |> ignore
     let dll = Path.Combine(outDir, p.Name + ".dll")

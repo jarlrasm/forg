@@ -1,4 +1,3 @@
-# A module in a subfolder: imported as `import Lib.Geometry.Vec2;`.
 Vec2 = module where [
   Vector = type x::Float, y::Float;
 

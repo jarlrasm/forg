@@ -1,12 +1,9 @@
-/// Exhaustiveness checking for `match`, finding examples of values that no branch covers.
-/// Follows Maranget, "Warnings for pattern matching" (2007).
 module Forg.Exhaustive
 
 open System.Collections.Generic
 open Forg.Ast
 open Forg.Env
 
-/// A simplified pattern: lists are desugared to Nil/Cons, literals are kept as text.
 type Pat =
     | Any
     | Ctor of name: string * args: Pat list
@@ -27,7 +24,6 @@ let rec simplify (p: Pattern) : Pat =
 
         List.foldBack (fun item acc -> Ctor("Cons", [ simplify item; acc ])) items tail
 
-/// Returns example patterns (one per missing case) that are not matched by any row.
 let rec private missing (ctors: Dictionary<string, CtorInfo>) (rows: Pat list list) (width: int) : Pat list list =
     if width = 0 then
         if rows.IsEmpty then [ [] ] else []
@@ -88,10 +84,8 @@ let rec private missing (ctors: Dictionary<string, CtorInfo>) (rows: Pat list li
                     | us -> us |> List.map (fun (n, arity) -> Ctor(n, List.replicate arity Any))
                 | None -> [ Any ]
 
-            // Literal columns (Int, String) can never be complete.
             rest |> List.collect (fun w -> examples |> List.map (fun ex -> ex :: w))
 
-/// Render a pattern the way the user would write it.
 let rec render (p: Pat) : string =
     let atomic p =
         match p with
@@ -122,7 +116,6 @@ and private isList p =
     | Ctor(("Cons" | "Nil"), _) -> true
     | _ -> false
 
-/// The missing cases of a match, rendered as patterns. Empty if the match is exhaustive.
 let check (ctors: Dictionary<string, CtorInfo>) (patterns: Pattern list) : string list =
     let rows = patterns |> List.map (fun p -> [ simplify p ])
     missing ctors rows 1 |> List.map (List.head >> render) |> List.distinct |> List.truncate 6

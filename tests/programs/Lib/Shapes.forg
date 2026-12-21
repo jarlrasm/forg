@@ -1,4 +1,3 @@
-# A module that imports another module, has private helpers and its own compile-time tests.
 Shapes = module where [
   import Geometry.Vec2 exposing [ Vector; add ];
 
@@ -10,7 +9,6 @@ Shapes = module where [
       Rect _ w h -> w * h
     ];
 
-  # Moving a shape uses the exposed `add`; `scale` is used qualified.
   move by::Vector s::Shape =
     match s [
       Circle c r -> Circle (add c by) r;

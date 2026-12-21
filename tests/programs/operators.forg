@@ -1,5 +1,3 @@
-# Operators on your own types: `+ - *` and negation use an implicit `Num` module,
-# `< <= > >=` use `Ord`, and `++` uses `Append`. Built-in types work without any modules.
 Operators = module where [
   Vector = type x::Float, y::Float;
   Money = type cents::Int;
@@ -16,7 +14,6 @@ Operators = module where [
 
   implicit AppendPath = module where [ append a b = { parts = a.parts ++ b.parts } ] :: Append<Path>;
 
-  # Generic code can use operators through an implicit parameter.
   total {N::Num<a>} zero::a xs::List<a> = List.foldl (x acc -> acc + x) zero xs;
 
   largest {O::Ord<a>} first::a rest::List<a> = List.foldl (x best -> if x > best then x else best) first rest;

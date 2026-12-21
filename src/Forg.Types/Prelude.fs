@@ -1,8 +1,5 @@
-/// Types of the built-in functions. These must agree with Forg.Runtime/Builtins.cs.
-/// They come in two lists: `core` (every target) and `targetOnly` (some targets).
 module Forg.Prelude
 
-/// The platforms forg compiles for.
 type Target =
     | DotNet
     | Wasi
@@ -16,13 +13,11 @@ type Target =
 
     static member All = [ DotNet; Wasi; Browser ]
 
-    /// `wasm` is accepted for `wasi`, the target the wasm backend builds for.
     static member Parse(name: string) =
         if name = "wasm" then Some Wasi else Target.All |> List.tryFind (fun t -> t.Name = name)
 
-/// Built-in functions that exist on every target. Programs that only use these run anywhere.
 let core =
-    [ // effects every host can do
+    [
       "Console.print", "String -> World -> World"
       "Time.sleep", "Int -> World -> World"
       "Ref.new", "a -> (Ref<a> -> World -> World) -> World -> World"
@@ -30,7 +25,6 @@ let core =
       "Ref.write", "Ref<a> -> a -> World -> World"
       "Ref.modify", "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World"
       "simulate", "List<String> -> (World -> World) -> List<Event>"
-      // pure
       "show", "a -> String"
       "compare", "a -> a -> Int"
       "String.length", "String -> Int"
@@ -41,7 +35,6 @@ let core =
       "String.split", "String -> String -> List<String>"
       "String.toInt", "String -> Maybe<Int>"
       "String.fromInt", "Int -> String"
-      // Strings are sequences of Unicode code points; indices and lengths count code points.
       "String.codePoints", "String -> List<Int>"
       "String.fromCodePoints", "List<Int> -> String"
       "String.chars", "String -> List<String>"
@@ -53,7 +46,6 @@ let core =
       "String.replace", "String -> String -> String -> String"
       "String.repeat", "Int -> String -> String"
       "String.toFloat", "String -> Maybe<Float>"
-      // ASCII character classes, on code points (the same answer on every target).
       "Char.isDigit", "Int -> Bool"
       "Char.isAlpha", "Int -> Bool"
       "Char.isAlphaNum", "Int -> Bool"
@@ -74,12 +66,10 @@ let core =
       "List.sum", "List<Int> -> Int"
       "List.cons", "a -> List<a> -> List<a>" ]
 
-/// Built-in functions that only exist on some targets, with the targets they exist on.
-/// Using one when compiling for another target is a compile error.
 let targetOnly =
-    let stdin = [ DotNet; Wasi ] // a browser page has no stdin
-    let files = [ DotNet; Wasi ] // a browser page has no filesystem
-    let server = [ DotNet ] // a page cannot listen on a port, and WASI has no sockets to listen on
+    let stdin = [ DotNet; Wasi ]
+    let files = [ DotNet; Wasi ]
+    let server = [ DotNet ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
@@ -91,8 +81,6 @@ let targetOnly =
       "Http.body", "Request -> String", server
       "Http.respond", "Request -> Int -> String -> World -> World", server ]
 
-/// Built-in types and their number of type parameters. They exist on every target; `Request` is only
-/// useful where `Http.serve` exists, since that is the only way to get one.
 let builtinTypes =
     [ "Int", 0
       "Float", 0
@@ -106,8 +94,6 @@ let builtinTypes =
       "Ref", 1
       "Request", 0 ]
 
-/// Declarations written in forg that every module can use. The operators use these signatures for
-/// user-defined types: `a + b` on a `Vector` needs an implicit `Num<Vector>` module.
 let source =
     """
 Num<a> = sig where [
@@ -132,7 +118,6 @@ implicit AppendString = module where [ append a b = a ++ b ] :: Append<String>;
 implicit AppendList = module where [ append a b = a ++ b ] :: Append<List<a>>
 """
 
-/// For each operator on user-defined types: the signature and the member it calls.
 let operatorMembers =
     [ "+", ("Num", "add")
       "-", ("Num", "sub")
@@ -144,9 +129,6 @@ let operatorMembers =
       "++", ("Append", "append") ]
     |> Map.ofList
 
-/// Persistent collections, written in forg. Every module imports them, with the type exposed:
-/// `Map<String, Int>`, `Map.insert`, `Set.member`, `Vector.get`. Their constructors are hidden from programs.
-/// Maps and sets are AVL trees ordered by `compare`; vectors are AVL trees by position.
 let modules =
     [ "Map",
       """Map = module where [

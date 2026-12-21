@@ -1,4 +1,3 @@
-# `try ... catch` with `?`: each `?` takes the value out of an `Ok`; any `Err` goes to the handler.
 TryCatch = module where [
   Config = type port::Int, name::String;
 

@@ -1,4 +1,3 @@
-# Generic types and functions, lazy lists and higher-order functions.
 Generics = module where [
   Pair<a, b> = type first::a, second::b;
   Tree<a> = type | Leaf | Node Tree<a> a Tree<a>;

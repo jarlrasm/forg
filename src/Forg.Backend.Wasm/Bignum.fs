@@ -1,8 +1,3 @@
-/// Big integers for the wasm runtime, and the exact float formatting that needs them.
-///
-/// An Int is a `T.Int` (i64) whenever it fits, and a `T.Big` (sign and magnitude) otherwise; every
-/// operation gives back the smallest form, so equal numbers always have the same representation.
-/// Magnitudes are arrays of 32-bit limbs, least significant first, without leading zeros (zero is empty).
 module Forg.Backend.Wasm.Bignum
 
 open Forg.Backend.Wasm.Wasm
@@ -12,16 +7,13 @@ let private L = LocalGet
 let private S = LocalSet
 let private Tee = LocalTee
 
-/// Limb i of the magnitude on the stack as an unsigned i64: [mag; index] -> i64
 let private limbU = [ ArrayGet T.Limbs; I64ExtendI32U ]
 
-/// `a && b` that only evaluates b when a is true (i32.and evaluates both).
 let andThen (a: Instr list) (b: Instr list) = a @ [ If(Result I32, b, [ I32Const 0 ]) ]
 
 let private whileLoop (cond: Instr list) (body: Instr list) =
     Block(NoResult, [ Loop(NoResult, cond @ [ I32Eqz; BrIf 1 ] @ body @ [ Br 0 ]) ])
 
-/// `for local in from .. to-1`
 let private forRange (local: int) (from: Instr list) (until: Instr list) (body: Instr list) =
     Seq(from @ [ S local; whileLoop ([ L local ] @ until @ [ I32LtS ]) (body @ [ L local; I32Const 1; I32Add; S local ]) ])
 
@@ -58,7 +50,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
     let bitLen = fn "mag.bitLen" [ mag ] [ I32 ]
     let parseFloat = fn "float.parse" [ mag; I32; I32 ] [ F64 ]
 
-    /// The remainder of the last divSmall (i64) and divMod (magnitude).
     let remSmall = b.Global(I64, [ I64Const 0L ])
     let remMag = b.Global(mag, [ RefNull(Idx T.Limbs) ])
 
@@ -82,7 +73,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
         let def index locals body = b.Define(index, locals, body)
         let len x = [ L x; ArrayLen ]
 
-        // norm(a) locals: 1 n, 2 r
         def norm [ I32; mag ] [
             L 0; ArrayLen; S 1
             whileLoop (andThen [ L 1; I32Const 0; I32GtS ] [ L 0; L 1; I32Const 1; I32Sub; ArrayGet T.Limbs; I32Eqz ]) [ L 1; I32Const 1; I32Sub; S 1 ]
@@ -91,7 +81,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             L 2; I32Const 0; L 0; I32Const 0; L 1; ArrayCopy(T.Limbs, T.Limbs)
             L 2; RefAsNonNull ]
 
-        // fromU64(v): v as an unsigned 64-bit number
         def fromU64 [ mag ] [
             I32Const 2; ArrayNewDefault T.Limbs; S 1
             L 1; I32Const 0; L 0; I32WrapI64; ArraySet T.Limbs
@@ -100,7 +89,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
 
         def one [] [ I32Const 1; ArrayNewFixed(T.Limbs, 1) ]
 
-        // cmp(a, b) locals: 2 i, 3 x, 4 y
         def cmp [ I32; I64; I64 ] [
             L 0; ArrayLen; L 1; ArrayLen; I32LtS; If(NoResult, [ I32Const -1; Return ], [])
             L 0; ArrayLen; L 1; ArrayLen; I32GtS; If(NoResult, [ I32Const 1; Return ], [])
@@ -114,7 +102,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
 
         let limbOrZero x i = If(Result I64, [ L x; L i; Seq limbU ], [ I64Const 0L ])
 
-        // add(a, b) locals: 2 r, 3 i, 4 carry, 5 n, 6 t
         def add [ mag; I32; I64; I32; I64 ] [
             L 0; ArrayLen; L 1; ArrayLen; L 0; ArrayLen; L 1; ArrayLen; I32GtS; Select; I32Const 1; I32Add; S 5
             L 5; ArrayNewDefault T.Limbs; S 2; I64Const 0L; S 4
@@ -126,7 +113,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                 L 6; I64Const 32L; I64ShrU; S 4 ]
             L 2; Call norm ]
 
-        // sub(a, b), a >= b. locals: 2 r, 3 i, 4 borrow, 5 t
         def sub [ mag; I32; I64; I64 ] [
             L 0; ArrayLen; ArrayNewDefault T.Limbs; S 2; I64Const 0L; S 4
             forRange 3 [ I32Const 0 ] (len 0) [
@@ -137,7 +123,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                 L 2; L 3; L 5; I32WrapI64; ArraySet T.Limbs ]
             L 2; Call norm ]
 
-        // mul(a, b) locals: 2 r, 3 i, 4 j, 5 carry, 6 t, 7 ai
         def mul [ mag; I32; I32; I64; I64; I64 ] [
             L 0; ArrayLen; L 1; ArrayLen; I32Add; ArrayNewDefault T.Limbs; S 2
             forRange 3 [ I32Const 0 ] (len 0) [
@@ -149,7 +134,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                 L 2; L 3; L 1; ArrayLen; I32Add; L 5; I32WrapI64; ArraySet T.Limbs ]
             L 2; Call norm ]
 
-        // mulSmall(a, m, add) = a * m + add, with m and add below 2^32. locals: 3 r, 4 i, 5 carry, 6 t
         def mulSmall [ mag; I32; I64; I64 ] [
             L 0; ArrayLen; I32Const 1; I32Add; ArrayNewDefault T.Limbs; S 3; L 2; S 5
             forRange 4 [ I32Const 0 ] (len 0) [
@@ -159,7 +143,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             L 3; L 0; ArrayLen; L 5; I32WrapI64; ArraySet T.Limbs
             L 3; Call norm ]
 
-        // shl(a, bits) locals: 2 limbs, 3 bitShift, 4 r, 5 i, 6 t
         def shl [ I32; I32; mag; I32; I64 ] [
             L 1; I32Const 32; I32DivU; S 2; L 1; I32Const 32; I32RemU; S 3
             L 0; ArrayLen; L 2; I32Add; I32Const 1; I32Add; ArrayNewDefault T.Limbs; S 4
@@ -169,14 +152,12 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                 L 4; L 5; L 2; I32Add; I32Const 1; I32Add; L 6; I64Const 32L; I64ShrU; I32WrapI64; ArraySet T.Limbs ]
             L 4; Call norm ]
 
-        // shr(a, bits) locals: 2 limbs, 3 bitShift, 4 r, 5 i, 6 t, 7 n
         def shr [ I32; I32; mag; I32; I64; I32 ] [
             L 1; I32Const 32; I32DivU; S 2; L 1; I32Const 32; I32RemU; S 3
             L 0; ArrayLen; L 2; I32Sub; S 7
             L 7; I32Const 0; I32LeS; If(NoResult, [ I32Const 0; ArrayNewDefault T.Limbs; Return ], [])
             L 7; ArrayNewDefault T.Limbs; S 4
             forRange 5 [ I32Const 0 ] [ L 7 ] [
-                // 64 bits starting at limb i + limbs, shifted down.
                 L 0; L 5; L 2; I32Add; Seq limbU
                 L 5; L 2; I32Add; I32Const 1; I32Add; L 0; ArrayLen; I32LtS
                 If(Result I64, [ L 0; L 5; L 2; I32Add; I32Const 1; I32Add; Seq limbU; I64Const 32L; I64Shl ], [ I64Const 0L ])
@@ -184,7 +165,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                 L 4; L 5; L 6; I32WrapI64; ArraySet T.Limbs ]
             L 4; Call norm ]
 
-        // divSmall(a, d): quotient; remainder in remSmall. locals: 2 q, 3 i, 4 rem, 5 cur
         def divSmall [ mag; I32; I64; I64 ] [
             L 0; ArrayLen; ArrayNewDefault T.Limbs; S 2; I64Const 0L; S 4
             L 0; ArrayLen; I32Const 1; I32Sub; S 3
@@ -196,7 +176,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             L 4; GlobalSet remSmall
             L 2; Call norm ]
 
-        // divMod(a, b), bit by bit: quotient; remainder in remMag. locals: 2 q, 3 r, 4 i
         def divMod [ mag; mag; I32 ] [
             L 0; ArrayLen; ArrayNewDefault T.Limbs; S 2
             I32Const 0; ArrayNewDefault T.Limbs; S 3
@@ -218,7 +197,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             L 3; GlobalSet remMag
             L 2; Call norm ]
 
-        // toBig(x): an Int (or Big) as a Big. locals: 1 v
         def toBig [ I64 ] [
             L 0; RefTest(Idx T.Big); If(NoResult, [ L 0; RefCast(Idx T.Big); Return ], [])
             L 0; RefCast(Idx T.Int); StructGet(T.Int, 0); S 1
@@ -226,7 +204,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             L 1; I64Const 0L; I64LtS; If(Result I64, [ I64Const 0L; L 1; I64Sub ], [ L 1 ]); Call fromU64
             StructNew T.Big ]
 
-        // normalize(sign, mag): an Int when it fits in 64 bits. locals: 2 v
         def normalize [ I64 ] [
             L 1; ArrayLen; I32Eqz; If(NoResult, [ I64Const 0L; Call mkInt; Return ], [])
             L 1; ArrayLen; I32Const 2; I32LeS
@@ -244,7 +221,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
         let sign x = [ L x; StructGet(T.Big, 0) ]
         let magOf x = [ L x; StructGet(T.Big, 1) ]
 
-        // big.add(x, y) locals: 2 a, 3 b
         def bigAdd [ refNull T.Big; refNull T.Big ] (
             [ L 0; Call toBig; S 2; L 1; Call toBig; S 3 ]
             @ sign 2 @ sign 3 @ [ I32Eq; If(NoResult, sign 2 @ magOf 2 @ magOf 3 @ [ Call add; Call normalize; Return ], []) ]
@@ -252,7 +228,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             @ [ If(Result anyref, sign 2 @ magOf 2 @ magOf 3 @ [ Call sub; Call normalize ], sign 3 @ magOf 3 @ magOf 2 @ [ Call sub; Call normalize ]) ]
         )
 
-        // big.neg(x) locals: 1 a
         def bigNeg [ refNull T.Big ] ([ L 0; Call toBig; S 1; I32Const 1 ] @ sign 1 @ [ I32Sub ] @ magOf 1 @ [ StructNew T.Big ])
         def bigSub [] [ L 0; L 1; Call bigNeg; Call bigAdd ]
 
@@ -260,7 +235,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             [ L 0; Call toBig; S 2; L 1; Call toBig; S 3 ] @ sign 2 @ sign 3 @ [ I32Xor ] @ magOf 2 @ magOf 3 @ [ Call mul; Call normalize ]
         )
 
-        // Truncating division, like .NET: the quotient rounds toward zero, the remainder has the sign of x.
         def bigDiv [ refNull T.Big; refNull T.Big ] (
             [ L 0; Call toBig; S 2; L 1; Call toBig; S 3 ] @ sign 2 @ sign 3 @ [ I32Xor ] @ magOf 2 @ magOf 3 @ [ Call divMod; Call normalize ]
         )
@@ -269,7 +243,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             [ L 0; Call toBig; S 2; L 1; Call toBig; S 3 ] @ magOf 2 @ magOf 3 @ [ Call divMod; Drop ] @ sign 2 @ [ GlobalGet remMag; RefAsNonNull; Call normalize ]
         )
 
-        // big.cmp(x, y) locals: 2 a, 3 b, 4 c
         def bigCmp [ refNull T.Big; refNull T.Big; I32 ] (
             [ L 0; Call toBig; S 2; L 1; Call toBig; S 3 ]
             @ magOf 2 @ [ ArrayLen ] @ magOf 3 @ [ ArrayLen; I32Add; I32Eqz; If(NoResult, [ I32Const 0; Return ], []) ]
@@ -278,7 +251,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             @ sign 2 @ [ If(Result I32, [ I32Const 0; L 4; I32Sub ], [ L 4 ]) ]
         )
 
-        // big.show(x) locals: 1 a, 2 m, 3 out, 4 chunk
         def bigShow [ refNull T.Big; mag; refNull T.Str; refNull T.Str ] (
             [ L 0; Call toBig; S 1 ]
             @ magOf 1 @ [ S 2 ]
@@ -300,9 +272,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             @ [ L 3; RefAsNonNull ]
         )
 
-        // big.toFloat(x), correctly rounded: the top 64 bits, with a sticky bit for anything below,
-        // converted (which rounds once), then scaled by a power of two (exact).
-        // locals: 1 a, 2 m, 3 bits, 4 shift, 5 top, 6 v
         def bigToFloat [ refNull T.Big; mag; I32; I32; mag; F64 ] (
             [ L 0; Call toBig; S 1 ]
             @ magOf 1 @ [ S 2 ]
@@ -317,7 +286,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                       I64Or; F64ConvertI64U; S 6 ],
                     [ L 2; L 4; Call shr; S 5
                       L 5; I32Const 0; Seq limbU; L 5; I32Const 1; Seq limbU; I64Const 32L; I64Shl; I64Or
-                      // sticky bit: were any of the dropped bits set?
                       L 5; L 4; Call shl; L 2; Call cmp; I32Const 0; I32Ne; I64ExtendI32U; I64Or
                       F64ConvertI64U
                       L 4; I32Const 1023; I32GtS
@@ -327,7 +295,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             @ sign 1 @ [ If(Result F64, [ L 6; F64Neg ], [ L 6 ]) ]
         )
 
-        // big.ofFloat(x): a whole number (already rounded) as an Int. locals: 1 bits, 2 exp, 3 mant
         def floatToInt [ I64; I32; I64 ] [
             L 0; F64Abs; F64Const 9.2e18; F64Lt; If(NoResult, [ L 0; I64TruncF64S; Call mkInt; Return ], [])
             L 0; I64ReinterpretF64; S 1
@@ -341,8 +308,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             L 0; ArrayLen; I32Eqz; If(NoResult, [ I32Const 0; Return ], [])
             L 0; ArrayLen; I32Const 32; I32Mul; L 0; L 0; ArrayLen; I32Const 1; I32Sub; ArrayGet T.Limbs; I32Clz; I32Sub ]
 
-        // float.parse(M, E, negative): M * 10^E, correctly rounded (exact bignum arithmetic, one rounding).
-        // locals: 3 d, 4 k, 5 q, 6 v, 7 i
         let pow2 (k: Instr list) = k @ [ I32Const 1023; I32Add; I64ExtendI32U; I64Const 52L; I64Shl; F64ReinterpretI64 ]
 
         def parseFloat [ mag; I32; mag; F64; I32 ] [
@@ -359,11 +324,9 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                   If(NoResult, [ L 2; If(Result F64, [ F64Const -0.0 ], [ F64Const 0.0 ]); Return ], [])
                   Call one; S 3
                   forRange 7 [ I32Const 0 ] [ I32Const 0; L 1; I32Sub ] [ L 3; I64Const 10L; I64Const 0L; Call mulSmall; S 3 ]
-                  // Enough quotient bits (66) that rounding once at the end is exact.
                   I32Const 66; L 3; Call bitLen; I32Add; L 0; Call bitLen; I32Sub; S 4
                   L 4; I32Const 0; I32LtS; If(NoResult, [ I32Const 0; S 4 ], [])
                   L 0; L 4; Call shl; L 3; Call divMod; S 5
-                  // A sticky bit for a remainder, so the conversion rounds the right way.
                   GlobalGet remMag; ArrayLen; I32Const 0; I32GtS
                   L 5; ArrayLen; I32Eqz
                   If(Result I32, [ I32Const 1 ], [ L 5; I32Const 0; ArrayGet T.Limbs; I32Const 1; I32And; I32Eqz ])
@@ -375,9 +338,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
             )
             L 2; If(Result F64, [ L 6; F64Neg ], [ L 6 ]) ]
 
-        // ---- exact shortest float formatting (Burger & Dybvig), formatted like .NET's "R" ----
-        // locals: 1 bits, 2 expBits, 3 mant, 4 f, 5 e, 6 even, 7 closer, 8 r, 9 s, 10 mp, 11 mm, 12 k,
-        //         13 digits, 14 d, 15 tc1, 16 tc2, 17 c, 18 n, 19 out, 20 x
         def showFloat [ I64; I32; I64; I64; I32; I32; I32; mag; mag; mag; mag; I32; refNull T.Str; I32; I32; I32; I32; I32; refNull T.Str; refNull T.Str ] (
             [ L 0; L 0; F64Ne; If(NoResult, b.Str "NaN" @ [ Return ], [])
               L 0; F64Const System.Double.PositiveInfinity; F64Eq; If(NoResult, b.Str "Infinity" @ [ Return ], [])
@@ -420,10 +380,8 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                     ) ]
               )
               I32Const 0; S 12
-              // Scale until the first digit is right: r + m+ < s (<= when the boundaries round to v) ...
               whileLoop [ L 8; L 10; Call add; L 9; Call cmp; S 17; L 6; If(Result I32, [ L 17; I32Const 0; I32GeS ], [ L 17; I32Const 0; I32GtS ]) ] [
                   L 9; I64Const 10L; I64Const 0L; Call mulSmall; S 9; L 12; I32Const 1; I32Add; S 12 ]
-              // ... and (r + m+) * 10 >= s.
               whileLoop [ L 8; L 10; Call add; I64Const 10L; I64Const 0L; Call mulSmall; L 9; Call cmp; S 17; L 6; If(Result I32, [ L 17; I32Const 0; I32LtS ], [ L 17; I32Const 0; I32LeS ]) ] [
                   L 8; I64Const 10L; I64Const 0L; Call mulSmall; S 8
                   L 10; I64Const 10L; I64Const 0L; Call mulSmall; S 10
@@ -460,7 +418,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                             Br 0 ]
                       ) ]
                 )
-                // Format: digits d1 d2 ... dn, value 0.d1d2... * 10^k, exponent k - 1.
                 L 13; ArrayLen; S 18
                 L 12; I32Const 1; I32Sub; I32Const -4; I32GeS; L 12; I32Const 1; I32Sub; I32Const 17; I32LtS; I32And
                 If(
@@ -481,7 +438,6 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                                   L 13; L 12; L 18; L 12; I32Sub; Call this.SubstrFn; Call concat2; S 19 ]
                             ) ]
                       ) ],
-                    // Scientific: d.ddddE+XX
                     [ L 13; I32Const 0; I32Const 1; Call this.SubstrFn; S 19
                       L 18; I32Const 1; I32GtS
                       If(NoResult, [ L 19; Seq(b.Str "."); Call concat2; L 13; I32Const 1; L 18; I32Const 1; I32Sub; Call this.SubstrFn; Call concat2; S 19 ], [])
@@ -496,5 +452,4 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                 L 19; RefAsNonNull ]
         )
 
-    /// Set by the runtime: its substr(s, start, length) function.
     member val SubstrFn = 0 with get, set

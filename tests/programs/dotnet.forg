@@ -1,4 +1,3 @@
-# Calling .NET. Members are effects unless they are imported as `pure`; pure ones can run at compile time.
 DotNet = module where [
   import dotnet "System" where [
     pure Math.Sqrt;
@@ -28,7 +27,6 @@ DotNet = module where [
       ! StringBuilder.new (r -> match r [
           Err e -> Console.print e;
           Ok sb ->
-            # Effects on the same StringBuilder run one at a time, in order.
             StringBuilder.Append sb "a" (_ -> w -> w)
               & StringBuilder.Append sb "b" (_ -> w -> w)
               & StringBuilder.Append sb "c" (_ -> w -> w)

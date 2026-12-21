@@ -1,13 +1,8 @@
-/// A small model of WebAssembly modules (with the GC proposal) and a binary encoder for it.
-/// Only what the forg backend needs is modelled.
 module Forg.Backend.Wasm.Wasm
 
 open System
 open System.IO
 open System.Text
-
-// ---------------------------------------------------------------------------
-// Types
 
 type HeapType =
     | Any
@@ -18,7 +13,6 @@ type HeapType =
     | Func
     | Extern
     | NoneH
-    /// A defined type, by index.
     | Idx of int
 
 type ValType =
@@ -50,13 +44,8 @@ type BlockType =
     | NoResult
     | Result of ValType
 
-// ---------------------------------------------------------------------------
-// Instructions
-
 type Instr =
-    /// Several instructions in a row (flattened when encoded).
     | Seq of Instr list
-    // control
     | Unreachable
     | Nop
     | Block of BlockType * Instr list
@@ -70,13 +59,11 @@ type Instr =
     | ReturnCallRef of int
     | Drop
     | Select
-    // variables
     | LocalGet of int
     | LocalSet of int
     | LocalTee of int
     | GlobalGet of int
     | GlobalSet of int
-    // memory
     | I32Load8U of offset: int
     | I32Load of offset: int
     | I64Load of offset: int
@@ -85,7 +72,6 @@ type Instr =
     | I64Store of offset: int
     | MemorySize
     | MemoryGrow
-    // numbers
     | I32Const of int
     | I64Const of int64
     | F64Const of float
@@ -160,13 +146,11 @@ type Instr =
     | F64ConvertI64U
     | I64ReinterpretF64
     | F64ReinterpretI64
-    // references
     | RefNull of HeapType
     | RefIsNull
     | RefFunc of int
     | RefEq
     | RefAsNonNull
-    // GC
     | StructNew of int
     | StructGet of typ: int * field: int
     | StructSet of typ: int * field: int
@@ -205,22 +189,14 @@ type Global =
 
 type Module =
     { Types: CompType list
-      /// The first this many types form one recursive group; the rest are defined on their own, so that
-      /// function types (like those of imports) are the same as anywhere else.
       RecGroupSize: int
       Imports: Import list
       Functions: Function list
       Globals: Global list
-      /// Minimum pages of memory (exported as "memory").
       MemoryPages: int
-      /// Passive data segments.
       Data: byte[] list
       Exports: (string * int) list
-      /// Functions referenced with ref.func (must be declared).
       Declared: int list }
-
-// ---------------------------------------------------------------------------
-// Encoding
 
 type private Writer() =
     let ms = new MemoryStream()
@@ -544,7 +520,6 @@ let private section (out: Writer) (id: byte) (build: Writer -> unit) =
     out.Len bytes.Length
     out.Bytes bytes
 
-/// Encode a module in the WebAssembly binary format.
 let encode (m: Module) : byte[] =
     let out = Writer()
     out.Bytes [| 0x00uy; 0x61uy; 0x73uy; 0x6Duy; 0x01uy; 0x00uy; 0x00uy; 0x00uy |]
@@ -568,7 +543,6 @@ let encode (m: Module) : byte[] =
 
         let rest = m.Types |> List.skip m.RecGroupSize
         w.Len(1 + rest.Length)
-        // The GC types refer to each other, so they are one recursive group.
         w.Byte 0x4Euy
         w.Len m.RecGroupSize
         m.Types |> List.take m.RecGroupSize |> List.iter compType
@@ -615,7 +589,6 @@ let encode (m: Module) : byte[] =
             w.U32(uint32 f))
 
     if not m.Declared.IsEmpty then
-        // A declarative element segment, so ref.func may refer to these functions.
         section out 9uy (fun w ->
             w.Len 1
             w.Byte 0x03uy
@@ -652,7 +625,6 @@ let encode (m: Module) : byte[] =
             w.Len d.Length
             w.Bytes d)
 
-    // A "name" custom section with function names, so stack traces in hosts are readable.
     section out 0uy (fun w ->
         w.Name "name"
         let names = Writer()

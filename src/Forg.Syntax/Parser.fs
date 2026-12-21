@@ -1,7 +1,3 @@
-/// FParsec parser for forg source files.
-///
-/// Every token parser is a `lexeme`: it records where the token ended (in the user state) before skipping
-/// whitespace and comments, so that spans never include trailing whitespace.
 module Forg.Parser
 
 open System
@@ -13,9 +9,6 @@ open Forg.Ast
 type State = { File: string; LastEnd: Position }
 
 type P<'a> = Parser<'a, State>
-
-// ---------------------------------------------------------------------------
-// Whitespace, positions and tokens
 
 let private comment: P<unit> = pchar '#' >>. skipRestOfLine true
 
@@ -64,7 +57,6 @@ let private upperIdent: P<Name> =
 let private keyword (k: string) : P<unit> =
     lexeme (attempt (pstring k >>. notFollowedBy (satisfy identChar))) <?> sprintf "`%s`" k
 
-/// A symbol that must not be followed by any of `notBefore`.
 let private symNot (s: string) (notBefore: string) : P<unit> =
     let p =
         if notBefore = "" then
@@ -84,9 +76,6 @@ let private comma = sym ","
 
 let private bracketBlock (p: P<'a>) : P<'a list> =
     sym "[" >>. sepEndBy p semi .>> sym "]"
-
-// ---------------------------------------------------------------------------
-// Types
 
 let private typeExpr, typeExprRef = createParserForwardedToRef<TypeExpr, State> ()
 
@@ -118,9 +107,6 @@ do
                 match rest with
                 | None -> preturn a
                 | Some b -> spanFrom start |>> fun sp -> TFun(a, b, sp)
-
-// ---------------------------------------------------------------------------
-// Patterns
 
 let private pattern, patternRef = createParserForwardedToRef<Pattern, State> ()
 
@@ -156,7 +142,6 @@ let private stringPiece: P<string> =
 
 let private stringChars: P<string> = manyStrings stringPiece
 
-/// `Circle` or `Shapes.Circle`
 let private qualifiedUpper: P<Name> =
     (withSpan (lexeme (attempt (upperRaw .>>. (pchar '.' >>. upperRaw))))
      |>> fun ((m, n), sp) -> { Text = m + "." + n; Span = sp })
@@ -197,12 +182,8 @@ do
                  spanFrom start |>> fun sp -> PCon(n, args, sp))
         <|> patAtom
 
-// ---------------------------------------------------------------------------
-// Expressions
-
 let private expr, exprRef = createParserForwardedToRef<Expr, State> ()
 
-/// An expression where a `[` does not start an argument (used for `match x [ ... ]`).
 let private exprNoList, exprNoListRef = createParserForwardedToRef<Expr, State> ()
 
 let private decl, declRef = createParserForwardedToRef<Decl, State> ()
@@ -284,7 +265,6 @@ let private atom (allowList: bool) : P<Expr> =
           (if allowList then listLiteral else pzero) ]
     <?> "an expression"
 
-/// Something that can begin an argument: used to tell postfix `!` from infix `!`.
 let private atomStart: P<unit> =
     followedBy (
         choice
@@ -314,7 +294,6 @@ let private application (allowList: bool) : P<Expr> =
     postfixed allowList .>>. many (postfixed allowList)
     |>> fun (f, args) -> args |> List.fold (fun acc a -> EApp(acc, a, Span.Union(acc.Span, a.Span))) f
 
-/// Operators, lowest precedence first: (symbol, precedence, right-associative).
 let private operatorTable =
     [ "!", 0, true
       "&", 1, false
@@ -364,7 +343,6 @@ let private operand (allowList: bool) : P<Expr> =
          >>= fun e -> spanFrom start |>> fun sp -> ENeg(e, sp))
     <|> application allowList
 
-/// Precedence climbing over a flat list of operands and operators.
 let private buildOps (first: Expr) (rest: (Name * Expr) list) =
     let mutable input = rest
 
@@ -470,9 +448,6 @@ let private tryExpr: P<Expr> =
 
 do exprRef.Value <- choice [ lambda; ifExpr; matchExpr; letExpr; tryExpr; moduleExpr; opExpr true ]
 do exprNoListRef.Value <- opExpr false
-
-// ---------------------------------------------------------------------------
-// Declarations
 
 let private typeDecl: P<Decl> =
     getPosition
@@ -598,14 +573,10 @@ let private moduleParser: P<Module> =
     ws >>. upperIdent .>> equals .>> keyword "module" .>> keyword "where" .>>. bracketBlock decl .>> eof
     |>> fun (n, ds) -> { Name = n; Decls = ds }
 
-// ---------------------------------------------------------------------------
-// Error reporting
-
 type private Expectation =
     { Expected: string list
       Messages: string list
       Context: string list
-      /// Where the innermost error happened (FParsec reports compound errors at their start).
       Position: Position option }
 
 let rec private collect (messages: ErrorMessageList) : Expectation =
@@ -654,11 +625,9 @@ let private orList (items: string list) =
 let private describe (label: string) =
     if label.StartsWith "`" then "a " + label else label
 
-/// Does this line look like the start of a definition (`name params = ...`, `name :: T`, `T = type ...`)?
 let private looksLikeDefinition (line: string) =
     Text.RegularExpressions.Regex.IsMatch(line, @"^\s*(private\s+)?[A-Za-z_][\w']*[^=]*?(::|(?<![=!<>])=(?!=))")
 
-/// Turn an FParsec error into an Elm-style diagnostic.
 let private toDiagnostic (file: string) (source: string) (err: ParserError) : Diagnostic =
     let e = collect err.Messages
     let pos = toPos (defaultArg e.Position err.Position)
@@ -687,7 +656,6 @@ let private toDiagnostic (file: string) (source: string) (err: ParserError) : Di
         | Some c -> sprintf "I got stuck while parsing %s:" c
         | None -> "I got stuck while parsing this file:"
 
-    // A definition on a later line was swallowed into the previous one: the `;` is missing.
     let previousLine =
         let mutable n = pos.Line - 1
         while n >= 1 && (lineText n).Trim() = "" do
@@ -755,7 +723,6 @@ let private toDiagnostic (file: string) (source: string) (err: ParserError) : Di
           Details = details
           Hint = hint }
 
-/// Parse a module. Returns the syntax tree or a diagnostic.
 let parseModule (file: string) (source: string) : Result<Module, Diagnostic> =
     let start = Position(file, 0L, 1L, 1L)
 
@@ -763,7 +730,6 @@ let parseModule (file: string) (source: string) : Result<Module, Diagnostic> =
     | Success(m, _, _) -> Result.Ok m
     | Failure(_, err, _) -> Result.Error(toDiagnostic file source err)
 
-/// Parse a list of declarations, separated by `;` (used for the prelude).
 let parseDecls (file: string) (source: string) : Decl list =
     let start = Position(file, 0L, 1L, 1L)
 
@@ -771,7 +737,6 @@ let parseDecls (file: string) (source: string) : Decl list =
     | Success(ds, _, _) -> ds
     | Failure(msg, _, _) -> failwithf "Bad prelude: %s" msg
 
-/// Parse a standalone type (used for the prelude).
 let parseType (text: string) : TypeExpr =
     let start = Position("<prelude>", 0L, 1L, 1L)
 

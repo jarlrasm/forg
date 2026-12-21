@@ -2,12 +2,10 @@ using System.Collections.Immutable;
 
 namespace Forg.Runtime;
 
-/// <summary>Building blocks for effects, and the World operators `&` and `!`.</summary>
 public static class Effects
 {
     private static World W(object o) => (World)Thunk.Force(o);
 
-    /// <summary>Unwraps a finished task, rethrowing the original exception.</summary>
     public static object Await(Task<object> task)
     {
         try
@@ -35,10 +33,6 @@ public static class Effects
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Chain> Chains = new();
 
-    /// <summary>
-    /// Like <see cref="After(Node, Func{object})"/>, but effects on the same mutable object (a `Ref`, a .NET
-    /// object) also wait for each other, in the order they were added, so they never run at the same time.
-    /// </summary>
     private static Task<object> After(Node barrier, Func<object> action, object? serializeOn)
     {
         if (serializeOn is null) return After(barrier, action);
@@ -52,7 +46,6 @@ public static class Effects
         }
     }
 
-    /// <summary>An effect without a result: runs after the world's barrier.</summary>
     public static World Do(object world, string label, Action action, Func<SimulationState, object?> simulate,
         object? serializeOn = null)
     {
@@ -72,18 +65,12 @@ public static class Effects
         return w.Add(node);
     }
 
-    /// <summary>
-    /// An effect with a result. The continuation is called right away with a lazy promise of the result,
-    /// on its own task, so that building the rest of the graph never waits for the effect unless the
-    /// continuation forces the result.
-    /// </summary>
     public static World WithResult(object world, string label, Func<object> produce,
         Func<SimulationState, (object? Event, object Result)> simulate, object continuation, object? serializeOn = null)
     {
         var w = W(world);
         if (w.Sim is { } sim)
         {
-            // Simulated effects run immediately and in order, so the result is known right away.
             var (ev, result) = simulate(sim);
             sim.Record(ev);
             return W(Fn.Call(Fn.Call(continuation, result), w));
@@ -101,7 +88,6 @@ public static class Effects
         return new World(barrier, w1.Pending.Add(rest));
     }
 
-    /// <summary>`a & b` for worlds or effects.</summary>
     public static object Merge(object a, object b)
     {
         var x = Thunk.Force(a);
@@ -109,7 +95,6 @@ public static class Effects
         return Fn.Of(w => World.Merge(W(Fn.Call(x, w)), W(Fn.Call(b, w))));
     }
 
-    /// <summary>Postfix `x!` for a world or an effect.</summary>
     public static object Barrier(object a)
     {
         var x = Thunk.Force(a);
@@ -117,7 +102,6 @@ public static class Effects
         return Fn.Of(world => W(Fn.Call(x, world)).WithBarrier());
     }
 
-    /// <summary>Infix `a ! b`: a (a world or an effect) finishes, then the effect b.</summary>
     public static object Then(object a, object b)
     {
         var x = Thunk.Force(a);
@@ -125,7 +109,6 @@ public static class Effects
         return Fn.Of(world => Fn.Call(b, W(Fn.Call(x, world)).WithBarrier()));
     }
 
-    /// <summary>Runs `main` and waits for every effect to finish. Returns the process exit code.</summary>
     public static int RunMain(object main, string[] args)
     {
         ThreadPool.SetMinThreads(Math.Max(64, Environment.ProcessorCount * 4), 64);

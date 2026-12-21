@@ -3,7 +3,6 @@ using System.Text;
 
 namespace Forg.Runtime;
 
-/// <summary>A lazy value. Thread-safe and memoised.</summary>
 public sealed class Thunk
 {
     private Func<object[]?, object>? _code;
@@ -28,7 +27,6 @@ public sealed class Thunk
 
     public static Thunk FromTask(Task<object> task) => new(_ => Effects.Await(task), null);
 
-    /// <summary>Evaluate to weak head normal form.</summary>
     public static object Force(object o)
     {
         while (o is Thunk t) o = t.Eval();
@@ -64,16 +62,11 @@ public sealed class Thunk
 
 public sealed class ForgRuntimeException(string message) : Exception(message);
 
-/// <summary>
-/// Lets the compiler's partial evaluator count work done inside the runtime (thunks, list loops), so it can
-/// give up on computations that take too long. Unused at run time.
-/// </summary>
 public static class Budget
 {
     [ThreadStatic] public static Action? Tick;
 }
 
-/// <summary>A function value. Arguments are passed lazily (possibly as thunks).</summary>
 public abstract class Fn
 {
     public abstract object Apply(object arg);
@@ -96,17 +89,14 @@ public sealed class Native(Func<object, object> f) : Fn
     public override object Apply(object arg) => f(arg);
 }
 
-/// <summary>A compiled lambda: a static method plus its captured environment.</summary>
 public sealed class Closure(object[] env, Func<object[], object, object> code) : Fn
 {
-    // Public so compiled code can call Code(Env, arg) directly, as a tail call.
     public readonly object[] Env = env;
     public readonly Func<object[], object, object> Code = code;
 
     public override object Apply(object arg) => Code(Env, arg);
 }
 
-/// <summary>A value built by a data constructor (records, sum types, lists, Maybe, Result).</summary>
 public sealed class Data(int tag, string name, object[] fields, string[]? fieldNames = null)
 {
     public readonly int Tag = tag;
@@ -147,7 +137,6 @@ public sealed class Data(int tag, string name, object[] fields, string[]? fieldN
     }
 }
 
-/// <summary>Primitive operations used by compiled code. All arguments may be thunks.</summary>
 public static class Prims
 {
     private static object F(object o) => Thunk.Force(o);
@@ -205,8 +194,6 @@ public static class Prims
         return Data.Cons(xs.Fields[0], new Thunk(_ => AppendList((Data)F(tail), ys), null));
     }
 
-    // The prelude's collections are trees; values with the same contents are equal and are shown alike,
-    // whatever the shape of their trees. (Their constructors keep their module name at run time.)
     private enum Tree { None, Map, Set, Vector }
 
     private static Tree TreeKind(object x) => x is Data d
@@ -219,7 +206,6 @@ public static class Prims
         }
         : Tree.None;
 
-    /// <summary>The contents of a collection, in order, as a list: entries { key, value } for a map.</summary>
     private static object TreeItems(object x)
     {
         var items = new List<object>();
@@ -270,10 +256,6 @@ public static class Prims
         }
     }
 
-    /// <summary>
-    /// A total order on values: numbers, strings by code point, False before True, and data by constructor
-    /// and then field by field (so lists compare lexicographically). The same order as on wasm. -1, 0 or 1.
-    /// </summary>
     public static int Compare(object a, object b)
     {
         var x = F(a);
@@ -301,7 +283,6 @@ public static class Prims
         }
     }
 
-    /// <summary>Strings in code point order (UTF-16 code unit order differs for characters above U+FFFF).</summary>
     public static int CompareCodePoints(string s, string t)
     {
         int i = 0, j = 0;
@@ -335,7 +316,6 @@ public static class Prims
         return sb.ToString();
     }
 
-    /// <summary>Show for interpolation: strings are inserted as-is.</summary>
     public static object ShowInterpolated(object v) => F(v) is string s ? s : Show(v);
 
     public static string Show(object v)

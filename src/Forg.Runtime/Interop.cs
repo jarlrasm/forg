@@ -6,15 +6,6 @@ using System.Reflection;
 
 namespace Forg.Runtime;
 
-/// <summary>
-/// Calls to imported .NET members (`import dotnet ...`). The compiler describes each member with a spec
-/// string, and this class turns it into a forg value: a curried function, or a constant.
-///
-/// Spec: kind;type;member;parameter types (separated by |);flags
-///   kind  M method, C constructor, F field, P property
-///   flags p pure, i instance member, m the result may be null (becomes Maybe), r wrap the result of a pure call
-///         in a Result (exceptions become Err), s run effects on the same object one at a time
-/// </summary>
 public static class Interop
 {
     private static readonly ConcurrentDictionary<string, object> Cache = new();
@@ -34,8 +25,6 @@ public static class Interop
             wrap = flags.Contains('r'), serialize = flags.Contains('s');
         var label = type.Name + "." + name;
 
-        // Everything that can be decided once is decided here: a compiled delegate calls the member
-        // directly (no MethodInfo.Invoke), and each argument and the result get their own converter.
         MemberInfo member = kind switch
         {
             "M" => type.GetMethod(name, paramTypes)
@@ -64,7 +53,6 @@ public static class Interop
         var noResult = resultType == typeof(void) || resultType == typeof(Task);
         var fromNet = noResult ? null : FromNetConverter(resultType, maybe, label);
 
-        // Calls the member with forg arguments, waits for tasks, and converts the result.
         object Call(object[] forgArgs)
         {
             var self = instance ? F(forgArgs[0]) : null;
@@ -144,7 +132,6 @@ public static class Interop
         return Collect([]);
     }
 
-    /// <summary>A delegate that calls the member directly: (this, arguments) => result.</summary>
     private static Func<object?, object?[], object?> CompileInvoker(MemberInfo member, Type type, Type[] paramTypes,
         bool instance)
     {
@@ -170,7 +157,6 @@ public static class Interop
         return Expression.Lambda<Func<object?, object?[], object?>>(body, self, args).Compile();
     }
 
-    /// <summary>A delegate that reads the result of a finished Task&lt;T&gt;.</summary>
     private static Func<Task, object?> CompileTaskResult(Type taskType)
     {
         var task = Expression.Parameter(typeof(Task), "task");
@@ -178,7 +164,6 @@ public static class Interop
         return Expression.Lambda<Func<Task, object?>>(Expression.Convert(result, typeof(object)), task).Compile();
     }
 
-    /// <summary>The conversion from a forg value (already forced) to a .NET parameter type, chosen once.</summary>
     private static Func<object, object?> ToNetConverter(Type t)
     {
         var u = Nullable.GetUnderlyingType(t) ?? t;
@@ -196,7 +181,6 @@ public static class Interop
         return v => ToNet(v, t);
     }
 
-    /// <summary>The conversion from a .NET result to a forg value, chosen once.</summary>
     private static Func<object?, object> FromNetConverter(Type t, bool maybe, string label)
     {
         var u = Nullable.GetUnderlyingType(t) ?? t;
@@ -212,7 +196,6 @@ public static class Interop
         return v => v is null ? throw new ForgRuntimeException($"{label} returned null.") : plain(v);
     }
 
-    /// <summary>Convert a forg value (already forced) to the .NET type a member expects.</summary>
     public static object? ToNet(object v, Type t)
     {
         t = Nullable.GetUnderlyingType(t) ?? t;
@@ -249,7 +232,6 @@ public static class Interop
         return v;
     }
 
-    /// <summary>Convert a .NET result to a forg value.</summary>
     public static object FromNet(object? v, Type t, bool maybe, string label)
     {
         if (maybe) return v is null ? Data.Nothing : Data.Just(FromNet(v, t, false, label));

@@ -1,6 +1,5 @@
 namespace Forg.Runtime;
 
-/// <summary>The state of a simulated world: input still to be read, files, and the effects so far.</summary>
 public sealed class SimulationState(IEnumerable<string> input)
 {
     public readonly Queue<string> Input = new(input);
@@ -23,11 +22,6 @@ public sealed class SimulationState(IEnumerable<string> input)
     }
 }
 
-/// <summary>
-/// `simulate input effect` runs an effect against a fake world and returns the effects as a list of
-/// `Event` values. Effects run one at a time, in the order they are added to the world, so the result is
-/// deterministic and can be checked by compile-time tests. Must agree with the `Event` type in the prelude.
-/// </summary>
 public static class Simulation
 {
     public static object Print(string s) => new Data(0, "Print", [s]);

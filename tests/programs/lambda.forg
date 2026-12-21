@@ -1,4 +1,3 @@
-# Closures, currying and composition.
 Lambda = module where [
   add a::Int b::Int = a + b;
 

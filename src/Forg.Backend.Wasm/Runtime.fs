@@ -1,20 +1,9 @@
-/// The forg runtime for wasm, written as wasm instructions: evaluation (force, apply), numbers, strings,
-/// show, equality, lazy lists, the World, WASI input/output and the built-in functions.
-///
-/// Effects run one at a time, in the order they are added to the World (like `simulate`, but for real),
-/// which respects every barrier and data dependency.
 module Forg.Backend.Wasm.Runtime
 
 open System.Collections.Generic
 open Forg.Backend.Wasm.Wasm
 open Forg.Backend.Wasm.Builder
 
-// Memory layout (all host I/O goes through linear memory):
-//   0..64        scratch: iovecs and results of WASI calls
-//   256..512     poll_oneoff subscription and event
-//   1024..       output buffer and paths (64 KiB)
-//   131072..     stdin buffer (64 KiB)
-//   196608..     file buffer (64 KiB)
 let private OutBuf = 1024
 let private InBuf = 131072
 let private FileBuf = 196608
@@ -25,7 +14,6 @@ let private L = LocalGet
 let private S = LocalSet
 let private Tee = LocalTee
 
-/// Text of the built-ins available on wasm, with their number of arguments.
 let builtinArity =
     [ "Console.print", 2
       "Console.readLine", 2
@@ -81,7 +69,6 @@ let builtinArity =
     |> Map.ofList
 
 type Runtime(b: Builder) =
-    // ---- WASI imports (must be first) ----
     let fdWrite = b.Import("wasi_snapshot_preview1", "fd_write", [ I32; I32; I32; I32 ], [ I32 ])
     let fdRead = b.Import("wasi_snapshot_preview1", "fd_read", [ I32; I32; I32; I32 ], [ I32 ])
     let pathOpen = b.Import("wasi_snapshot_preview1", "path_open", [ I32; I32; I32; I32; I32; I64; I64; I32; I32 ], [ I32 ])
@@ -93,7 +80,6 @@ type Runtime(b: Builder) =
     let str = refNull T.Str
     let fn name ps rs = b.Declare(name, ps, rs)
 
-    // ---- declarations (so functions can call each other) ----
     let force = fn "force" [ a ] [ a ]
     let thunkEval = fn "thunkEval" [ a ] [ a ]
     let apply = fn "apply" [ a; a ] [ a ]
@@ -171,7 +157,6 @@ type Runtime(b: Builder) =
     let takeT = b.DeclareWithType("takeT", T.ThunkCode)
     let linesT = b.DeclareWithType("linesT", T.ThunkCode)
 
-    // UTF-8 helpers: the byte length of the code point starting with this byte; decode one; count; find.
     let utf8Len = fn "utf8.len" [ I32 ] [ I32 ]
     let utf8Decode = fn "utf8.decode" [ str; I32 ] [ I32 ]
     let utf8EncodedLen = fn "utf8.encodedLen" [ I32 ] [ I32 ]
@@ -180,7 +165,6 @@ type Runtime(b: Builder) =
     let cpToByte = fn "str.cpToByte" [ str; I32 ] [ I32 ]
     let find = fn "str.find" [ str; str; I32 ] [ I32 ]
     let clampIndex = fn "str.clamp" [ anyref; I32 ] [ I32 ]
-    // The prelude's collections: which kind a value is (0 none, 1 Map, 2 Set, 3 Vector), and its contents.
     let treeKind = fn "tree.kind" [ anyref ] [ I32 ]
     let treeWalk = fn "tree.walk" [ anyref; I32; anyref ] [ anyref ]
     let treeItems = fn "tree.items" [ anyref ] [ anyref ]
@@ -199,7 +183,6 @@ type Runtime(b: Builder) =
     let inLen = b.Global(I32, [ I32Const 0 ])
     let emptyEnv = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
 
-    // ---- small helpers for writing instructions ----
     let panicWith (msg: string) = b.Str msg @ [ Call panic; Unreachable ]
     let world = [ GlobalGet worldGlobal ]
     let arg i = [ L 0; I32Const i; ArrayGet T.Env ]
@@ -249,18 +232,14 @@ type Runtime(b: Builder) =
         | "Barrier" -> barrier
         | other -> failwithf "unknown primitive %s" other
 
-    /// Instructions run first in `_start`: create the World.
     member _.Init: Instr list =
         [ I32Const 0; StructNew T.World; GlobalSet worldGlobal; I32Const 0; ArrayNewDefault T.Env; GlobalSet emptyEnv ]
 
-    /// Define all runtime functions.
     member this.Define() =
         let def index locals body = b.Define(index, locals, body)
 
-        // ---- evaluation ----
         def force [] [ L 0; RefTest(Idx T.Thunk); If(Result anyref, [ L 0; Call thunkEval ], [ L 0 ]) ]
 
-        // locals: 1 thunk, 2 value
         def thunkEval [ refNull T.Thunk; anyref ] (
             [ L 0; RefCast(Idx T.Thunk); S 1
               L 1; StructGet(T.Thunk, 0); I32Const 2; I32Eq
@@ -276,7 +255,6 @@ type Runtime(b: Builder) =
               L 2 ]
         )
 
-        // locals: 2 closure
         def apply [ refNull T.Closure ] (
             [ L 0; Call force; RefCast(Idx T.Closure); S 2
               L 2; StructGet(T.Closure, 1); L 1; L 2; StructGet(T.Closure, 0); ReturnCallRef T.Code ]
@@ -286,7 +264,6 @@ type Runtime(b: Builder) =
             [ I32Const 2 ; Seq(b.Str "forg: "); Call writeStr; I32Const 2; L 0; Call writeStr; I32Const 2 ; Seq(b.Str "\n"); Call writeStr; I32Const 1; Call procExit; Unreachable ]
         )
 
-        // writeStr(fd, s) locals: 2 i, 3 n, 4 chunk, 5 j
         def writeStr [ I32; I32; I32; I32 ] (
             [ L 1; ArrayLen; S 3; I32Const 0; S 2
               whileLoop [ L 2; L 3; I32LtS ] [
@@ -302,7 +279,6 @@ type Runtime(b: Builder) =
                   L 2; L 4; I32Add; S 2 ] ]
         )
 
-        // concat2(a, b) locals: 2 result
         def concat2 [ refNull T.Str ] (
             [ L 0; ArrayLen; L 1; ArrayLen; I32Add; ArrayNewDefault T.Str; S 2
               L 2; I32Const 0; L 0; I32Const 0; L 0; ArrayLen; ArrayCopy(T.Str, T.Str)
@@ -332,7 +308,6 @@ type Runtime(b: Builder) =
         def env1 [] [ L 0; ArrayNewFixed(T.Env, 1) ]
         def env2 [] [ L 0; L 1; ArrayNewFixed(T.Env, 2) ]
 
-        // strEq locals: 2 i
         def strEq [ I32 ] (
             [ L 0; ArrayLen; L 1; ArrayLen; I32Ne; If(NoResult, [ I32Const 0; Return ], [])
               I32Const 0; S 2
@@ -342,7 +317,6 @@ type Runtime(b: Builder) =
               I32Const 1 ]
         )
 
-        // strCompare (bytewise, unsigned) locals: 2 i, 3 x, 4 y
         def strCompare [ I32; I32; I32 ] (
             [ I32Const 0; S 2
               whileLoop [ L 2; L 0; ArrayLen; I32LtS; L 2; L 1; ArrayLen; I32LtS; I32And ] [
@@ -355,16 +329,12 @@ type Runtime(b: Builder) =
               I32Const 0 ]
         )
 
-        // substr(s, start, length) locals: 3 r
         def substr [ refNull T.Str ] (
             [ L 2; ArrayNewDefault T.Str; S 3
               L 3; I32Const 0; L 0; L 1; L 2; ArrayCopy(T.Str, T.Str)
               L 3; RefAsNonNull ]
         )
 
-        // ---- arithmetic ----
-        // Ints are i64 while they fit; on overflow (or when an operand is already big) the bignum library
-        // takes over. locals: 2 x, 3 y, 4 r
         let floatCase (op: Instr) =
             [ L 0; RefTest(Idx T.Float)
               If(NoResult, [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); op; Call mkFloat; Return ], []) ]
@@ -392,7 +362,6 @@ type Runtime(b: Builder) =
             arith F64Sub [ L 2; L 3; I64Sub; S 4 ] [ L 2; L 3; I64Xor; L 2; L 4; I64Xor; I64And; I64Const 0L; I64LtS ] big.Sub
         )
 
-        // x * y overflows unless x is 0, or (x is not -1 and r / x == y), or (x is -1 and y is not MinValue).
         def mul [ I64; I64; I64 ] (
             arith
                 F64Mul
@@ -407,7 +376,6 @@ type Runtime(b: Builder) =
                 big.Mul
         )
 
-        // Division and remainder give a Result: Err for division by zero.
         let divLike (intOp: Instr) (floatOp: Instr list) (bigOp: int) =
             [ L 0; forceI; S 0; L 1; forceI; S 1
               L 0; RefTest(Idx T.Float)
@@ -439,15 +407,12 @@ type Runtime(b: Builder) =
               L 0; L 1; Call bigOp; Call ok ]
 
         def div [ I64; I64 ] (divLike I64DivS [ F64Div ] big.Div)
-        // x % y for floats: x - y * trunc(x / y), which keeps the sign of x like .NET.
         def rem [ I64; I64; F64; F64 ] (
             divLike I64RemS [ S 5; S 4; L 4; L 4; L 5; F64Div; F64Trunc; L 5; F64Mul; F64Sub ] big.Mod
         )
 
-        // equal(a, b) locals: 2 i, 3 n, 4 fa, 5 fb
         def equal [ I32; I32; refNull T.Env; refNull T.Env ] (
             [ L 0; forceI; S 0; L 1; forceI; S 1
-              // Ints and bigs are normalized, so an Int never equals a big.
               L 0; RefTest(Idx T.Int); L 1; RefTest(Idx T.Big); I32And; L 0; RefTest(Idx T.Big); L 1; RefTest(Idx T.Int); I32And; I32Or
               If(NoResult, [ I32Const 0; Return ], [])
               L 0; RefTest(Idx T.Int)
@@ -482,8 +447,6 @@ type Runtime(b: Builder) =
               L 0; RefCast Eq; L 1; RefCast Eq; RefEq ]
         )
 
-        // compare(a, b): -1, 0 or 1. A total order, the same as on .NET (see Prims.Compare).
-        // locals: 2 x, 3 y, 4 i, 5 n, 6 c
         def compare [ F64; F64; I32; I32; I32 ] (
             [ L 0; forceI; S 0; L 1; forceI; S 1
               L 0; RefTest(Idx T.Big); L 1; RefTest(Idx T.Big); I32Or
@@ -502,7 +465,6 @@ type Runtime(b: Builder) =
               If(
                   NoResult,
                   [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); S 2; L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); S 3
-                    // NaN comes first and equals itself, as in .NET.
                     L 2; L 2; F64Ne; If(NoResult, [ L 3; L 3; F64Ne; If(Result I32, [ I32Const 0 ], [ I32Const -1 ]); Return ], [])
                     L 3; L 3; F64Ne; If(NoResult, [ I32Const 1; Return ], [])
                     L 2; L 3; F64Lt; If(NoResult, [ I32Const -1; Return ], [])
@@ -521,7 +483,6 @@ type Runtime(b: Builder) =
               )
               L 0; RefTest(Idx T.Closure); If(NoResult, panicWith "Functions cannot be compared.", [])
               L 0; RefTest(Idx T.Data); I32Eqz; If(NoResult, panicWith "These values cannot be compared.", [])
-              // Collections by their contents.
               L 0; Call treeKind; If(NoResult, [ L 0; Call treeItems; L 1; Call treeItems; Call compare; Return ], [])
               L 0; RefCast(Idx T.Data); StructGet(T.Data, 0); L 1; RefCast(Idx T.Data); StructGet(T.Data, 0); I32LtS; If(NoResult, [ I32Const -1; Return ], [])
               L 0; RefCast(Idx T.Data); StructGet(T.Data, 0); L 1; RefCast(Idx T.Data); StructGet(T.Data, 0); I32GtS; If(NoResult, [ I32Const 1; Return ], [])
@@ -548,7 +509,6 @@ type Runtime(b: Builder) =
               If(Result anyref, [ L 0; RefCast(Idx T.Str); L 1; Call strOf; Call concat2 ], [ L 0; L 1; Call appendList ]) ]
         )
 
-        // appendList(xs, ys) locals: 2 d
         def appendList [ anyref ] (
             [ L 0; forceI; S 2
               L 2; tagOf.[0]; tagOf.[1]; I32Eqz
@@ -565,7 +525,6 @@ type Runtime(b: Builder) =
 
         def field [] [ L 0; forceI; fieldsOf.[0]; fieldsOf.[1]; L 1; ArrayGet T.Env ]
 
-        // update(record, index, value) locals: 3 data, 4 fields
         def update [ refNull T.Data; refNull T.Env ] (
             [ L 0; forceI; RefCast(Idx T.Data); S 3
               L 3; StructGet(T.Data, 2); ArrayLen; ArrayNewDefault T.Env; S 4
@@ -574,8 +533,6 @@ type Runtime(b: Builder) =
               L 3; StructGet(T.Data, 0); L 3; StructGet(T.Data, 1); L 4; L 3; StructGet(T.Data, 3); StructNew T.Data ]
         )
 
-        // ---- show ----
-        // showInt locals: 1 buf, 2 i, 3 neg
         def showInt [ refNull T.Str; I32; I32 ] (
             [ L 0; I64Const System.Int64.MinValue; I64Eq ]
             @ [ If(NoResult, [ Seq(b.Str "-9223372036854775808"); Return ], []) ]
@@ -596,7 +553,6 @@ type Runtime(b: Builder) =
                 L 1; L 2; I32Const 20; L 2; I32Sub; Call substr ]
         )
 
-        // showString: quoted, with \ and " escaped. locals: 1 out, 2 i, 3 c
         def showString [ refNull T.Str; I32; I32 ] (
             [ Seq(b.Str "\""); S 1; I32Const 0; S 2
               whileLoop [ L 2; L 0; ArrayLen; I32LtS ] (
@@ -608,7 +564,6 @@ type Runtime(b: Builder) =
               L 1 ; Seq(b.Str "\""); Call concat2 ]
         )
 
-        // show(v) locals: 1 data, 2 out, 3 i, 4 n, 5 cur, 6 first
         def show [ refNull T.Data; refNull T.Str; I32; I32; anyref; I32 ] (
             [ L 0; forceI; S 0
               L 0; RefTest(Idx T.Str); If(NoResult, [ L 0; RefCast(Idx T.Str); Call showString; Return ], [])
@@ -621,7 +576,6 @@ type Runtime(b: Builder) =
               L 0; RefTest(Idx T.World); If(NoResult, [ Seq(b.Str "<world>"); Return ], [])
               L 0; RefTest(Idx T.Ref); If(NoResult, [ Seq(b.Str "<ref>"); Return ], [])
               L 0; RefCast(Idx T.Data); S 1
-              // Collections: Map.fromList [...] and so on.
               L 0; Call treeKind; S 3
               L 3
               If(
@@ -631,7 +585,6 @@ type Runtime(b: Builder) =
                     L 0; Call treeItems; Call show; Call concat2; Return ],
                   []
               ) ]
-            // Lists
             @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Str "Nil"); Call strEq ]
             @ [ L 1; StructGet(T.Data, 1) ; Seq(b.Str "Cons"); Call strEq; I32Or ]
             @ [ If(
@@ -646,7 +599,6 @@ type Runtime(b: Builder) =
                       L 2 ; Seq(b.Str "]"); Call concat2; Return ],
                     []
                 ) ]
-            // Records
             @ [ L 1; StructGet(T.Data, 3); RefIsNull; I32Eqz
                 If(
                     NoResult,
@@ -660,7 +612,6 @@ type Runtime(b: Builder) =
                       L 2 ; Seq(b.Str " }"); Call concat2; Return ],
                     []
                 ) ]
-            // Constructors
             @ [ L 1; StructGet(T.Data, 1); S 2; I32Const 0; S 3; L 1; StructGet(T.Data, 2); ArrayLen; S 4
                 whileLoop
                     [ L 3; L 4; I32LtS ]
@@ -669,8 +620,6 @@ type Runtime(b: Builder) =
                 L 2; RefAsNonNull ]
         )
 
-        // showArg: like show, with parentheses around constructors with arguments and negative numbers.
-        // locals: 1 s
         def showArg [ refNull T.Str ] (
             [ L 0; Call show; S 1
               L 0; forceI; S 0
@@ -692,7 +641,6 @@ type Runtime(b: Builder) =
 
         def showInterp [] [ L 0; forceI; S 0; L 0; RefTest(Idx T.Str); If(Result anyref, [ L 0 ], [ L 0; Call show ]) ]
 
-        // concatParts(parts) locals: 1 out, 2 i
         def concatParts [ refNull T.Str; I32 ] (
             [ Seq(b.Str ""); S 1; I32Const 0; S 2
               whileLoop [ L 2; L 0; ArrayLen; I32LtS ] [
@@ -701,7 +649,6 @@ type Runtime(b: Builder) =
               L 1 ]
         )
 
-        // ---- the World ----
         def merge [] (
             [ L 0; forceI; RefTest(Idx T.World)
               If(Result anyref, [ L 1; forceI; Drop ] @ world, [ b.RefFunc mergeCode; L 0; L 1; Call env2; StructNew T.Closure ]) ]
@@ -723,7 +670,6 @@ type Runtime(b: Builder) =
 
         def thenCode [] [ L 0; I32Const 1; ArrayGet T.Env; L 0; I32Const 0; ArrayGet T.Env; L 1; Call apply; forceI; Call apply ]
 
-        // builtinStep(env = [partial], arg) locals: 2 partial, 3 args
         def builtinStep [ refNull T.Partial; refNull T.Env ] (
             [ L 0; I32Const 0; ArrayGet T.Env; RefCast(Idx T.Partial); S 2
               L 2; StructGet(T.Partial, 2); ArrayLen; I32Const 1; I32Add; ArrayNewDefault T.Env; S 3
@@ -737,7 +683,6 @@ type Runtime(b: Builder) =
               ) ]
         )
 
-        // ---- input and output ----
         def readByte [] (
             [ GlobalGet inPos; GlobalGet inLen; I32GeS
               If(
@@ -753,8 +698,6 @@ type Runtime(b: Builder) =
               GlobalGet inPos; I32Const 1; I32Add; GlobalSet inPos ]
         )
 
-        // readLine: a line without its line break, or null at the end of input.
-        // locals: 0 c, 1 buf, 2 len, 3 bigger
         def readLine [ I32; refNull T.Str; I32; refNull T.Str ] (
             [ Call readByte; S 0
               L 0; I32Const -1; I32Eq; If(NoResult, [ RefNull(Idx T.Str); Return ], [])
@@ -783,7 +726,6 @@ type Runtime(b: Builder) =
                   L 1; L 2; I32Add; L 0; L 2; ArrayGetU T.Str; I32Store8 0; L 2; I32Const 1; I32Add; S 2 ] ]
         )
 
-        // readFile(path): Ok text or Err message. locals: 1 path, 2 fd, 3 out, 4 n, 5 chunk, 6 i
         def readFile [ refNull T.Str; I32; refNull T.Str; I32; refNull T.Str; I32 ] (
             [ L 0; Call strOf; S 1; L 1; I32Const OutBuf; Call copyToMem
               I32Const 3; I32Const 1; I32Const OutBuf; L 1; ArrayLen; I32Const 0; I64Const 0x200006L; I64Const 0L; I32Const 0; I32Const 8; Call pathOpen
@@ -806,7 +748,6 @@ type Runtime(b: Builder) =
                 L 3; Call ok ]
         )
 
-        // writeFile(path, text) locals: 2 path, 3 fd
         def writeFile [ refNull T.Str; I32 ] (
             [ L 0; Call strOf; S 2; L 2; I32Const OutBuf; Call copyToMem
               I32Const 3; I32Const 1; I32Const OutBuf; L 2; ArrayLen; I32Const 9; I64Const 0x200040L; I64Const 0L; I32Const 0; I32Const 8; Call pathOpen
@@ -816,14 +757,12 @@ type Runtime(b: Builder) =
               L 3; Call fdClose; Drop ]
         )
 
-        // ---- UTF-8 ----
         def utf8Len [] [
             L 0; I32Const 0x80; I32LtU; If(NoResult, [ I32Const 1; Return ], [])
             L 0; I32Const 0xE0; I32LtU; If(NoResult, [ I32Const 2; Return ], [])
             L 0; I32Const 0xF0; I32LtU; If(NoResult, [ I32Const 3; Return ], [])
             I32Const 4 ]
 
-        // decode(s, i): the code point whose first byte is at i. locals: 2 n, 3 cp, 4 k
         def utf8Decode [ I32; I32; I32 ] [
             L 0; L 1; ArrayGetU T.Str; Call utf8Len; S 2
             L 2; I32Const 1; I32Eq; If(NoResult, [ L 0; L 1; ArrayGetU T.Str; Return ], [])
@@ -840,7 +779,6 @@ type Runtime(b: Builder) =
             L 0; I32Const 0x10000; I32LtU; If(NoResult, [ I32Const 3; Return ], [])
             I32Const 4 ]
 
-        // encode(s, i, cp): write cp at i, return the next position.
         def utf8Encode [] [
             L 2; I32Const 0x80; I32LtU; If(NoResult, [ L 0; L 1; L 2; ArraySet T.Str; L 1; I32Const 1; I32Add; Return ], [])
             L 2; I32Const 0x800; I32LtU
@@ -866,18 +804,15 @@ type Runtime(b: Builder) =
             L 0; L 1; I32Const 3; I32Add; L 2; I32Const 0x3F; I32And; I32Const 0x80; I32Or; ArraySet T.Str
             L 1; I32Const 4; I32Add ]
 
-        // cpCount(s) locals: 1 i, 2 n
         def cpCount [ I32; I32 ] [
             whileLoop [ L 1; L 0; ArrayLen; I32LtS ] [ L 1; L 0; L 1; ArrayGetU T.Str; Call utf8Len; I32Add; S 1; L 2; I32Const 1; I32Add; S 2 ]
             L 2 ]
 
-        // cpToByte(s, k): the byte offset of code point k (the length if past the end). locals: 2 i, 3 c
         def cpToByte [ I32; I32 ] [
             whileLoop [ L 2; L 0; ArrayLen; I32LtS; L 3; L 1; I32LtS; I32And ] [
                 L 2; L 0; L 2; ArrayGetU T.Str; Call utf8Len; I32Add; S 2; L 3; I32Const 1; I32Add; S 3 ]
             L 2; L 0; ArrayLen; I32GtS; If(Result I32, [ L 0; ArrayLen ], [ L 2 ]) ]
 
-        // find(hay, needle, from): the byte offset of the first match at or after from, or -1. locals: 3 j, 4 ok
         def find [ I32; I32 ] [
             whileLoop [ L 2; L 1; ArrayLen; I32Add; L 0; ArrayLen; I32LeS ] [
                 I32Const 1; S 4; I32Const 0; S 3
@@ -888,7 +823,6 @@ type Runtime(b: Builder) =
                 L 2; I32Const 1; I32Add; S 2 ]
             I32Const -1 ]
 
-        // clamp(index, n): an Int index clamped to 0..n (big numbers too).
         def clampIndex [ I64 ] [
             L 0; forceI; S 0
             L 0; RefTest(Idx T.Big)
@@ -898,10 +832,8 @@ type Runtime(b: Builder) =
             L 2; L 1; I64ExtendI32S; I64GtS; If(NoResult, [ L 1; Return ], [])
             L 2; I32WrapI64 ]
 
-        // ---- the prelude's collections, compared and shown by their contents ----
         let named (n: string) = [ L 1; Seq(b.Str n); Call strEq ]
 
-        // tree.kind(x) locals: 1 name
         def treeKind [ refNull T.Str ] (
             [ L 0; RefTest(Idx T.Data); I32Eqz; If(NoResult, [ I32Const 0; Return ], [])
               L 0; RefCast(Idx T.Data); StructGet(T.Data, 1); S 1 ]
@@ -911,8 +843,6 @@ type Runtime(b: Builder) =
             @ [ I32Const 0 ]
         )
 
-        // tree.walk(node, keysOnly, acc): the items of the tree, in order, in front of acc:
-        // walk(left, keysOnly, cons(item, walk(right, keysOnly, acc))). locals: 3 d, 4 fields
         let field i = [ L 4; I32Const i; ArrayGet T.Env ]
 
         let entry =
@@ -942,10 +872,8 @@ type Runtime(b: Builder) =
               ) ]
         )
 
-        // ---- lazy lists ----
         def applyT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call apply ]
 
-        // mapList(f, xs) locals: 2 d
         def mapList [ anyref ] (
             [ L 1; forceI; S 2
               L 2; tagOf.[0]; tagOf.[1]; I32Eqz
@@ -960,7 +888,6 @@ type Runtime(b: Builder) =
 
         def mapT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call mapList ]
 
-        // filterList(p, xs) locals: 2 d
         def filterList [ anyref ] (
             [ Block(
                   NoResult,
@@ -996,7 +923,6 @@ type Runtime(b: Builder) =
 
         def rangeT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call rangeList ]
 
-        // takeList(n, xs) locals: 2 d
         def takeList [ anyref ] (
             [ L 0; Call intOf; I64Const 0L; I64LeS; If(NoResult, [ Call nil; Return ], [])
               L 1; forceI; S 2
@@ -1012,7 +938,6 @@ type Runtime(b: Builder) =
 
         def takeT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call takeList ]
 
-        // linesT: the next line of input, followed by a thunk for the rest. locals: 1 line
         def linesT [ refNull T.Str ] (
             [ Call readLine; S 1
               L 1; RefIsNull
@@ -1036,7 +961,6 @@ type Runtime(b: Builder) =
         def "File.readText" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); Call readFile ]))
         def "File.writeText" [] (worldArg 2 @ arg 0 @ [ Seq(arg 1); Call writeFile ] @ world)
 
-        // poll_oneoff with one relative clock subscription.
         def "Time.sleep" [] (
             worldArg 1
             @ [ I32Const 256; I64Const 0L; I64Store 0
@@ -1051,7 +975,6 @@ type Runtime(b: Builder) =
 
         def "show" [] ([ Seq(arg 0); Call show ])
 
-        // Counts code points (bytes that are not UTF-8 continuation bytes). locals: 1 s, 2 i, 3 n
         def "String.length" [ refNull T.Str; I32; I32 ] (
             [ Seq(arg 0); Call strOf; S 1; I32Const 0; S 2; I32Const 0; S 3
               whileLoop [ L 2; L 1; ArrayLen; I32LtS ] [
@@ -1061,7 +984,6 @@ type Runtime(b: Builder) =
               L 3; I64ExtendI32S; Call mkInt ]
         )
 
-        // Trims ASCII whitespace. locals: 1 s, 2 start, 3 end
         let isSpace (c: Instr list) = c @ [ I32Const 32; I32Eq ] @ c @ [ I32Const 9; I32Sub; I32Const 5; I32LtU; I32Or ]
 
         def "String.trim" [ refNull T.Str; I32; I32 ] (
@@ -1072,7 +994,6 @@ type Runtime(b: Builder) =
         )
 
         let mapAscii lo hi delta =
-            // locals: 1 s, 2 out, 3 i, 4 c
             [ Seq(arg 0); Call strOf; S 1; L 1; ArrayLen; ArrayNewDefault T.Str; S 2; I32Const 0; S 3
               whileLoop [ L 3; L 1; ArrayLen; I32LtS ] [
                   L 1; L 3; ArrayGetU T.Str; S 4
@@ -1083,7 +1004,6 @@ type Runtime(b: Builder) =
         def "String.toUpper" [ refNull T.Str; refNull T.Str; I32; I32 ] (mapAscii 97 122 -32)
         def "String.toLower" [ refNull T.Str; refNull T.Str; I32; I32 ] (mapAscii 65 90 32)
 
-        // join(sep, xs) locals: 1 out, 2 cur, 3 first
         def "String.join" [ refNull T.Str; anyref; I32 ] (
             [ Seq(b.Str ""); S 1 ; Seq(arg 1); S 2; I32Const 1; S 3
               whileLoop [ L 2; forceI; Tee 2; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] (
@@ -1094,7 +1014,6 @@ type Runtime(b: Builder) =
               L 1 ]
         )
 
-        // split(sep, s): the pieces between occurrences of sep, as a list. locals: 1 sep, 2 s, 3 pieces (reversed), 4 start, 5 i, 6 j, 7 match, 8 result
         def "String.split" [ refNull T.Str; refNull T.Str; anyref; I32; I32; I32; I32; anyref ] (
             [ Seq(arg 0); Call strOf; S 1 ; Seq(arg 1); Call strOf; S 2
               Call nil; S 3; I32Const 0; S 4; I32Const 0; S 5
@@ -1113,7 +1032,6 @@ type Runtime(b: Builder) =
                       [ L 5; I32Const 1; I32Add; S 5 ]
                   ) ]
               L 2; L 4; L 2; ArrayLen; L 4; I32Sub; Call substr; L 3; Call cons; S 3
-              // Reverse the pieces.
               Call nil; S 8
               whileLoop [ L 3; forceI; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] [
                   L 3; forceI; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; L 8; Call cons; S 8
@@ -1121,8 +1039,6 @@ type Runtime(b: Builder) =
               L 8 ]
         )
 
-        // toInt: optional sign and digits, with surrounding whitespace; any size.
-        // locals: 1 s, 2 i, 3 mag, 4 neg, 5 c, 6 digits
         def "String.toInt" [ refNull T.Str; I32; refNull T.Limbs; I32; I32; I32 ] (
             [ Seq(arg 0); Call env1; Call(impls["String.trim"]); RefCast(Idx T.Str); S 1
               I32Const 0; S 2; I32Const 0; ArrayNewDefault T.Limbs; S 3; I32Const 0; S 4; I32Const 0; S 6
@@ -1155,7 +1071,6 @@ type Runtime(b: Builder) =
               If(Result anyref, [ L 1; RefCast(Idx T.Float); StructGet(T.Float, 0); F64Neg; Call mkFloat ], [ I64Const 0L; Call mkInt; L 1; Call sub ]) ]
         )
 
-        // locals: 1 cur, 2 n
         def "List.length" [ anyref; I64 ] (
             [ Seq(arg 0); S 1; I64Const 0L; S 2
               whileLoop [ L 1; forceI; Tee 1; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] [
@@ -1172,7 +1087,6 @@ type Runtime(b: Builder) =
         def "List.map" [] (arg 0 @ [ Seq(arg 1); Call mapList ])
         def "List.filter" [] (arg 0 @ [ Seq(arg 1); Call filterList ])
 
-        // foldl(f, acc, xs) locals: 1 acc, 2 cur
         def "List.foldl" [ anyref; anyref ] (
             [ Seq(arg 1); S 1 ; Seq(arg 2); S 2
               whileLoop [ L 2; forceI; Tee 2; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] (
@@ -1183,14 +1097,12 @@ type Runtime(b: Builder) =
 
         def "List.range" [] (arg 0 @ [ Seq(arg 1); Call rangeList ])
 
-        // locals: 1 n, 2 out
         def "List.repeat" [ I64; anyref ] (
             [ Seq(arg 0); Call intOf; S 1; Call nil; S 2
               whileLoop [ L 1; I64Const 0L; I64GtS ] ([ Seq(arg 1); L 2; Call cons; S 2; L 1; I64Const 1L; I64Sub; S 1 ])
               L 2 ]
         )
 
-        // locals: 1 cur, 2 out
         def "List.reverse" [ anyref; anyref ] (
             [ Seq(arg 0); S 1; Call nil; S 2
               whileLoop [ L 1; forceI; Tee 1; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] [
@@ -1201,7 +1113,6 @@ type Runtime(b: Builder) =
 
         def "List.take" [] (arg 0 @ [ Seq(arg 1); Call takeList ])
 
-        // locals: 1 cur, 2 sum
         def "List.sum" [ anyref; anyref ] (
             [ Seq(arg 0); S 1; I64Const 0L; Call mkInt; S 2
               whileLoop [ L 1; forceI; Tee 1; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] [
@@ -1216,7 +1127,6 @@ type Runtime(b: Builder) =
         def "Ref.read" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); forceI; RefCast(Idx T.Ref); StructGet(T.Ref, 0) ]))
         def "Ref.write" [] (worldArg 2 @ [ Seq(arg 0); forceI; RefCast(Idx T.Ref) ; Seq(arg 1); StructSet(T.Ref, 0) ] @ world)
 
-        // locals: 1 ref, 2 next
         def "Ref.modify" [ refNull T.Ref; anyref ] (
             worldArg 3
             @ [ Seq(arg 0); forceI; RefCast(Idx T.Ref); S 1 ; Seq(arg 1); L 1; StructGet(T.Ref, 0); Call apply; forceI; S 2; L 1; L 2; StructSet(T.Ref, 0) ]
@@ -1227,7 +1137,6 @@ type Runtime(b: Builder) =
 
         let revList = [ Call env1; Call(impls["List.reverse"]) ]
 
-        // locals: 1 s, 2 i, 3 acc
         def "String.codePoints" [ refNull T.Str; I32; anyref ] (
             [ Seq(arg 0); Call strOf; S 1; Call nil; S 3
               whileLoop [ L 2; L 1; ArrayLen; I32LtS ] [
@@ -1244,7 +1153,6 @@ type Runtime(b: Builder) =
               L 3 ] @ revList
         )
 
-        // A code point, or U+FFFD if it is not a Unicode scalar value. Uses local 4 (i64).
         let validCp (v: Instr list) =
             v @ [ RefTest(Idx T.Int)
                   If(
@@ -1256,7 +1164,6 @@ type Runtime(b: Builder) =
                       [ I32Const 0xFFFD ]
                   ) ]
 
-        // Two passes: the length in bytes, then the bytes. locals: 1 cur, 2 n, 3 out, 4 v, 5 head
         def "String.fromCodePoints" [ anyref; I32; refNull T.Str; I64; anyref ] (
             [ Seq(arg 0); S 1
               whileLoop [ L 1; forceI; Tee 1; tagOf.[0]; tagOf.[1]; I32Const 1; I32Eq ] (
@@ -1271,7 +1178,6 @@ type Runtime(b: Builder) =
               L 3 ]
         )
 
-        // slice(start, end, s) locals: 1 s, 2 n, 3 from, 4 to
         def "String.slice" [ refNull T.Str; I32; I32; I32 ] (
             [ Seq(arg 2); Call strOf; S 1; L 1; Call cpCount; S 2
               Seq(arg 0); L 2; Call clampIndex; S 3
@@ -1283,7 +1189,6 @@ type Runtime(b: Builder) =
 
         def "String.contains" [] ([ Seq(arg 1); Call strOf; Seq(arg 0); Call strOf; I32Const 0; Call find; I32Const 0; I32GeS; RefI31 ])
 
-        // locals: 1 s, 2 p
         def "String.startsWith" [ refNull T.Str; refNull T.Str ] (
             [ Seq(arg 1); Call strOf; S 1; Seq(arg 0); Call strOf; S 2
               L 2; ArrayLen; L 1; ArrayLen; I32GtS; If(NoResult, [ I32Const 0; RefI31; Return ], [])
@@ -1296,7 +1201,6 @@ type Runtime(b: Builder) =
               L 1; L 1; ArrayLen; L 2; ArrayLen; I32Sub; L 2; ArrayLen; Call substr; L 2; Call strEq; RefI31 ]
         )
 
-        // locals: 1 s, 2 i
         def "String.indexOf" [ refNull T.Str; I32 ] (
             [ Seq(arg 1); Call strOf; S 1
               L 1; Seq(arg 0); Call strOf; I32Const 0; Call find; S 2
@@ -1304,7 +1208,6 @@ type Runtime(b: Builder) =
               L 1; I32Const 0; L 2; Call substr; Call cpCount; I64ExtendI32U; Call mkInt; Call just ]
         )
 
-        // replace(old, new, s) locals: 1 s, 2 old, 3 out, 4 from, 5 at
         def "String.replace" [ refNull T.Str; refNull T.Str; refNull T.Str; I32; I32 ] (
             [ Seq(arg 2); Call strOf; S 1; Seq(arg 0); Call strOf; S 2
               L 2; ArrayLen; I32Eqz; If(NoResult, [ L 1; Return ], [])
@@ -1322,7 +1225,6 @@ type Runtime(b: Builder) =
               L 3; L 1; L 4; L 1; ArrayLen; L 4; I32Sub; Call substr; Call concat2 ]
         )
 
-        // repeat(n, s) locals: 1 s, 2 n, 3 out, 4 i
         def "String.repeat" [ refNull T.Str; I32; refNull T.Str; I32 ] (
             [ Seq(arg 1); Call strOf; S 1
               Seq(arg 0); Call intOf; I64Const 0L; I64LeS; If(NoResult, [ Seq(b.Str ""); Return ], [])
@@ -1334,8 +1236,6 @@ type Runtime(b: Builder) =
               L 3 ]
         )
 
-        // toFloat: [+-]digits[.digits][(e|E)[+-]digits], with surrounding whitespace.
-        // locals: 1 s, 2 i, 3 neg, 4 mag, 5 e, 6 digits, 7 esign, 8 ev
         let at = [ L 1; L 2; ArrayGetU T.Str ]
         let more = [ L 2; L 1; ArrayLen; I32LtS ]
         let isDigitAt = Bignum.andThen more (at @ [ I32Const 48; I32Sub; I32Const 10; I32LtU ])
@@ -1387,7 +1287,6 @@ type Runtime(b: Builder) =
               L 4; L 5; L 3; Call big.ParseFloat; Call mkFloat; Call just ]
         )
 
-        // ASCII classes on a code point (a big number is never one). locals: 1 v, 2 i
         let charClass name (test: Instr list) =
             def name [ anyref; I64 ] (
                 [ Seq(arg 0); forceI; S 1

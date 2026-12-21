@@ -1,30 +1,20 @@
-/// Type representation, unification and printing.
 module Forg.Types
 
 open System.Collections.Generic
 open Forg.Diagnostics
 
-/// A constraint on a type variable, standing in for the traits that are not implemented yet
-/// (milestone 3 replaces these with implicit modules).
 type Constraint =
-    /// Int or Float (`+ - * / %`, negation)
     | Num
-    /// Int, Float or String (`< <= > >=`)
     | Ord
-    /// anything but functions and World (`== !=`)
     | Eq
-    /// String or List (`++`)
     | Append
-    /// World or World -> World (`&`, `!`)
     | WorldLike
 
 type Type =
     | TCon of string * Type list
     | TFn of Type * Type
     | TVar of TV
-    /// A type variable from a signature, which must stay polymorphic.
     | TSkolem of string * int
-    /// The type of something that already had an error. Unifies with everything.
     | TError
 
 and TV =
@@ -47,7 +37,6 @@ let tMaybe a = TCon("Maybe", [ a ])
 let tResult a e = TCon("Result", [ a; e ])
 let tEffect = TFn(tWorld, tWorld)
 
-/// The checker's state, per thread, so several programs can be checked at the same time (the tests do).
 type TypeState =
     [<System.ThreadStatic; DefaultValue>]
     static val mutable private nextId: int
@@ -62,13 +51,10 @@ type TypeState =
         TypeState.nextId <- TypeState.nextId + 1
         TypeState.nextId
 
-    /// The current let-nesting level, for generalisation.
     static member Level
         with get () = TypeState.level
         and set v = TypeState.level <- v
 
-    /// Signatures with abstract type members carry them as extra, hidden type arguments.
-    /// This records how many arguments the user sees, so they are printed the way they were written.
     static member VisibleArity =
         if isNull TypeState.arity then TypeState.arity <- Dictionary<string, int>()
         TypeState.arity
@@ -95,17 +81,12 @@ let rec prune t =
         r
     | _ -> t
 
-/// Fully resolve a type (follow all links).
 let rec resolve t =
     match prune t with
     | TCon(n, args) -> TCon(n, List.map resolve args)
     | TFn(a, b) -> TFn(resolve a, resolve b)
     | t -> t
 
-// ---------------------------------------------------------------------------
-// Printing
-
-/// Prints types with stable names for type variables (a, b, c ...) within one message.
 type Printer() =
     let names = Dictionary<int, string>()
 
@@ -124,7 +105,6 @@ type Printer() =
         match prune t with
         | TCon(n, []) -> n
         | TCon(n, args) ->
-            // A type named like its module (the prelude's Map.Map) is shown by its short name.
             let n =
                 match n.Split('.') with
                 | [| m; t |] when m = t -> t
@@ -153,10 +133,6 @@ let constraintText c =
     | Append -> "something that can be appended (`String` or a `List`)"
     | WorldLike -> "a `World` or an effect (`World -> World`)"
 
-// ---------------------------------------------------------------------------
-// Unification
-
-/// Why two types have to be equal. Used to write good error messages.
 type Reason =
     | ArgReason of fn: string option * index: int * argSpan: Span
     | IfCondition of Span
@@ -243,9 +219,6 @@ and unifyRaw (expected: Type) (actual: Type) : unit =
     | TSkolem(_, i), TSkolem(_, j) when i = j -> ()
     | _ -> raise (Mismatch(expected, actual))
 
-// ---------------------------------------------------------------------------
-// Generalisation and instantiation
-
 let generalize (t: Type) : Scheme =
     let vars = HashSet<int>()
 
@@ -287,7 +260,6 @@ let instantiate (s: Scheme) : Type =
 
         go s.Type
 
-/// Split a function type into its parameter types and final result.
 let rec arrows (t: Type) =
     match prune t with
     | TFn(a, b) ->
@@ -295,7 +267,6 @@ let rec arrows (t: Type) =
         a :: ps, r
     | t -> [], t
 
-/// Find the first place where two types differ, for "the difference is ..." notes.
 let rec firstDifference (a: Type) (b: Type) : (Type * Type) option =
     match prune a, prune b with
     | TCon(n1, a1), TCon(n2, a2) when n1 = n2 && a1.Length = a2.Length ->

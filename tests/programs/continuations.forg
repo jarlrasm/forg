@@ -1,4 +1,3 @@
-# The two reads are independent and run in parallel; the print needs both results.
 Continuations = module where [
   main world::World =
     (File.writeText "a.tmp" "Hello, " world & File.writeText "b.tmp" "world!" world)!
