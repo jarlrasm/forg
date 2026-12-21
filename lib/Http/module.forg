@@ -72,7 +72,7 @@ Http = module where [
     let queryPart = match question [ Just i -> String.slice (i + 1) (String.length target) target; Nothing -> "" ] in
     ({
       method = method,
-      path = splitPath pathPart,
+      path = simulatedPath pathPart,
       query = parseQuery queryPart,
       headers = [],
       readBody = k -> k (Ok body)
@@ -80,13 +80,17 @@ Http = module where [
 
   splitPath path::String = List.map decode (List.filter (s -> s != "") (String.split "/" path));
 
+  private simulatedPath path::String = splitPath (String.replace "%25" "%" path);
+
   parseQuery query::String =
     List.map (part ->
       match String.split "=" part [
         [] -> entry "" "";
-        [n] -> entry (decode n) "";
-        [n, ...vs] -> entry (decode n) (decode (String.join "=" vs))
+        [n] -> entry (decodeQuery n) "";
+        [n, ...vs] -> entry (decodeQuery n) (decodeQuery (String.join "=" vs))
       ]) (List.filter (s -> s != "") (String.split "&" query));
+
+  private decodeQuery text::String = decode (String.replace "+" " " text);
 
   decode text::String = String.fromCodePoints (fromUtf8 (percent (String.codePoints text)));
 
@@ -136,6 +140,11 @@ Http = module where [
   entry name::String v::String = ({ name = name, value = v } :: Header);
 
   test "paths are split and decoded" = (get "/users/%C3%A6%20b/x?q=1&r=a%2Fb").path == ["users", "\u{e6} b", "x"];
+
+  test "plus is a space in queries but not in paths, like on ASP.NET" =
+    let r = get "/a+b?q=c+d&e=%2B" in r.path == ["a+b"] && List.map (h::Header -> h.value) r.query == ["c d", "+"];
+
+  test "an encoded percent sign is decoded twice in paths, like on Kestrel" = (get "/a%252Fb").path == ["a/b"];
 
   test "query strings are parsed" = List.map (h::Header -> h.value) (get "/a?q=1&r=a%2Fb&s").query == ["1", "a/b", ""];
 

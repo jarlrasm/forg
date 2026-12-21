@@ -33,6 +33,11 @@ HttpServer = module where [
 
   test "visits are counted" = (Http.simulate [] withVisits (Http.get "/visits")).body == Http.Text "visitor 1";
 
+  test "decoding in simulate is the same as on the server" =
+    List.map (target -> (Http.simulate [] withVisits (Http.get target)).body)
+      ["/users/a%2Fb", "/users/a%252Fb", "/users/a+b%20c", "/query?q=a+b&r=%2B&s=x%2Fy"]
+      == [Http.Text "user a/b", Http.Text "user a/b", Http.Text "user a+b c", Http.Text "q=a b,r=+,s=x/y"];
+
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 
   main world::World = Ref.new 0 (visits -> Http.serve 18766 (handle visits)) world

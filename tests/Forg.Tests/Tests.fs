@@ -266,6 +266,7 @@ type Servers() =
             let visits = [ get "/visits"; get "/visits" ]
             let user = get "/users/42"
             let query = get "/query?a=1&b=x%20y"
+            let decoded = [ "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c"; "/query?q=a+b&r=%2B&s=x%2Fy" ] |> List.map get
 
             let header =
                 let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
@@ -289,6 +290,18 @@ type Servers() =
             let crash = get "/crash"
             let afterCrash = get "/"
 
+            let second =
+                let psi2 = ProcessStartInfo("dotnet")
+                psi2.ArgumentList.Add dll
+                psi2.UseShellExecute <- false
+                psi2.RedirectStandardOutput <- true
+                psi2.RedirectStandardError <- true
+                use p = Process.Start psi2
+                let err = p.StandardError.ReadToEndAsync()
+                let exited = p.WaitForExit 20000
+                if not exited then p.Kill()
+                exited, (if exited then p.ExitCode else 0), err.Result
+
             // assert
             let status (s, _, _) = s
             let body (_, b, _) = b
@@ -299,6 +312,7 @@ type Servers() =
             Assert.Equal("application/json", userResponse.Content.Headers.ContentType.MediaType)
             Assert.Equal<string seq>([ "yes" ], userResponse.Headers.GetValues "X-Forg")
             Assert.Equal("a=1,b=x y", body query)
+            Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
             Assert.Equal("Ada", body header)
             Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
             Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
@@ -310,6 +324,10 @@ type Servers() =
             Assert.Equal((500, "The handler did not respond."), (status silent, body silent))
             Assert.Equal(500, status crash)
             Assert.Equal(200, status afterCrash)
+            let exited, code, err = second
+            Assert.True(exited, "a second server on the same port should stop")
+            Assert.NotEqual(0, code)
+            Assert.Contains("forg:", err)
         finally
             server.Kill()
 

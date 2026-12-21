@@ -55,7 +55,7 @@ Http = module where [
   private orFail next r =
     match r [
       Ok x -> next x;
-      Err e -> Console.printError "Http.serve: {e}"
+      Err e -> Console.printError "Http.serve: {e}" ! Process.exit 1
     ];
 
   private onRequest handler::Handler ctx world::World =
