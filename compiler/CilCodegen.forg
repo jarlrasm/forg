@@ -16,9 +16,9 @@ CilCodegen = module where [
 
   Direct = type directRow::Int, directArity::Int;
 
-  Nullary = type nullaryTag::Int, nullaryName::String, nullaryRecord::Bool, nullaryField::Int;
+  Nullary = type nullaryShape::Int, nullaryField::Int;
 
-  FieldNames = type namesList::List<String>, namesField::Int;
+  ShapeInfo = type shapeTag::Int, shapeName::String, shapeFieldNames::Maybe<List<String>>, shapeField::Int;
 
   FieldDef = type fieldName::String, fieldType::List<Int>;
 
@@ -40,7 +40,7 @@ CilCodegen = module where [
     intOrder::List<Int>,
     directs::Map<String, Direct>,
     nullaryFields::Map<String, Nullary>,
-    namesFields::Map<String, FieldNames>,
+    shapeFields::Map<String, ShapeInfo>,
     delegateFields::Map<Int, Int>,
     fieldDefs::List<FieldDef>,
     fieldCount::Int,
@@ -127,6 +127,7 @@ CilCodegen = module where [
     TypeRefRow "Data4" 3 "Forg.Runtime" "Data4",
     TypeRefRow "Data5" 3 "Forg.Runtime" "Data5",
     TypeRefRow "DataN" 3 "Forg.Runtime" "DataN",
+    TypeRefRow "Shape" 3 "Forg.Runtime" "Shape",
     TypeRefRow "Prims" 3 "Forg.Runtime" "Prims",
     TypeRefRow "Effects" 3 "Forg.Runtime" "Effects",
     TypeRefRow "Builtins" 3 "Forg.Runtime" "Builtins",
@@ -150,6 +151,8 @@ CilCodegen = module where [
   private encodedType key::String = Pe.compressed (typeRefRow key * 4 + 1);
 
   private thunkType = List.cons 18 (encodedType "Thunk");
+
+  private shapeType = List.cons 18 (encodedType "Shape");
 
   private func2 = [21, 18] ++ encodedType "Func2" ++ [2] ++ thunkType ++ [object];
 
@@ -196,13 +199,14 @@ CilCodegen = module where [
     MemberRow "Func2.new" (OnSpec 1) ".ctor" (instanceSig [1] [[object], [24]]),
     MemberRow "Func3.new" (OnSpec 2) ".ctor" (instanceSig [1] [[object], [24]]),
     MemberRow "Func3.Invoke" (OnSpec 2) "Invoke" (instanceSig [19, 2] [[19, 0], [19, 1]]),
-    MemberRow "Data0.new" (OnType "Data0") ".ctor" (instanceSig [1] [[int32], [stringType], strings]),
-    MemberRow "Data1.new" (OnType "Data1") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object]]),
-    MemberRow "Data2.new" (OnType "Data2") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object], [object]]),
-    MemberRow "Data3.new" (OnType "Data3") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object], [object], [object]]),
-    MemberRow "Data4.new" (OnType "Data4") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object], [object], [object], [object]]),
-    MemberRow "Data5.new" (OnType "Data5") ".ctor" (instanceSig [1] [[int32], [stringType], strings, [object], [object], [object], [object], [object]]),
-    MemberRow "DataN.new" (OnType "DataN") ".ctor" (instanceSig [1] [[int32], [stringType], strings, objects]),
+    MemberRow "Shape.new" (OnType "Shape") ".ctor" (instanceSig [1] [[int32], [stringType], strings]),
+    MemberRow "Data0.new" (OnType "Data0") ".ctor" (instanceSig [1] [shapeType]),
+    MemberRow "Data1.new" (OnType "Data1") ".ctor" (instanceSig [1] [shapeType, [object]]),
+    MemberRow "Data2.new" (OnType "Data2") ".ctor" (instanceSig [1] [shapeType, [object], [object]]),
+    MemberRow "Data3.new" (OnType "Data3") ".ctor" (instanceSig [1] [shapeType, [object], [object], [object]]),
+    MemberRow "Data4.new" (OnType "Data4") ".ctor" (instanceSig [1] [shapeType, [object], [object], [object], [object]]),
+    MemberRow "Data5.new" (OnType "Data5") ".ctor" (instanceSig [1] [shapeType, [object], [object], [object], [object], [object]]),
+    MemberRow "DataN.new" (OnType "DataN") ".ctor" (instanceSig [1] [shapeType, objects]),
     MemberRow "Data1.F0" (OnType "Data1") "F0" (fieldSig [object]),
     MemberRow "Data2.F0" (OnType "Data2") "F0" (fieldSig [object]),
     MemberRow "Data2.F1" (OnType "Data2") "F1" (fieldSig [object]),
@@ -220,7 +224,8 @@ CilCodegen = module where [
     MemberRow "Data5.F4" (OnType "Data5") "F4" (fieldSig [object]),
     MemberRow "DataN.Fields" (OnType "DataN") "Fields" (fieldSig objects),
     MemberRow "Data.set_Item" (OnType "Data") "set_Item" (instanceSig [1] [[int32], [object]]),
-    MemberRow "Data.Tag" (OnType "Data") "Tag" (fieldSig [int32]),
+    MemberRow "Data.Shape" (OnType "Data") "Shape" (fieldSig shapeType),
+    MemberRow "Shape.Tag" (OnType "Shape") "Tag" (fieldSig [int32]),
     MemberRow "BigInteger.new" (OnType "BigInteger") ".ctor" (instanceSig [1] [[10]]),
     MemberRow "ParseInt" (OnType "Builtins") "ParseInt" (staticSig [object] [[stringType]]),
     MemberRow "Get" (OnType "Builtins") "Get" (staticSig [object] [[stringType]]),
@@ -307,26 +312,32 @@ CilCodegen = module where [
           C (x::Cg -> match Map.insert i row x.intFields [ fields -> match List.cons i x.intOrder [ order -> Out row { x | intFields = fields, intOrder = order } ] ]))
       ]);
 
-  private nullaryField tag::Int n::String record::Bool =
-    let key = "{tag} {n} {record}" in
+  private shapeKey tag::Int n::String names::Maybe<List<String>> =
+    match names [
+      Just ns -> "{tag} {n} " ++ String.join " " ns;
+      Nothing -> "{tag} {n}"
+    ];
+
+  private shapeField tag::Int n::String names::Maybe<List<String>> =
+    let key = shapeKey tag n names in
     get |> andThen (s::Cg ->
-      match Map.get key s.nullaryFields [
-        Just found -> ret found.nullaryField;
-        Nothing -> addField ("C_" ++ show (Map.size s.nullaryFields)) |> andThen (row ->
-          C (x::Cg -> match Map.insert key ({ nullaryTag = tag, nullaryName = n, nullaryRecord = record, nullaryField = row } :: Nullary) x.nullaryFields [
-            fields -> Out row { x | nullaryFields = fields }
+      match Map.get key s.shapeFields [
+        Just found -> ret found.shapeField;
+        Nothing -> addTypedField ("S_" ++ show (Map.size s.shapeFields)) shapeType |> andThen (row ->
+          C (x::Cg -> match Map.insert key ({ shapeTag = tag, shapeName = n, shapeFieldNames = names, shapeField = row } :: ShapeInfo) x.shapeFields [
+            fields -> Out row { x | shapeFields = fields }
           ]))
       ]);
 
-  private namesField names::List<String> =
-    let key = String.join " " names in
+  private nullaryField tag::Int n::String names::Maybe<List<String>> =
+    let key = shapeKey tag n names in
     get |> andThen (s::Cg ->
-      match Map.get key s.namesFields [
-        Just found -> ret found.namesField;
-        Nothing -> addTypedField ("N_" ++ show (Map.size s.namesFields)) strings |> andThen (row ->
-          C (x::Cg -> match Map.insert key ({ namesList = names, namesField = row } :: FieldNames) x.namesFields [
-            fields -> Out row { x | namesFields = fields }
-          ]))
+      match Map.get key s.nullaryFields [
+        Just found -> ret found.nullaryField;
+        Nothing -> shapeField tag n names |> andThen (shape -> addField ("C_" ++ show (Map.size s.nullaryFields)) |> andThen (row ->
+          C (x::Cg -> match Map.insert key ({ nullaryShape = shape, nullaryField = row } :: Nullary) x.nullaryFields [
+            fields -> Out row { x | nullaryFields = fields }
+          ])))
       ]);
 
   private newMethod = C (s::Cg -> match s.methodCount [ n -> Out (n + 1) { s | methodCount = n + 1 } ]);
@@ -440,16 +451,12 @@ CilCodegen = module where [
         let free = Strictness.freeVars e in
         lambdaMethod free v body |> andThen (row -> emitEnv free |> next (delegate row "Func3.new") |> next (emit (newobj "Closure.new" (-1))));
       Core.CLet binds body -> letBinds binds |> next (expr body);
-      Core.CCon tag n names [] -> nullaryField tag n (Util.isJust names) |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
+      Core.CCon tag n names [] -> nullaryField tag n names |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CCon tag n names args ->
         let arity = List.length args in
-        emit (Cil.LdcI4 tag) |> next (ldstr n)
-          |> next (match names [
-            Nothing -> emit Cil.ldnull;
-            Just ns -> namesField ns |> andThen (row -> emit (Cil.ldsfld (fieldToken row)))
-          ])
+        shapeField tag n names |> andThen (shape -> emit (Cil.ldsfld (fieldToken shape)))
           |> next (if arity > inlineSlots "Data" then newArray arity "Object" |> next (storeEach lazy args) else each lazy args)
-          |> next (emit (newobj (sized "Data" arity ++ ".new") (0 - 2 - ctorArgs "Data" arity)));
+          |> next (emit (newobj (sized "Data" arity ++ ".new") (0 - ctorArgs "Data" arity)));
       Core.CPrim op args -> each (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args) |> next (emit (call (primName op) (1 - List.length args)));
       Core.CIf c t f ->
         newLabel |> andThen (elseLabel -> newLabel |> andThen (endLabel ->
@@ -692,7 +699,7 @@ CilCodegen = module where [
       Core.CPCon tag _ args ->
         let data = typeToken "Data" in
         let loadField = i::Int -> List.cons (Cil.Ldloc value) (loadSlot "Data" (List.length args) i) in
-        emitAll [Cil.Ldloc value, Cil.castclass data, Cil.ldfld (member "Data.Tag"), Cil.LdcI4 tag, Cil.bneUn fail]
+        emitAll [Cil.Ldloc value, Cil.castclass data, Cil.ldfld (member "Data.Shape"), Cil.ldfld (member "Shape.Tag"), Cil.LdcI4 tag, Cil.bneUn fail]
           |> next (each (ip::Util.Pair<Int, CPat> ->
               match ip.second [
                 Core.CPAny -> ret True;
@@ -774,20 +781,22 @@ CilCodegen = module where [
           (if i >= minI64 && i <= maxI64 then emitAll [Cil.LdcI8 i, call "IntOf" 0] else ldstr (String.fromInt i) |> next (emit (call "ParseInt" 0)))
             |> next (emit (Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get i s.intFields)))))) (List.reverse s.intOrder) in
       let builtins = List.map (n -> ldstr n |> next (emitAll [call "Get" 0, Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get n s.builtinFields)))])) (List.reverse s.builtinOrder) in
-      let names = List.map (fn::FieldNames ->
-          newArray (List.length fn.namesList) "String" |> next (storeEach ldstr fn.namesList) |> next (emit (Cil.stsfld (fieldToken fn.namesField))))
-        (List.map (e::Map.Entry<String, FieldNames> -> e.value) (Map.toList s.namesFields)) in
-      let nullaries = List.map (nl::Nullary ->
-          emit (Cil.LdcI4 nl.nullaryTag) |> next (ldstr nl.nullaryName)
-            |> next (if nl.nullaryRecord then newArray 0 "String" else emit Cil.ldnull)
-            |> next (emitAll [newobj "Data0.new" (-2), Cil.stsfld (fieldToken nl.nullaryField)]))
+      let shapes = List.map (sh::ShapeInfo ->
+          emit (Cil.LdcI4 sh.shapeTag) |> next (ldstr sh.shapeName)
+            |> next (match sh.shapeFieldNames [
+              Nothing -> emit Cil.ldnull;
+              Just ns -> newArray (List.length ns) "String" |> next (storeEach ldstr ns)
+            ])
+            |> next (emitAll [newobj "Shape.new" (-2), Cil.stsfld (fieldToken sh.shapeField)]))
+        (List.map (e::Map.Entry<String, ShapeInfo> -> e.value) (Map.toList s.shapeFields)) in
+      let nullaries = List.map (nl::Nullary -> emitAll [Cil.ldsfld (fieldToken nl.nullaryShape), newobj "Data0.new" 0, Cil.stsfld (fieldToken nl.nullaryField)])
         (List.map (e::Map.Entry<String, Nullary> -> e.value) (Map.toList s.nullaryFields)) in
       let inits = List.map (g::GlobalInit ->
           match g [
             ThunkInit n row -> delegate row "Func2.new" |> next (emitAll [newobj "Thunk.new" 0, Cil.stsfld (globalField s n)]);
             ClosureInit n row -> emit Cil.ldnull |> next (delegate row "Func3.new") |> next (emitAll [newobj "Closure.new" (-1), Cil.stsfld (globalField s n)])
           ]) globals in
-      initMethods (chunksOf 64 (ints ++ builtins ++ names ++ nullaries ++ inits)) [] |> andThen (rows ->
+      initMethods (chunksOf 64 (ints ++ builtins ++ shapes ++ nullaries ++ inits)) [] |> andThen (rows ->
         startMethod Map.empty
           |> next (each (row -> emit (Cil.call (methodToken row) 0)) rows)
           |> next (emit Cil.Ret)
@@ -856,7 +865,7 @@ CilCodegen = module where [
   private start0 = ({
     vars = Map.empty, code = [], labelCount = 0, localCount = 0,
     methods = Map.empty, methodCount = 2,
-    globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], directs = Map.empty, nullaryFields = Map.empty, namesFields = Map.empty, delegateFields = Map.empty, fieldDefs = [], fieldCount = 0,
+    globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], directs = Map.empty, nullaryFields = Map.empty, shapeFields = Map.empty, delegateFields = Map.empty, fieldDefs = [], fieldCount = 0,
     userStrings = Map.empty, usChunks = [[0]], usSize = 1,
     localSigs = Map.empty, localSigOrder = [],
     front = [], back = [], owner = ""

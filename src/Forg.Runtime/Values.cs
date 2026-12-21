@@ -191,11 +191,22 @@ public sealed class Closure(object[] env, Func<object[], object, object> code) :
     public override object Apply(object arg) => Code(Env, arg);
 }
 
-public abstract class Data(int tag, string name, string[]? fieldNames)
+public sealed class Shape(int tag, string name, string[]? fieldNames)
 {
     public readonly int Tag = tag;
     public readonly string Name = name;
     public readonly string[]? FieldNames = fieldNames;
+}
+
+public abstract class Data(Shape shape)
+{
+    public readonly Shape Shape = shape;
+
+    public int Tag => Shape.Tag;
+
+    public string Name => Shape.Name;
+
+    public string[]? FieldNames => Shape.FieldNames;
 
     public abstract int Count { get; }
 
@@ -209,15 +220,18 @@ public abstract class Data(int tag, string name, string[]? fieldNames)
         }
     }
 
-    public static Data Of(int tag, string name, object[] fields, string[]? fieldNames = null) => fields.Length switch
+    public static Data Of(int tag, string name, object[] fields, string[]? fieldNames = null) =>
+        Of(new Shape(tag, name, fieldNames), fields);
+
+    public static Data Of(Shape shape, object[] fields) => fields.Length switch
     {
-        0 => new Data0(tag, name, fieldNames),
-        1 => new Data1(tag, name, fieldNames, fields[0]),
-        2 => new Data2(tag, name, fieldNames, fields[0], fields[1]),
-        3 => new Data3(tag, name, fieldNames, fields[0], fields[1], fields[2]),
-        4 => new Data4(tag, name, fieldNames, fields[0], fields[1], fields[2], fields[3]),
-        5 => new Data5(tag, name, fieldNames, fields[0], fields[1], fields[2], fields[3], fields[4]),
-        _ => new DataN(tag, name, fieldNames, fields)
+        0 => new Data0(shape),
+        1 => new Data1(shape, fields[0]),
+        2 => new Data2(shape, fields[0], fields[1]),
+        3 => new Data3(shape, fields[0], fields[1], fields[2]),
+        4 => new Data4(shape, fields[0], fields[1], fields[2], fields[3]),
+        5 => new Data5(shape, fields[0], fields[1], fields[2], fields[3], fields[4]),
+        _ => new DataN(shape, fields)
     };
 
     public Data WithField(int index, object value)
@@ -229,12 +243,18 @@ public abstract class Data(int tag, string name, string[]? fieldNames)
 
     public abstract Data Copy();
 
-    public static readonly Data Nil = new Data0(0, "Nil", null);
-    public static Data Cons(object head, object tail) => new Data2(1, "Cons", null, head, tail);
-    public static Data Nothing = new Data0(1, "Nothing", null);
-    public static Data Just(object v) => new Data1(0, "Just", null, v);
-    public static Data Ok(object v) => new Data1(0, "Ok", null, v);
-    public static Data Err(object v) => new Data1(1, "Err", null, v);
+    private static readonly Shape ConsShape = new(1, "Cons", null);
+    private static readonly Shape JustShape = new(0, "Just", null);
+    private static readonly Shape OkShape = new(0, "Ok", null);
+    private static readonly Shape ErrShape = new(1, "Err", null);
+    public static readonly Shape EntryShape = new(0, "Entry", ["key", "value"]);
+
+    public static readonly Data Nil = new Data0(new Shape(0, "Nil", null));
+    public static Data Cons(object head, object tail) => new Data2(ConsShape, head, tail);
+    public static Data Nothing = new Data0(new Shape(1, "Nothing", null));
+    public static Data Just(object v) => new Data1(JustShape, v);
+    public static Data Ok(object v) => new Data1(OkShape, v);
+    public static Data Err(object v) => new Data1(ErrShape, v);
 
     public static object FromEnumerable(IEnumerable<object> items)
     {
@@ -255,7 +275,7 @@ public abstract class Data(int tag, string name, string[]? fieldNames)
     }
 }
 
-public sealed class Data0(int tag, string name, string[]? fieldNames) : Data(tag, name, fieldNames)
+public sealed class Data0(Shape shape) : Data(shape)
 {
     public override int Count => 0;
 
@@ -265,16 +285,16 @@ public sealed class Data0(int tag, string name, string[]? fieldNames) : Data(tag
         set => throw new IndexOutOfRangeException();
     }
 
-    public override Data Copy() => new Data0(Tag, Name, FieldNames);
+    public override Data Copy() => new Data0(Shape);
 }
 
-public sealed class Data1(int tag, string name, string[]? fieldNames, object f0) : Data(tag, name, fieldNames)
+public sealed class Data1(Shape shape, object f0) : Data(shape)
 {
     public object F0 = f0;
 
     public override int Count => 1;
 
-    public override Data Copy() => new Data1(Tag, Name, FieldNames, F0);
+    public override Data Copy() => new Data1(Shape, F0);
 
     public override object this[int index]
     {
@@ -287,14 +307,14 @@ public sealed class Data1(int tag, string name, string[]? fieldNames, object f0)
     }
 }
 
-public sealed class Data2(int tag, string name, string[]? fieldNames, object f0, object f1) : Data(tag, name, fieldNames)
+public sealed class Data2(Shape shape, object f0, object f1) : Data(shape)
 {
     public object F0 = f0;
     public object F1 = f1;
 
     public override int Count => 2;
 
-    public override Data Copy() => new Data2(Tag, Name, FieldNames, F0, F1);
+    public override Data Copy() => new Data2(Shape, F0, F1);
 
     public override object this[int index]
     {
@@ -311,7 +331,7 @@ public sealed class Data2(int tag, string name, string[]? fieldNames, object f0,
     }
 }
 
-public sealed class Data3(int tag, string name, string[]? fieldNames, object f0, object f1, object f2) : Data(tag, name, fieldNames)
+public sealed class Data3(Shape shape, object f0, object f1, object f2) : Data(shape)
 {
     public object F0 = f0;
     public object F1 = f1;
@@ -319,7 +339,7 @@ public sealed class Data3(int tag, string name, string[]? fieldNames, object f0,
 
     public override int Count => 3;
 
-    public override Data Copy() => new Data3(Tag, Name, FieldNames, F0, F1, F2);
+    public override Data Copy() => new Data3(Shape, F0, F1, F2);
 
     public override object this[int index]
     {
@@ -337,7 +357,7 @@ public sealed class Data3(int tag, string name, string[]? fieldNames, object f0,
     }
 }
 
-public sealed class Data4(int tag, string name, string[]? fieldNames, object f0, object f1, object f2, object f3) : Data(tag, name, fieldNames)
+public sealed class Data4(Shape shape, object f0, object f1, object f2, object f3) : Data(shape)
 {
     public object F0 = f0;
     public object F1 = f1;
@@ -346,7 +366,7 @@ public sealed class Data4(int tag, string name, string[]? fieldNames, object f0,
 
     public override int Count => 4;
 
-    public override Data Copy() => new Data4(Tag, Name, FieldNames, F0, F1, F2, F3);
+    public override Data Copy() => new Data4(Shape, F0, F1, F2, F3);
 
     public override object this[int index]
     {
@@ -365,7 +385,7 @@ public sealed class Data4(int tag, string name, string[]? fieldNames, object f0,
     }
 }
 
-public sealed class Data5(int tag, string name, string[]? fieldNames, object f0, object f1, object f2, object f3, object f4) : Data(tag, name, fieldNames)
+public sealed class Data5(Shape shape, object f0, object f1, object f2, object f3, object f4) : Data(shape)
 {
     public object F0 = f0;
     public object F1 = f1;
@@ -375,7 +395,7 @@ public sealed class Data5(int tag, string name, string[]? fieldNames, object f0,
 
     public override int Count => 5;
 
-    public override Data Copy() => new Data5(Tag, Name, FieldNames, F0, F1, F2, F3, F4);
+    public override Data Copy() => new Data5(Shape, F0, F1, F2, F3, F4);
 
     public override object this[int index]
     {
@@ -395,7 +415,7 @@ public sealed class Data5(int tag, string name, string[]? fieldNames, object f0,
     }
 }
 
-public sealed class DataN(int tag, string name, string[]? fieldNames, object[] fields) : Data(tag, name, fieldNames)
+public sealed class DataN(Shape shape, object[] fields) : Data(shape)
 {
     public object[] Fields = fields;
 
@@ -407,7 +427,7 @@ public sealed class DataN(int tag, string name, string[]? fieldNames, object[] f
         set => Fields[index] = value;
     }
 
-    public override Data Copy() => new DataN(Tag, Name, FieldNames, (object[])Fields.Clone());
+    public override Data Copy() => new DataN(Shape, (object[])Fields.Clone());
 }
 
 public static class Prims
@@ -497,7 +517,7 @@ public static class Prims
             {
                 case "Map.MapNode":
                     Walk(d[0], keysOnly);
-                    items.Add(keysOnly ? d[1] : new Data2(0, "Entry", ["key", "value"], d[1], d[2]));
+                    items.Add(keysOnly ? d[1] : new Data2(Data.EntryShape, d[1], d[2]));
                     Walk(d[3], keysOnly);
                     break;
                 case "Vector.VecNode":
@@ -561,7 +581,7 @@ public static class Prims
         switch (x)
         {
             case Data dx when y is Data dy:
-                if (dx.Tag != dy.Tag || dx.Name != dy.Name || dx.Count != dy.Count) return false;
+                if (dx.Shape != dy.Shape && (dx.Tag != dy.Tag || dx.Name != dy.Name || dx.Count != dy.Count)) return false;
                 for (var i = 0; i < dx.Count; i++)
                     if (!Equal(dx[i], dy[i])) return false;
                 return true;

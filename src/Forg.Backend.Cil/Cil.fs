@@ -54,9 +54,11 @@ let private dataCtor (arity: int) =
     let fields =
         if arity <= inlineDataFields then List.replicate arity typeof<obj> else [ typeof<obj[]> ]
 
-    (dataType arity).GetConstructor(Array.ofList (typeof<int> :: typeof<string> :: typeof<string[]> :: fields))
+    (dataType arity).GetConstructor(Array.ofList (typeof<Shape> :: fields))
 
-let private dataTag = typeof<Data>.GetField("Tag")
+let private dataShape = typeof<Data>.GetField("Shape")
+let private shapeTag = typeof<Shape>.GetField("Tag")
+let private shapeCtor = typeof<Shape>.GetConstructor([| typeof<int>; typeof<string>; typeof<string[]> |])
 let private dataSetItem = typeof<Data>.GetMethod("set_Item")
 
 let private loadDataField (il: ILGenerator) (arity: int) (i: int) =
@@ -193,23 +195,23 @@ type private Compiler(name: string) =
         il.MarkLabel ready
 
     let nullaries = Dictionary<int * string * string list option, FieldBuilder>()
+    let shapes = Dictionary<int * string * string list option, FieldBuilder>()
+
+    let shapeField (key: int * string * string list option) =
+        match shapes.TryGetValue key with
+        | true, f -> f
+        | _ ->
+            let f = program.DefineField(sprintf "S_%d" shapes.Count, typeof<Shape>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            shapes[key] <- f
+            f
 
     let nullaryField (key: int * string * string list option) =
         match nullaries.TryGetValue key with
         | true, f -> f
         | _ ->
+            shapeField key |> ignore
             let f = program.DefineField(sprintf "C_%d" nullaries.Count, typeof<obj>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
             nullaries[key] <- f
-            f
-
-    let fieldNameArrays = Dictionary<string list, FieldBuilder>()
-
-    let fieldNamesField (names: string list) =
-        match fieldNameArrays.TryGetValue names with
-        | true, f -> f
-        | _ ->
-            let f = program.DefineField(sprintf "N_%d" fieldNameArrays.Count, typeof<string[]>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
-            fieldNameArrays[names] <- f
             f
 
     let builtinField (n: string) =
@@ -322,12 +324,7 @@ type private Compiler(name: string) =
             this.Emit(ctx, body)
         | CCon(tag, n, fieldNames, []) -> il.Emit(OpCodes.Ldsfld, nullaryField (tag, n, fieldNames))
         | CCon(tag, n, fieldNames, args) ->
-            il.Emit(OpCodes.Ldc_I4, tag)
-            il.Emit(OpCodes.Ldstr, n)
-
-            match fieldNames with
-            | None -> il.Emit(OpCodes.Ldnull)
-            | Some names -> il.Emit(OpCodes.Ldsfld, fieldNamesField names)
+            il.Emit(OpCodes.Ldsfld, shapeField (tag, n, fieldNames))
 
             if args.Length <= inlineDataFields then
                 args |> List.iter (fun a -> this.EmitLazy(ctx, a))
@@ -727,7 +724,8 @@ type private Compiler(name: string) =
         | CPCon(tag, _, args) ->
             il.Emit(OpCodes.Ldloc, value)
             il.Emit(OpCodes.Castclass, typeof<Data>)
-            il.Emit(OpCodes.Ldfld, dataTag)
+            il.Emit(OpCodes.Ldfld, dataShape)
+            il.Emit(OpCodes.Ldfld, shapeTag)
             il.Emit(OpCodes.Ldc_I4, tag)
             il.Emit(OpCodes.Bne_Un, fail)
 
@@ -814,33 +812,32 @@ type private Compiler(name: string) =
                       il.Emit(OpCodes.Stsfld, f) ]
 
         let nullaryInits =
-            [ for KeyValue((tag, n, fieldNames), f) in nullaries ->
+            [ for KeyValue(key, f) in nullaries ->
+                  fun (il: ILGenerator) ->
+                      il.Emit(OpCodes.Ldsfld, shapes[key])
+                      il.Emit(OpCodes.Newobj, dataCtor 0)
+                      il.Emit(OpCodes.Stsfld, f) ]
+
+        let shapeInits =
+            [ for KeyValue((tag, n, fieldNames), f) in shapes ->
                   fun (il: ILGenerator) ->
                       il.Emit(OpCodes.Ldc_I4, tag)
                       il.Emit(OpCodes.Ldstr, n)
 
                       match fieldNames with
                       | None -> il.Emit(OpCodes.Ldnull)
-                      | Some _ ->
-                          il.Emit(OpCodes.Ldc_I4_0)
+                      | Some names ->
+                          il.Emit(OpCodes.Ldc_I4, names.Length)
                           il.Emit(OpCodes.Newarr, typeof<string>)
 
-                      il.Emit(OpCodes.Newobj, dataCtor 0)
-                      il.Emit(OpCodes.Stsfld, f) ]
+                          names
+                          |> List.iteri (fun i s ->
+                              il.Emit(OpCodes.Dup)
+                              il.Emit(OpCodes.Ldc_I4, i)
+                              il.Emit(OpCodes.Ldstr, s)
+                              il.Emit(OpCodes.Stelem_Ref))
 
-        let fieldNameInits =
-            [ for KeyValue(names, f) in fieldNameArrays ->
-                  fun (il: ILGenerator) ->
-                      il.Emit(OpCodes.Ldc_I4, names.Length)
-                      il.Emit(OpCodes.Newarr, typeof<string>)
-
-                      names
-                      |> List.iteri (fun i s ->
-                          il.Emit(OpCodes.Dup)
-                          il.Emit(OpCodes.Ldc_I4, i)
-                          il.Emit(OpCodes.Ldstr, s)
-                          il.Emit(OpCodes.Stelem_Ref))
-
+                      il.Emit(OpCodes.Newobj, shapeCtor)
                       il.Emit(OpCodes.Stsfld, f) ]
 
         let globalInits =
@@ -858,7 +855,7 @@ type private Compiler(name: string) =
                       il.Emit(OpCodes.Stsfld, globals[n]) ]
 
         let initChunks =
-            builtinInits @ intInits @ fieldNameInits @ nullaryInits @ globalInits
+            builtinInits @ intInits @ shapeInits @ nullaryInits @ globalInits
             |> List.chunkBySize 64
             |> List.mapi (fun i inits ->
                 let m = program.DefineMethod(sprintf "init_%d" i, MethodAttributes.Private ||| MethodAttributes.Static, typeof<Void>, Type.EmptyTypes)
