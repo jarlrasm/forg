@@ -25,7 +25,7 @@ Hello = module where [
 
 > **Status:** The bootstrap compiler is written in F# (`src/`). The compiler written in forg (`compiler/`,
 > called `forgc`) parses, type checks and builds both .NET and wasm, and it can build itself. Libraries such as
-> `Parsec`, `Json` and `Http` are in [lib/](lib/README.md). Projects, packages and calling forg from C# and
+> `Combinators`, `Json` and `Http` are in [lib/](lib/README.md). Projects, packages and calling forg from C# and
 > JavaScript are designed but not built yet. The full design is in [docs/SPEC.md](docs/SPEC.md), and what works
 > today is in its [implementation status](docs/SPEC.md#15-implementation-status).
 
@@ -200,7 +200,7 @@ save doc::Doc =
 
 Postfix `!` means "evaluate this now" and never orders effects. forg is lazy, so `Done (f x) rest` stores a pending
 `f x` that holds on to `f` and `x` until someone needs the result. `Done (f x)! rest` builds the value at once.
-`lib/Parsec.forg` does this, so a parse gives a tree of finished nodes.
+`lib/Combinators.forg` does this, so a parse gives a tree of finished nodes.
 
 ### Continuations and errors
 
@@ -416,7 +416,7 @@ programs except the .NET ones print the same output on .NET, wasmtime and Node. 
 
 ## Libraries with target files
 
-A library that is the same on every target is one file, like `lib/Parsec.forg`. A library that needs something
+A library that is the same on every target is one file, like `lib/Combinators.forg`. A library that needs something
 from the host is a folder with one file per target:
 
 ```
@@ -623,7 +623,7 @@ src/                  the bootstrap compiler in F# and the runtime in C#
 compiler/             forgc, the compiler written in forg
 editors/vscode/       VS Code extension: highlighting and the forgc language server
 tools/graph/          a browser app that shows the effect graph of a run
-lib/                  libraries: Parsec, Json, Http, HttpJson
+lib/                  libraries: Combinators, Json, Http, HttpJson
 tests/                golden tests: programs/, errors/, errors-wasm/, servers/
 docs/SPEC.md          the language design and the implementation status
 ```

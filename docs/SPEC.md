@@ -821,7 +821,7 @@ language = Syntax.language (source -> …);      # String -> Result<List<Declara
 
 - The text is what is between the module head and the last `]` in the file.
 - `At from to code` says which part of the text some code comes from, so type errors point there.
-- `lib/Logic.forg` is a small logic language, written with `Parsec`. Each relation becomes a list of rows that other forg
+- `lib/Logic.forg` is a small logic language, written with `Combinators`. Each relation becomes a list of rows that other forg
   modules can use, and forg checks that a column has one type:
 
 ```
@@ -1039,7 +1039,7 @@ test "clicks" =
 
 ### 9.6 Libraries and targets
 Libraries outside the core live in [`lib/`](../lib/README.md), are written in forg and are imported like other files
-(§4.1b) through the library directories. A library that is the same on all targets is one file (`lib/Parsec.forg`).
+(§4.1b) through the library directories. A library that is the same on all targets is one file (`lib/Combinators.forg`).
 A library that needs something from the host is a directory:
 
 ```
@@ -1736,7 +1736,7 @@ Still different from §9.7 and §9.2:
   mutual recursion, `match` and local helper functions, and loops over lazy lists. It runs on .NET, wasmtime and
   Node. Ten million iterations also work without the stack growing.
 
-### Parser combinators in forg (`lib/Parsec.forg`)
+### Parser combinators in forg (`lib/Combinators.forg`)
 - **A library in FParsec style, written in forg.** It is meant for writing the compiler in forg.
 - **Input** is a `List<Int>` of code points. Backtracking is then just keeping the old state.
 - **Values are built as the parser goes:** `map` gives `Done (f x)!`, so the result of a parse is a tree of finished
@@ -1753,7 +1753,7 @@ Still different from §9.7 and §9.2:
   `manyCodes`, `many1Codes`, `skipWhile`, `manySatisfy`, `many1Satisfy`, `spaces`, `spaces1`, `int` and `float`.
 - **Recursive grammars** can refer to themselves directly, because the definitions are lazy. No
   `createParserForwardedToRef` is needed.
-- `Parsec.parse p text` gives `Result<a, Problem>`, and `Parsec.describe` gives the text
+- `Combinators.parse p text` gives `Result<a, Problem>`, and `Combinators.describe` gives the text
   `line 3, column 7: expected a digit or `)``.
 - **Examples and tests:** `tests/programs/calculator.forg` (precedence, parentheses, right-associative `^`) and
   `tests/programs/json.forg`. Both run on .NET, wasmtime and Node.
@@ -1773,7 +1773,7 @@ Still different from §9.7 and §9.2:
 ### Self-hosting, step 1: the parser in forg (`compiler/`)
 - **Files:**
   - `compiler/Ast.forg`: the syntax tree
-  - `compiler/Parse.forg`: the whole grammar, written on `lib/Parsec.forg`
+  - `compiler/Parse.forg`: the whole grammar, written on `lib/Combinators.forg`
   - `compiler/Sexp.forg`: writes the tree as S-expressions
   - `compiler/Forgc.forg`: the main program
 - **Running:** `forgc parse <file> [-I dir]` follows the imports the same way as the F# compiler and prints each
@@ -1782,7 +1782,7 @@ Still different from §9.7 and §9.2:
   diagnostics and Elm-like output, like `Forg.Diagnostics`).
 - **Shared format:** `forg parse <file> [-I dir]` writes the same format from the F# parser (`src/forg/Sexp.fs`).
   Each node has its position (`@line:column-line:column`), so the tests check the positions too.
-- **Parse errors:** `Parsec` has gained FParsec's `<??>` (`context`), the end position of the last token (`markEnd`,
+- **Parse errors:** `Combinators` has gained FParsec's `<??>` (`context`), the end position of the last token (`markEnd`,
   `lastEnd`) and the name of the input (`parseNamed`, `inputName`). So `forgc` gives the same parse errors as the F#
   compiler, with the same text and position.
 - **Tests (`SelfHostedParser`):**
@@ -1792,15 +1792,15 @@ Still different from §9.7 and §9.2:
   - The parse errors in `tests/errors` are the same from `forgc` as from the F# compiler.
 - **Performance tests (`SelfHostedPerformance`):**
   - The tests run without parallelism, and each measurement is the fastest of three runs.
-  - The first test compares `forgc` parsing itself (`compiler/` and `lib/Parsec.forg`, 36 kB) with
+  - The first test compares `forgc` parsing itself (`compiler/` and `lib/Combinators.forg`, 36 kB) with
     `forg parse` on the same files, both as separate processes.
   - The limit is in `Budget` in the tests. It was 12 times the F# time, was raised to 30 while the compiler was being
     finished, then lowered to 20 on .NET and 25 on wasm, then to 7 and 22, and is now 4.5 on .NET and 7 on wasm.
-    In December 2026 (`compiler/` and `lib/Parsec.forg`, about 580 kB) the ratio was 2.9 on .NET, 4.5 on wasmtime and
+    In December 2026 (`compiler/` and `lib/Combinators.forg`, about 580 kB) the ratio was 2.9 on .NET, 4.5 on wasmtime and
     2.4 on Node, with other work on the machine. With the memory work on top it was 3.1 on .NET, 3.5 on wasmtime and
     1.4 on Node in one run; the F# time varies from run to run, and `forgc` alone went from 2.35 s to 2.14 s on .NET
     parsing the same sources (the wasm times are in the memory table below). Before the third round of work it was
-    4.2 on .NET, 14.7 on wasmtime and 5.1 on Node, and before the second 11.0, 19.6 and 6.1. Parsec scanning runs
+    4.2 on .NET, 14.7 on wasmtime and 5.1 on Node, and before the second 11.0, 19.6 and 6.1. Scanning in `Combinators` runs
     of characters in one loop and evaluating its accumulators with postfix `!` helped every target, and so did `keep`
     and `skip` running both parsers directly instead of building a `map` parser at every step, and `advance`
     evaluating the new position at once.
@@ -1810,7 +1810,7 @@ Still different from §9.7 and §9.2:
       static fields. `+`, `-` and `*` on small integers skip `BigInteger` arithmetic.
     - A record update copies once.
     - Programs run with server GC.
-    - `Parsec` no longer keeps old errors alive, and turns keyword text into code points once.
+    - `Combinators` no longer keeps old errors alive, and turns keyword text into code points once.
     - A global function of n parameters is a static method with n parameters. A call with enough arguments calls it
       directly instead of applying a closure one argument at a time, which made a closure for every step.
     - A lambda applied where it is written (constructors are lambdas in core) binds its parameters to locals instead
@@ -1828,8 +1828,8 @@ Still different from §9.7 and §9.2:
       the thunk itself. A thunk holds its code and later its value in one field, and its state in one `int`: `0`
       pending, `-1` done, otherwise the id of the thread that runs it. This cut `forgc` parsing itself from 5.2 GB
       to 3.9 GB allocated and from 1.1 GB to 0.9 GB peak memory.
-    - Constructors with four and five fields are inline too (`Data4`, `Data5`), so Parsec's `State`, `Done` and
-      `Problem` need no array, and each `Data` class copies itself without `MemberwiseClone`.
+    - Constructors with four and five fields are inline too (`Data4`, `Data5`), so the `State`, `Done` and
+      `Problem` of `Combinators` need no array, and each `Data` class copies itself without `MemberwiseClone`.
     - A value points to a `Shape` (tag, constructor name, field names) that the program creates once in a static
       field, instead of carrying the name and the field names itself; a record no longer allocates an array of field
       names each time it is built. Matching reads the tag through the shape.
@@ -1864,7 +1864,7 @@ Still different from §9.7 and §9.2:
   - Profiles: `dotnet-trace` samples at safepoints and blames allocation sites, so it was used only for inclusive
     times. Counting objects per kind, timing A/B builds interleaved, and `node --cpu-prof` for the wasm build
     showed more.
-  - Memory, measured in December 2026 with `forgc` parsing `compiler/` and `lib/Parsec.forg` as they were before the
+  - Memory, measured in December 2026 with `forgc` parsing `compiler/` and `lib/Combinators.forg` as they were before the
     third round of speed work (560 kB), output the same byte for byte. "Speed" is after that round alone, "Both"
     after it and the memory work together:
 
@@ -1883,11 +1883,11 @@ Still different from §9.7 and §9.2:
     - `forgc parse` prints each module on its own (`Console.print` chained with `wait`), so a syntax tree can be
       freed once its text is out. Before, all trees stayed alive until the text of the last one was joined. This
       halved the smallest heap.
-    - A span evaluates its two positions, and `Parsec.advance` evaluates the offset, line and column it computes.
-      Before, each span held two pending thunks and a `Parsec.Pos` through them, and each position field was a
+    - A span evaluates its two positions, and `Combinators.advance` evaluates the offset, line and column it computes.
+      Before, each span held two pending thunks and a `Combinators.Pos` through them, and each position field was a
       forced thunk left as an indirection to a boxed integer. The live heap after parsing went from 51 MB to 30 MB.
-    - `Parsec.region f p` gives `f` the input name, the start position and the end mark around `p` in one step,
-      and `Parsec.ending f` the name and end mark, with the same errors as `position`, `inputName` and `lastEnd`
+    - `Combinators.region f p` gives `f` the input name, the start position and the end mark around `p` in one step,
+      and `Combinators.ending f` the name and end mark, with the same errors as `position`, `inputName` and `lastEnd`
       chained with `andThen`. `Parse.located` used to build about ten parser closures and replies per node.
       `region` reads the name and start after `p` has run, so the state and input at the start are not kept alive
       meanwhile.
@@ -2036,7 +2036,7 @@ Still different from §9.7 and §9.2:
     state in a few places were updated lazily and built chains as long as the program: the variable counter in
     `Core.fresh`, the state of the wasm code generator, and the folds in `WasmCodegen.resolve` and `finish`. They
     now force the old value with `match` at each step, and `forgc.wasm` builds itself with the default stack.
-- **Fixed bug:** The position in `Parsec` was built as a chain of lazy expressions, one per character. A long string
+- **Fixed bug:** The position in `Combinators` was built as a chain of lazy expressions, one per character. A long string
   literal exhausted the stack on wasmtime. `satisfy` now computes the position at once.
 - **Fixed bug:** `Console.print` on wasm lost everything after the first 64 kB when stdout was a pipe under Node.
   - **Why:** Node gives `EAGAIN` when the pipe is full, and then the rest of the text was dropped.
@@ -2200,10 +2200,10 @@ Still different from §9.7 and §9.2:
   records which one each `!` is, and the lowering to the core language gives `CForce` for a value and a barrier for
   a World or an effect. Before, `!` on a value that was not World was a type error; the test for it is now
   `tests/errors/before-on-value`.
-- **Parsec builds values as it goes:** forgc parsing itself (`compiler/Forgc.forg` and its imports) on .NET went
+- **`Combinators` builds values as it goes:** forgc parsing itself (`compiler/Forgc.forg` and its imports) on .NET went
   from 4.0 s and 450 MB peak to 3.1 s and 273 MB with workstation GC, and from 3.1 s and 1.06 GB to 2.7 s and
   0.77 GB with server GC (4 heaps). Before, most of the live heap during a parse was pending `f x` applications
-  from `Parsec.map`.
+  from `Combinators.map`.
 
 ### `also` and `wait`
 - **`&` is now `also`, and `before` is now `wait`.** Both are keywords with the same precedence and associativity as
@@ -2336,7 +2336,7 @@ The milestones:
 - **Blocks:** Inside a `match`, a `where` block and `module where [ … ]`, a broken arm or definition is skipped the
   same way, up to the next `;` or the `]` of the block, and the rest of the block is read. After a skipped item a
   missing `;` is not a second error. The error keeps the context it would have had (`the branches of a match`), since
-  Parsec now keeps recovered errors as notes in its state and `context` adds its name to the notes made inside it.
+  Combinators now keeps recovered errors as notes in its state and `context` adds its name to the notes made inside it.
   A closing bracket at the start of a line, as far left as the item, still belongs to the item.
 - **For tools:** `Parse.parsePartial` gives the definitions that did parse together with the errors, for the LSP.
 - **Tests:** `tests/recovery/` (only for `forgc`: the F# compiler still stops at the first parse error), and unit

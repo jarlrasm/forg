@@ -3,7 +3,7 @@ Parse = module where [
   import Util;
   import Shape exposing [ Shape ];
   import Diagnostics exposing [ Diagnostic; Span ];
-  import Parsec exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; context; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; manyCodes; many1Codes; skipWhile; char; string; eof; notFollowedBy; position; markEnd; lastEnd; inputName ];
+  import Combinators exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; context; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; manyCodes; many1Codes; skipWhile; char; string; eof; notFollowedBy; position; markEnd; lastEnd; inputName ];
 
   parseModule file::String text::String =
     parseModuleWith Map.empty file text;
@@ -21,7 +21,7 @@ Parse = module where [
   Partial = type partialModule::Ast.Module, partialProblems::List<Diagnostic>;
 
   parsePartial words::Map<String, List<String>> file::String text::String =
-    match Parsec.parseWith words file recoveringModule text [
+    match Combinators.parseWith words file recoveringModule text [
       Ok r -> ({ partialModule = r.first, partialProblems = List.map (toDiagnostic file text) r.second } :: Partial);
       Err p -> ({ partialModule = ({ moduleName = Ast.name "" (Diagnostics.point file (Diagnostics.pos 1 1)), decls = [] } :: Ast.Module), partialProblems = [toDiagnostic file text p] } :: Partial)
     ];
@@ -34,7 +34,7 @@ Parse = module where [
     ];
 
   parseHead file::String text::String =
-    match Parsec.parseNamed file headParser text [
+    match Combinators.parseNamed file headParser text [
       Ok m -> Just m;
       Err _ -> Nothing
     ];
@@ -42,20 +42,20 @@ Parse = module where [
   Fragment = type | Expression Ast.Expr | Definitions List<Ast.Decl>;
 
   parseFragment words::Map<String, List<String>> file::String text::String =
-    match Parsec.parseWith words file (ws |> next expr |> skip eof) text [
+    match Combinators.parseWith words file (ws |> next expr |> skip eof) text [
       Ok e -> Ok (Expression e);
-      Err notExpression -> match Parsec.parseWith words file (ws |> next (sepEndBy (formDecl |> orElse decl) semi) |> skip eof) text [
+      Err notExpression -> match Combinators.parseWith words file (ws |> next (sepEndBy (formDecl |> orElse decl) semi) |> skip eof) text [
         Ok ds -> Ok (Definitions ds);
         Err notDefinitions -> Err (toDiagnostic file text (furthest notExpression notDefinitions))
       ]
     ];
 
-  private furthest a::Parsec.Problem b::Parsec.Problem = if b.origin.offset > a.origin.offset then b else a;
+  private furthest a::Combinators.Problem b::Combinators.Problem = if b.origin.offset > a.origin.offset then b else a;
 
-  Foreign = type foreignHead::Ast.Module, bodyStart::Parsec.Pos;
+  Foreign = type foreignHead::Ast.Module, bodyStart::Combinators.Pos;
 
   parseForeign file::String text::String =
-    match Parsec.parseNamed file foreignParser text [
+    match Combinators.parseNamed file foreignParser text [
       Ok found -> Ok found;
       Err p -> Err (toDiagnostic file text p)
     ];
@@ -65,7 +65,7 @@ Parse = module where [
       (headParser |> attempt |> orElse (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module)))) position;
 
   parseImports file::String text::String =
-    match Parsec.parseNamed file (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module))) text [
+    match Combinators.parseNamed file (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module))) text [
       Ok m -> Just m;
       Err _ -> Nothing
     ];
@@ -83,13 +83,13 @@ Parse = module where [
     ];
 
   parseDecls file::String text::String =
-    match Parsec.parseNamed file (ws |> next (sepEndBy decl semi) |> skip eof) text [
+    match Combinators.parseNamed file (ws |> next (sepEndBy decl semi) |> skip eof) text [
       Ok ds -> ds;
       Err _ -> []
     ];
 
   parseType file::String text::String =
-    match Parsec.parseNamed file (ws |> next typeExpr |> skip eof) text [
+    match Combinators.parseNamed file (ws |> next typeExpr |> skip eof) text [
       Ok t -> t;
       Err _ -> Ast.TName (Ast.name "?" Diagnostics.noSpan) [] Diagnostics.noSpan
     ];
@@ -117,17 +117,17 @@ Parse = module where [
 
   private chars p::Parser<List<Int>> = map String.fromCodePoints p;
 
-  private toPos p::Parsec.Pos = Diagnostics.pos p.line p.column;
+  private toPos p::Combinators.Pos = Diagnostics.pos p.line p.column;
 
-  private spanOf file::String start::Parsec.Pos end::Parsec.Pos = Diagnostics.span file (toPos start)! (toPos end)!;
+  private spanOf file::String start::Combinators.Pos end::Combinators.Pos = Diagnostics.span file (toPos start)! (toPos end)!;
 
-  private spanFrom start::Parsec.Pos = Parsec.ending (file end -> spanOf file start end);
+  private spanFrom start::Combinators.Pos = Combinators.ending (file end -> spanOf file start end);
 
-  private located p = Parsec.region (file start end k -> k (spanOf file start end)) p;
+  private located p = Combinators.region (file start end k -> k (spanOf file start end)) p;
 
   private lineEnd = skipWhile "" (c -> c != 10);
   private comment = char "#" |> next lineEnd;
-  private ws = Parsec.spaces |> next (skipMany (comment |> next Parsec.spaces));
+  private ws = Combinators.spaces |> next (skipMany (comment |> next Combinators.spaces));
 
   private lexeme p::Parser<a> = p |> skip markEnd |> skip ws;
 
@@ -135,7 +135,7 @@ Parse = module where [
   private lowerRaw = word isLower;
   private upperRaw = word isUpper;
 
-  private notKeyword s::String = if Set.member s keywords then problem "keyword" else Parsec.unreserved reservedMessage s;
+  private notKeyword s::String = if Set.member s keywords then problem "keyword" else Combinators.unreserved reservedMessage s;
 
   private reservedMessage word::String = "`{word}` belongs to a custom syntax in the grammar here, so it cannot be used as a name.";
 
@@ -161,7 +161,7 @@ Parse = module where [
 
   private blockItems p::Parser<a> found::List<a> =
     (sym "]" |> map (_ -> List.reverse found))
-      |> orElse (Parsec.recovering itemLength p |> skip ws |> andThen (item ->
+      |> orElse (Combinators.recovering itemLength p |> skip ws |> andThen (item ->
         let more = match item [ Just x -> List.cons x found; Nothing -> found ] in
         (semi |> map (_ -> True)) |> orElse (succeed False) |> andThen (separated ->
           match item [
@@ -369,12 +369,12 @@ Parse = module where [
   private builtin n::Ast.Name = ({ operatorName = n, strength = precedence n.text, isRight = rightAssoc n.text, isCustom = False } :: Operator);
 
   private customOperator =
-    Parsec.withWords (located (attempt (chars (many1Codes "" Shape.isSymbolCode) |> andThen (symbol ->
-      Parsec.wordShape symbol |> andThen (tokens ->
+    Combinators.withWords (located (attempt (chars (many1Codes "" Shape.isSymbolCode) |> andThen (symbol ->
+      Combinators.wordShape symbol |> andThen (tokens ->
         match (Shape.readForm tokens).kind [
           Shape.Operator isRight strength -> lexeme (succeed (sp ->
             ({ operatorName = Ast.name symbol sp, strength = strength, isRight = isRight, isCustom = True } :: Operator)));
-          _ -> Parsec.never
+          _ -> Combinators.never
         ])))));
 
   private operator = customOperator |> orElse (map builtin builtinOperator) |> label "an operator";
@@ -505,7 +505,7 @@ Parse = module where [
       Nothing -> body
     ];
 
-  private valueDeclAfterName isPrivate::Bool isImplicit::Bool start::Parsec.Pos name::Ast.Name =
+  private valueDeclAfterName isPrivate::Bool isImplicit::Bool start::Combinators.Pos name::Ast.Name =
     (succeed (ps body annotation locals -> sp ->
         ({
           valueName = name,
@@ -558,7 +558,7 @@ Parse = module where [
 
   private formOptions options::List<Shape.Option> =
     match options [
-      [] -> Parsec.never;
+      [] -> Combinators.never;
       [o] -> formItem o.optionName o.optionShapes;
       [o, ...rest] -> committed o |> orElse (formOptions rest)
     ];
@@ -576,16 +576,16 @@ Parse = module where [
     ];
 
   private formShapes kind::Shape.Kind word::String =
-    Parsec.wordShape word |> andThen (tokens ->
+    Combinators.wordShape word |> andThen (tokens ->
       let form = Shape.readForm tokens in
-      if form.kind == kind then succeed form.shapes else Parsec.never);
+      if form.kind == kind then succeed form.shapes else Combinators.never);
 
   private formStart kind::Shape.Kind =
     attempt (located (map Ast.name (lexeme lowerRaw)) |> andThen (n::Ast.Name -> formShapes kind n.text |> map (shapes -> Util.pair n shapes)));
 
   private formOf pieces kind::Shape.Kind build =
-    Parsec.withWords (located (formStart kind |> andThen (start::Util.Pair<Ast.Name, List<Shape>> ->
-      pieces start.second [] |> map (build start.first) |> Parsec.within "the syntax `{start.first.text}`")));
+    Combinators.withWords (located (formStart kind |> andThen (start::Util.Pair<Ast.Name, List<Shape>> ->
+      pieces start.second [] |> map (build start.first) |> Combinators.within "the syntax `{start.first.text}`")));
 
   private formExpr = formOf formPieces Shape.Expression Ast.EForm;
 
@@ -660,14 +660,14 @@ Parse = module where [
       (optional (colons |> next typeExpr)))
       |> label "an imported member like `Math.Sqrt` or `pure Math.Sqrt :: Float -> Float`";
 
-  private dotnetImport start::Parsec.Pos =
+  private dotnetImport start::Combinators.Pos =
     attempt (lexeme (string "dotnet") |> skip (notFollowedBy "" (char ".")))
       |> next (lexeme quoted |> label "a namespace in quotes, like \"System\"")
       |> andThen (ns ->
         (keyword "where" |> next (bracketBlock entry)) |> context "the import of \"{ns}\"" |> andThen (es ->
           spanFrom start |> map (sp -> Ast.DImport ({ kind = "dotnet", namespace = ns, alias = Nothing, entries = es, importSpan = sp } :: Ast.DotnetImport))));
 
-  private jsImport start::Parsec.Pos =
+  private jsImport start::Combinators.Pos =
     attempt (lexeme (string "js") |> skip (notFollowedBy "" (char ".")))
       |> next (lexeme quoted |> label "a module in quotes, like \"node:http\"")
       |> andThen (spec ->
@@ -675,7 +675,7 @@ Parse = module where [
           (keyword "where" |> next (bracketBlock entry)) |> context "the import of \"{spec}\"" |> andThen (es ->
             spanFrom start |> map (sp -> Ast.DImport ({ kind = "js", namespace = spec, alias = Just alias, entries = es, importSpan = sp } :: Ast.DotnetImport)))));
 
-  private moduleImport start::Parsec.Pos =
+  private moduleImport start::Combinators.Pos =
     map2 (p e -> pair p e)
       (sepBy1 upperIdent (char "."))
       (optional (keyword "exposing" |> next (bracketBlock (lowerIdent |> orElse upperIdent |> label "a name to expose"))))
@@ -719,37 +719,37 @@ Parse = module where [
     List.length partial.partialProblems == 2 && List.length partial.partialModule.decls == 2;
 
   test "a definition ends at the first line that starts as far left as it" =
-    declarationLength ({ offset = 0, line = 1, column = 3 } :: Parsec.Pos) (String.codePoints "b = (2\n  c = 3") == 9;
+    declarationLength ({ offset = 0, line = 1, column = 3 } :: Combinators.Pos) (String.codePoints "b = (2\n  c = 3") == 9;
 
   private recoveringModule =
     map3 (n items notes -> Util.pair ({ moduleName = n, decls = Util.concatMap okOnly items } :: Ast.Module) (inOrder (Util.concatMap errOnly items ++ notes)))
       (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
       (recoveringItems [] |> skip eof)
-      Parsec.notes;
+      Combinators.notes;
 
-  private inOrder problems::List<Parsec.Problem> = Util.sortBy (a::Parsec.Problem b::Parsec.Problem -> a.at.offset < b.at.offset) problems;
+  private inOrder problems::List<Combinators.Problem> = Util.sortBy (a::Combinators.Problem b::Combinators.Problem -> a.at.offset < b.at.offset) problems;
 
   private okOnly r = match r [ Ok x -> [x]; Err _ -> [] ];
 
   private errOnly r = match r [ Ok _ -> []; Err e -> [e] ];
 
-  private moduleItem = formDecl |> orElse decl |> skip (semi |> orElse (Parsec.lookahead (sym "]")));
+  private moduleItem = formDecl |> orElse decl |> skip (semi |> orElse (Combinators.lookahead (sym "]")));
 
   private recoveringItems found =
     (sym "]" |> map (_ -> List.reverse found))
-      |> orElse (Parsec.outcome moduleItem |> andThen (r ->
+      |> orElse (Combinators.outcome moduleItem |> andThen (r ->
         match r [
           Ok d -> recoveringItems (List.cons (Ok d) found);
-          Err problem -> Parsec.atEnd |> andThen (ended ->
+          Err problem -> Combinators.atEnd |> andThen (ended ->
             if ended then succeed (List.reverse (List.cons (Err problem) found))
-            else Parsec.skipCounted declarationLength |> next ws |> andThen (_ -> recoveringItems (List.cons (Err problem) found)))
+            else Combinators.skipCounted declarationLength |> next ws |> andThen (_ -> recoveringItems (List.cons (Err problem) found)))
         ]));
 
-  declarationLength start::Parsec.Pos input::List<Int> =
+  declarationLength start::Combinators.Pos input::List<Int> =
     let n = lengthFrom True start.column input 0 0 start.column in
     if n > 0 then n else lineLength input 0 + 1;
 
-  itemLength start::Parsec.Pos input::List<Int> = lengthFrom False start.column input 0 0 start.column;
+  itemLength start::Combinators.Pos input::List<Int> = lengthFrom False start.column input 0 0 start.column;
 
   private lineLength input::List<Int> count::Int =
     match input [
@@ -794,7 +794,7 @@ Parse = module where [
     ];
 
   private grammarDecl =
-    attempt (Parsec.lookahead (keyword "grammar")) |> next valueDecl |> skip (semi |> orElse (sym "]"));
+    attempt (Combinators.lookahead (keyword "grammar")) |> next valueDecl |> skip (semi |> orElse (sym "]"));
 
   private headParser =
     moduleStart (n imports grammar -> ({ moduleName = n, decls = imports ++ [grammar] } :: Ast.Module)) |> keep grammarDecl;
@@ -845,7 +845,7 @@ Parse = module where [
 
   private lineAt lines::List<String> n::Int = if n >= 1 then Util.withDefault "" (List.head (Util.drop (n - 1) lines)) else "";
 
-  toDiagnostic file::String source::String p::Parsec.Problem =
+  toDiagnostic file::String source::String p::Combinators.Problem =
     let lines = Util.lines source in
     let at = Diagnostics.pos p.origin.line p.origin.column in
     let current = List.head (Util.drop (at.col - 1) (String.codePoints (lineAt lines at.line))) in
@@ -875,7 +875,7 @@ Parse = module where [
 
   private isExplanation message::String = String.contains "...rest" message || String.contains "custom syntax" message;
 
-  private generic file::String lines::List<String> at::Diagnostics.Pos current expected::List<String> p::Parsec.Problem intro::String =
+  private generic file::String lines::List<String> at::Diagnostics.Pos current expected::List<String> p::Combinators.Problem intro::String =
     let expectation = match expected [
       [] -> "I am not sure what to expect here.";
       _ -> "I was expecting to see {orList (List.map describe expected)} here."

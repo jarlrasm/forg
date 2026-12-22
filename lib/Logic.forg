@@ -1,5 +1,5 @@
 Logic = module where [
-  import Parsec exposing [ Parser ];
+  import Combinators exposing [ Parser ];
   import Syntax exposing [ Code; Declaration ];
 
   Name = type name::String, from::Int, to::Int;
@@ -35,7 +35,7 @@ Logic = module where [
     ];
 
   private read source::String =
-    match Parsec.parse (blank |> Parsec.next (Parsec.many clause) |> Parsec.skip Parsec.eof) source [
+    match Combinators.parse (blank |> Combinators.next (Combinators.many clause) |> Combinators.skip Combinators.eof) source [
       Err p -> Err (Syntax.problem p.origin.offset (expectation p));
       Ok clauses -> match groups clauses ([]) [
         Err p -> Err p;
@@ -43,30 +43,30 @@ Logic = module where [
       ]
     ];
 
-  private expectation p::Parsec.Problem =
+  private expectation p::Combinators.Problem =
     match p.expected [
       [] -> "I did not expect this.";
       labels -> "I expected {String.join " or " (distinct (List.filter (l -> l != "") labels) [])} here."
     ];
 
-  private comment = Parsec.char "%" |> Parsec.next (Parsec.skipWhile "" (c -> c != 10)) |> Parsec.next Parsec.spaces;
+  private comment = Combinators.char "%" |> Combinators.next (Combinators.skipWhile "" (c -> c != 10)) |> Combinators.next Combinators.spaces;
 
-  private blank = Parsec.quiet (Parsec.spaces |> Parsec.next (Parsec.skipMany comment));
+  private blank = Combinators.quiet (Combinators.spaces |> Combinators.next (Combinators.skipMany comment));
 
-  private token p::Parser<a> = p |> Parsec.skip blank;
+  private token p::Parser<a> = p |> Combinators.skip blank;
 
-  private symbol text::String = token (Parsec.string text) |> Parsec.label "`{text}`";
+  private symbol text::String = token (Combinators.string text) |> Combinators.label "`{text}`";
 
   private isLower c::Int = c >= 97 && c <= 122;
   private isUpper c::Int = c >= 65 && c <= 90;
   private isRest c::Int = Char.isAlphaNum c || c == 95;
 
   private located f p::Parser<a> =
-    token (Parsec.map3 (start x end -> f start x end) offset p offset);
+    token (Combinators.map3 (start x end -> f start x end) offset p offset);
 
-  private offset = Parsec.map (p::Parsec.Pos -> p.offset) Parsec.position;
+  private offset = Combinators.map (p::Combinators.Pos -> p.offset) Combinators.position;
 
-  private word first = Parsec.map2 (c cs -> String.fromCodePoints (List.cons c cs)) (Parsec.satisfy "" first) (Parsec.manyCodes "" isRest);
+  private word first = Combinators.map2 (c cs -> String.fromCodePoints (List.cons c cs)) (Combinators.satisfy "" first) (Combinators.manyCodes "" isRest);
 
   private named first =
     located (start text end -> ({ name = text, from = start, to = end } :: Name)) (word first);
@@ -74,30 +74,30 @@ Logic = module where [
   private reserved = ["if", "and"];
 
   private predicate =
-    Parsec.attempt (named isLower |> Parsec.andThen (n::Name -> if contains n.name reserved then Parsec.never else Parsec.succeed n))
-      |> Parsec.label "a relation, like `parent`";
+    Combinators.attempt (named isLower |> Combinators.andThen (n::Name -> if contains n.name reserved then Combinators.never else Combinators.succeed n))
+      |> Combinators.label "a relation, like `parent`";
 
   private keyword text::String =
-    Parsec.attempt (named isLower |> Parsec.andThen (n::Name -> if n.name == text then Parsec.succeed n else Parsec.never))
-      |> Parsec.label "`{text}`";
+    Combinators.attempt (named isLower |> Combinators.andThen (n::Name -> if n.name == text then Combinators.succeed n else Combinators.never))
+      |> Combinators.label "`{text}`";
 
   private quoted =
-    Parsec.char "\"" |> Parsec.next (Parsec.map String.fromCodePoints (Parsec.manyCodes "" (c -> c != 34 && c != 10))) |> Parsec.skip (Parsec.char "\"");
+    Combinators.char "\"" |> Combinators.next (Combinators.map String.fromCodePoints (Combinators.manyCodes "" (c -> c != 34 && c != 10))) |> Combinators.skip (Combinators.char "\"");
 
   private term =
-    Parsec.choice [
-      Parsec.map Variable (named isUpper),
-      located (start _ _ -> Anything start) (Parsec.string "_"),
+    Combinators.choice [
+      Combinators.map Variable (named isUpper),
+      located (start _ _ -> Anything start) (Combinators.string "_"),
       located (start text end -> Constant (Syntax.At start end (Syntax.Text text))) quoted,
-      located (start n end -> Constant (Syntax.At start end (Syntax.Number n))) Parsec.int
-    ] |> Parsec.label "a value or a variable";
+      located (start n end -> Constant (Syntax.At start end (Syntax.Number n))) Combinators.int
+    ] |> Combinators.label "a value or a variable";
 
-  private atom = Parsec.map2 (p ts -> ({ predicate = p, terms = ts } :: Atom)) predicate (Parsec.many1 term);
+  private atom = Combinators.map2 (p ts -> ({ predicate = p, terms = ts } :: Atom)) predicate (Combinators.many1 term);
 
   private clause =
-    Parsec.map2 (h cs -> ({ head = h, conditions = cs } :: Clause)) atom
-      (keyword "if" |> Parsec.next (Parsec.sepBy1 atom (keyword "and")) |> Parsec.orElse (Parsec.succeed []))
-      |> Parsec.skip (symbol ".");
+    Combinators.map2 (h cs -> ({ head = h, conditions = cs } :: Clause)) atom
+      (keyword "if" |> Combinators.next (Combinators.sepBy1 atom (keyword "and")) |> Combinators.orElse (Combinators.succeed []))
+      |> Combinators.skip (symbol ".");
 
   private at n::Name code::Code = Syntax.At n.from n.to code;
 

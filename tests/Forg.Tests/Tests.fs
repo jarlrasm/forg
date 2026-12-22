@@ -1801,7 +1801,7 @@ type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
             let fsharpInProcess = fastest 5 (fun () -> time (fun () -> fsharpParse forgcSource))
             let ratio = forgc.TotalMilliseconds / fsharp.TotalMilliseconds
 
-            output.WriteLine(sprintf "Parsing compiler/ and lib/Parsec.forg (%d bytes)" (parseCases |> List.filter (fun f -> f.StartsWith "compiler/" || f = "lib/Parsec.forg") |> List.sumBy (fun f -> FileInfo(f).Length)))
+            output.WriteLine(sprintf "Parsing compiler/ and lib/Combinators.forg (%d bytes)" (parseCases |> List.filter (fun f -> f.StartsWith "compiler/" || f = "lib/Combinators.forg") |> List.sumBy (fun f -> FileInfo(f).Length)))
             output.WriteLine(sprintf "  forgc on %-8s  %s  (of which startup, measured on helloworld: %s)" host (ms forgc) (ms forgcStartup))
             output.WriteLine(sprintf "  F# forg parse      %s  (in process, warm: %s)" (ms fsharp) (ms fsharpInProcess))
             output.WriteLine(sprintf "  forgc / F#         %7.1fx (budget %.0fx)" ratio (if host = "dotnet" then Budget.parseSlowdown else Budget.parseSlowdownWasm))
