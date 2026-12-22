@@ -1,0 +1,5 @@
+Hang = module where [
+  import Syntax;
+  private spin n::Int = if n < 0 then 0 else spin (n + 1);
+  language = Syntax.language (_ -> if spin 0 == 0 then Ok [] else Ok [])
+]

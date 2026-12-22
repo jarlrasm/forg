@@ -1,0 +1,12 @@
+-- LANGUAGE CRASHED ------------------- tests/syntax/errors/hanging-language.forg
+
+The language of this module could not read it:
+
+4│   anything at all
+     ^
+
+It gave up after 100,000,000 steps.
+
+Hint: This is a problem in the language, not in the code that uses it.
+
+Found 1 error.

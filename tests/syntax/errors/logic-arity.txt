@@ -1,0 +1,10 @@
+-- LANGUAGE PROBLEM ------------------------ tests/syntax/errors/logic-arity.forg
+
+The language of this module cannot read this:
+
+6│   lonely X if parent X.
+                 ^
+
+`parent` has 2 values elsewhere, but here it has 1.
+
+Found 1 error.

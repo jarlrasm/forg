@@ -1,0 +1,7 @@
+LogicSyntax = module where [
+  import Logic;
+  grammar _ = Logic.language;
+
+  parent "Ada" "Bo".
+  parent "Bo" if.
+]

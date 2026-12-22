@@ -1,0 +1,21 @@
+-- TYPE MISMATCH ---------------------------- tests/syntax/errors/logic-type.forg
+
+The 2nd argument to `List.cons` is not what I expect:
+
+5│   size "small" 1.
+     ^^^^
+
+This argument is:
+
+    List<Int>
+
+But `List.cons` needs the 2nd argument to be:
+
+    List<String>
+
+The difference is that one has `String` where the other has `Int`.
+
+Hint: Use `show` or string interpolation like "{x}" to turn an `Int` into a
+`String`.
+
+Found 1 error.

@@ -718,7 +718,6 @@ generated code can use them. The `grammar` of a module is called with the result
 
 **Not implemented yet:**
 - `grammar` in the project file, signing, `expand` and `forg expand`.
-- Other languages.
 - `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
 - A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
@@ -726,17 +725,53 @@ generated code can use them. The `grammar` of a module is called with the result
 - An error in generated code points at the use of the form, but does not say that the syntax may be at fault.
 - Each module with a `grammar` computes it again. There is no cache.
 
-**The grammar of a whole language must run as compiled code.** The compile-time evaluator is too slow, and it never frees its heap.
-Measured in December 2026 with `forgc` on .NET, with forg's own parser as the grammar and `compiler/Parse.forg`
-(27 kB) as the text:
+**Languages.** `Syntax.language` makes a syntax that reads the text of the module itself. It gives the same definitions as a
+declaration, or a `Problem` with an offset in the text and a message:
+
+```
+language = Syntax.language (source -> …);      # String -> Result<List<Declaration>, Problem>
+```
+
+- The text is what is between the module head and the last `]` in the file.
+- `At from to code` says which part of the text some code comes from, so type errors point there.
+- `lib/Logic.forg` is a small logic language, written with `Parsec`. Each relation becomes a list of rows that other forg
+  modules can use, and forg checks that a column has one type:
+
+```
+Family = module where [
+  import Logic;
+  grammar _ = Logic.language;
+
+  parent "Ada" "Bo".
+  parent "Bo" "Cato".
+  ancestor X Y if parent X Y.
+  ancestor X Z if ancestor X Y and parent Y Z.
+]
+```
+
+**A language runs as compiled code.** The compile-time evaluator is too slow for whole modules, and it never frees its heap.
+`forgc` on .NET compiles the grammar in memory and runs it with the built-in effect `Compiled.call`. The result comes
+back as text and goes through the same checks as the result of a form.
+
+- **Limit:** the compiled grammar counts every function call, and stops after 100 000 000. The count does not depend on
+  the machine. Recursion that is too deep is stopped too, and both are the error `LANGUAGE CRASHED`.
+- **No effects:** the grammar gets no World. If it or its imports use `import dotnet` or `import js`, it runs in the
+  evaluator, which cannot call them.
+- **On wasm** `forgc` cannot load code, so a language runs in the evaluator. The result is the same, but a large module can
+  reach the limits of the evaluator (`compiler/Loader/`).
+
+Measured in December 2026 with `forgc` on .NET:
 
 | | Time | Peak memory |
 |---|---|---|
-| In the evaluator (16.6 million steps) | about 30 s | 5.4 GB |
-| As a compiled program, with startup | 0.27 s | 67 MB |
+| forg's own parser on `compiler/Parse.forg` (27 kB), in the evaluator | about 30 s | 5.4 GB |
+| the same as a compiled program, with startup | 0.27 s | 67 MB |
+| `forgc check` of a `Logic` module of 41 kB | 5.0 s | 327 MB |
+| `forgc check` of a `Logic` module with one fact | 2.5 s | 208 MB |
+| `forgc check` of a module that only imports `Logic` | 1.0 s | 94 MB |
 
-Compiling that parser takes about 3 s, and only when the grammar changes. How `forgc` on wasm loads a compiled grammar,
-and how compiled code is stopped at a limit, are open questions (§14).
+So a grammar costs about 1.5 s for each module that has its own. The grammar of a project is compiled once. There is no
+cache on disk yet.
 
 ---
 
@@ -761,6 +796,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
 | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
+| `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
@@ -1187,8 +1223,8 @@ forg why <package>                why the package is included, and whether it is
 - **Packages:** central registry, shared log of releases and restricted World (`World<Console>`). The rest of the
   design is in §13.
 - **Host imports in ordinary projects:** whether `import dotnet "System"` should also require a wrapper.
-- **Custom syntax (§8.3):** how `forgc` on wasm loads a compiled grammar, how a compiled grammar is stopped at a limit,
-  and whether a syntax may later see types.
+- **Custom syntax (§8.3):** how `forgc` on wasm could load a compiled grammar, a cache for compiled grammars, and whether
+  a syntax may later see types.
 - **Strictness analysis:** the details are deferred.
 - **Exact semantics of `&`** when branches fork from different World ancestors.
 - **Representation of dynamic module values** in the runtime.

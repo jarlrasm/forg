@@ -81,6 +81,7 @@ let targetOnly =
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
       "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
+      "Compiled.call", "List<Int> -> String -> String -> Int -> (Result<String, String> -> World -> World) -> World -> World", [ DotNet ]
       "File.readBytes", "String -> (Result<Bytes, String> -> World -> World) -> World -> World", files
       "File.writeText", "String -> String -> World -> World", files
       "File.writeBytes", "String -> List<Int> -> World -> World", files

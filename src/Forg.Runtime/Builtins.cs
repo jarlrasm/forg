@@ -173,6 +173,11 @@ public static class Builtins
             sim => (Simulation.ReadFile(Str(path)),
                 sim.Files.TryGetValue(Str(path), out var text) ? Data.Ok(text) : Data.Err($"Could not find file '{Str(path)}'.")),
             k)),
+        ["Compiled.call"] = Fn.Of((assembly, global, input, limit) => Fn.Of((k, w) => Effects.WithResult(w, "Compiled.call",
+            () => Compiled.Call(
+                Data.Enumerate(assembly).Select(b => (byte)(int)Prims.Big(b)).ToArray(), Str(global), Str(input), (long)Prims.Big(limit)),
+            _ => (null, Data.Err("Compiled code cannot run in a simulation.")),
+            k))),
         ["File.readBytes"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.readBytes",
             () =>
             {

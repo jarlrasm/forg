@@ -52,7 +52,8 @@ CilCodegen = module where [
     matched::Map<String, Int>,
     front::List<Job>,
     back::List<Job>,
-    owner::String;
+    owner::String,
+    countsSteps::Bool;
 
   Out<x> = type | Out x Cg;
 
@@ -132,7 +133,8 @@ CilCodegen = module where [
     TypeRefRow "Prims" 3 "Forg.Runtime" "Prims",
     TypeRefRow "Effects" 3 "Forg.Runtime" "Effects",
     TypeRefRow "Builtins" 3 "Forg.Runtime" "Builtins",
-    TypeRefRow "ForgRuntimeException" 3 "Forg.Runtime" "ForgRuntimeException"
+    TypeRefRow "ForgRuntimeException" 3 "Forg.Runtime" "ForgRuntimeException",
+    TypeRefRow "Budget" 3 "Forg.Runtime" "Budget"
   ];
 
   private rowIn key::String keys::List<String> = rowFrom key keys 1;
@@ -252,7 +254,8 @@ CilCodegen = module where [
     MemberRow "Copy" (OnType "Prims") "Copy" (staticSig [object] [[object]]),
     MemberRow "Concat" (OnType "Prims") "Concat" (staticSig [object] [objects]),
     MemberRow "ShowInterpolated" (OnType "Prims") "ShowInterpolated" (staticSig [object] [[object]]),
-    MemberRow "Error.new" (OnType "ForgRuntimeException") ".ctor" (instanceSig [1] [[stringType]])
+    MemberRow "Error.new" (OnType "ForgRuntimeException") ".ctor" (instanceSig [1] [[stringType]]),
+    MemberRow "Budget.Step" (OnType "Budget") "Step" (staticSig [1] [])
   ];
 
   private memberKeys = List.map (r -> match r [ MemberRow k _ _ _ -> k ]) memberRefs;
@@ -799,15 +802,17 @@ CilCodegen = module where [
           ]
         ])));
 
+  private countStep = get |> andThen (s::Cg -> if s.countsSteps then emit (call "Budget.Step" 0) else ret True);
+
   private runJob job::Job =
     match job [
       LambdaJob owner row free param body ->
-        ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next (tail body) |> next (endMethod row "{owner}$l{row}" 145 lambdaSig);
+        ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next countStep |> next (tail body) |> next (endMethod row "{owner}$l{row}" 145 lambdaSig);
       ThunkJob owner row free body ->
         ownedBy owner |> next (startMethod (thunkVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 145 thunkSig);
       DirectJob owner row params body ->
         let vars = List.foldl (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc) Map.empty (Util.indexed params) in
-        ownedBy owner |> next (startMethod vars) |> next (tail body)
+        ownedBy owner |> next (startMethod vars) |> next countStep |> next (tail body)
           |> next (endMethod row "{owner}$d{row}" 145 (staticSig [object] (List.repeat (List.length params) [object])));
       CurriedJob owner first direct arity i ->
         ownedBy owner |> next (startMethod Map.empty) |> next (curriedStep first direct arity i)
@@ -931,11 +936,15 @@ CilCodegen = module where [
     globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], directs = Map.empty, nullaryFields = Map.empty, shapeFields = Map.empty, delegateFields = Map.empty, fieldDefs = [], fieldCount = 0,
     userStrings = Map.empty, usChunks = [[0]], usSize = 1,
     localSigs = Map.empty, localSigOrder = [], matched = Map.empty,
-    front = [], back = [], owner = ""
+    front = [], back = [], owner = "", countsSteps = False
   } :: Cg);
 
-  compile p::Core.Program =
-    match run (program p) start0 [
+  compile p::Core.Program = compileFrom start0 p;
+
+  compileCounted p::Core.Program = compileFrom { start0 | countsSteps = True } p;
+
+  private compileFrom start::Cg p::Core.Program =
+    match run (program p) start [
       Out _ s -> Pe.write (image p.programName s)
     ];
 

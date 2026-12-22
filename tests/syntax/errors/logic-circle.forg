@@ -1,0 +1,7 @@
+LogicCircle = module where [
+  import Logic;
+  grammar _ = Logic.language;
+
+  a X if b X.
+  b X if a X.
+]

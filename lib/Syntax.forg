@@ -9,7 +9,9 @@ Syntax = module where [
     | Record List<Entry>
     | Typed Code Code
     | TypeNamed String List<Code>
-    | Fresh String;
+    | Fresh String
+    | At Int Int Code
+    | Number Int;
 
   Entry = type entryName::Code, entryCode::Code;
 
@@ -42,9 +44,25 @@ Syntax = module where [
 
   Form = type word::String, kind::String, replaces::Bool, pieces::List<Piece>, expand::(List<Code> -> Result<Output, String>);
 
-  Syntax = type forms::List<Form>;
+  Problem = type offset::Int, message::String;
 
-  standard = ({ forms = [] } :: Syntax);
+  Reader = type | Reader (String -> Result<List<Declaration>, Problem>);
+
+  Syntax = type forms::List<Form>, reader::Maybe<Reader>;
+
+  standard = ({ forms = [], reader = Nothing } :: Syntax);
+
+  language read::(String -> Result<List<Declaration>, Problem>) = ({ forms = [], reader = Just (Reader read) } :: Syntax);
+
+  problem offset::Int message::String = ({ offset = offset, message = message } :: Problem);
+
+  isLanguage syntax::Syntax = match syntax.reader [ Just _ -> True; Nothing -> False ];
+
+  readWith syntax::Syntax source::String =
+    match syntax.reader [
+      Just (Reader read) -> read source;
+      Nothing -> Err (problem 0 "This grammar is not a language.")
+    ];
 
   form word::String pieces::List<Piece> expand::(List<Code> -> Result<Code, String>) syntax::Syntax =
     adding word "expression" pieces (expression expand) syntax;

@@ -1,0 +1,10 @@
+LogicTest = module where [
+  import Family;
+
+  test "a rule can use itself" = List.length Family.ancestor == 6;
+
+  main world::World =
+    Console.print "{Family.grandparent}" world
+      before Console.print "{Family.ancestor}"
+      before Console.print "{Family.selfish} {Family.child_of_bo} {Family.age}"
+]

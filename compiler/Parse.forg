@@ -23,6 +23,18 @@ Parse = module where [
       Err _ -> Nothing
     ];
 
+  Foreign = type foreignHead::Ast.Module, bodyStart::Parsec.Pos;
+
+  parseForeign file::String text::String =
+    match Parsec.parseNamed file foreignParser text [
+      Ok found -> Ok found;
+      Err p -> Err (toDiagnostic file text p)
+    ];
+
+  private foreignParser =
+    map2 (m at -> ({ foreignHead = m, bodyStart = at } :: Foreign))
+      (headParser |> attempt |> orElse (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module)))) position;
+
   parseImports file::String text::String =
     match Parsec.parseNamed file (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module))) text [
       Ok m -> Just m;

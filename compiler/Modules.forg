@@ -546,7 +546,7 @@ Modules = module where [
   private loadProject e::Env file::String m::Ast.Module st::LoadState k world::World =
     let named = { st | byName = Map.insert m.moduleName.text file st.byName } in
     let empty = { m | moduleName = { m.moduleName | text = "<project>" }, decls = [] } in
-    visit e file (typedGrammar m) [file] named (visited::LoadState ->
+    visit e file (typedGrammar [] m) [file] named (visited::LoadState ->
       let state = { visited | order = visited.order ++ [file] } in
       finish e.prelude "<project>" empty state (result ->
         match result [
@@ -609,6 +609,33 @@ Modules = module where [
     ];
 
   private readExtended extension::Extension file::String text::String st::LoadState k world::World =
+    match extension.language [
+      Just language -> readForeign language file text st k world;
+      Nothing -> readForms extension file text st k world
+    ];
+
+  private readForeign language::Language file::String text::String st::LoadState k world::World =
+    match Parse.parseForeign file text [
+      Err d -> k Nothing (problem st d) world;
+      Ok found ->
+        let end = Util.lastIndexOf 93 text in
+        if end < found.bodyStart.offset then k Nothing (problem st (unfinished file found.foreignHead)) world
+        else match language [
+          Language read -> read ({
+              bodyFile = file, bodyText = String.slice found.bodyStart.offset end text,
+              bodyLine = found.bodyStart.line, bodyColumn = found.bodyStart.column
+            } :: Body) (result ->
+            match result [
+              Err ds -> k Nothing { st | problems = st.problems ++ ds };
+              Ok ds -> k (Just { found.foreignHead | decls = List.filter (d -> isGrammar d == False) found.foreignHead.decls ++ ds }) st
+            ]) world
+        ]
+    ];
+
+  private unfinished file::String m::Ast.Module =
+    Diagnostics.error "UNFINISHED CODE" m.moduleName.span "The module {code m.moduleName.text} has no `]` at the end:" [] Nothing;
+
+  private readForms extension::Extension file::String text::String st::LoadState k world::World =
     match Parse.parseModuleWith extension.words file text [
       Err d -> k Nothing (problem st d) world;
       Ok m -> match extension.expand { m | decls = List.filter (d -> isGrammar d == False) m.decls } [
@@ -620,20 +647,31 @@ Modules = module where [
   private isGrammar d::Ast.Decl = match d [ Ast.DValue v -> v.valueName.text == "grammar"; _ -> False ];
 
   private extensionOf e::Env file::String text::String head::Ast.Module stack::List<String> project::Maybe<Project> k world::World =
-    loadRoot e file (typedGrammar head) stack ((if Util.isJust project then inProject file else (st -> st)) (withSource file text (startState e))) (result ->
+    loadRoot e file (typedGrammar (match project [ Just p -> [p.grammarName]; Nothing -> [] ]) head) stack ((if Util.isJust project then inProject file else (st -> st)) (withSource file text (startState e))) (result ->
       let outer = match project [ Just p -> [p.grammarName]; Nothing -> [] ] in
       match result [
         Err failed -> k (Err failed);
         Ok loaded -> extendWith e (outer ++ ["grammar"]) loaded k
       ]) world;
 
-  private typedGrammar head::Ast.Module =
+  readerName = "readSource^";
+
+  private typedGrammar outer::List<String> head::Ast.Module =
     let at = Util.withDefault head.moduleName.span (List.head (Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.span]; _ -> [] ]) head.decls)) in
     let syntax = Ast.TName (Ast.name "Syntax.Syntax" at) [] at in
     { head | decls = head.decls ++ [
       Ast.DModuleImport ({ path = [Ast.name "Syntax" at], exposed = [Ast.name "Syntax" at], moduleImportSpan = at } :: Ast.ModuleImport),
-      Ast.DSig (Ast.name "grammar" at) (Ast.TFun syntax syntax at) at
+      Ast.DSig (Ast.name "grammar" at) (Ast.TFun syntax syntax at) at,
+      Ast.DValue (readerOf (outer ++ ["grammar"]) at)
     ] };
+
+  private readerOf grammars::List<String> at::Span =
+    let variable = name -> Ast.EVar (Ast.name name at) in
+    let syntax = List.foldl (g acc -> Ast.EApp (variable g) acc at) (variable "Syntax.standard") grammars in
+    ({
+      valueName = Ast.name readerName at, params = [], body = Ast.EApp (variable "Syntax.readWith") syntax at,
+      locals = [], isPrivate = False, isImplicitValue = False, valueSpan = at
+    } :: Ast.Value);
 
   private loadPrelude p::ModuleText st::LoadState =
     let path = preludePrefix ++ p.textName ++ ".forg" in
@@ -646,7 +684,12 @@ Modules = module where [
 
   Extension = type
     words::Map<String, List<String>>,
-    expand::(Ast.Module -> Result<Ast.Module, List<Diagnostic>>);
+    expand::(Ast.Module -> Result<Ast.Module, List<Diagnostic>>),
+    language::Maybe<Language>;
+
+  Body = type bodyFile::String, bodyText::String, bodyLine::Int, bodyColumn::Int;
+
+  Language = type | Language (Body -> (Result<List<Ast.Decl>, List<Diagnostic>> -> World -> World) -> World -> World);
 
   Extend = type | Extend (List<String> -> Loaded -> (Result<Extension, List<Diagnostic>> -> World -> World) -> World -> World);
 

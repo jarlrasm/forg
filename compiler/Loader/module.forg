@@ -1,0 +1,5 @@
+Loader = module where [
+  LoaderSig = sig where [
+    run :: List<Int> -> String -> String -> Int -> (Maybe<Result<String, String>> -> World -> World) -> World -> World
+  ]
+]

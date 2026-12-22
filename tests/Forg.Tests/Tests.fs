@@ -858,6 +858,18 @@ type CustomSyntax() =
             Assert.True((runCode = 0), runErr)
             golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) output
 
+    [<Fact>]
+    member _.``forgc on wasm reads a language in the evaluator``() =
+        match findExe "wasmtime" with
+        | None -> ()
+        | Some _ ->
+            // act
+            let output, err, code, _ = (runForgcWith "wasmtime" [ "check"; "tests/syntax/logic.forg"; "-I"; "lib" ]).Value
+
+            // assert
+            Assert.True((code = 0), err)
+            Assert.Contains("1 test passed", output)
+
     static member private Project = "tests/syntax/project"
 
     static member private WithGrammar (grammar: string) =

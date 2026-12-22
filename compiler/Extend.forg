@@ -1,24 +1,37 @@
 Extend = module where [
   import Ast;
   import Check;
+  import CilCodegen;
   import Core;
   import Diagnostics exposing [ Diagnostic; Span ];
   import DotNet;
+  import Encoded;
   import Eval exposing [ Value; E; St ];
+  import Loader;
   import Modules;
   import Parse;
   import Shape;
   import PartialEval;
+  import Strictness;
   import Template;
   import Util;
   import Walk;
 
-  Ready = type templates::Map<Int, Ast.Expr>, syntax::Value, state::St, order::List<String>;
+  Ready = type templates::Map<Int, Ast.Expr>, syntax::Value, state::St, order::List<String>, place::(Int -> Int -> Maybe<Span>);
+
+  Grammar = type words::List<List<String>>, value::Value, isLanguage::Bool;
+
+  languageLimit = 100000000;
 
   extension target::String u::DotNet.Universe grammars::List<String> loaded::Modules.Loaded =
     match Check.check target u loaded.program [
       Err ds -> Err ds;
-      Ok checked -> evaluated grammars (grammarSpan (Util.withDefault "" (Util.last grammars)) checked.program) (templatesIn checked.program) (PartialEval.startState (Core.lower checked))
+      Ok checked ->
+        let name = Util.withDefault "" (Util.last grammars) in
+        let lowered = Core.lower checked in
+        let reader = String.slice 0 (String.length name - String.length "grammar") name ++ Modules.readerName in
+        let assembly = if Map.isEmpty checked.imports then Just (CilCodegen.compileCounted (Strictness.annotate lowered)) else Nothing in
+        evaluated grammars (grammarSpan name checked.program) (templatesIn checked.program) (PartialEval.startState lowered) (readLanguage reader assembly)
     ];
 
   private grammarSpan name::String program::Ast.Module =
@@ -46,21 +59,88 @@ Extend = module where [
   private readGrammar grammars::List<String> =
     List.foldl (name syntax -> syntax |> Eval.andThen (s -> call name [s])) (global "Syntax.standard") grammars |> Eval.andThen (syntax ->
       call "Syntax.shapes" [syntax] |> Eval.andThen Eval.toList |> Eval.andThen (Eval.mapE Eval.strings)
-        |> Eval.map (shapes -> Util.pair syntax shapes));
+        |> Eval.andThen (shapes -> call "Syntax.isLanguage" [syntax]
+          |> Eval.map (answer -> ({ words = shapes, value = syntax, isLanguage = answer == Eval.VBool True } :: Grammar))));
 
-  private evaluated grammars::List<String> at::Span templates::Map<Int, Ast.Expr> start::St =
+  private evaluated grammars::List<String> at::Span templates::Map<Int, Ast.Expr> start::St readBody =
     let result = PartialEval.attempt PartialEval.globalBudget (readGrammar grammars) start in
     match result.first [
       PartialEval.Done read ->
-        match problems at read.second [
+        match problems at read.words ++ (if read.isLanguage && List.length read.words > 0 then [formsInLanguage at] else []) [
           [] ->
-            let ready = ({ templates = templates, syntax = read.first, state = result.second, order = List.map firstWord read.second } :: Ready) in
-            Ok ({ words = wordsOf read.second, expand = expandModule ready } :: Modules.Extension);
+            let ready = ({ templates = templates, syntax = read.value, state = result.second, order = List.map firstWord read.words, place = _ _ -> Nothing } :: Ready) in
+            Ok ({
+              words = wordsOf read.words, expand = expandModule ready,
+              language = if read.isLanguage then Just (Modules.Language (readBody ready)) else Nothing
+            } :: Modules.Extension);
           ds -> Err ds
         ];
       PartialEval.GaveUp reason -> Err [Diagnostics.error "GRAMMAR DID NOT FINISH" at "I could not compute this grammar:"
         [Diagnostics.Text "I gave up {PartialEval.gaveUpText reason}."] Nothing];
       PartialEval.Crashed message -> Err [Diagnostics.error "GRAMMAR CRASHED" at "Computing this grammar fails:" [Diagnostics.Text message] Nothing]
+    ];
+
+  private formsInLanguage at::Span =
+    Diagnostics.error "SYNTAX COLLISION" at "This grammar adds forms to a language that reads its own text:"
+      [Diagnostics.Text "The language decides everything in the module, so the forms could never be used."] Nothing;
+
+  private readLanguage reader::String assembly::Maybe<List<Int>> ready::Ready body::Modules.Body k world::World =
+    let inEvaluator = PartialEval.attempt PartialEval.testBudget (call reader [Eval.VStr body.bodyText] |> Eval.andThen (languageResult ready body)) ready.state in
+    match assembly [
+      Nothing -> k (languageOutcome body inEvaluator.first) world;
+      Just bytes -> Loader.run bytes reader body.bodyText languageLimit (answer ->
+        match answer [
+          Nothing -> k (languageOutcome body inEvaluator.first);
+          Just (Err message) -> k (Err [languageCrash body message]);
+          Just (Ok text) ->
+            let decoded = PartialEval.attempt PartialEval.testBudget (languageResult ready body (Encoded.value text)) ready.state in
+            k (languageOutcome body decoded.first)
+        ]) world
+    ];
+
+  private wholeBody body::Modules.Body =
+    let start = Diagnostics.pos body.bodyLine body.bodyColumn in
+    Diagnostics.point body.bodyFile start;
+
+  private languageCrash body::Modules.Body message::String =
+    Diagnostics.error "LANGUAGE CRASHED" (wholeBody body) "The language of this module could not read it:"
+      [Diagnostics.Text (if String.startsWith "gave up: " message then "It gave up {String.slice 9 1000000 message}." else message)] (Just "This is a problem in the language, not in the code that uses it.");
+
+  private languageOutcome body::Modules.Body outcome =
+    match outcome [
+      PartialEval.Done result -> result;
+      PartialEval.GaveUp reason -> Err [languageCrash body ("gave up: " ++ PartialEval.gaveUpText reason)];
+      PartialEval.Crashed message -> Err [languageCrash body message]
+    ];
+
+  private languageResult ready::Ready body::Modules.Body result::Value =
+    let place = placeIn body (lineStarts (String.codePoints body.bodyText) 0 [0]) in
+    match result [
+      Eval.VData 0 _ [xs] _ -> definitions { ready | place = from to -> Just (Diagnostics.span body.bodyFile (place from) (place to)) } [] (wholeBody body) xs |> Eval.map Ok;
+      Eval.VData _ _ [p] _ -> Eval.whnf p |> Eval.andThen (w ->
+        match w [
+          Eval.VData _ _ [offset, message] _ -> Eval.int offset |> Eval.andThen (n -> Eval.str message |> Eval.map (text ->
+            Err [Diagnostics.error "LANGUAGE PROBLEM" (Diagnostics.point body.bodyFile (place n)) "The language of this module cannot read this:" [Diagnostics.Text text] Nothing]));
+          _ -> Eval.crash "The language did not give a problem."
+        ]);
+      _ -> Eval.crash "The language did not give a Result."
+    ];
+
+  private lineStarts codes::List<Int> offset::Int found::List<Int> =
+    match codes [
+      [] -> found;
+      [10, ...rest] -> lineStarts rest (offset + 1)! (List.cons (offset + 1)! found);
+      [_, ...rest] -> lineStarts rest (offset + 1)! found
+    ];
+
+  private placeIn body::Modules.Body starts::List<Int> offset::Int =
+    match starts [
+      [start, ...earlier] ->
+        if start > offset && List.length earlier > 0 then placeIn body earlier offset
+        else
+          let line = List.length earlier in
+          Diagnostics.pos (body.bodyLine + line) (offset - start + (if line == 0 then body.bodyColumn else 1));
+      [] -> Diagnostics.pos body.bodyLine body.bodyColumn
     ];
 
   private wordsOf shapes::List<List<String>> =
@@ -239,9 +319,12 @@ Extend = module where [
 
   private readDeclarations ready::Ready parts::List<Template.Hole> at::Span output::Value =
     match output [
-      Eval.VData 1 _ [xs] _ -> Eval.toList xs |> Eval.andThen (Eval.mapE (x -> Eval.whnf x |> Eval.andThen (readDeclaration ready parts at)));
+      Eval.VData 1 _ [xs] _ -> definitions ready parts at xs;
       _ -> Eval.crash "The syntax gave an expression where the code needs definitions."
     ];
+
+  private definitions ready::Ready parts::List<Template.Hole> at::Span xs::Value =
+    Eval.toList xs |> Eval.andThen (Eval.mapE (x -> Eval.whnf x |> Eval.andThen (readDeclaration ready parts at)));
 
   private readDeclaration ready::Ready parts::List<Template.Hole> at::Span v::Value =
     match v [
@@ -348,6 +431,9 @@ Extend = module where [
           Eval.toList args |> Eval.andThen (Eval.mapE (readType ready parts at)) |> Eval.map (ts ->
             Template.Typ (Ast.TName (Ast.name ("." ++ text) at) ts at)));
         Eval.VData 9 _ [n] _ -> Eval.str n |> Eval.andThen (text -> namedCode text at) |> Eval.andThen asFresh |> Eval.map Template.Code;
+        Eval.VData 11 _ [n] _ -> Eval.int n |> Eval.map (i -> Template.Code (if i < 0 then Ast.ENeg (Ast.EInt (0 - i) at) at else Ast.EInt i at));
+        Eval.VData 10 _ [from, to, inner] _ -> Eval.int from |> Eval.andThen (a -> Eval.int to |> Eval.andThen (b ->
+          readCode ready parts (Util.withDefault at (ready.place a b)) inner));
         _ -> Eval.crash "The syntax did not give any code."
       ]);
 
