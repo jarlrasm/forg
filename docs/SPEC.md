@@ -620,6 +620,7 @@ unless syntax::Syntax =
 | `Expr` | an expression |
 | `Name` | a name, which can be put in a quote as an expression and as a pattern |
 | `Pattern` | a pattern |
+| `Type`, `TypeName` | a type, and a name with a capital letter |
 | `Word "then"`, `Word "<-"` | that word or symbol. A symbol cannot come right after an `Expr` |
 | `Block [option "bind" [ … ], …]` | `[ item; item ]`, where each item is one of the options. They are tried in order |
 | `Commas [ … ]` | one or more items with commas between them |
@@ -647,6 +648,41 @@ A form is used like `if` and `match`: as an operand it needs parentheses, as in 
 - `quote` directly before `[` always starts a quote. To call a function named `quote` with a list, write `quote ([1, 2])`.
 - A quote sees its own names, top-level names (`private` ones too) and built-in functions. Any other name is an error in
   the quote. It cannot contain a module or another quote.
+
+**Operators.** `Syntax.operator` adds an infix operator. `Left` and `Right` say how it groups, with a precedence from 0 to 9
+on the same scale as the built-in ones: `before` 0, `&` 1, `|>` 2, `>>` 3, `||` 4, `&&` 5, comparison 6, `++` 7, `+ -` 8 and
+`* / %` 9.
+
+```
+orElse syntax::Syntax =
+  syntax |> Syntax.operator "<|>" (Syntax.Right 4) (left right ->
+    Ok (quote [ match $left [ Just x -> Just x; Nothing -> $right ] ]));
+```
+
+An operator is read as the longest run of symbols, so `a <|> -b` needs the space. It cannot start with `!`, `?` or `.`.
+
+**Definitions.** `Syntax.declaration` adds a form at the top level of a module. It gives a list of definitions: `Value`,
+`RecordType`, `SumType` or `Implicit`. They are added to the module and can never replace a definition, so two with the
+same name are the usual error. The number of fields varies, so this code is built with functions and not in a quote:
+
+| Code | Gives |
+|---|---|
+| `Syntax.text part` | the text of a name, for example to make a new name |
+| `Text "a"` | a string literal |
+| `Named "userToJson"` | a name that the user's code can see and use |
+| `Fresh "value"` | a name that no other code can use |
+| `Field code name`, `Record entries`, `Typed code type` | `code.name`, `{ name = … }` and `(code :: type)` |
+| `TypeNamed "Json.ToJson" [type]` | a type, looked up as in a quote |
+
+`lib/JsonRecord.forg` uses this to define a record type together with its `Json.ToJson` and `Json.FromJson`:
+
+```
+json record User [ name::String; age::Int ];
+```
+
+**Replacing syntax.** `syntax |> Syntax.replace Mine.loudIf` is the only way to change what something means. It can replace a
+form that the grammar already has, `if`, `match`, `let`, `try` and the operators except `before`. If there is nothing to
+replace, it is the error `NOTHING TO REPLACE`. Libraries and the grammar itself are read without it.
 
 **Guarantees.** A syntax produces ordinary forg code, which then goes through every check: names, types, exhaustive
 `match`, World and targets. A hosted language gets these guarantees, but forg does not check that language's own
@@ -682,7 +718,8 @@ generated code can use them. The `grammar` of a module is called with the result
 
 **Not implemented yet:**
 - `grammar` in the project file, signing, `expand` and `forg expand`.
-- Operators, declarations, `Syntax.replace` and other languages.
+- Other languages.
+- `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
 - A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
   another quote in the same grammar. The result is type-checked like all other code.

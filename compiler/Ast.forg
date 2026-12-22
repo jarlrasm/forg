@@ -41,7 +41,7 @@ Ast = module where [
     | ESplice Expr Span
     | EForm Name List<FormPart> Span;
 
-  FormPart = type | FExpr Expr | FPattern Pattern | FItems List<FormItem>;
+  FormPart = type | FExpr Expr | FPattern Pattern | FType TypeExpr | FItems List<FormItem>;
 
   FormItem = type itemOption::String, itemParts::List<FormPart>;
 
@@ -89,6 +89,7 @@ Ast = module where [
     | DSigDecl SigDecl
     | DImport DotnetImport
     | DModuleImport ModuleImport
+    | DForm Name List<FormPart> Span
     | DTest String Span Expr Span;
 
   Module = type moduleName::Name, decls::List<Decl>;
@@ -193,6 +194,7 @@ Ast = module where [
       DSigDecl s -> s.sigSpan;
       DImport i -> i.importSpan;
       DModuleImport i -> i.moduleImportSpan;
+      DForm _ _ s -> s;
       DTest _ _ _ s -> s
     ]
 ]

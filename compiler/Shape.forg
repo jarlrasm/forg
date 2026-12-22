@@ -5,12 +5,34 @@ Shape = module where [
     | Expr
     | Name
     | Pattern
+    | Type
+    | TypeName
     | Word String
     | Block List<Option>
     | Commas List<Shape>
     | Optional List<Shape>;
 
   Option = type optionName::String, optionShapes::List<Shape>;
+
+  Kind = type | Expression | Declaration | Operator Bool Int | UnknownKind;
+
+  Form = type word::String, kind::Kind, replaces::Bool, shapes::List<Shape>;
+
+  readForm tokens::List<String> =
+    match tokens [
+      [word, kind, status, ...rest] ->
+        ({ word = after wordPrefix word, kind = kindOf (String.split ":" kind), replaces = status == "replaces", shapes = read rest } :: Form);
+      _ -> ({ word = "", kind = UnknownKind, replaces = False, shapes = [] } :: Form)
+    ];
+
+  private kindOf parts::List<String> =
+    match parts [
+      ["expression"] -> Expression;
+      ["declaration"] -> Declaration;
+      ["left", n] -> Operator False (Util.withDefault (-1) (String.toInt n));
+      ["right", n] -> Operator True (Util.withDefault (-1) (String.toInt n));
+      _ -> UnknownKind
+    ];
 
   Reading<a> = type | Reading a List<String>;
 
@@ -27,6 +49,8 @@ Shape = module where [
       ["end", ...rest] -> Reading (List.reverse done) rest;
       ["expr", ...rest] -> shapesFrom rest (List.cons Expr done);
       ["name", ...rest] -> shapesFrom rest (List.cons Name done);
+      ["type", ...rest] -> shapesFrom rest (List.cons Type done);
+      ["typename", ...rest] -> shapesFrom rest (List.cons TypeName done);
       ["pattern", ...rest] -> shapesFrom rest (List.cons Pattern done);
       ["block", ...rest] -> match optionsFrom rest ([]) [ Reading options left -> shapesFrom left (List.cons (Block options) done) ];
       ["commas", ...rest] -> match shapesFrom rest ([]) [ Reading inner left -> shapesFrom left (List.cons (Commas inner) done) ];
@@ -98,6 +122,8 @@ Shape = module where [
       Expr -> "an `Expr`";
       Name -> "a `Name`";
       Pattern -> "a `Pattern`";
+      Type -> "a `Type`";
+      TypeName -> "a `TypeName`";
       Word w -> "the symbol `{w}`";
       Block _ -> "a `Block`";
       Commas _ -> "a `Commas`";
@@ -108,6 +134,7 @@ Shape = module where [
     match shape [
       Expr -> startsLikeCode following || isSymbolWord following;
       Pattern -> startsLikePattern following;
+      Type -> startsLikeCode following || isSymbolWord following;
       Commas inner -> lastClashes inner following;
       Optional inner -> lastClashes inner following;
       _ -> False
@@ -123,6 +150,8 @@ Shape = module where [
       Expr -> True;
       Name -> True;
       Pattern -> True;
+      Type -> True;
+      TypeName -> True;
       Commas [first, ..._] -> startsLikeCode first;
       _ -> False
     ];

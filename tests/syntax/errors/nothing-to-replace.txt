@@ -1,0 +1,13 @@
+-- NOTHING TO REPLACE --------------- tests/syntax/errors/nothing-to-replace.forg
+
+This grammar replaces `twice`, but there is no such syntax to replace:
+
+4│   grammar syntax = syntax |> Syntax.replace Control.twice;
+     ^^^^^^^
+
+I can replace forms that the grammar already has, the expressions `if`, `match`,
+`let` and `try`, and the operators in forg except `before`.
+
+Hint: Leave out `Syntax.replace` to add it as new syntax.
+
+Found 1 error.

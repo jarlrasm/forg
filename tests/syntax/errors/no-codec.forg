@@ -1,0 +1,7 @@
+NoCodec = module where [
+  import JsonRecord;
+  grammar syntax = syntax |> JsonRecord.notation;
+  Secret = type code::Int;
+  json record User [ name::String; secret::Secret ];
+  main world::World = Console.print "" world
+]

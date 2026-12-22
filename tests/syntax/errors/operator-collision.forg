@@ -1,0 +1,5 @@
+OperatorCollision = module where [
+  import Symbols;
+  grammar syntax = syntax |> Symbols.joined;
+  main world::World = Console.print "" world
+]

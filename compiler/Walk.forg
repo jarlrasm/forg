@@ -64,6 +64,7 @@ Walk = module where [
     match p [
       Ast.FExpr e -> match step e state [ Walked x after -> Walked (Ast.FExpr x) after ];
       Ast.FPattern q -> match pattern step q state [ Walked x after -> Walked (Ast.FPattern x) after ];
+      Ast.FType _ -> Walked p state;
       Ast.FItems items -> many (formItem step) Ast.FItems items state
     ];
 
@@ -105,6 +106,7 @@ Walk = module where [
     match d [
       Ast.DValue v -> match value step v state [ Walked x after -> Walked (Ast.DValue x) after ];
       Ast.DTest name nameSpan e s -> match step e state [ Walked x after -> Walked (Ast.DTest name nameSpan x s) after ];
+      Ast.DForm word parts s -> many (formPart step) (xs -> Ast.DForm word xs s) parts state;
       _ -> Walked d state
     ]
 ]

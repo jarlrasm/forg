@@ -29,6 +29,12 @@ Parse = module where [
       Err _ -> Nothing
     ];
 
+  isUpperName word::String =
+    match String.codePoints word [
+      [c, ...rest] -> isUpper c && List.length (List.filter isIdent rest) == List.length rest;
+      [] -> False
+    ];
+
   isName word::String =
     match String.codePoints word [
       [c, ...rest] -> isLower c && List.length (List.filter isIdent rest) == List.length rest;
@@ -303,7 +309,24 @@ Parse = module where [
 
   private application allowList::Bool = map2 foldApps (postfixed allowList) (many (postfixed allowList));
 
-  private operator =
+  Operator = type operatorName::Ast.Name, strength::Int, isRight::Bool, isCustom::Bool;
+
+  builtinOperators = ["|>", ">>", "++", "&&", "||", "==", "!=", "<=", ">=", "-", "&", "<", ">", "+", "*", "/", "%"];
+
+  private builtin n::Ast.Name = ({ operatorName = n, strength = precedence n.text, isRight = rightAssoc n.text, isCustom = False } :: Operator);
+
+  private customOperator =
+    Parsec.withWords (located (attempt (chars (many1Codes "" Shape.isSymbolCode) |> andThen (symbol ->
+      Parsec.wordShape symbol |> andThen (tokens ->
+        match (Shape.readForm tokens).kind [
+          Shape.Operator isRight strength -> lexeme (succeed (sp ->
+            ({ operatorName = Ast.name symbol sp, strength = strength, isRight = isRight, isCustom = True } :: Operator)));
+          _ -> Parsec.never
+        ])))));
+
+  private operator = customOperator |> orElse (map builtin builtinOperator) |> label "an operator";
+
+  private builtinOperator =
     located (map Ast.name (lexeme (choice [
       attempt (string "|>"),
       attempt (string ">>"),
@@ -323,7 +346,7 @@ Parse = module where [
       string "*",
       string "/",
       string "%"
-    ]))) |> label "an operator";
+    ])));
 
   private precedence op::String =
     match op [
@@ -344,17 +367,19 @@ Parse = module where [
 
   private rightAssoc op::String = op == "before" || op == "||" || op == "&&" || op == "++";
 
-  Operation = type | Operation Ast.Name Ast.Expr;
+  Operation = type | Operation Operator Ast.Expr;
 
   Climbed = type | Climbed Ast.Expr List<Operation>;
 
-  private binOp op::Ast.Name l::Ast.Expr r::Ast.Expr = Ast.EBinOp op l r (Diagnostics.union (Ast.exprSpan l) (Ast.exprSpan r));
+  private binOp op::Operator l::Ast.Expr r::Ast.Expr =
+    let whole = Diagnostics.union (Ast.exprSpan l) (Ast.exprSpan r) in
+    if op.isCustom then Ast.EForm op.operatorName [Ast.FExpr l, Ast.FExpr r] whole else Ast.EBinOp op.operatorName l r whole;
 
   private climb lhs::Ast.Expr minPrec::Int input::List<Operation> =
     match input [
       [Operation op rhs, ...tail] ->
-        if precedence op.text >= minPrec then
-          match climbRight rhs (precedence op.text) tail [
+        if op.strength >= minPrec then
+          match climbRight rhs op.strength tail [
             Climbed right rest -> climb (binOp op lhs right) minPrec rest
           ]
         else Climbed lhs input;
@@ -364,8 +389,8 @@ Parse = module where [
   private climbRight rhs::Ast.Expr prec::Int input::List<Operation> =
     match input [
       [Operation op2 _, ..._] ->
-        let p2 = precedence op2.text in
-        if p2 > prec || (p2 == prec && rightAssoc op2.text) then
+        let p2 = op2.strength in
+        if p2 > prec || (p2 == prec && op2.isRight) then
           match climb rhs (if p2 > prec then prec + 1 else prec) input [
             Climbed right rest -> climbRight right prec rest
           ]
@@ -451,6 +476,8 @@ Parse = module where [
     match shape [
       Shape.Name -> map (n -> Ast.FExpr (Ast.EVar n)) lowerIdent;
       Shape.Pattern -> map Ast.FPattern pattern;
+      Shape.Type -> map Ast.FType typeExpr;
+      Shape.TypeName -> map (n -> Ast.FExpr (Ast.ECon n)) upperIdent;
       Shape.Block options -> map Ast.FItems (bracketBlock (formOptions options));
       Shape.Commas inner -> map Ast.FItems (sepBy1 (formItem "" inner) comma);
       Shape.Optional inner -> map (found -> Ast.FItems (Util.maybeToList found)) (optional (formItem "" inner));
@@ -479,14 +506,21 @@ Parse = module where [
       [shape, ...rest] -> throughWord rest (List.cons shape done)
     ];
 
-  private formShape word::String = Parsec.wordShape word |> andThen (shape -> match shape [ [] -> Parsec.never; _ -> succeed (Shape.read (Util.drop 1 shape)) ]);
+  private formShapes kind::Shape.Kind word::String =
+    Parsec.wordShape word |> andThen (tokens ->
+      let form = Shape.readForm tokens in
+      if form.kind == kind then succeed form.shapes else Parsec.never);
 
-  private formStart =
-    attempt (located (map Ast.name (lexeme lowerRaw)) |> andThen (n::Ast.Name -> formShape n.text |> map (shape -> Util.pair n shape)));
+  private formStart kind::Shape.Kind =
+    attempt (located (map Ast.name (lexeme lowerRaw)) |> andThen (n::Ast.Name -> formShapes kind n.text |> map (shapes -> Util.pair n shapes)));
 
-  private formExpr =
-    Parsec.withWords (located (formStart |> andThen (start::Util.Pair<Ast.Name, List<Shape>> ->
-      formPieces start.second [] |> map (Ast.EForm start.first) |> context "the syntax `{start.first.text}`")));
+  private formOf pieces kind::Shape.Kind build =
+    Parsec.withWords (located (formStart kind |> andThen (start::Util.Pair<Ast.Name, List<Shape>> ->
+      pieces start.second [] |> map (build start.first) |> context "the syntax `{start.first.text}`")));
+
+  private formExpr = formOf formPieces Shape.Expression Ast.EForm;
+
+  private formDecl = formOf formPieces Shape.Declaration Ast.DForm;
 
   private expr = choice [formExpr, lambda, ifExpr, matchExpr, letExpr, tryExpr, moduleExpr, opExpr True];
 
@@ -606,7 +640,7 @@ Parse = module where [
   private moduleParser =
     map2 (n ds -> ({ moduleName = n, decls = ds } :: Ast.Module))
       (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where"))
-      (bracketBlock decl |> skip eof);
+      (bracketBlock (formDecl |> orElse decl) |> skip eof);
 
   private grammarDecl =
     attempt (Parsec.lookahead (keyword "grammar")) |> next valueDecl |> skip (semi |> orElse (sym "]"));

@@ -1,0 +1,6 @@
+NothingToReplace = module where [
+  import Control;
+  import Syntax;
+  grammar syntax = syntax |> Syntax.replace Control.twice;
+  main world::World = Console.print "" world
+]

@@ -53,7 +53,7 @@ Template = module where [
   fill holes::Map<Int, Hole> at::Maybe<Span> body::Ast.Expr =
     close ({ holes = holes, at = at } :: Filling) Set.empty body;
 
-  Hole = type | Code Ast.Expr | Pat Ast.Pattern;
+  Hole = type | Code Ast.Expr | Pat Ast.Pattern | Typ Ast.TypeExpr;
 
   Filling = type holes::Map<Int, Hole>, at::Maybe<Span>;
 

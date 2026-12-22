@@ -1,0 +1,12 @@
+Operators = module where [
+  import Symbols;
+
+  grammar syntax = syntax |> Symbols.orElse |> Symbols.power;
+
+  test "a custom operator uses its precedence" = 1 + 2 ** 3 == 9;
+  test "left associative" = 2 ** 3 ** 2 == 64;
+
+  first = Nothing <|> Just 2 <|> Just 3;
+
+  main world::World = Console.print "{first} {2 * 2 ** 2} {-2 ** 2}" world
+]

@@ -390,6 +390,7 @@ Modules = module where [
         Ast.DSigDecl s -> [Ast.DSigDecl { s | sigName = top s.sigName, members = List.map (m::Ast.Member -> { m | memberType = ty m.memberType }) s.members }];
         Ast.DTest name nameSpan body sp -> [Ast.DTest name nameSpan (renameExpr r locals types body) sp];
         Ast.DImport _ -> [d];
+        Ast.DForm _ _ _ -> [d];
         Ast.DModuleImport _ -> []
       ]) ds;
 

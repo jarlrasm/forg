@@ -1,5 +1,29 @@
 Syntax = module where [
-  Code = type | Part Int | Template Int List<Code> | Group List<Item>;
+  Code = type
+    | Part Int String
+    | Template Int List<Code>
+    | Group List<Item>
+    | Named String
+    | Text String
+    | Field Code Code
+    | Record List<Entry>
+    | Typed Code Code
+    | TypeNamed String List<Code>
+    | Fresh String;
+
+  Entry = type entryName::Code, entryCode::Code;
+
+  Declaration = type
+    | Value Code Code
+    | RecordType Code List<Entry>
+    | SumType Code List<Constructor>
+    | Implicit Code Code List<Entry>;
+
+  Constructor = type constructorName::Code, constructorFields::List<Code>;
+
+  Output = type | Expression Code | Declarations List<Declaration>;
+
+  Side = type | Left Int | Right Int;
 
   Item = type option::String, parts::List<Code>;
 
@@ -7,6 +31,8 @@ Syntax = module where [
     | Expr
     | Name
     | Pattern
+    | Type
+    | TypeName
     | Word String
     | Block List<Option>
     | Commas List<Piece>
@@ -14,14 +40,50 @@ Syntax = module where [
 
   Option = type optionName::String, optionPieces::List<Piece>;
 
-  Form = type word::String, pieces::List<Piece>, expand::(List<Code> -> Result<Code, String>);
+  Form = type word::String, kind::String, replaces::Bool, pieces::List<Piece>, expand::(List<Code> -> Result<Output, String>);
 
   Syntax = type forms::List<Form>;
 
   standard = ({ forms = [] } :: Syntax);
 
   form word::String pieces::List<Piece> expand::(List<Code> -> Result<Code, String>) syntax::Syntax =
-    { syntax | forms = syntax.forms ++ [({ word = word, pieces = pieces, expand = expand } :: Form)] };
+    adding word "expression" pieces (expression expand) syntax;
+
+  operator symbol::String side::Side expand::(Code -> Code -> Result<Code, String>) syntax::Syntax =
+    adding symbol (sideText side) [] (parts ->
+      match parts [
+        [left, right] -> expression (_ -> expand left right) parts;
+        _ -> Err "An operator needs two sides."
+      ]) syntax;
+
+  declaration word::String pieces::List<Piece> expand::(List<Code> -> Result<List<Declaration>, String>) syntax::Syntax =
+    adding word "declaration" pieces (parts -> match expand parts [ Ok ds -> Ok (Declarations ds); Err message -> Err message ]) syntax;
+
+  replace notation::(Syntax -> Syntax) syntax::Syntax = List.foldl replacing syntax (notation standard).forms;
+
+  private replacing new::Form syntax::Syntax =
+    if List.length (List.filter (f::Form -> f.word == new.word) syntax.forms) > 0
+    then { syntax | forms = List.map (f::Form -> if f.word == new.word then new else f) syntax.forms }
+    else { syntax | forms = syntax.forms ++ [{ new | replaces = True }] };
+
+  private expression expand parts::List<Code> = match expand parts [ Ok code -> Ok (Expression code); Err message -> Err message ];
+
+  private sideText side::Side = match side [ Left n -> "left:{n}"; Right n -> "right:{n}" ];
+
+  private adding word::String kind::String pieces::List<Piece> expand::(List<Code> -> Result<Output, String>) syntax::Syntax =
+    { syntax | forms = syntax.forms ++ [({ word = word, kind = kind, replaces = False, pieces = pieces, expand = expand } :: Form)] };
+
+  text code::Code =
+    match code [
+      Part _ name -> name;
+      Named name -> name;
+      Text content -> content;
+      _ -> ""
+    ];
+
+  entry name::Code code::Code = ({ entryName = name, entryCode = code } :: Entry);
+
+  constructor name::Code fields::List<Code> = ({ constructorName = name, constructorFields = fields } :: Constructor);
 
   option name::String pieces::List<Piece> = ({ optionName = name, optionPieces = pieces } :: Option);
 
@@ -31,7 +93,7 @@ Syntax = module where [
       _ -> []
     ];
 
-  shapes syntax::Syntax = List.map (f::Form -> List.cons ("word:" ++ f.word) (tokensOf f.pieces)) syntax.forms;
+  shapes syntax::Syntax = List.map (f::Form -> ["word:" ++ f.word, f.kind, if f.replaces then "replaces" else "new"] ++ tokensOf f.pieces) syntax.forms;
 
   private tokensOf pieces::List<Piece> = joined (List.map tokens pieces);
 
@@ -42,6 +104,8 @@ Syntax = module where [
       Expr -> ["expr"];
       Name -> ["name"];
       Pattern -> ["pattern"];
+      Type -> ["type"];
+      TypeName -> ["typename"];
       Word w -> ["word:" ++ w];
       Block options -> ["block"] ++ joined (List.map (o::Option -> ["option:" ++ o.optionName] ++ tokensOf o.optionPieces ++ ["end"]) options) ++ ["end"];
       Commas inner -> ["commas"] ++ tokensOf inner ++ ["end"];
