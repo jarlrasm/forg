@@ -83,6 +83,9 @@ syntax. Build it with the F# compiler, and again whenever `compiler/` or `src/Fo
 dotnet run --project src/forg -- build compiler/Forgc.forg -I lib -o out/forgc
 ```
 
+`compiler/` also has a `Project.forg`, so once `forgc` is installed, `cd compiler && forgc check` checks the compiler
+with itself.
+
 To run it as `forgc` from any folder, save this as `~/.local/bin/forgc`, with the path to your copy of this
 repository, and make it executable with `chmod +x ~/.local/bin/forgc`:
 

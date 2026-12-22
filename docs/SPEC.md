@@ -1315,6 +1315,8 @@ Project = module where [
   packages. A file outside the folder does not.
 - `-I` and `--grammar` still work, and `--grammar` replaces the grammar in the project file.
 - `kind = Wrapper`, `native` and `git` are the error `NOT SUPPORTED YET`.
+- `compiler/` is a project itself (`compiler/Project.forg`, with `path "../lib"`), so `forgc check` and `forgc build` work in
+  that folder. The F# compiler does not read project files, so it still builds forgc with `-I lib`.
 - `compiler/Packages.forg` reads the project file. `Check.projectTarget` is the target it is checked for, where `main` can be a
   string and no effect that needs a host exists.
 

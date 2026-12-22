@@ -919,6 +919,7 @@ let private filesIn (dirs: string list) =
     dirs
     |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
     |> List.map (fun f -> f.Replace('\\', '/'))
+    |> List.filter (fun f -> Path.GetFileName f <> "Project.forg")
 
 let private usesCustomSyntax (file: string) = (File.ReadAllText file).Contains "import Syntax"
 

@@ -1,0 +1,8 @@
+Project = module where [
+  name    = "forg/forgc";
+  version = "0.1.0";
+  kind    = App;
+  targets = [DotNet, Wasi];
+  main    = "Forgc.forg";
+  deps    = [path "../lib"]
+]
