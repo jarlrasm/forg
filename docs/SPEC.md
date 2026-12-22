@@ -1379,6 +1379,16 @@ forg why <package>                why the package is included, and whether it is
 - **Error recovery in the parser:** handled when the LSP is built.
 - **Libraries:** versioning follows the packages (§13.6).
 - **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
+- **Sugar for continuations:** a `do [ … ]` block where `x <- eff; rest` means `eff (x -> rest)`, `e; rest` means
+  `e wait rest`, and a last value `v` means `k v`, so the block is an `Eff<a>`. `a <- e1 and b <- e2; rest` would
+  start both and go on when both are done. It works with `try`/`?` as it is. It is to be tried first as a library
+  grammar (§8.3), checked with `forgc expand`, and compared by rewriting `tests/servers/http.forg` with it before it
+  goes into the core language.
+- **Effect graph dump on wasm:** `--dump-graph` only works on .NET. Both wasm runtimes need it in the same text
+  format, one block per call (§5.8). That means a node id and a label such as `Console.print` in each node, a
+  record where nodes and dependencies are made, output on stderr at the end, and a way to turn it on (WASI
+  `environ_get` for `FORG_DUMP_GRAPH`, or a build flag). A test would compare the graph of one program on .NET,
+  wasmtime and Node, apart from the node ids. The dump is also what a graph visualization (§12) would read.
 
 ---
 
