@@ -2419,8 +2419,9 @@ The milestones:
   grammar and its first target, as `forgc check` does; otherwise with the libraries given by `-I`. If the project
   file has errors, it says so on stderr and goes on without it. Relative paths in answers (a definition in a
   package) are made absolute with the folder from `initialize` (`rootUri`, or the first of `workspaceFolders`).
-- **Deviations:** Only the document's own diagnostics are published, not those of the files it imports. Columns are
-  code points, not UTF-16 units as the protocol says, so they differ after characters outside the BMP. Compile-time
+- **Columns** are UTF-16 units, as the protocol says. The server turns them into code points with the text of the open
+  document. In a file that is not open, a character outside the BMP still counts as one unit.
+- **Deviations:** Only the document's own diagnostics are published, not those of the files it imports. Compile-time
   tests do not run.
 - **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
   fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.

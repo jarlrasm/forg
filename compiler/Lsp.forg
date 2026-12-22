@@ -122,7 +122,8 @@ Lsp = module where [
     let uri = textAt ["textDocument", "uri"] params in
     let file = pathOf uri in
     let source = Util.withDefault "" (Map.get uri session.documents) in
-    let loc = Query.location file (intAt ["position", "line"] params + 1) (intAt ["position", "character"] params + 1) in
+    let line = intAt ["position", "line"] params + 1 in
+    let loc = Query.location file line (codePointColumn (lineOf source line) (intAt ["position", "character"] params)) in
     match method [
       "initialize" -> respond id capabilities world wait k { session | root = rootOf params };
       "shutdown" -> respond id Json.JNull world wait k session;
@@ -133,12 +134,14 @@ Lsp = module where [
         ]) wait k session) world;
       "textDocument/definition" -> services.define loc source (answer ->
         respond id (match answer [
-          Just (Query.Defined d) -> object [entry "uri" (Json.JString (uriOf (absolute session.root d.defSpan.file))), entry "range" (range d.defSpan)];
+          Just (Query.Defined d) ->
+            let target = uriOf (absolute session.root d.defSpan.file) in
+            object [entry "uri" (Json.JString target), entry "range" (range (Util.withDefault "" (Map.get target session.documents)) d.defSpan)];
           _ -> Json.JNull
         ]) wait k session) world;
       "textDocument/formatting" -> respond id (Json.JArray (formatting file source)) world wait k session;
       "textDocument/documentSymbol" ->
-        respond id (Json.JArray (List.map documentSymbol (Query.symbolsOf (Parse.parsePartial Map.empty file source).partialModule))) world wait k session;
+        respond id (Json.JArray (List.map (documentSymbol source) (Query.symbolsOf (Parse.parsePartial Map.empty file source).partialModule))) world wait k session;
       _ -> failWith id (-32601) "forgc does not handle {method}." world wait k session
     ];
 
@@ -159,18 +162,38 @@ Lsp = module where [
 
   private changed services::Services session::Session uri::String text::String k world::World =
     let next = { session | documents = Map.insert uri text session.documents } in
-    services.diagnose (pathOf uri) text (ds -> publish uri (List.filter (d::Diagnostic -> d.span.file == pathOf uri) ds) wait k next) world;
+    services.diagnose (pathOf uri) text (ds -> publishIn text uri (List.filter (d::Diagnostic -> d.span.file == pathOf uri) ds) wait k next) world;
 
-  private publish uri::String ds::List<Diagnostic> =
-    notify "textDocument/publishDiagnostics" (object [entry "uri" (Json.JString uri), entry "diagnostics" (Json.JArray (List.map diagnostic ds))]);
+  private publish uri::String ds::List<Diagnostic> = publishIn "" uri ds;
 
-  private position line::Int column::Int = object [entry "line" (number (Util.max 0 (line - 1))), entry "character" (number (Util.max 0 (column - 1)))];
+  private publishIn source::String uri::String ds::List<Diagnostic> =
+    notify "textDocument/publishDiagnostics" (object [entry "uri" (Json.JString uri), entry "diagnostics" (Json.JArray (List.map (diagnostic source) ds))]);
 
-  private range sp::Span = object [entry "start" (position sp.start.line sp.start.col), entry "end" (position sp.end.line sp.end.col)];
+  lineOf source::String line::Int = Util.withDefault "" (List.head (Util.drop (line - 1) (Util.lines source)));
 
-  private diagnostic d::Diagnostic =
+  utf16Column text::String column::Int =
+    List.foldl (c::Int n -> if c >= 65536 then n + 1 else n) (column - 1) (List.take (column - 1) (String.codePoints text));
+
+  codePointColumn text::String units::Int = codePointsWithin (String.codePoints text) units 1;
+
+  private codePointsWithin cs::List<Int> units::Int column::Int =
+    match cs [
+      [] -> column + Util.max 0 units;
+      [c, ...rest] -> if units <= 0 then column else codePointsWithin rest (units - (if c >= 65536 then 2 else 1)) (column + 1)
+    ];
+
+  test "a character outside the BMP counts as two UTF-16 units" = utf16Column "a\u{1F600}b" 3 == 3;
+
+  test "UTF-16 units after such a character map back to code points" = codePointColumn "a\u{1F600}b" 3 == 3;
+
+  private position source::String line::Int column::Int =
+    object [entry "line" (number (Util.max 0 (line - 1))), entry "character" (number (Util.max 0 (utf16Column (lineOf source line) column)))];
+
+  private range source::String sp::Span = object [entry "start" (position source sp.start.line sp.start.col), entry "end" (position source sp.end.line sp.end.col)];
+
+  private diagnostic source::String d::Diagnostic =
     object [
-      entry "range" (range d.span),
+      entry "range" (range source d.span),
       entry "severity" (number (if Diagnostics.isError d then 1 else 2)),
       entry "source" (Json.JString "forgc"),
       entry "code" (Json.JString d.title),
@@ -182,13 +205,13 @@ Lsp = module where [
     let hint = match d.hint [ Just h -> ["Hint: " ++ h]; Nothing -> [] ] in
     String.join "\n\n" (List.filter (t -> t != "") (List.cons d.intro paras ++ hint));
 
-  private documentSymbol x::Query.Symbol =
+  private documentSymbol source::String x::Query.Symbol =
     object [
       entry "name" (Json.JString x.symbolName),
       entry "kind" (number (symbolKind x.symbolKind)),
-      entry "range" (range x.symbolSpan),
-      entry "selectionRange" (range x.nameSpan),
-      entry "children" (Json.JArray (List.map documentSymbol x.symbolChildren))
+      entry "range" (range source x.symbolSpan),
+      entry "selectionRange" (range source x.nameSpan),
+      entry "children" (Json.JArray (List.map (documentSymbol source) x.symbolChildren))
     ];
 
   private symbolKind kind::String =
@@ -207,7 +230,7 @@ Lsp = module where [
     match Format.format file source [
       Ok result ->
         if result == source then []
-        else [object [entry "range" (object [entry "start" (position 1 1), entry "end" (position (List.length (Util.lines source) + 1) 1)]), entry "newText" (Json.JString result)]];
+        else [object [entry "range" (object [entry "start" (position source 1 1), entry "end" (position source (List.length (Util.lines source) + 1) 1)]), entry "newText" (Json.JString result)]];
       Err _ -> []
     ];
 
