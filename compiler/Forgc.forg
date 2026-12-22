@@ -122,7 +122,7 @@ Forgc = module where [
         Err message -> w -> Console.printError message w wait Process.exit 1
       ]) world;
 
-  private evalOptions o::Options = { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing };
+  private evalOptions o::Options = { o | target = if o.target == "" then "dotnet" else o.target, workspace = workspaceOf o.libraries Nothing };
 
   Base = type baseFile::String, baseText::String;
 

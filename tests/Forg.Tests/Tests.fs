@@ -644,25 +644,27 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
 
 let private httpServerSource = Path.Combine(dir "servers", "http.forg")
 
+let private runPageWith (harnessArgs: string list) (wasm: string) (pageArg: string) =
+    match findExe "node" with
+    | None -> None
+    | Some node ->
+        let psi = ProcessStartInfo(node)
+
+        for a in [ "--no-warnings"; Path.Combine(dir "browser", "harness.mjs") ] @ harnessArgs @ [ Path.ChangeExtension(wasm, ".mjs"); pageArg ] do
+            psi.ArgumentList.Add a
+
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        use p = Process.Start psi
+        let out = p.StandardOutput.ReadToEndAsync()
+        let err = p.StandardError.ReadToEndAsync()
+        p.WaitForExit()
+        Some(out.Result, err.Result, p.ExitCode)
+
+let private runPage = runPageWith []
+
 type Browser(output: Xunit.Abstractions.ITestOutputHelper) =
-    let runPage (wasm: string) (pageArg: string) =
-        match findExe "node" with
-        | None -> None
-        | Some node ->
-            let psi = ProcessStartInfo(node)
-
-            for a in [ "--no-warnings"; Path.Combine(dir "browser", "harness.mjs"); Path.ChangeExtension(wasm, ".mjs"); pageArg ] do
-                psi.ArgumentList.Add a
-
-            psi.UseShellExecute <- false
-            psi.RedirectStandardOutput <- true
-            psi.RedirectStandardError <- true
-            use p = Process.Start psi
-            let out = p.StandardOutput.ReadToEndAsync()
-            let err = p.StandardError.ReadToEndAsync()
-            p.WaitForExit()
-            Some(out.Result, err.Result, p.ExitCode)
-
     static member Names = sources "browser"
     static member ProgramNames = sources "programs"
 
@@ -1105,14 +1107,11 @@ type Bootstrap() =
         let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.dll"))
         Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
-let private simulatesAPage (source: string) = source.Contains "simulate" && source.Contains "Dom.app"
-
 type ForgcErrors() =
     static member Files =
         Directory.GetFiles("tests/errors", "*.forg")
         |> Array.sort
         |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import js"))
-        |> Array.filter (fun f -> not (simulatesAPage (File.ReadAllText f)))
         |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
 
     [<Theory>]

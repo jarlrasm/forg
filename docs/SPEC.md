@@ -2268,8 +2268,10 @@ Still different from §9.7 and §9.2:
 - **Few events:** Only `click` and `input` have handlers (`Html.onClick`, `Html.onInput`).
 - **Children by position:** There are no keys, so inserting at the front of a list changes every item after it.
 - **Messages are kept** in the log until the message list has read them.
-- **forgc:** The self-hosted compiler knows the types of `Dom.*` and `Html.*` (from the generated prelude), but has no
-  browser target, and its evaluator does not run them, so compile-time tests of pages only run in the F# compiler. `ForgcErrors` leaves such tests out.
+- **forgc:** The evaluator in `compiler/Eval.forg` runs `Dom.app`, `Dom.query`, `Node.setAttribute` and `Html.*` the
+  way `src/Forg.Runtime/Dom.cs` does, with the same `Render` and `Dom` events and the same error texts, so compile-time
+  tests of pages run in `forgc` too, and `ForgcErrors` checks `tests/errors/simulate-page-event.forg`.
+  `forgc eval --target browser` evaluates page code. `forgc` has no browser build yet.
   `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
 
 The milestones:
