@@ -1437,6 +1437,78 @@ type ReadEvalLoop() =
         Assert.True((code = 0), err)
         golden (Path.GetFullPath "tests/repl/session.out") output
 
+type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
+    static let effectOrder (dump: string) =
+        let lines =
+            dump.Replace("\r\n", "\n").Split('\n')
+            |> Array.skipWhile (fun l -> l.Trim() <> "-- effect graph --")
+            |> Array.filter (fun l -> l.StartsWith "#")
+        let nodes =
+            lines
+            |> Array.map (fun l ->
+                let parts = l.Split(" <- ")
+                let head = parts[0]
+                let space = head.IndexOf ' '
+                let deps = if parts.Length > 1 then parts[1].Split(", ") |> Array.map (fun d -> int (d.TrimStart '#')) else [||]
+                int (head.Substring(1, space - 1)), (head.Substring(space + 1), deps))
+            |> Map.ofArray
+        let isEffect (label: string) = label.Contains "."
+        let rec reach (pending: int list) (seen: Set<int>) (found: Set<int>) =
+            match pending with
+            | [] -> found
+            | d :: rest when seen.Contains d -> reach rest seen found
+            | d :: rest ->
+                match nodes.TryFind d with
+                | None -> reach rest (seen.Add d) found
+                | Some(label, _) when label = "continuation" -> reach rest (seen.Add d) found
+                | Some(label, deps) -> reach (List.ofArray deps @ rest) (seen.Add d) (if isEffect label then found.Add d else found)
+        nodes
+        |> Map.toList
+        |> List.filter (fun (_, (label, _)) -> isEffect label)
+        |> List.map (fun (_, (label, deps)) ->
+            let below = reach (List.ofArray deps) Set.empty Set.empty |> Seq.map (fun d -> fst nodes[d]) |> Seq.sort
+            label + " <- " + String.Join(", ", below))
+        |> List.sort
+
+    [<Theory>]
+    [<InlineData("parallel")>]
+    [<InlineData("barrier")>]
+    [<InlineData("wait")>]
+    [<InlineData("continuations")>]
+    member _.``the effect graph on wasm orders the effects as on .NET``(name: string) =
+        // arrange
+        let work = workDir ("graph-parity-" + name)
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let _, buildErr, buildCode, _ = (runForgcWith "dotnet" [ "build"; file; "-o"; Path.Combine(work, "net"); "--runtime"; runtimeDll ]).Value
+        Assert.True((buildCode = 0), buildErr)
+        let _, wasmErr, wasmCode, _ = (runForgcWith "dotnet" [ "build"; file; "-o"; Path.Combine(work, "wasm"); "--target"; "wasm"; "--dump-graph" ]).Value
+        Assert.True((wasmCode = 0), wasmErr)
+        let dll = Directory.GetFiles(Path.Combine(work, "net"), "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let wasm = Directory.GetFiles(Path.Combine(work, "wasm"), "*.wasm") |> Array.exactlyOne
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add dll
+        psi.WorkingDirectory <- work
+        psi.Environment["FORG_DUMP_GRAPH"] <- "1"
+
+        // act
+        let _, netGraph, netCode, _ = execute psi None
+        let onHost host =
+            findExe host
+            |> Option.map (fun exe ->
+                let _, args = Driver.wasmCommand host wasm
+                let _, graph, code, _ = runIn work exe args ""
+                Assert.Equal(0, code)
+                effectOrder graph)
+
+        // assert
+        Assert.Equal(0, netCode)
+        let expected = effectOrder netGraph
+        Assert.NotEmpty(expected)
+        for host in [ "wasmtime"; "node" ] do
+            match onHost host with
+            | Some order -> Assert.Equal<string list>(expected, order)
+            | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"

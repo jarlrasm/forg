@@ -620,14 +620,20 @@ WasmCodegen = module where [
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
-    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull WasmLib.tEdge, globalMutable = True, init = [RefNull (Idx WasmLib.tEdge)] } :: Wasm.Global)
   ];
 
   private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);
 
   Compiled = type | Compiled List<Int> | NotOnWasm String String;
 
-  compile p::Core.Program =
+  compile p::Core.Program = compileWith False p;
+
+  compileWith dumpGraph::Bool p::Core.Program =
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
       globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, names = Map.empty, nameLists = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
@@ -641,7 +647,7 @@ WasmCodegen = module where [
     match run program start0 [
       Out r s1 -> match s1.failure [
         Just f -> NotOnWasm f.first f.second;
-        Nothing -> finish p r.first r.second s1
+        Nothing -> finish dumpGraph p r.first r.second s1
       ]
     ];
 
@@ -654,7 +660,7 @@ WasmCodegen = module where [
   private resolveDef d::Def rest::List<Def> r::Resolved acc::List<Def> =
     match r.cg [ c -> resolveDefs rest c (List.cons { d | defBody = r.instrs } acc) ];
 
-  private finish p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
+  private finish dumpGraph::Bool p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
     let runtimeDefs = resolveDefs WasmRuntime.definitions s1 [] in
     let s2 = runtimeDefs.second in
     let initCode =
@@ -673,7 +679,8 @@ WasmCodegen = module where [
               ]) (Util.zip p.globals bodies)
             |> andThen (globalInit -> get |> map (s::Cg ->
               WasmRuntime.init ++ builtinInit ++ Util.concatMap (i -> i) (List.reverse s.constantInits) ++ globalInit
-                ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld]))) in
+                ++ (if dumpGraph then [I32Const 1, GlobalSet WasmRuntime.graphOn] else [])
+                ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld, Call WasmRuntime.dumpGraph]))) in
     match run initCode s2 [
       Out code s3 ->
         let runtimeBodies = List.foldl (d::Def acc -> Map.insert d.defIndex d acc) Map.empty runtimeDefs.first in

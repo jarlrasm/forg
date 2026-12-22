@@ -1440,11 +1440,6 @@ forg why <package>                why the package is included, and whether it is
   start both and go on when both are done. It works with `try`/`?` as it is. It is to be tried first as a library
   grammar (§8.3), checked with `forgc expand`, and compared by rewriting `tests/servers/http.forg` with it before it
   goes into the core language.
-- **Effect graph dump on wasm:** `--dump-graph` only works on .NET. Both wasm runtimes need it in the same text
-  format, one block per call (§5.8). That means a node id and a label such as `Console.print` in each node, a
-  record where nodes and dependencies are made, output on stderr at the end, and a way to turn it on (WASI
-  `environ_get` for `FORG_DUMP_GRAPH`, or a build flag). A test would compare the graph of one program on .NET,
-  wasmtime and Node, apart from the node ids. The dump is also what a graph visualization (§12) would read.
 
 ---
 
@@ -2305,7 +2300,7 @@ The milestones:
   catch the rest: adding an effect to a call that has ended, and merging Worlds from two calls.
 - **Callbacks that return nothing (§9.2):** `Action` delegates become effects in both compilers. Overloads that take
   such a delegate are ranked after the ones that take a `Func<…, Task>`, so `Task.Run (w -> …)` still waits.
-- **`--dump-graph`** groups the nodes by call on .NET. The wasm runtimes have no graph dump yet.
+- **`--dump-graph`** groups the nodes by call on .NET. (The wasm dump came later: "The effect graph on wasm".)
 - **`lib/Http`:** `Config` has `timeout` and `shutdownTimeout`. Each request gets a label (`GET /users/42`), a
   cleanup that answers 503, and a link from the host's signal to `Call.cancel` (`HttpContext.RequestAborted` with
   `CancellationToken.Register` on ASP.NET Core, the `close` event of the response on Node). On ASP.NET Core,
@@ -2416,6 +2411,21 @@ The milestones:
   read with `lib/Json`. The timeline has one row per node, sorted by start, with a bar placed with `style` (there is
   no SVG yet); the layers view puts each node one layer after its deepest dependency. Its pure parts have
   compile-time tests, and `tests/graph/viewer.events` drives it in the fake DOM of the browser tests.
-- **Not yet:** the dump on wasm (§14), a static graph from the program without running it, and drawn edges. Only
+- **Not yet:** a static graph from the program without running it, drawn edges, and times on wasm. Only
   `main` writes the dump; a library called from C# or JavaScript does not.
 - **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.
+
+### The effect graph on wasm (milestone 6)
+- `forgc build --target wasm --dump-graph` builds a program that writes its effect graph to stderr when `main` is
+  done, in the text format of .NET: `-- effect graph --`, then one block per call (`-- call #1 main --`) with a line
+  per node, `#5 barrier <- #2, #3`. It works the same on wasmtime and Node, since it only uses `fd_write`.
+- **How:** In the runtime of `forgc` (`compiler/WasmRuntime.forg`) a node has two more fields, an id from a counter and
+  a label code. An effect passes its label in its kind (`kind + 100 × code`), and `newNode` splits it, so nothing
+  that runs between the call and the new node can change the label. With the flag, `newNode` keeps a list of the
+  nodes and `addDep` a list of the edges (before it skips a dependency that is done, so the edges are the same as on
+  .NET). Joins and continuations get the call of their World. `graph.dump` writes the blocks.
+- **Differences from .NET:** wasm also shows its continuation nodes and a last barrier for `main`, and lists the
+  dependencies of a barrier in another order. There are no times on wasm yet, and only `forgc` has the dump, not the
+  F# wasm backend.
+- **Tests:** `GraphParity` builds `parallel`, `barrier`, `wait` and `continuations` for .NET and for wasm, and checks
+  that for every effect the effects it waits for (through barriers and joins) are the same on .NET, wasmtime and Node.
