@@ -1,0 +1,7 @@
+Strings = module where [
+  greeting name = "Hello; {name}" ++ ;  # a ; in a comment
+
+  fine = "not ] the end";
+
+  farewell = "bye" ++ "]" ++
+]

@@ -1,0 +1,19 @@
+-- PARSE ERROR ------------------------- tests/recovery/strings-and-comments.forg
+
+I got stuck while parsing the definition of `greeting`:
+
+2│   greeting name = "Hello; {name}" ++ ;  # a ; in a comment
+                                        ^
+
+I was expecting to see a `-` or an expression here.
+
+-- PARSE ERROR ------------------------- tests/recovery/strings-and-comments.forg
+
+I got stuck while parsing the definition of `farewell`:
+
+7│ ]
+   ^
+
+I was expecting to see a `-` or an expression here.
+
+Found 2 errors.

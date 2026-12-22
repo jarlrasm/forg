@@ -1,0 +1,9 @@
+Brackets = module where [
+  total = List.foldl (x acc -> x + acc 0 [1, 2, 3];
+
+  names = ["a", "b";
+
+  fine = 1;
+
+  broken = match fine [ 1 -> "one" ; _ -> ]
+]

@@ -1,0 +1,22 @@
+-- MISSING SEMICOLON ---------------------- tests/recovery/missing-semicolon.forg
+
+It looks like this definition is missing a `;` at the end:
+
+2│   first = 1
+              ^
+
+Definitions inside `[ ]` are separated by `;`, so without it I read the next
+line as part of this definition.
+
+Hint: Add a `;` at the end of this line.
+
+-- PARSE ERROR ---------------------------- tests/recovery/missing-semicolon.forg
+
+I got stuck while parsing the definition of `third`:
+
+6│ ]
+   ^
+
+I was expecting to see a `)` here.
+
+Found 2 errors.

@@ -1,0 +1,29 @@
+-- PARSE ERROR --------------------------------- tests/recovery/open-bracket.forg
+
+I got stuck while parsing the definition of `total`:
+
+2│   total = List.foldl (x acc -> x + acc 0 [1, 2, 3];
+                                                     ^
+
+I was expecting to see a `)` here.
+
+-- PARSE ERROR --------------------------------- tests/recovery/open-bracket.forg
+
+I got stuck while parsing the definition of `names`:
+
+4│   names = ["a", "b";
+                      ^
+
+I was expecting to see a `,` or a `]` here.
+
+-- PARSE ERROR --------------------------------- tests/recovery/open-bracket.forg
+
+I got stuck while parsing the branches of a `match`:
+
+8│   broken = match fine [ 1 -> "one" ; _ -> ]
+                                             ^
+
+I was expecting to see a `{`, a name, an `if` expression, a `match`, a `let`, a
+`try` expression, a `module`, a `-` or an expression here.
+
+Found 3 errors.

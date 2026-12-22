@@ -6,15 +6,31 @@ Parse = module where [
   import Parsec exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; context; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; manyCodes; many1Codes; skipWhile; char; string; eof; notFollowedBy; position; markEnd; lastEnd; inputName ];
 
   parseModule file::String text::String =
-    match Parsec.parseNamed file moduleParser text [
-      Ok m -> Ok m;
-      Err p -> Err (toDiagnostic file text p)
-    ];
+    parseModuleWith Map.empty file text;
 
   parseModuleWith words::Map<String, List<String>> file::String text::String =
-    match Parsec.parseWith words file moduleParser text [
+    match parseModuleRecovering words file text [
       Ok m -> Ok m;
-      Err p -> Err (toDiagnostic file text p)
+      Err ds -> Err (Util.withDefault (Diagnostics.error "PARSE ERROR" (Diagnostics.point file (Diagnostics.pos 1 1)) "" [] Nothing) (List.head ds))
+    ];
+
+  parseModuleAll file::String text::String = parseModuleRecovering Map.empty file text;
+
+  parseModuleWithAll words::Map<String, List<String>> file::String text::String = parseModuleRecovering words file text;
+
+  Partial = type partialModule::Ast.Module, partialProblems::List<Diagnostic>;
+
+  parsePartial words::Map<String, List<String>> file::String text::String =
+    match Parsec.parseWith words file recoveringModule text [
+      Ok r -> ({ partialModule = r.first, partialProblems = List.map (toDiagnostic file text) r.second } :: Partial);
+      Err p -> ({ partialModule = ({ moduleName = Ast.name "" (Diagnostics.point file (Diagnostics.pos 1 1)), decls = [] } :: Ast.Module), partialProblems = [toDiagnostic file text p] } :: Partial)
+    ];
+
+  private parseModuleRecovering words::Map<String, List<String>> file::String text::String =
+    let partial = parsePartial words file text in
+    match partial.partialProblems [
+      [] -> Ok partial.partialModule;
+      ds -> Err ds
     ];
 
   parseHead file::String text::String =
@@ -678,10 +694,79 @@ Parse = module where [
 
   private decl = typeDecl |> orElse sigDecl |> orElse importDecl |> orElse testDecl |> orElse valueDecl |> label "a definition";
 
-  private moduleParser =
-    map2 (n ds -> ({ moduleName = n, decls = ds } :: Ast.Module))
-      (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where"))
-      (bracketBlock (formDecl |> orElse decl) |> skip eof);
+  private brokenTwice = "M = module where [\n  a = 1 +;\n  b = (2;\n  c = 3\n]\n";
+
+  test "a broken definition does not hide the ones after it" =
+    let partial = parsePartial Map.empty "m.forg" brokenTwice in
+    List.length partial.partialProblems == 2 && List.length partial.partialModule.decls == 1;
+
+  test "a definition ends at the first line that starts as far left as it" =
+    declarationLength ({ offset = 0, line = 1, column = 3 } :: Parsec.Pos) (String.codePoints "b = (2\n  c = 3") == 9;
+
+  private recoveringModule =
+    map2 (n items -> Util.pair ({ moduleName = n, decls = Util.concatMap okOnly items } :: Ast.Module) (Util.concatMap errOnly items))
+      (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
+      (recoveringItems [] |> skip eof);
+
+  private okOnly r = match r [ Ok x -> [x]; Err _ -> [] ];
+
+  private errOnly r = match r [ Ok _ -> []; Err e -> [e] ];
+
+  private moduleItem = formDecl |> orElse decl |> skip (semi |> orElse (Parsec.lookahead (sym "]")));
+
+  private recoveringItems found =
+    (sym "]" |> map (_ -> List.reverse found))
+      |> orElse (Parsec.outcome moduleItem |> andThen (r ->
+        match r [
+          Ok d -> recoveringItems (List.cons (Ok d) found);
+          Err problem -> Parsec.atEnd |> andThen (ended ->
+            if ended then succeed (List.reverse (List.cons (Err problem) found))
+            else Parsec.skipCounted declarationLength |> next ws |> andThen (_ -> recoveringItems (List.cons (Err problem) found)))
+        ]));
+
+  declarationLength start::Parsec.Pos input::List<Int> =
+    let n = lengthFrom start.column input 0 0 start.column in
+    if n > 0 then n else lineLength input 0 + 1;
+
+  private lineLength input::List<Int> count::Int =
+    match input [
+      [c, ...rest] -> if c == 10 then count else lineLength rest (count + 1);
+      [] -> count
+    ];
+
+  private lengthFrom startColumn::Int input::List<Int> depth::Int count::Int column::Int =
+    match input [
+      [] -> count;
+      [c, ...rest] ->
+        if c == 10 then lineStart startColumn rest depth (count + 1) 1
+        else if c == 34 then inQuotes startColumn rest depth (count + 1) (column + 1)
+        else if c == 35 then lengthFrom startColumn (dropWhile (x -> x != 10) rest) depth (count + 1 + lineLength rest 0) column
+        else if c == 40 || c == 91 || c == 123 then lengthFrom startColumn rest (depth + 1) (count + 1) (column + 1)
+        else if (c == 41 || c == 93 || c == 125) && depth == 0 then count
+        else if c == 41 || c == 93 || c == 125 then lengthFrom startColumn rest (depth - 1) (count + 1) (column + 1)
+        else if c == 59 && depth == 0 then count + 1
+        else lengthFrom startColumn rest depth (count + 1) (column + 1)
+    ];
+
+  private lineStart startColumn::Int input::List<Int> depth::Int count::Int column::Int =
+    match input [
+      [] -> count;
+      [c, ...rest] ->
+        if c == 32 || c == 9 || c == 13 then lineStart startColumn rest depth (count + 1) (column + 1)
+        else if c == 10 then lineStart startColumn rest depth (count + 1) 1
+        else if column <= startColumn then count
+        else lengthFrom startColumn input depth count column
+    ];
+
+  private inQuotes startColumn::Int input::List<Int> depth::Int count::Int column::Int =
+    match input [
+      [] -> count;
+      [92, _, ...rest] -> inQuotes startColumn rest depth (count + 2) (column + 2);
+      [c, ...rest] ->
+        if c == 34 then lengthFrom startColumn rest depth (count + 1) (column + 1)
+        else if c == 10 then lengthFrom startColumn input depth count column
+        else inQuotes startColumn rest depth (count + 1) (column + 1)
+    ];
 
   private grammarDecl =
     attempt (Parsec.lookahead (keyword "grammar")) |> next valueDecl |> skip (semi |> orElse (sym "]"));

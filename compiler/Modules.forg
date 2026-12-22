@@ -669,8 +669,8 @@ Modules = module where [
     match Parse.parseHead file text [
       Nothing -> match projectOf e file st [
         Just p -> readExtended p.projectExtension file text st k world;
-        Nothing -> match Parse.parseModule file text [
-          Err d -> k Nothing (problem st d) world;
+        Nothing -> match Parse.parseModuleAll file text [
+          Err ds -> k Nothing { st | problems = st.problems ++ ds } world;
           Ok m -> k (Just m) st world
         ]
       ];
@@ -711,8 +711,8 @@ Modules = module where [
     Diagnostics.error "UNFINISHED CODE" m.moduleName.span "The module {code m.moduleName.text} has no `]` at the end:" [] Nothing;
 
   private readForms extension::Extension file::String text::String st::LoadState k world::World =
-    match Parse.parseModuleWith extension.words file text [
-      Err d -> k Nothing (problem st d) world;
+    match Parse.parseModuleWithAll extension.words file text [
+      Err ds -> k Nothing { st | problems = st.problems ++ ds } world;
       Ok m -> match extension.expand { m | decls = List.filter (d -> isGrammar d == False) m.decls } [
         Err ds -> k Nothing { st | problems = st.problems ++ ds } world;
         Ok expanded -> k (Just expanded) st world

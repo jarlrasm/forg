@@ -1,0 +1,9 @@
+Two = module where [
+  first x = x + ;
+
+  fine y = y * 2;
+
+  second z = if z then 1 else;
+
+  test "fine" = fine 2 == 4
+]

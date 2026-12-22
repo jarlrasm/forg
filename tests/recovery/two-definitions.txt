@@ -1,0 +1,20 @@
+-- PARSE ERROR ------------------------------ tests/recovery/two-definitions.forg
+
+I got stuck while parsing the definition of `first`:
+
+2│   first x = x + ;
+                   ^
+
+I was expecting to see a `-` or an expression here.
+
+-- PARSE ERROR ------------------------------ tests/recovery/two-definitions.forg
+
+I got stuck while parsing an `if` expression:
+
+6│   second z = if z then 1 else;
+                                ^
+
+I was expecting to see a `{`, a name, an `if` expression, a `match`, a `let`, a
+`try` expression, a `module`, a `-` or an expression here.
+
+Found 2 errors.

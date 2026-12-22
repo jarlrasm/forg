@@ -1226,6 +1226,19 @@ type Formatter() =
         // assert
         Assert.Equal("", err)
 
+type ParserRecovery() =
+    static member Files = syntaxFiles "tests/recovery" |> Array.map (fun f -> [| box f |])
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc check reports every broken definition once``(file: string) =
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "check"; file ]).Value
+
+        // assert
+        Assert.Equal(1, code)
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".txt"))) err
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"

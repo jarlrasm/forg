@@ -251,6 +251,25 @@ Parsec = module where [
 
   position = Parser (s::State -> Done s.pos s False (none s.pos));
 
+  outcome p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Done x next consumed problem -> Done (Ok x) next consumed problem;
+        Failed _ problem -> Done (Err problem) s False (none s.pos)
+      ]);
+
+  skipCounted count = Parser (s::State -> skipSome s s.input s.pos (count s.pos s.input) 0);
+
+  private skipSome s::State input::List<Int> pos::Pos wanted::Int done::Int =
+    match input [
+      [c, ...rest] ->
+        if done < wanted then skipSome s rest (advance pos c) wanted (done + 1)!
+        else Done done { s | input = input, pos = pos } (done > 0) (none pos);
+      [] -> Done done { s | input = input, pos = pos } (done > 0) (none pos)
+    ];
+
+  atEnd = Parser (s::State -> Done (s.input == []) s False (none s.pos));
+
   eof = Parser (s::State ->
     match s.input [
       [] -> Done True s False (none s.pos);
