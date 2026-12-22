@@ -1,0 +1,40 @@
+$ forgc eval '1 + 2' 
+3 :: Int
+$ forgc eval '"a" ++ "b"' 
+"ab" :: String
+$ forgc eval 'List.map (x -> x * 2) [1, 2, 3]' 
+[2, 4, 6] :: List<Int>
+$ forgc eval 'x -> x' 
+<function> :: a -> a
+$ forgc eval 'Map.fromList [{ key = "one", value = 1 }]' 
+Map.fromList [{ key = "one", value = 1 }] :: Map<String, Int>
+$ forgc eval 'Console.print "hi" wait Console.print "there"' 
+:: World -> World
+Print "hi"
+Barrier
+Print "there"
+$ forgc eval 'Console.print "a" also Console.print "b"' 
+:: World -> World
+Print "a"
+Print "b"
+$ forgc eval '1 + "a"' 
+-- TYPE MISMATCH ------------------------------------------------------ eval.forg
+
+The right side of (+) is not what I expect:
+
+3│ 1 + "a"
+       ^^^
+
+It is:
+
+    String
+
+But (+) needs the right side to be:
+
+    Int
+
+Found 1 error.
+$ forgc eval '[Just 1, Nothing]' --json
+{"type": "List<Maybe<Int>>", "value": "[Just 1, Nothing]"}
+$ forgc eval 'Console.print "x"' --json
+{"type": "World -> World", "events": ["Print \"x\""]}

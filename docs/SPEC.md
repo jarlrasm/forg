@@ -1226,7 +1226,10 @@ Prioritized early:
   or fields, signatures with their members, and tests, each with its line and column. It only parses the file, with
   error recovery, so it also works on a file with errors.
 - **Visualization of the effect graph:** both static and at run time, with parallelism and barriers.
-- **REPL:** with a simulated World.
+- **REPL:** with a simulated World. The shell command comes first: `forgc eval '<expression>' [--load <file>] [--json]`
+  prints the value and the type, like `[2, 4, 6] :: List<Int>`. An expression of type `World -> World` runs in a
+  simulated World, as with `simulate`, and prints its events one per line (`Print "hi"`, `Barrier`). With `--load`
+  the expression sees everything in that file, also what is private.
 - **Formatter:** `forgc fmt` (below).
 
 **Formatter.** `forgc fmt <file.forg>...` rewrites files in place, `--check` only lists the files that would
@@ -2370,3 +2373,14 @@ The milestones:
   by the syntax, on that line, and if what is written there looks right, the mistake may be in the syntax. An error in
   a piece the user wrote does not get it (`tests/syntax/errors/step-type`, `user-type`); errors in generated code do
   (`no-codec`, `partial-pattern`). `forgc check`, `build` and the language server add it.
+
+### `forgc eval` (milestone 6)
+- The expression becomes a definition at the end of the module (an empty module, or the file given with `--load`),
+  which is loaded and type-checked as usual. The definition is lowered to the core language and computed by the
+  evaluator that runs compile-time tests, with the same budget. An effect is checked a second time with a definition
+  that runs it with `simulate []` and shows the events.
+- **Deviations:** An error in the expression points at a line of the module the expression was put in (`eval.forg`
+  without `--load`). Calls to .NET cannot run, and `Syntax.expand` is not available. There is no input for
+  `Console.readLine` yet. A value of type `(a -> World -> World) -> World -> World` is shown as a function.
+- **Tests:** `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
+  sets options for the lines after it.

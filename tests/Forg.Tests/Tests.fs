@@ -1348,6 +1348,30 @@ type EditorSupport() =
         Assert.NotEmpty(parserKeywords)
         Assert.Equal<Set<string>>(parserKeywords, grammarKeywords)
 
+type Evaluation() =
+    static member Files =
+        Directory.GetFiles("tests/eval", "*.cases") |> Array.sort |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc eval prints the golden values, types and events``(file: string) =
+        // arrange
+        let lines = File.ReadAllLines file |> Array.filter (fun l -> l.Trim() <> "")
+
+        // act
+        let answers =
+            lines
+            |> Array.fold (fun (options: string list, answered: string list) line ->
+                if line.StartsWith "--" then options @ List.ofArray (line.Split ' '), answered
+                else
+                    let output, err, _, _ = (runForgcWith "dotnet" ([ "eval"; line ] @ options)).Value
+                    options, answered @ [ sprintf "$ forgc eval '%s' %s\n%s%s" line (String.Join(" ", options)) output err ]) ([], [])
+            |> snd
+            |> String.concat ""
+
+        // assert
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) answers
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"

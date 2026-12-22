@@ -1,0 +1,5 @@
+--load tests/query/shapes.forg
+area (Circle 1.0)
+areas [Square 2.0, Circle 1.0]
+main
+Geometry.named "big" (total [Square 3.0])

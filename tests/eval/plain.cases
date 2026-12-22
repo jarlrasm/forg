@@ -1,0 +1,11 @@
+1 + 2
+"a" ++ "b"
+List.map (x -> x * 2) [1, 2, 3]
+x -> x
+Map.fromList [{ key = "one", value = 1 }]
+Console.print "hi" wait Console.print "there"
+Console.print "a" also Console.print "b"
+1 + "a"
+--json
+[Just 1, Nothing]
+Console.print "x"
