@@ -633,7 +633,9 @@ WasmCodegen = module where [
 
   compile p::Core.Program = compileWith False p;
 
-  compileWith dumpGraph::Bool p::Core.Program =
+  compileWith dumpGraph::Bool p::Core.Program = compileModule dumpGraph False p;
+
+  compileModule dumpGraph::Bool memoryImport::Bool p::Core.Program =
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
       globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, names = Map.empty, nameLists = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
@@ -647,7 +649,7 @@ WasmCodegen = module where [
     match run program start0 [
       Out r s1 -> match s1.failure [
         Just f -> NotOnWasm f.first f.second;
-        Nothing -> finish dumpGraph p r.first r.second s1
+        Nothing -> finish dumpGraph memoryImport p r.first r.second s1
       ]
     ];
 
@@ -660,7 +662,7 @@ WasmCodegen = module where [
   private resolveDef d::Def rest::List<Def> r::Resolved acc::List<Def> =
     match r.cg [ c -> resolveDefs rest c (List.cons { d | defBody = r.instrs } acc) ];
 
-  private finish dumpGraph::Bool p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
+  private finish dumpGraph::Bool memoryImport::Bool p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
     let runtimeDefs = resolveDefs WasmRuntime.definitions s1 [] in
     let s2 = runtimeDefs.second in
     let initCode =
@@ -708,6 +710,7 @@ WasmCodegen = module where [
           functions = runtimeFns ++ programFns,
           globals = List.reverse s3.globals,
           memoryPages = WasmLib.memoryPages,
+          memoryImport = memoryImport,
           data = List.reverse s3.data,
           exports = [Util.pair "_start" start],
           declared = List.reverse s3.declared

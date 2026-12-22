@@ -1,0 +1,547 @@
+Component = module where [
+  import Util;
+  import Wasm exposing [ ValType; Instr; BlockType; CompType; Builder; byte; raw; join; all; none; u32; s64; len ];
+  import WasmLib exposing [ L; S; whileLoop ];
+
+  WType = type
+    | WBool | WU8 | WU32 | WU64 | WS32 | WS64 | WF64 | WChar | WString
+    | WList WType
+    | WOption WType
+    | WResult (Maybe<WType>) (Maybe<WType>)
+    | WVariant String List<Util.Pair<String, Maybe<WType>>>
+    | WRecord String List<Util.Pair<String, WType>>
+    | WTuple List<WType>
+    | WOwn String
+    | WBorrow String;
+
+  WFunc = type funcName::String, funcParams::List<Util.Pair<String, WType>>, funcResult::Maybe<WType>;
+
+  Sort = type | CoreFunc | CoreMemory | CoreInstance | CoreModule | Func | TypeSort | Instance | ComponentSort;
+
+  private sortKey s::Sort =
+    match s [
+      CoreFunc -> "core func"; CoreMemory -> "core memory"; CoreInstance -> "core instance"; CoreModule -> "core module";
+      Func -> "func"; TypeSort -> "type"; Instance -> "instance"; ComponentSort -> "component"
+    ];
+
+  private sortBytes s::Sort =
+    match s [
+      CoreFunc -> raw [0, 0]; CoreMemory -> raw [0, 2]; CoreInstance -> raw [0, 18]; CoreModule -> raw [0, 17];
+      Func -> byte 1; TypeSort -> byte 3; Instance -> byte 5; ComponentSort -> byte 4
+    ];
+
+  private name s::String = Wasm.name (String.replace "%" "" s);
+
+  private externName s::String = join (byte 0) (name s);
+
+  private vec items::List<Builder> = join (len (List.length items)) (all items);
+
+  Writer = type componentSections::List<Builder>, componentCounts::Map<String, Int>;
+
+  Made = type | Made Writer Int;
+
+  empty = ({ componentSections = [], componentCounts = Map.empty } :: Writer);
+
+  private count s::Sort w::Writer = Util.withDefault 0 (Map.get (sortKey s) w.componentCounts);
+
+  private section id::Int body::Builder w::Writer =
+    let bytes = Wasm.toList body in
+    { w | componentSections = List.cons (all [byte id, len (List.length bytes), raw bytes]) w.componentSections };
+
+  private one id::Int item::Builder sort::Sort w::Writer =
+    let n = count sort w in
+    let added = section id (join (len 1) item) w in
+    Made { added | componentCounts = Map.insert (sortKey sort) (n + 1) added.componentCounts } n;
+
+  bytes w::Writer = Wasm.toList (all (List.cons (raw [0, 97, 115, 109, 13, 0, 1, 0]) (List.reverse w.componentSections)));
+
+  typeDef body::Builder w::Writer = one 7 body TypeSort w;
+
+  importInstance n::String t::InstanceType w::Writer =
+    match typeDef (instanceBytes t) w [
+      Made w2 ti -> one 10 (all [externName n, byte 5, u32 ti]) Instance w2
+    ];
+
+  aliasExport instance::Int n::String sort::Sort w::Writer = one 6 (all [sortBytes sort, byte 0, u32 instance, name n]) sort w;
+
+  aliasCoreExport instance::Int n::String sort::Sort w::Writer = one 6 (all [sortBytes sort, byte 1, u32 instance, name n]) sort w;
+
+  coreModule moduleBytes::List<Int> w::Writer =
+    let n = count CoreModule w in
+    let added = section 1 (raw moduleBytes) w in
+    Made { added | componentCounts = Map.insert (sortKey CoreModule) (n + 1) added.componentCounts } n;
+
+  coreInstantiate modul::Int args::List<Util.Pair<String, Int>> w::Writer =
+    one 2 (all [byte 0, u32 modul, vec (List.map (p::Util.Pair<String, Int> -> all [name p.first, byte 18, u32 p.second]) args)]) CoreInstance w;
+
+  CoreItem = type itemName::String, itemSort::Sort, itemIndex::Int;
+
+  coreItem n::String s::Sort i::Int = ({ itemName = n, itemSort = s, itemIndex = i } :: CoreItem);
+
+  coreInline items::List<CoreItem> w::Writer =
+    one 2 (all [byte 1, vec (List.map (i::CoreItem -> all [name i.itemName, byte (if i.itemSort == CoreMemory then 2 else 0), u32 i.itemIndex]) items)]) CoreInstance w;
+
+  private options memory::Int realloc::Int = all [len 3, byte 0, byte 3, u32 memory, byte 4, u32 realloc];
+
+  canonLower func::Int memory::Int realloc::Int w::Writer = one 8 (all [byte 1, byte 0, u32 func, options memory realloc]) CoreFunc w;
+
+  canonLift coreFunc::Int memory::Int realloc::Int typeIndex::Int w::Writer =
+    one 8 (all [byte 0, byte 0, u32 coreFunc, options memory realloc, u32 typeIndex]) Func w;
+
+  resourceDrop typeIndex::Int w::Writer = one 8 (all [byte 3, u32 typeIndex]) CoreFunc w;
+
+  inlineInstance items::List<CoreItem> w::Writer =
+    one 5 (all [byte 1, vec (List.map (i::CoreItem -> all [externName i.itemName, sortBytes i.itemSort, u32 i.itemIndex]) items)]) Instance w;
+
+  exportAs n::String sort::Sort index::Int w::Writer = one 11 (all [externName n, sortBytes sort, u32 index, byte 0]) sort w;
+
+  ValRef = type | Prim Int | TypeRef Int;
+
+  private valBytes v::ValRef = match v [ Prim b -> byte b; TypeRef i -> s64 i ];
+
+  private primCode t::WType =
+    match t [
+      WBool -> Just 127; WU8 -> Just 125; WS32 -> Just 122; WU32 -> Just 121; WS64 -> Just 120; WU64 -> Just 119;
+      WF64 -> Just 117; WChar -> Just 116; WString -> Just 115;
+      _ -> Nothing
+    ];
+
+  InstanceType = type instanceDecls::List<Builder>, instanceTypeCount::Int, instanceResources::Map<String, Int>, instanceNamed::Map<String, Int>, instanceStructural::Map<String, Int>;
+
+  emptyInstance = ({ instanceDecls = [], instanceTypeCount = 0, instanceResources = Map.empty, instanceNamed = Map.empty, instanceStructural = Map.empty } :: InstanceType);
+
+  InType = type | InType InstanceType Int;
+
+  private addType body::Builder t::InstanceType =
+    InType { t | instanceDecls = List.cons body t.instanceDecls, instanceTypeCount = t.instanceTypeCount + 1 } t.instanceTypeCount;
+
+  private defineIn body::Builder t::InstanceType = addType (join (byte 1) body) t;
+
+  private nameIn n::String index::Int t::InstanceType = addType (all [byte 4, externName n, byte 3, byte 0, u32 index]) t;
+
+  exportResource n::String t::InstanceType =
+    match addType (all [byte 4, externName n, byte 3, byte 1]) t [
+      InType t2 i -> { t2 | instanceResources = Map.insert n i t2.instanceResources }
+    ];
+
+  useResource n::String outer::Int t::InstanceType =
+    match addType (all [byte 2, byte 3, byte 2, len 1, u32 outer]) t [
+      InType t2 local -> match nameIn n local t2 [
+        InType t3 i -> { t3 | instanceResources = Map.insert n i t3.instanceResources }
+      ]
+    ];
+
+  InVal = type | InVal InstanceType ValRef;
+
+  InVals = type | InVals InstanceType List<ValRef>;
+
+  private valIn ty::WType t::InstanceType =
+    match primCode ty [
+      Just b -> InVal t (Prim b);
+      Nothing -> match namedOf ty [
+        Just n -> match Map.get n t.instanceNamed [
+          Just i -> InVal t (TypeRef i);
+          Nothing -> structureIn ty t
+        ];
+        Nothing -> let key = show ty in match Map.get key t.instanceStructural [
+          Just i -> InVal t (TypeRef i);
+          Nothing -> match structureIn ty t [
+            InVal t2 (TypeRef i) -> InVal { t2 | instanceStructural = Map.insert key i t2.instanceStructural } (TypeRef i);
+            other -> other
+          ]
+        ]
+      ]
+    ];
+
+  private namedOf ty::WType = match ty [ WVariant n _ -> Just n; WRecord n _ -> Just n; _ -> Nothing ];
+
+  private valsIn tys::List<WType> t::InstanceType =
+    match tys [
+      [] -> InVals t [];
+      [ty, ...rest] -> match valIn ty t [
+        InVal t2 v -> match valsIn rest t2 [ InVals t3 vs -> InVals t3 (List.cons v vs) ]
+      ]
+    ];
+
+  private optionalIn ty::Maybe<WType> t::InstanceType =
+    match ty [
+      Nothing -> InVals t [];
+      Just x -> valsIn [x] t
+    ];
+
+  private optionalBytes vs::List<ValRef> = match vs [ [] -> byte 0; [v, ..._] -> join (byte 1) (valBytes v) ];
+
+  private structureIn ty::WType t::InstanceType =
+    let defined = body::Builder t2::InstanceType -> match defineIn body t2 [
+      InType t3 i -> match namedOf ty [
+        Just n -> match nameIn n i t3 [ InType t4 e -> InVal { t4 | instanceNamed = Map.insert n e t4.instanceNamed } (TypeRef e) ];
+        Nothing -> InVal t3 (TypeRef i)
+      ]
+    ] in
+    match ty [
+      WRecord _ fields -> match valsIn (List.map (f::Util.Pair<String, WType> -> f.second) fields) t [
+        InVals t2 vs -> defined (all [byte 114, vec (List.map (p::Util.Pair<Util.Pair<String, WType>, ValRef> -> join (name p.first.first) (valBytes p.second)) (Util.zip fields vs))]) t2
+      ];
+      WVariant _ cases -> match casesIn cases t [
+        InCases t2 bodies -> defined (all [byte 113, vec bodies]) t2
+      ];
+      WList e -> match valIn e t [ InVal t2 v -> defined (join (byte 112) (valBytes v)) t2 ];
+      WTuple es -> match valsIn es t [ InVals t2 vs -> defined (all [byte 111, vec (List.map valBytes vs)]) t2 ];
+      WOption e -> match valIn e t [ InVal t2 v -> defined (join (byte 107) (valBytes v)) t2 ];
+      WResult ok bad -> match optionalIn ok t [
+        InVals t2 okV -> match optionalIn bad t2 [
+          InVals t3 badV -> defined (all [byte 106, optionalBytes okV, optionalBytes badV]) t3
+        ]
+      ];
+      WOwn r -> defined (join (byte 105) (u32 (Util.withDefault 0 (Map.get r t.instanceResources)))) t;
+      WBorrow r -> defined (join (byte 104) (u32 (Util.withDefault 0 (Map.get r t.instanceResources)))) t;
+      _ -> InVal t (Prim 0)
+    ];
+
+  InCases = type | InCases InstanceType List<Builder>;
+
+  private casesIn cases::List<Util.Pair<String, Maybe<WType>>> t::InstanceType =
+    match cases [
+      [] -> InCases t [];
+      [c, ...rest] -> match optionalIn c.second t [
+        InVals t2 vs -> match casesIn rest t2 [
+          InCases t3 bodies -> InCases t3 (List.cons (all [name c.first, optionalBytes vs, byte 0]) bodies)
+        ]
+      ]
+    ];
+
+  funcTypeIn f::WFunc t::InstanceType =
+    match valsIn (List.map (p::Util.Pair<String, WType> -> p.second) f.funcParams) t [
+      InVals t2 ps -> match optionalIn f.funcResult t2 [
+        InVals t3 rs -> defineIn (all [byte 64,
+          vec (List.map (p::Util.Pair<Util.Pair<String, WType>, ValRef> -> join (name p.first.first) (valBytes p.second)) (Util.zip f.funcParams ps)),
+          match rs [ [] -> raw [1, 0]; [r, ..._] -> join (byte 0) (valBytes r) ]]) t3
+      ]
+    ];
+
+  funcIn f::WFunc t::InstanceType =
+    match funcTypeIn f t [
+      InType t2 ti -> { t2 | instanceDecls = List.cons (all [byte 4, externName f.funcName, byte 1, u32 ti]) t2.instanceDecls }
+    ];
+
+  instanceBytes t::InstanceType = join (byte 66) (vec (List.reverse t.instanceDecls));
+
+  wasiVersion = "@0.2.0";
+
+  WasiFunc = type wasiInterface::String, wasiFunc::WFunc;
+
+  private wasiFn i::String n::String ps::List<Util.Pair<String, WType>> r::Maybe<WType> =
+    ({ wasiInterface = "wasi:" ++ i ++ wasiVersion, wasiFunc = { funcName = n, funcParams = ps, funcResult = r } } :: WasiFunc);
+
+  private streamError = WVariant "stream-error" [Util.pair "last-operation-failed" (Just (WOwn "error")), Util.pair "closed" Nothing];
+
+  wasiFuncs = [
+    wasiFn "cli/stdout" "get-stdout" [] (Just (WOwn "output-stream")),
+    wasiFn "cli/stderr" "get-stderr" [] (Just (WOwn "output-stream")),
+    wasiFn "cli/stdin" "get-stdin" [] (Just (WOwn "input-stream")),
+    wasiFn "io/streams" "[method]output-stream.blocking-write-and-flush" [Util.pair "self" (WBorrow "output-stream"), Util.pair "contents" (WList WU8)] (Just (WResult Nothing (Just streamError))),
+    wasiFn "io/streams" "[method]input-stream.blocking-read" [Util.pair "self" (WBorrow "input-stream"), Util.pair "len" WU64] (Just (WResult (Just (WList WU8)) (Just streamError))),
+    wasiFn "cli/exit" "exit" [Util.pair "status" (WResult Nothing Nothing)] Nothing,
+    wasiFn "clocks/monotonic-clock" "subscribe-duration" [Util.pair "when" WU64] (Just (WOwn "pollable")),
+    wasiFn "io/poll" "poll" [Util.pair "in" (WList (WBorrow "pollable"))] (Just (WList WU32)),
+    wasiFn "io/streams" "[method]input-stream.subscribe" [Util.pair "self" (WBorrow "input-stream")] (Just (WOwn "pollable")),
+    wasiFn "clocks/monotonic-clock" "now" [] (Just WU64)
+  ];
+
+  private loweredSignature n::String =
+    match n [
+      "get-stdout" -> Util.pair [] [I32];
+      "get-stderr" -> Util.pair [] [I32];
+      "get-stdin" -> Util.pair [] [I32];
+      "[method]output-stream.blocking-write-and-flush" -> Util.pair [I32, I32, I32, I32] [];
+      "[method]input-stream.blocking-read" -> Util.pair [I32, I64, I32] [];
+      "exit" -> Util.pair [I32] [];
+      "subscribe-duration" -> Util.pair [I64] [I32];
+      "poll" -> Util.pair [I32, I32, I32] [];
+      "[method]input-stream.subscribe" -> Util.pair [I32] [I32];
+      "now" -> Util.pair [] [I64];
+      _ -> Util.pair [] []
+    ];
+
+  private iface n::String = "wasi:" ++ n ++ wasiVersion;
+
+  private funcsOf n::String t::InstanceType =
+    List.foldl (wf::WasiFunc acc -> funcIn wf.wasiFunc acc) t (List.filter (wf::WasiFunc -> wf.wasiInterface == iface n) wasiFuncs);
+
+  Wasi = type wasiInstances::List<Util.Pair<String, Int>>, pollable::Int;
+
+  WithWasi = type | WithWasi Writer Wasi;
+
+  importWasi w0::Writer =
+    match importInstance (iface "io/error") (exportResource "error" emptyInstance) w0 [ Made w1 errorI ->
+    match aliasExport errorI "error" TypeSort w1 [ Made w2 errorType ->
+    match importInstance (iface "io/poll") (funcsOf "io/poll" (exportResource "pollable" emptyInstance)) w2 [ Made w3 pollI ->
+    match aliasExport pollI "pollable" TypeSort w3 [ Made w4 pollable ->
+    let streamsT = emptyInstance |> useResource "error" errorType |> useResource "pollable" pollable
+      |> exportResource "input-stream" |> exportResource "output-stream" |> funcsOf "io/streams" in
+    match importInstance (iface "io/streams") streamsT w4 [ Made w5 streamsI ->
+    match aliasExport streamsI "input-stream" TypeSort w5 [ Made w6 inputStream ->
+    match aliasExport streamsI "output-stream" TypeSort w6 [ Made w7 outputStream ->
+    match importInstance (iface "cli/stdin") (emptyInstance |> useResource "input-stream" inputStream |> funcsOf "cli/stdin") w7 [ Made w8 stdinI ->
+    match importInstance (iface "cli/stdout") (emptyInstance |> useResource "output-stream" outputStream |> funcsOf "cli/stdout") w8 [ Made w9 stdoutI ->
+    match importInstance (iface "cli/stderr") (emptyInstance |> useResource "output-stream" outputStream |> funcsOf "cli/stderr") w9 [ Made w10 stderrI ->
+    match importInstance (iface "cli/exit") (funcsOf "cli/exit" emptyInstance) w10 [ Made w11 exitI ->
+    match importInstance (iface "clocks/monotonic-clock") (emptyInstance |> useResource "pollable" pollable |> funcsOf "clocks/monotonic-clock") w11 [ Made w12 clockI ->
+      WithWasi w12 {
+        wasiInstances = [
+          Util.pair (iface "io/error") errorI, Util.pair (iface "io/poll") pollI, Util.pair (iface "io/streams") streamsI,
+          Util.pair (iface "cli/stdin") stdinI, Util.pair (iface "cli/stdout") stdoutI, Util.pair (iface "cli/stderr") stderrI,
+          Util.pair (iface "cli/exit") exitI, Util.pair (iface "clocks/monotonic-clock") clockI
+        ],
+        pollable = pollable
+      }
+    ]]]]]]]]]]]];
+
+  heapBase = WasmLib.memoryPages * 65536;
+
+  private retPtr = 448;
+
+  private chunkSize = 4096;
+
+  private funcType ps::List<ValType> rs::List<ValType> = Wasm.FuncT ps rs;
+
+  private moduleOf types::List<CompType> imports::List<Wasm.Import> functions::List<Wasm.Function> globals::List<Wasm.Global> pages::Int memoryImport::Bool exports::List<Util.Pair<String, Int>> =
+    Wasm.encode ({
+      types = types, recGroupSize = 0, imports = imports, functions = functions, globals = globals,
+      memoryPages = pages, memoryImport = memoryImport, data = [], exports = exports, declared = []
+    } :: Wasm.Module);
+
+  private fn n::String t::Int locals::List<ValType> body::List<Instr> = ({ functionName = n, functionType = t, locals = locals, body = body } :: Wasm.Function);
+
+  memModule =
+    let types = [funcType [I32, I32, I32, I32] [I32], funcType [] [I32], funcType [I32] []] in
+    moduleOf types [] [
+      fn "cabi_realloc" 0 [I32, I32] [
+        GlobalGet 0, L 2, I32Add, I32Const 1, I32Sub, I32Const 0, L 2, I32Sub, I32And, S 4,
+        L 4, L 3, I32Add, GlobalSet 0,
+        whileLoop [GlobalGet 0, MemorySize, I32Const 16, I32Shl, I32GtU] [I32Const 1, MemoryGrow, Drop],
+        L 0,
+        If NoResult [
+          I32Const 0, S 5,
+          whileLoop [L 5, L 1, I32LtU, L 5, L 3, I32LtU, I32And] [L 4, L 5, I32Add, L 0, L 5, I32Add, I32Load8U 0, I32Store8 0, L 5, I32Const 1, I32Add, S 5]
+        ] [],
+        L 4
+      ],
+      fn "mark" 1 [] [GlobalGet 0],
+      fn "release" 2 [] [L 0, GlobalSet 0]
+    ] [({ globalType = I32, globalMutable = True, init = [I32Const heapBase] } :: Wasm.Global)] (WasmLib.memoryPages + 1) False
+      [Util.pair "cabi_realloc" 0, Util.pair "mark" 1, Util.pair "release" 2];
+
+  Preview1 = type p1Name::String, p1Params::List<ValType>, p1Results::List<ValType>;
+
+  private p1 n::String ps::List<ValType> rs::List<ValType> = ({ p1Name = n, p1Params = ps, p1Results = rs } :: Preview1);
+
+  preview1 = [
+    p1 "fd_write" [I32, I32, I32, I32] [I32],
+    p1 "fd_read" [I32, I32, I32, I32] [I32],
+    p1 "path_open" [I32, I32, I32, I32, I32, I64, I64, I32, I32] [I32],
+    p1 "path_create_directory" [I32, I32, I32] [I32],
+    p1 "fd_close" [I32] [I32],
+    p1 "poll_oneoff" [I32, I32, I32, I32] [I32],
+    p1 "proc_exit" [I32] [],
+    p1 "args_sizes_get" [I32, I32] [I32],
+    p1 "fd_readdir" [I32, I32, I32, I64, I32] [I32],
+    p1 "args_get" [I32, I32] [I32],
+    p1 "fd_prestat_get" [I32, I32] [I32],
+    p1 "fd_prestat_dir_name" [I32, I32, I32] [I32],
+    p1 "clock_time_get" [I32, I64, I32] [I32]
+  ];
+
+  AdapterImport = type adapterModule::String, adapterName::String, adapterParams::List<ValType>, adapterResults::List<ValType>;
+
+  adapterImports =
+    [({ adapterModule = "mem", adapterName = "cabi_realloc", adapterParams = [I32, I32, I32, I32], adapterResults = [I32] } :: AdapterImport),
+     { adapterModule = "mem", adapterName = "mark", adapterParams = [], adapterResults = [I32] },
+     { adapterModule = "mem", adapterName = "release", adapterParams = [I32], adapterResults = [] }]
+    ++ List.map (wf::WasiFunc -> let s = loweredSignature wf.wasiFunc.funcName in
+        ({ adapterModule = wf.wasiInterface, adapterName = wf.wasiFunc.funcName, adapterParams = s.first, adapterResults = s.second } :: AdapterImport)) wasiFuncs
+    ++ [{ adapterModule = iface "io/poll", adapterName = "[resource-drop]pollable", adapterParams = [I32], adapterResults = [] }];
+
+  private positionOf n::String names::List<String> at::Int =
+    match names [
+      [] -> 0;
+      [first, ...rest] -> if first == n then at else positionOf n rest (at + 1)
+    ];
+
+  private lookup key::String pairs::List<Util.Pair<String, Int>> =
+    match List.filter (p::Util.Pair<String, Int> -> p.first == key) pairs [
+      [] -> 0;
+      [p, ..._] -> p.second
+    ];
+
+  private importIndex n::String = positionOf n (List.map (i::AdapterImport -> i.adapterName) adapterImports) 0;
+
+  private realloc = importIndex "cabi_realloc";
+  private markHeap = importIndex "mark";
+  private releaseHeap = importIndex "release";
+  private wasiCall n::String = Call (importIndex n);
+
+  private handle g::Int getter::String = [GlobalGet g, I32Const (-1), I32Eq, If NoResult [wasiCall getter, GlobalSet g] [], GlobalGet g];
+
+  private stdoutHandle = handle 0 "get-stdout";
+  private stderrHandle = handle 1 "get-stderr";
+  private stdinHandle = handle 2 "get-stdin";
+
+  private fdWrite = [
+    L 0, I32Const 1, I32Eq,
+    If NoResult (stdoutHandle ++ [S 4]) [L 0, I32Const 2, I32Eq, If NoResult (stderrHandle ++ [S 4]) [I32Const 8, Return]],
+    I32Const 0, S 10, I32Const 0, S 5,
+    whileLoop [L 5, L 2, I32LtU] [
+      L 1, L 5, I32Const 8, I32Mul, I32Add, I32Load 0, S 6,
+      L 1, L 5, I32Const 8, I32Mul, I32Add, I32Load 4, S 7,
+      I32Const 0, S 8,
+      whileLoop [L 8, L 7, I32LtU] [
+        L 7, L 8, I32Sub, S 9,
+        L 9, I32Const chunkSize, I32GtU, If NoResult [I32Const chunkSize, S 9] [],
+        L 4, L 6, L 8, I32Add, L 9, I32Const retPtr, wasiCall "[method]output-stream.blocking-write-and-flush",
+        L 8, L 9, I32Add, S 8
+      ],
+      L 10, L 7, I32Add, S 10,
+      L 5, I32Const 1, I32Add, S 5
+    ],
+    L 3, L 10, I32Store 0,
+    I32Const 0
+  ];
+
+  private fdRead = [
+    L 0, If NoResult [I32Const 8, Return] [],
+    L 1, I32Load 0, S 4, L 1, I32Load 4, S 5,
+    Call markHeap, S 6,
+    Seq stdinHandle, L 5, I64ExtendI32U, I32Const retPtr, wasiCall "[method]input-stream.blocking-read",
+    I32Const retPtr, I32Load8U 0, I32Eqz,
+    If NoResult [
+      I32Const retPtr, I32Load 4, S 8, I32Const retPtr, I32Load 8, S 7,
+      I32Const 0, S 9,
+      whileLoop [L 9, L 7, I32LtU] [L 4, L 9, I32Add, L 8, L 9, I32Add, I32Load8U 0, I32Store8 0, L 9, I32Const 1, I32Add, S 9]
+    ] [I32Const 0, S 7],
+    L 6, Call releaseHeap,
+    L 3, L 7, I32Store 0,
+    I32Const 0
+  ];
+
+  private subscribe = [
+    L 7, I32Load8U 8,
+    If (Result I32) (stdinHandle ++ [wasiCall "[method]input-stream.subscribe"]) [L 7, I64Load 24, wasiCall "subscribe-duration"]
+  ];
+
+  private report = [
+    I32Const retPtr, I32Load 0, L 6, I32Const 4, I32Mul, I32Add, I32Load 0, I32Const 48, I32Mul, L 0, I32Add, S 7,
+    L 1, L 9, I32Const 32, I32Mul, I32Add, S 8,
+    L 8, L 7, I64Load 0, I64Store 0,
+    L 8, I32Const 0, I32Store16 8,
+    L 8, L 7, I32Load8U 8, I32Store8 10,
+    L 8, I64Const 1, I64Store 16,
+    L 9, I32Const 1, I32Add, S 9
+  ];
+
+  private pollOneoff = [
+    L 3, I32Const 0, I32Store 0,
+    L 2, I32Eqz, If NoResult [I32Const 0, Return] [],
+    Call markHeap, S 4,
+    I32Const 0, I32Const 0, I32Const 4, L 2, I32Const 4, I32Mul, Call realloc, S 5,
+    I32Const 0, S 6,
+    whileLoop [L 6, L 2, I32LtU] ([L 0, L 6, I32Const 48, I32Mul, I32Add, S 7, L 5, L 6, I32Const 4, I32Mul, I32Add] ++ subscribe ++ [I32Store 0, L 6, I32Const 1, I32Add, S 6]),
+    L 5, L 2, I32Const retPtr, wasiCall "poll",
+    I32Const 0, S 6, I32Const 0, S 9,
+    whileLoop [L 6, I32Const retPtr, I32Load 4, I32LtU] (report ++ [L 6, I32Const 1, I32Add, S 6]),
+    L 3, L 9, I32Store 0,
+    I32Const 0, S 6,
+    whileLoop [L 6, L 2, I32LtU] [L 5, L 6, I32Const 4, I32Mul, I32Add, I32Load 0, wasiCall "[resource-drop]pollable", L 6, I32Const 1, I32Add, S 6],
+    L 4, Call releaseHeap,
+    I32Const 0
+  ];
+
+  private shim n::String =
+    match n [
+      "fd_write" -> Util.pair [I32, I32, I32, I32, I32, I32, I32] fdWrite;
+      "fd_read" -> Util.pair [I32, I32, I32, I32, I32, I32] fdRead;
+      "poll_oneoff" -> Util.pair [I32, I32, I32, I32, I32, I32] pollOneoff;
+      "proc_exit" -> Util.pair [] [L 0, I32Const 0, I32Ne, wasiCall "exit", Unreachable];
+      "args_sizes_get" -> Util.pair [] [L 0, I32Const 0, I32Store 0, L 1, I32Const 0, I32Store 0, I32Const 0];
+      "args_get" -> Util.pair [] [I32Const 0];
+      "fd_close" -> Util.pair [] [I32Const 0];
+      "clock_time_get" -> Util.pair [] [L 2, wasiCall "now", I64Store 0, I32Const 0];
+      "fd_readdir" -> Util.pair [] [I32Const 8];
+      "fd_prestat_get" -> Util.pair [] [I32Const 8];
+      "fd_prestat_dir_name" -> Util.pair [] [I32Const 8];
+      _ -> Util.pair [] [I32Const 76]
+    ];
+
+  adapterModule =
+    let importTypes = List.map (i::AdapterImport -> funcType i.adapterParams i.adapterResults) adapterImports in
+    let exportTypes = List.map (p::Preview1 -> funcType p.p1Params p.p1Results) preview1 in
+    let imports = List.map (ip::Util.Pair<Int, AdapterImport> -> ({ importModule = ip.second.adapterModule, importName = ip.second.adapterName, importType = ip.first } :: Wasm.Import)) (Util.indexed adapterImports) in
+    let base = List.length adapterImports in
+    let functions = List.map (ip::Util.Pair<Int, Preview1> -> let s = shim ip.second.p1Name in fn ("shim:" ++ ip.second.p1Name) (base + ip.first) s.first s.second) (Util.indexed preview1) in
+    let globals = List.map (_ -> ({ globalType = I32, globalMutable = True, init = [I32Const (-1)] } :: Wasm.Global)) [1, 2, 3] in
+    moduleOf (importTypes ++ exportTypes) imports functions globals 1 True
+      (List.map (ip::Util.Pair<Int, Preview1> -> Util.pair ip.second.p1Name (base + ip.first)) (Util.indexed preview1));
+
+  runFunc = ({ funcName = "run", funcParams = [], funcResult = Just (WResult Nothing Nothing) } :: WFunc);
+
+  command core::List<Int> =
+    match (importWasi empty) [ WithWasi w0 wasi ->
+    match (coreModule memModule w0) [ Made w1 memMod ->
+    match (coreModule adapterModule w1) [ Made w2 adapterMod ->
+    match (coreModule core w2) [ Made w3 mainMod ->
+    match (coreInstantiate memMod [] w3) [ Made w4 memInst ->
+    match (aliasCoreExport memInst "memory" CoreMemory w4) [ Made w5 memory ->
+    match (aliasCoreExport memInst "cabi_realloc" CoreFunc w5) [ Made w6 reallocF ->
+    match (aliasCoreExport memInst "mark" CoreFunc w6) [ Made w7 markF ->
+    match (aliasCoreExport memInst "release" CoreFunc w7) [ Made w8 releaseF ->
+    match (lowerAll wasiFuncs wasi memory reallocF w8 []) [ Lowered w9 lowered ->
+    match (resourceDrop wasi.pollable w9) [ Made w10 dropPollable ->
+    match (coreInline [coreItem "memory" CoreMemory memory] w10) [ Made w11 env ->
+    match (coreInline [coreItem "cabi_realloc" CoreFunc reallocF, coreItem "mark" CoreFunc markF, coreItem "release" CoreFunc releaseF] w11) [ Made w12 mem ->
+    match (inlineByModule (lowered ++ [Util.pair (iface "io/poll") (coreItem "[resource-drop]pollable" CoreFunc dropPollable)]) w12 []) [ Lowered w13 byModule ->
+    match (coreInstantiate adapterMod ([Util.pair "env" env, Util.pair "mem" mem] ++ List.map (p::Util.Pair<String, CoreItem> -> Util.pair p.first p.second.itemIndex) byModule) w13) [ Made w14 adapterInst ->
+    match (coreInstantiate mainMod [Util.pair "env" env, Util.pair "wasi_snapshot_preview1" adapterInst] w14) [ Made w15 mainInst ->
+    match (aliasCoreExport mainInst "_start" CoreFunc w15) [ Made w15a startF ->
+    match (coreModule runnerModule w15a) [ Made w15b runnerMod ->
+    match (coreInline [coreItem "_start" CoreFunc startF] w15b) [ Made w15c mainExports ->
+    match (coreInstantiate runnerMod [Util.pair "main" mainExports] w15c) [ Made w15d runnerInst ->
+    match (aliasCoreExport runnerInst "run" CoreFunc w15d) [ Made w16 start ->
+    match (runType w16) [ Made w17 runT ->
+    match (canonLift start memory reallocF runT w17) [ Made w18 run ->
+    match (inlineInstance [coreItem "run" Func run] w18) [ Made w19 runInst ->
+    match (exportAs ("wasi:cli/run" ++ wasiVersion) Instance runInst w19) [ Made w20 _ -> bytes w20 ]
+    ]]]]]]]]]]]]]]]]]]]]]]]];
+
+  private runnerModule =
+    moduleOf [funcType [] [], funcType [] [I32]] [({ importModule = "main", importName = "_start", importType = 0 } :: Wasm.Import)]
+      [fn "run" 1 [] [Call 0, I32Const 0]] [] 0 False [Util.pair "run" 1];
+
+  Lowered = type | Lowered Writer List<Util.Pair<String, CoreItem>>;
+
+  private lowerAll funcs::List<WasiFunc> wasi::Wasi memory::Int reallocF::Int w::Writer done::List<Util.Pair<String, CoreItem>> =
+    match funcs [
+      [] -> Lowered w (List.reverse done);
+      [wf, ...rest] ->
+        let instance = lookup wf.wasiInterface wasi.wasiInstances in
+        match aliasExport instance wf.wasiFunc.funcName Func w [ Made w2 f ->
+        match canonLower f memory reallocF w2 [ Made w3 core ->
+          lowerAll rest wasi memory reallocF w3 (List.cons (Util.pair wf.wasiInterface (coreItem wf.wasiFunc.funcName CoreFunc core)) done)
+        ]]
+    ];
+
+  private inlineByModule items::List<Util.Pair<String, CoreItem>> w::Writer done::List<Util.Pair<String, CoreItem>> =
+    match items [
+      [] -> Lowered w (List.reverse done);
+      [first, ..._] ->
+        let same = List.filter (p::Util.Pair<String, CoreItem> -> p.first == first.first) items in
+        let others = List.filter (p::Util.Pair<String, CoreItem> -> p.first != first.first) items in
+        match coreInline (List.map (p::Util.Pair<String, CoreItem> -> p.second) same) w [ Made w2 inst ->
+          inlineByModule others w2 (List.cons (Util.pair first.first (coreItem first.first CoreInstance inst)) done)
+        ]
+    ];
+
+  private runType w::Writer =
+    match typeDef (all [byte 106, byte 0, byte 0]) w [ Made w2 resultT ->
+      typeDef (all [byte 64, len 0, byte 0, s64 resultT]) w2
+    ]
+]

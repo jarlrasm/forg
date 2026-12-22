@@ -26,7 +26,7 @@ Wasm = module where [
     | Call Int | CallRef Int | ReturnCall Int | ReturnCallRef Int
     | Drop | Select
     | LocalGet Int | LocalSet Int | LocalTee Int | GlobalGet Int | GlobalSet Int
-    | I32Load8U Int | I32Load Int | I64Load Int | I32Store8 Int | I32Store Int | I64Store Int
+    | I32Load8U Int | I32Load Int | I64Load Int | I32Store8 Int | I32Store16 Int | I32Store Int | I64Store Int
     | MemorySize | MemoryGrow
     | I32Const Int | I64Const Int | F64Const Float
     | I32Eqz | I32Clz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS | I32GeU
@@ -56,6 +56,7 @@ Wasm = module where [
     functions::List<Function>,
     globals::List<Global>,
     memoryPages::Int,
+    memoryImport::Bool,
     data::List<List<Int>>,
     exports::List<Util.Pair<String, Int>>,
     declared::List<Int>;
@@ -156,6 +157,7 @@ Wasm = module where [
       I32Store o -> join (op 54) (mem 2 o);
       I64Store o -> join (op 55) (mem 3 o);
       I32Store8 o -> join (op 58) (mem 0 o);
+      I32Store16 o -> join (op 59) (mem 1 o);
       MemorySize -> join (op 63) (op 0);
       MemoryGrow -> join (op 64) (op 0);
       I32Const v -> join (op 65) (s64 v);
@@ -219,10 +221,12 @@ Wasm = module where [
     let names = toList (all [len (List.length allNames), all (List.map (p::Util.Pair<Int, String> -> join (u32 p.first) (name p.second)) (Util.indexed allNames))]) in
     toList (all [
       raw [0, 97, 115, 109, 1, 0, 0, 0],
-      section 1 (all [len (1 + List.length rest), byte 78, len m.recGroupSize, all (List.map compType (List.take m.recGroupSize m.types)), all (List.map compType rest)]),
-      section 2 (all [len (List.length m.imports), all (List.map (i::Import -> all [name i.importModule, name i.importName, byte 0, u32 i.importType]) m.imports)]),
+      section 1 (if m.recGroupSize == 0 then all [len (List.length rest), all (List.map compType rest)]
+        else all [len (1 + List.length rest), byte 78, len m.recGroupSize, all (List.map compType (List.take m.recGroupSize m.types)), all (List.map compType rest)]),
+      section 2 (all [len (List.length m.imports + (if m.memoryImport then 1 else 0)), all (List.map (i::Import -> all [name i.importModule, name i.importName, byte 0, u32 i.importType]) m.imports),
+        if m.memoryImport then all [name "env", name "memory", byte 2, byte 0, u32 m.memoryPages] else none]),
       section 3 (all [len (List.length m.functions), all (List.map (f::Function -> u32 f.functionType) m.functions)]),
-      section 5 (all [len 1, byte 0, u32 m.memoryPages]),
+      if m.memoryImport then none else section 5 (all [len 1, byte 0, u32 m.memoryPages]),
       section 6 (all [len (List.length m.globals), all (List.map (g::Global -> all [valType g.globalType, byte (if g.globalMutable then 1 else 0), instrs g.init, byte 11]) m.globals)]),
       section 7 (all [len (List.length m.exports + 1), name "memory", byte 2, u32 0, all (List.map (e::Util.Pair<String, Int> -> all [name e.first, byte 0, u32 e.second]) m.exports)]),
       (match m.declared [ [] -> none; ds -> section 9 (all [len 1, byte 3, byte 0, len (List.length ds), all (List.map u32 ds)]) ]),

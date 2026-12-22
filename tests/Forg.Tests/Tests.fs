@@ -1967,6 +1967,34 @@ let private validate (output: Xunit.Abstractions.ITestOutputHelper) (wasm: strin
         Assert.True((code = 0), sprintf "wasm-tools validate %s failed:\n%s" wasm err)
 
 type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member ComponentPrograms =
+        [ "barrier"; "bigint"; "calculator"; "collections"; "events"; "floats"; "json"; "multimodule"; "parallel"; "readline"; "strings"; "timeouts"; "unicode"; "wait" ]
+        |> List.map (fun n -> [| box n |])
+
+    [<Theory>]
+    [<MemberData("ComponentPrograms")>]
+    member _.``a program built as a component by forgc prints its golden output on wasmtime``(name: string) =
+        // arrange
+        let out = workDir ("forgc-component-" + name)
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-I"; dir "programs"; "--target"; "wasm"; "--component"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne
+        validate output wasm
+        let input = Path.Combine(dir "programs", name + ".in")
+        let wasiGolden = Path.Combine(dir "programs", name + ".wasi.out")
+        let expected = if File.Exists wasiGolden then wasiGolden else Path.Combine(dir "programs", name + ".out")
+
+        // act
+        let result = runWasm "wasmtime" wasm (if File.Exists input then Some(File.ReadAllText input) else None)
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, runErr, runCode) ->
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText expected), normalize stdout)
+
     [<Fact>]
     member _.``an exported module becomes a component with a WIT file``() =
         // arrange

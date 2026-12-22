@@ -1692,7 +1692,10 @@ Still different from §9.7 and §9.2:
   them are not wired up).
 - **Wrapper projects (§13.3)** do not exist yet, so `import wit` is allowed in any program, like `import dotnet` and
   `import js`.
-- **Only in the F# compiler:** forgc does not parse `export module` or `import wit` yet.
+- **Only in the F# compiler:** forgc does not parse `export module` or `import wit` yet. `forgc build --target wasm
+  --component` makes a component of a program with `main` (`compiler/Component.forg`): the same three core modules as the
+  F# compiler (memory, the preview 1 functions over WASI 0.2, the program), and a small module that gives `wasi:cli/run`
+  the result `_start` does not have.
 
 ### Preparing for self-hosting: multi-file programs
 - **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.
