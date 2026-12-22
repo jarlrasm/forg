@@ -207,6 +207,27 @@ Query = module where [
       _ -> []
     ];
 
+  Symbol = type symbolName::String, symbolKind::String, symbolSpan::Span, nameSpan::Span, symbolChildren::List<Symbol>;
+
+  private symbol name::String kind::String whole::Span n::Span children::List<Symbol> =
+    ({ symbolName = name, symbolKind = kind, symbolSpan = whole, nameSpan = n, symbolChildren = children } :: Symbol);
+
+  symbolsOf m::Ast.Module = Util.concatMap symbolsOfDecl m.decls;
+
+  private symbolsOfDecl d::Ast.Decl =
+    match d [
+      Ast.DValue v -> [symbol v.valueName.text (if v.params == [] then "value" else "function") v.valueSpan v.valueName.span []];
+      Ast.DType t -> [symbol t.typeName.text "type" t.typeSpan t.typeName.span (match t.typeBody [
+        Ast.Sum cs -> List.map (c::Ast.Ctor -> symbol c.ctorName.text "constructor" c.ctorName.span c.ctorName.span []) cs;
+        Ast.Record fs -> List.map (f::Ast.RecordField -> symbol f.recordFieldName.text "field" f.recordFieldName.span f.recordFieldName.span []) fs;
+        Ast.Alias _ -> []
+      ])];
+      Ast.DSigDecl sd -> [symbol sd.sigName.text "signature" sd.sigSpan sd.sigName.span
+        (List.map (m::Ast.Member -> symbol m.memberName.text "member" m.memberName.span m.memberName.span []) sd.members)];
+      Ast.DTest title titleSpan _ whole -> [symbol title "test" whole titleSpan []];
+      _ -> []
+    ];
+
   private sample = "M = module where [\n  twice f x = f (f x);\n\n  four = twice (n -> n + 1) 2\n]\n";
 
   private foundAt line::Int column::Int =
@@ -225,6 +246,12 @@ Query = module where [
   test "a top-level value is found from its use" = foundAt 4 10 == "value twice 2:3";
 
   test "a lambda parameter is found from its use" = foundAt 4 22 == "parameter n 4:17";
+
+  test "the symbols of a module are its definitions" =
+    match Parse.parseModule "m.forg" sample [
+      Ok m -> List.map (x::Symbol -> "{x.symbolKind} {x.symbolName}") (symbolsOf m) == ["function twice", "value four"];
+      Err _ -> False
+    ];
 
   test "a location is a file, a line and a column" =
     match parseLocation "src/a:b.forg:12:8" [

@@ -4,6 +4,7 @@ Lsp = module where [
   import Stdio;
   import Query;
   import Format;
+  import Parse;
   import Diagnostics exposing [ Diagnostic; Span ];
 
   Services = type
@@ -126,7 +127,8 @@ Lsp = module where [
         entry "textDocumentSync" (number 1),
         entry "hoverProvider" (Json.JBool True),
         entry "definitionProvider" (Json.JBool True),
-        entry "documentFormattingProvider" (Json.JBool True)
+        entry "documentFormattingProvider" (Json.JBool True),
+        entry "documentSymbolProvider" (Json.JBool True)
       ]),
       entry "serverInfo" (object [entry "name" (Json.JString "forgc")])
     ];
@@ -150,6 +152,8 @@ Lsp = module where [
           _ -> Json.JNull
         ]) wait k documents) world;
       "textDocument/formatting" -> respond id (Json.JArray (formatting file source)) world wait k documents;
+      "textDocument/documentSymbol" ->
+        respond id (Json.JArray (List.map documentSymbol (Query.symbolsOf (Parse.parsePartial Map.empty file source).partialModule))) world wait k documents;
       _ -> failWith id (-32601) "forgc does not handle {method}." world wait k documents
     ];
 
@@ -192,6 +196,27 @@ Lsp = module where [
     let paras = List.map (p -> match p [ Diagnostics.Text t -> t; Diagnostics.Block b -> b ]) d.details in
     let hint = match d.hint [ Just h -> ["Hint: " ++ h]; Nothing -> [] ] in
     String.join "\n\n" (List.filter (t -> t != "") (List.cons d.intro paras ++ hint));
+
+  private documentSymbol x::Query.Symbol =
+    object [
+      entry "name" (Json.JString x.symbolName),
+      entry "kind" (number (symbolKind x.symbolKind)),
+      entry "range" (range x.symbolSpan),
+      entry "selectionRange" (range x.nameSpan),
+      entry "children" (Json.JArray (List.map documentSymbol x.symbolChildren))
+    ];
+
+  private symbolKind kind::String =
+    match kind [
+      "function" -> 12;
+      "value" -> 13;
+      "type" -> 5;
+      "constructor" -> 22;
+      "field" -> 8;
+      "signature" -> 11;
+      "member" -> 6;
+      _ -> 24
+    ];
 
   private formatting file::String source::String =
     match Format.format file source [

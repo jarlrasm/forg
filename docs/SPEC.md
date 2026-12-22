@@ -1220,7 +1220,12 @@ Prioritized early:
   It keeps the open documents in memory (full sync) and answers `initialize`, `shutdown` and `exit`; it publishes
   diagnostics after `didOpen` and `didChange`, with the title of the error as `code` and the explanation and hint
   as `message`; and it answers `textDocument/hover` with the type at the place, `textDocument/definition` and
-  `textDocument/formatting` (§12, formatter). Other requests get the error `-32601`.
+  `textDocument/formatting` (§12, formatter), and `textDocument/documentSymbol`. Other requests get the error
+  `-32601`.
+
+  `forgc symbols <file> [--json]` lists the definitions of a file: values, functions, types with their constructors
+  or fields, signatures with their members, and tests, each with its line and column. It only parses the file, with
+  error recovery, so it also works on a file with errors.
 - **Visualization of the effect graph:** both static and at run time, with parallelism and barriers.
 - **REPL:** with a simulated World.
 - **Formatter:** `forgc fmt` (below).

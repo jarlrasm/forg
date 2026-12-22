@@ -32,3 +32,17 @@ $ forgc def tests/query/shapes.forg:20:23 --json
 {"name": "Console.print", "kind": "builtin"}
 $ forgc def tests/query/shapes.forg:3:1
 forgc: There is no name at tests/query/shapes.forg:3:1.
+$ forgc symbols tests/query/shapes.forg
+4:3 type Shape
+  5:7 constructor Circle
+  6:7 constructor Square
+8:3 function area
+14:3 function areas
+16:3 function total
+18:3 value label
+20:3 function main
+$ forgc symbols tests/recovery/two-definitions.forg
+4:3 function fine
+8:8 test fine
+$ forgc symbols tests/query/Geometry.forg --json
+[{"name": "square", "kind": "function", "start": {"line": 2, "column": 3}, "end": {"line": 2, "column": 26}, "children": []}, {"name": "named", "kind": "function", "start": {"line": 4, "column": 3}, "end": {"line": 4, "column": 56}, "children": []}]

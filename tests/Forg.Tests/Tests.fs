@@ -1294,6 +1294,7 @@ type LanguageServer() =
               sprintf """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":%s,"version":2},"contentChanges":[{"text":%s}]}}""" uri (quoted (text.Replace("side * side", "side*side")))
               sprintf """{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":%s},"position":{"line":13,"character":26}}}""" uri
               sprintf """{"jsonrpc":"2.0","id":4,"method":"textDocument/formatting","params":{"textDocument":{"uri":%s},"options":{"tabSize":2,"insertSpaces":true}}}""" uri
+              sprintf """{"jsonrpc":"2.0","id":7,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":%s}}}""" uri
               """{"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{"query":""}}"""
               """{"jsonrpc":"2.0","id":6,"method":"shutdown"}"""
               """{"jsonrpc":"2.0","method":"exit"}""" ]
