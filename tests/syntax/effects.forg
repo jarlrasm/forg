@@ -1,0 +1,30 @@
+Effects = module where [
+  import Do;
+
+  grammar syntax = syntax |> Do.notation;
+
+  counted start::Int =
+    do Eff [
+      counter <- Ref.new start;
+      Console.print "counting from {start}";
+      after <- Ref.modify counter (n -> n + 1);
+      doubled = after * 2;
+      give doubled
+    ];
+
+  greet name::String =
+    do Eff [
+      Console.print "Hello, {name}";
+      Time.sleep 10;
+      Console.print "Bye, {name}"
+    ];
+
+  main world::World =
+    world
+      |> greet "Ada"
+      wait (do Eff [
+        n <- counted 4;
+        m <- counted n;
+        Console.print "{n} {m}"
+      ])
+]

@@ -1,0 +1,6 @@
+GiveNotLast = module where [
+  import Do;
+  grammar syntax = syntax |> Do.notation;
+  bad = do Eff [ give 1; Console.print "after" ];
+  main world::World = Console.print "" world
+]

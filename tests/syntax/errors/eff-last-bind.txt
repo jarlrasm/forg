@@ -1,0 +1,11 @@
+-- SYNTAX PROBLEM ------------------------ tests/syntax/errors/eff-last-bind.forg
+
+The syntax `do` cannot be used like this:
+
+4│   bad = do Eff [ x <- Ref.new 1 ];
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The last step of a `do Eff` block is `give value` or an effect, because it ends
+the block.
+
+Found 1 error.

@@ -1,0 +1,6 @@
+EffLastBind = module where [
+  import Do;
+  grammar syntax = syntax |> Do.notation;
+  bad = do Eff [ x <- Ref.new 1 ];
+  main world::World = Console.print "" world
+]

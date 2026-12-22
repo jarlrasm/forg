@@ -1,0 +1,10 @@
+-- SYNTAX PROBLEM ------------------------ tests/syntax/errors/give-not-last.forg
+
+The syntax `do` cannot be used like this:
+
+4│   bad = do Eff [ give 1; Console.print "after" ];
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+`give` ends a `do Eff` block, so it has to be the last step.
+
+Found 1 error.

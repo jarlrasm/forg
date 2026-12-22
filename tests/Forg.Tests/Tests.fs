@@ -1576,6 +1576,7 @@ type CustomSyntax() =
     [<InlineData("blocks")>]
     [<InlineData("records")>]
     [<InlineData("replaced")>]
+    [<InlineData("effects")>]
     member _.``an expanded program does the same as the original``(name: string) =
         // arrange
         let out = workDir ("expanded-" + name)

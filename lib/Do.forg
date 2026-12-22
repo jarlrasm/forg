@@ -4,26 +4,39 @@ Do = module where [
   notation syntax::Syntax =
     syntax |> Syntax.form "do" [Syntax.Expr, Syntax.Block [
       Syntax.option "bind" [Syntax.Pattern, Syntax.Word "<-", Syntax.Expr],
+      Syntax.option "give" [Syntax.Word "give", Syntax.Expr],
       Syntax.option "let" [Syntax.Name, Syntax.Word "=", Syntax.Expr],
       Syntax.option "run" [Syntax.Expr]
     ]] (parts ->
       match parts [
-        [bind, block] -> steps bind (Syntax.items block);
+        [bind, block] ->
+          if Syntax.text bind == "Eff" then effects (Syntax.items block)
+          else steps bind (Syntax.items block);
         _ -> Err "I need a function and a block."
       ]);
+
+  giving value k = k value;
+
+  andThen effect next k = effect (x -> next x k);
+
+  waitFor effect next k world = effect world wait next k;
 
   private steps bind::Code items::List<Item> =
     match items [
       [] -> Err "A `do` block needs at least one step.";
-      [last] -> match last.parts [
+      [last] -> if last.option == "give" then Err giveOutsideEff else match last.parts [
         [value] -> Ok value;
         _ -> Err "The last step of a `do` block has to be an expression, because it is the result of the block."
       ];
-      [item, ...rest] -> match steps bind rest [
-        Err message -> Err message;
-        Ok following -> Ok (step bind item following)
-      ]
+      [item, ...rest] ->
+        if item.option == "give" then Err giveOutsideEff
+        else match steps bind rest [
+          Err message -> Err message;
+          Ok following -> Ok (step bind item following)
+        ]
     ];
+
+  private giveOutsideEff = "`give` only works in a `do Eff` block. In `do f [ … ]` the last step is the result itself.";
 
   private step bind::Code item::Item following::Code =
     match item.parts [
@@ -31,6 +44,40 @@ Do = module where [
         if item.option == "let" then quote [ match $value [ $target -> $following ] ]
         else quote [ $bind (x -> match x [ $target -> $following ]) $value ];
       [value] -> quote [ $bind (_ -> $following) $value ];
+      _ -> following
+    ];
+
+  private effects items::List<Item> =
+    match List.reverse items [
+      [] -> Err "A `do` block needs at least one step.";
+      [last, ..._] ->
+        if last.option == "give" then effectSteps True items
+        else if last.option == "run" then effectSteps False items
+        else Err "The last step of a `do Eff` block is `give value` or an effect, because it ends the block."
+    ];
+
+  private effectSteps gives::Bool items::List<Item> =
+    match items [
+      [] -> Err "A `do` block needs at least one step.";
+      [last] -> match last.parts [
+        [value] -> Ok (if last.option == "give" then quote [ giving $value ] else value);
+        _ -> Err "The last step of a `do Eff` block is `give value` or an effect, because it ends the block."
+      ];
+      [item, ...rest] ->
+        if item.option == "give" then Err "`give` ends a `do Eff` block, so it has to be the last step."
+        else match effectSteps gives rest [
+          Err message -> Err message;
+          Ok following -> Ok (effectStep gives item following)
+        ]
+    ];
+
+  private effectStep gives::Bool item::Item following::Code =
+    match item.parts [
+      [target, value] ->
+        if item.option == "let" then quote [ match $value [ $target -> $following ] ]
+        else if gives then quote [ andThen $value (x -> match x [ $target -> $following ]) ]
+        else quote [ $value (x -> match x [ $target -> $following ]) ];
+      [value] -> if gives then quote [ waitFor $value $following ] else quote [ $value wait $following ];
       _ -> following
     ]
 ]

@@ -1,0 +1,11 @@
+-- SYNTAX PROBLEM --------------------- tests/syntax/errors/give-without-eff.forg
+
+The syntax `do` cannot be used like this:
+
+4│   bad f::(Int -> Int) = do f [ give 1 ];
+                           ^^^^^^^^^^^^^^^
+
+`give` only works in a `do Eff` block. In `do f [ … ]` the last step is the
+result itself.
+
+Found 1 error.

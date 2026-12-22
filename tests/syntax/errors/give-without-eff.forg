@@ -1,0 +1,6 @@
+GiveWithoutEff = module where [
+  import Do;
+  grammar syntax = syntax |> Do.notation;
+  bad f::(Int -> Int) = do f [ give 1 ];
+  main world::World = Console.print "" world
+]

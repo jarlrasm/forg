@@ -1,0 +1,31 @@
+Effects = module where [
+  import Do;
+
+  counted start::Int =
+    Do.andThen (Ref.new start) (x' ->
+      match x' [
+        counter ->
+          Do.waitFor
+            (Console.print "counting from {start}")
+            (Do.andThen (Ref.modify counter (n -> n + 1)) (x' ->
+              match x' [
+                after ->
+                  match after * 2 [
+                    doubled -> Do.giving doubled
+                  ]
+              ]))
+      ]);
+
+  greet name::String = Console.print "Hello, {name}" wait Time.sleep 10 wait Console.print "Bye, {name}";
+
+  main world::World =
+    world |> greet "Ada"
+      wait counted 4 (x' ->
+        match x' [
+          n ->
+            counted n (x' ->
+              match x' [
+                m -> Console.print "{n} {m}"
+              ])
+        ])
+]
