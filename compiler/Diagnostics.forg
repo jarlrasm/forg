@@ -3,7 +3,7 @@ Diagnostics = module where [
 
   Pos = type line::Int, col::Int;
 
-  Span = type file::String, start::Pos, end::Pos;
+  Span = type file::String, start::Pos, end::Pos, node::Int;
 
   Para = type | Text String | Block String;
 
@@ -13,7 +13,7 @@ Diagnostics = module where [
 
   pos line::Int col::Int = ({ line = line, col = col } :: Pos);
 
-  span file::String start::Pos end::Pos = ({ file = file, start = start, end = end } :: Span);
+  span file::String start::Pos end::Pos = ({ file = file, start = start, end = end, node = 0 } :: Span);
 
   point file::String p::Pos = span file p (pos p.line (p.col + 1));
 

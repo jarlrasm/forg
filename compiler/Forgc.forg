@@ -14,6 +14,7 @@ Forgc = module where [
   import DotNet;
   import Metadata;
   import PartialEval;
+  import Extend;
   import Diagnostics exposing [ Diagnostic ];
 
   Source = type | Source String String;
@@ -47,7 +48,7 @@ Forgc = module where [
     if (o.command == "types" || o.command == "core" || o.command == "build" || o.command == "check") && o.file != "" then
       File.readText o.file (r ->
         match r [
-          Ok text -> Modules.load preludeModules o.libraries (platformOf o) o.file text (result ->
+          Ok text -> Modules.load (extend o) preludeModules o.libraries (platformOf o) o.file text (result ->
             match result [
               Ok loaded -> withUniverse o loaded (u -> if o.command == "core" then coreOf o u loaded else if o.command == "build" then buildOf o u loaded else if o.command == "check" then checkOf o u loaded else typesOf u loaded);
               Err p -> report p.second p.first
@@ -57,7 +58,7 @@ Forgc = module where [
     else if o.command == "resolve" && o.file != "" then
       File.readText o.file (r ->
         match r [
-          Ok text -> Modules.load preludeModules o.libraries (platformOf o) o.file text (result ->
+          Ok text -> Modules.load (extend o) preludeModules o.libraries (platformOf o) o.file text (result ->
             match result [
               Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)));
               Err p -> report p.second p.first
@@ -76,6 +77,9 @@ Forgc = module where [
 
   private importedNamespaces program::Ast.Module =
     Util.distinct (Util.concatMap (d -> match d [ Ast.DImport i -> [i.namespace]; _ -> [] ]) program.decls);
+
+  private extend o::Options =
+    Modules.Extend (loaded k -> withUniverse o loaded (u -> k (Extend.extension o.target u loaded)));
 
   private withUniverse o::Options loaded::Modules.Loaded k =
     match importedNamespaces loaded.program [

@@ -10,6 +10,24 @@ Parse = module where [
       Err p -> Err (toDiagnostic file text p)
     ];
 
+  parseModuleWith words::Map<String, List<String>> file::String text::String =
+    match Parsec.parseWith words file moduleParser text [
+      Ok m -> Ok m;
+      Err p -> Err (toDiagnostic file text p)
+    ];
+
+  parseHead file::String text::String =
+    match Parsec.parseNamed file headParser text [
+      Ok m -> Just m;
+      Err _ -> Nothing
+    ];
+
+  isName word::String =
+    match String.codePoints word [
+      [c, ...rest] -> isLower c && List.length (List.filter isIdent rest) == List.length rest;
+      [] -> False
+    ];
+
   parseDecls file::String text::String =
     match Parsec.parseNamed file (ws |> next (sepEndBy decl semi) |> skip eof) text [
       Ok ds -> ds;
@@ -63,7 +81,9 @@ Parse = module where [
   private lowerRaw = word isLower;
   private upperRaw = word isUpper;
 
-  private notKeyword s::String = if Set.member s keywords then problem "keyword" else succeed s;
+  private notKeyword s::String = if Set.member s keywords then problem "keyword" else Parsec.unreserved reservedMessage s;
+
+  private reservedMessage word::String = "`{word}` belongs to a custom syntax in the grammar here, so it cannot be used as a name.";
 
   private lowerIdent = attempt (located (map Ast.name (lexeme (lowerRaw |> andThen notKeyword)))) |> label "a name";
   private upperIdent = located (map Ast.name (lexeme upperRaw)) |> label "a capitalized name";
@@ -220,17 +240,25 @@ Parse = module where [
             Just ty -> spanFrom start |> map (Ast.EAnnot e ty)
           ])));
 
+  private quoteExpr =
+    located (attempt (keyword "quote" |> skip (sym "[")) |> next expr |> skip (sym "]") |> map Ast.EQuote)
+      |> context "a quote";
+
+  private splice = located (char "$" |> next (map Ast.EVar lowerIdent |> orElse parens) |> map Ast.ESplice);
+
   private listLiteral = located (sym "[" |> next (sepBy expr comma) |> skip (sym "]") |> map Ast.EList);
 
   private atom allowList::Bool =
     choice ([
       numberLiteral,
       stringLiteral,
+      quoteExpr,
       qualifiedVar,
       map Ast.EVar lowerIdent,
       map Ast.ECon upperIdent,
       parens,
-      braces
+      braces,
+      splice
     ] ++ (if allowList then [listLiteral] else [])) |> label "an expression";
 
   Suffix = type | SField Ast.Name | SBang Span | SQuestion Span;
@@ -398,7 +426,23 @@ Parse = module where [
 
   private tryExpr = located (map2 Ast.ETry (keyword "try" |> next expr) (keyword "catch" |> next expr) |> context "a `try` expression");
 
-  private expr = choice [lambda, ifExpr, matchExpr, letExpr, tryExpr, moduleExpr, opExpr True];
+  private formPieces shape::List<String> done::List<Ast.Expr> =
+    match shape [
+      [] -> succeed (List.reverse done);
+      ["", ...rest] -> expr |> andThen (e -> formPieces rest (List.cons e done));
+      [word, ...rest] -> keyword word |> andThen (_ -> formPieces rest done)
+    ];
+
+  private formShape word::String = Parsec.wordShape word |> andThen (shape -> match shape [ [] -> Parsec.never; _ -> succeed (Util.drop 1 shape) ]);
+
+  private formStart =
+    attempt (located (map Ast.name (lexeme lowerRaw)) |> andThen (n::Ast.Name -> formShape n.text |> map (shape -> Util.pair n shape)));
+
+  private formExpr =
+    Parsec.withWords (located (formStart |> andThen (start::Util.Pair<Ast.Name, List<String>> ->
+      formPieces start.second [] |> map (Ast.EForm start.first) |> context "the syntax `{start.first.text}`")));
+
+  private expr = choice [formExpr, lambda, ifExpr, matchExpr, letExpr, tryExpr, moduleExpr, opExpr True];
 
   private exprNoList = opExpr False;
 
@@ -518,6 +562,15 @@ Parse = module where [
       (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where"))
       (bracketBlock decl |> skip eof);
 
+  private grammarDecl =
+    attempt (Parsec.lookahead (keyword "grammar")) |> next valueDecl |> skip (semi |> orElse (sym "]"));
+
+  private headParser =
+    succeed (n imports grammar -> ({ moduleName = n, decls = imports ++ [grammar] } :: Ast.Module))
+      |> keep (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
+      |> keep (sepEndBy importDecl semi)
+      |> keep grammarDecl;
+
   private structural = ["`;`", "`]`", "`)`", "`}`", "`then`", "`else`", "`in`", "`->`", "`=`", "`,`", "`>`", "`where`"];
 
   private orList items::List<String> =
@@ -582,11 +635,12 @@ Parse = module where [
         (Just "Add a `;` at the end of this line.")
     else
       let messages = Util.distinct p.messages in
-      match messages [
-        [m, ..._] -> if String.contains "...rest" m then Diagnostics.error "PARSE ERROR" (Diagnostics.point file at) intro [Diagnostics.Text m] Nothing
-                     else generic file lines at current expected p intro;
+      match List.filter isExplanation messages [
+        [m, ..._] -> Diagnostics.error "PARSE ERROR" (Diagnostics.point file at) intro [Diagnostics.Text m] Nothing;
         [] -> generic file lines at current expected p intro
       ];
+
+  private isExplanation message::String = String.contains "...rest" message || String.contains "custom syntax" message;
 
   private generic file::String lines::List<String> at::Diagnostics.Pos current expected::List<String> p::Parsec.Problem intro::String =
     let expectation = match expected [

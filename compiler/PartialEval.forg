@@ -15,7 +15,7 @@ PartialEval = module where [
   private restore heap::Map<Int, Eval.Cell> =
     Map.map (c -> match c [ Eval.Busy original -> original; other -> other ]) heap;
 
-  private attempt limit::Int m::E<a> s::St =
+  attempt limit::Int m::E<a> s::St =
     match Eval.runE m { s | steps = 0, limit = limit, depth = 0 } [
       Eval.Fine x s2 -> Util.pair (Done x) s2;
       Eval.Stop r s2 -> Util.pair (match r [ Eval.Crash message -> Crashed message; other -> GaveUp other ]) { s2 | heap = restore s2.heap }
@@ -27,7 +27,7 @@ PartialEval = module where [
     String.fromCodePoints (Util.concatMap (ic::Util.Pair<Int, Int> ->
       if ic.first > 0 && Util.floorMod (count - ic.first) 3 == 0 then [44, ic.second] else [ic.second]) (Util.indexed (String.codePoints digits)));
 
-  private gaveUpText r::Reason =
+  gaveUpText r::Reason =
     match r [
       Eval.TooManySteps n -> "after {thousands n} steps";
       Eval.TooDeep d -> "because the recursion went more than {thousands d} calls deep";
@@ -42,13 +42,16 @@ PartialEval = module where [
   private warning title::String s::Span intro::String details::List<Diagnostics.Para> hint::Maybe<String> =
     Diagnostics.warning title s intro details hint;
 
-  optimize p::Core.Program =
+  startState p::Core.Program =
     let base = List.length p.globals in
-    let start = ({
+    ({
       heap = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc) Map.empty (Util.indexed p.globals),
       next = base, steps = 0, limit = 0, depth = 0, sims = Map.empty, refs = Map.empty,
       globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc) Map.empty (Util.indexed p.globals)
-    } :: St) in
+    } :: St);
+
+  optimize p::Core.Program =
+    let start = startState p in
     let globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> -> globalStep p ig acc) (Util.pair (Util.pair [] []) start) (Util.indexed p.globals) in
     let tests = List.foldl (t::Core.Test acc::Util.Pair<List<Diagnostic>, St> -> testStep t acc) (Util.pair [] globals.second) p.tests in
     let testDiagnostics = List.reverse tests.first in
@@ -147,7 +150,7 @@ PartialEval = module where [
 
   private globalStep p::Core.Program ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> =
     let g = ig.second in
-    let keep = gl::Core.Global ws::List<Diagnostic> s::St -> Util.pair (Util.pair (List.cons gl acc.first.first) (ws ++ acc.first.second)) s in
+    let keep = gl::Core.Global ws::List<Diagnostic> s::St -> Util.pair (Util.pair (List.cons gl acc.first.first)! (ws ++ acc.first.second)!)! s in
     match g.globalExpr [
       Core.CLam _ _ -> keepFolded g acc.second keep;
       _ ->

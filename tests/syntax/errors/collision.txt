@@ -1,0 +1,12 @@
+-- SYNTAX COLLISION -------------------------- tests/syntax/errors/collision.forg
+
+This grammar has more than one form that starts with `twice`:
+
+3│   grammar syntax = syntax |> Control.twice |> Control.twice;
+     ^^^^^^^
+
+I choose the form from its first word, so each form needs its own.
+
+Hint: Leave one of the forms out of the grammar, or give it another first word.
+
+Found 1 error.

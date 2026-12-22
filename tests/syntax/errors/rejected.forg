@@ -1,0 +1,5 @@
+Rejected = module where [
+  import Picky;
+  grammar syntax = syntax |> Picky.never;
+  main world::World = Console.print (never 1) world
+]

@@ -816,6 +816,54 @@ type ForgcPrograms() =
             let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
             Assert.Equal(normalize (File.ReadAllText golden), normalize output)
 
+let private syntaxFiles (folder: string) =
+    Directory.GetFiles(folder, "*.forg")
+    |> Array.sort
+    |> Array.filter (fun f -> Char.IsLower((Path.GetFileName f).[0]))
+    |> Array.map (fun f -> f.Replace('\\', '/'))
+
+type CustomSyntax() =
+    static member Programs =
+        syntaxFiles "tests/syntax"
+        |> Array.collect (fun f -> [| [| box f; box "dotnet" |]; [| box f; box "wasmtime" |]; [| box f; box "node" |] |])
+
+    static member Errors = syntaxFiles "tests/syntax/errors" |> Array.map (fun f -> [| box f |])
+
+    [<Theory>]
+    [<MemberData("Programs")>]
+    member _.``a program with a grammar prints its golden output``(file: string, host: string) =
+        // arrange
+        let out = workDir ("syntax-" + Path.GetFileNameWithoutExtension file + "-" + host)
+        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm" ]
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
+        Assert.True((code = 0), err)
+
+        // act
+        let result =
+            if host = "dotnet" then
+                let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+                let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+                Some(output, runErr, runCode)
+            else
+                runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) None
+
+        // assert
+        match result with
+        | None -> ()
+        | Some(output, runErr, runCode) ->
+            Assert.True((runCode = 0), runErr)
+            golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) output
+
+    [<Theory>]
+    [<MemberData("Errors")>]
+    member _.``a problem with a grammar gives the golden message``(file: string) =
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "check"; file; "-I"; "lib"; "-I"; "tests/syntax" ]).Value
+
+        // assert
+        Assert.NotEqual(0, code)
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".txt"))) err
+
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end
 

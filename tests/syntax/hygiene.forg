@@ -1,0 +1,19 @@
+Hygiene = module where [
+  import Control;
+
+  grammar syntax = syntax |> Control.unless |> Control.twice |> Control.described |> Control.sum;
+
+  describe n::Int = "mine {n}";
+
+  shadowed show::Int n::Int = described (show + n);
+
+  nested x::Int = twice (twice (x + 1));
+
+  test "a quote keeps its own names" = nested 1 == 8;
+
+  main world::World =
+    Console.print (unless 1 > 2 then "unless" else "wrong") world
+      before Console.print (shadowed 1 2)
+      before Console.print (describe (nested 1))
+      before Console.print "{let x = 5 in twice x} {total 1 + 2 and 3 * 4}"
+]

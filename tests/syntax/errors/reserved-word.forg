@@ -1,0 +1,6 @@
+ReservedWord = module where [
+  import Control;
+  grammar syntax = syntax |> Control.twice;
+  twice x::Int = x;
+  main world::World = Console.print "{twice 1}" world
+]

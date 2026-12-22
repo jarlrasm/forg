@@ -1,0 +1,4 @@
+Picky = module where [
+  import Syntax exposing [ Syntax ];
+  never syntax::Syntax = Syntax.form "never" [Syntax.Expr] (_ -> Err "This form always refuses.") syntax
+]

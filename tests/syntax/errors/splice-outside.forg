@@ -1,0 +1,3 @@
+SpliceOutside = module where [
+  main world::World = let x = 1 in Console.print "{$x}" world
+]

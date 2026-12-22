@@ -1,0 +1,82 @@
+Walk = module where [
+  import Ast;
+
+  Walked<a, s> = type | Walked a s;
+
+  each step xs state = eachFrom step xs [] state;
+
+  private eachFrom step xs done state =
+    match xs [
+      [] -> Walked (List.reverse done) state;
+      [x, ...rest] -> match step x state [ Walked y after -> eachFrom step rest (List.cons y done) after ]
+    ];
+
+  everywhere visit e::Ast.Expr state =
+    match children (everywhere visit) e state [ Walked x after -> visit x after ];
+
+  decls step ds::List<Ast.Decl> state = each (decl step) ds state;
+
+  children step e::Ast.Expr state =
+    match e [
+      Ast.EVar _ -> Walked e state;
+      Ast.ECon _ -> Walked e state;
+      Ast.EInt _ _ -> Walked e state;
+      Ast.EFloat _ _ -> Walked e state;
+      Ast.EString parts s -> many (part step) (xs -> Ast.EString xs s) parts state;
+      Ast.EApp f a s -> two step (x y -> Ast.EApp x y s) f a state;
+      Ast.ELam ps body s -> one step (x -> Ast.ELam ps x s) body state;
+      Ast.EIf c t f s -> match step c state [ Walked x after -> two step (y z -> Ast.EIf x y z s) t f after ];
+      Ast.EMatch subject arms s -> match step subject state [ Walked x after -> many (arm step) (ys -> Ast.EMatch x ys s) arms after ];
+      Ast.ELet v body s -> match value step v state [ Walked x after -> one step (y -> Ast.ELet x y s) body after ];
+      Ast.EBinOp op a b s -> two step (x y -> Ast.EBinOp op x y s) a b state;
+      Ast.EBarrier a s -> one step (x -> Ast.EBarrier x s) a state;
+      Ast.ENeg a s -> one step (x -> Ast.ENeg x s) a state;
+      Ast.EField a f s -> one step (x -> Ast.EField x f s) a state;
+      Ast.ERecord fs s -> many (field step) (xs -> Ast.ERecord xs s) fs state;
+      Ast.EUpdate a fs s -> match step a state [ Walked x after -> many (field step) (ys -> Ast.EUpdate x ys s) fs after ];
+      Ast.EList xs s -> many step (ys -> Ast.EList ys s) xs state;
+      Ast.EAnnot a t s -> one step (x -> Ast.EAnnot x t s) a state;
+      Ast.ETry a b s -> two step (x y -> Ast.ETry x y s) a b state;
+      Ast.EQuestion a s -> one step (x -> Ast.EQuestion x s) a state;
+      Ast.EModule ds s -> many (decl step) (xs -> Ast.EModule xs s) ds state;
+      Ast.EImplicitArg a s -> one step (x -> Ast.EImplicitArg x s) a state;
+      Ast.EQuote a s -> one step (x -> Ast.EQuote x s) a state;
+      Ast.ESplice a s -> one step (x -> Ast.ESplice x s) a state;
+      Ast.EForm word xs s -> many step (ys -> Ast.EForm word ys s) xs state
+    ];
+
+  private one step build a::Ast.Expr state =
+    match step a state [ Walked x after -> Walked (build x)! after ];
+
+  private two step build a::Ast.Expr b::Ast.Expr state =
+    match step a state [ Walked x after -> one step (build x) b after ];
+
+  private many step build xs state =
+    match each step xs state [ Walked ys after -> Walked (build ys)! after ];
+
+  private part step p::Ast.Part state =
+    match p [
+      Ast.Lit _ -> Walked p state;
+      Ast.Interp e -> match step e state [ Walked x after -> Walked (Ast.Interp x) after ]
+    ];
+
+  private arm step a::Ast.Arm state =
+    match step a.armBody state [ Walked x after -> Walked { a | armBody = x } after ];
+
+  private field step f::Ast.Field state =
+    match step f.fieldValue state [ Walked x after -> Walked { f | fieldValue = x } after ];
+
+  value step v::Ast.Value state =
+    match step v.body state [
+      Walked body afterBody -> match decls step v.locals afterBody [
+        Walked locals after -> Walked { v | body = body, locals = locals } after
+      ]
+    ];
+
+  private decl step d::Ast.Decl state =
+    match d [
+      Ast.DValue v -> match value step v state [ Walked x after -> Walked (Ast.DValue x) after ];
+      Ast.DTest name nameSpan e s -> match step e state [ Walked x after -> Walked (Ast.DTest name nameSpan x s) after ];
+      _ -> Walked d state
+    ]
+]

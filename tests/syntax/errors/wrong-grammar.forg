@@ -1,0 +1,4 @@
+WrongGrammar = module where [
+  grammar = 3;
+  main world::World = Console.print "" world
+]

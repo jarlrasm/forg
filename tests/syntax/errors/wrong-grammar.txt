@@ -1,0 +1,16 @@
+-- TYPE MISMATCH ------------------------- tests/syntax/errors/wrong-grammar.forg
+
+Something is off with the body of the `grammar` definition:
+
+2│   grammar = 3;
+               ^
+
+The body is:
+
+    Int
+
+But the type annotation on `grammar` says it should be:
+
+    Syntax.Syntax -> Syntax.Syntax
+
+Found 1 error.

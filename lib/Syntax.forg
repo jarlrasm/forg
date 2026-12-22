@@ -1,0 +1,29 @@
+Syntax = module where [
+  Code = type | Part Int | Template Int List<Code>;
+
+  Piece = type | Expr | Word String;
+
+  Form = type word::String, pieces::List<Piece>, expand::(List<Code> -> Result<Code, String>);
+
+  Syntax = type forms::List<Form>;
+
+  standard = ({ forms = [] } :: Syntax);
+
+  form word::String pieces::List<Piece> expand::(List<Code> -> Result<Code, String>) syntax::Syntax =
+    { syntax | forms = syntax.forms ++ [({ word = word, pieces = pieces, expand = expand } :: Form)] };
+
+  shapes syntax::Syntax =
+    List.map (f::Form -> List.cons f.word (List.map (p -> match p [ Expr -> ""; Word w -> w ]) f.pieces)) syntax.forms;
+
+  expandAt syntax::Syntax index::Int count::Int =
+    match nth index syntax.forms [
+      Just f -> f.expand (List.map (n -> Part (n - 1)) (if count > 0 then List.range 1 count else []));
+      Nothing -> Err "This form is not in the grammar."
+    ];
+
+  private nth index::Int forms::List<Form> =
+    match forms [
+      [] -> Nothing;
+      [f, ...rest] -> if index == 0 then Just f else nth (index - 1) rest
+    ]
+]

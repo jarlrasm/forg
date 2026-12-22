@@ -1,7 +1,7 @@
 Parsec = module where [
   Pos = type offset::Int, line::Int, column::Int;
 
-  State = type input::List<Int>, pos::Pos, mark::Pos, name::String;
+  State = type input::List<Int>, pos::Pos, mark::Pos, name::String, words::Map<String, List<String>>;
 
   Problem = type at::Pos, origin::Pos, expected::List<String>, messages::List<String>, context::List<String>;
 
@@ -11,16 +11,20 @@ Parsec = module where [
 
   start text::String = startNamed "" text;
 
-  startNamed name::String text::String =
+  startNamed name::String text::String = startWith Map.empty name text;
+
+  startWith words::Map<String, List<String>> name::String text::String =
     let first = ({ offset = 0, line = 1, column = 1 } :: Pos) in
-    ({ input = String.codePoints text, pos = first, mark = first, name = name } :: State);
+    ({ input = String.codePoints text, pos = first, mark = first, name = name, words = words } :: State);
 
   run p::Parser<a> s::State = match p [ Parser f -> f s ];
 
   parse p::Parser<a> text::String = parseNamed "" p text;
 
-  parseNamed name::String p::Parser<a> text::String =
-    match run p (startNamed name text) [
+  parseNamed name::String p::Parser<a> text::String = parseWith Map.empty name p text;
+
+  parseWith words::Map<String, List<String>> name::String p::Parser<a> text::String =
+    match run p (startWith words name text) [
       Done x _ _ _ -> Ok x;
       Failed _ problem -> Err problem
     ];
@@ -73,6 +77,17 @@ Parsec = module where [
   succeed x = Parser (s::State -> Done x s False (none s.pos));
 
   problem message::String = Parser (s::State -> Failed False (failing s.pos message));
+
+  never = Parser (s::State -> Failed False (none s.pos));
+
+  wordShape word::String =
+    Parser (s::State -> Done (match Map.get word s.words [ Just shape -> shape; Nothing -> [] ]) s False (none s.pos));
+
+  unreserved message word::String =
+    Parser (s::State -> if Map.member word s.words then Failed False (failing s.pos (message word)) else Done word s False (none s.pos));
+
+  withWords p::Parser<a> =
+    Parser (s::State -> if Map.isEmpty s.words then Failed False (none s.pos) else run p s);
 
   map f p::Parser<a> =
     Parser (s::State ->

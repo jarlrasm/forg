@@ -35,7 +35,10 @@ Ast = module where [
     | ETry Expr Expr Span
     | EQuestion Expr Span
     | EModule List<Decl> Span
-    | EImplicitArg Expr Span;
+    | EImplicitArg Expr Span
+    | EQuote Expr Span
+    | ESplice Expr Span
+    | EForm Name List<Expr> Span;
 
   Part = type | Lit String | Interp Expr;
 
@@ -139,25 +142,42 @@ Ast = module where [
       ETry _ _ s -> s;
       EQuestion _ s -> s;
       EModule _ s -> s;
-      EImplicitArg _ s -> s
+      EImplicitArg _ s -> s;
+      EQuote _ s -> s;
+      ESplice _ s -> s;
+      EForm _ _ s -> s
     ];
 
-  nodeKey kind::String s::Span = "{kind}@{s.file}:{s.start.line}:{s.start.col}-{s.end.line}:{s.end.col}";
+  withSpan s::Span e::Expr =
+    match e [
+      EVar n -> EVar { n | span = s };
+      ECon n -> ECon { n | span = s };
+      EInt i _ -> EInt i s;
+      EFloat f _ -> EFloat f s;
+      EString parts _ -> EString parts s;
+      EApp f a _ -> EApp f a s;
+      ELam ps body _ -> ELam ps body s;
+      EIf c t f _ -> EIf c t f s;
+      EMatch subject arms _ -> EMatch subject arms s;
+      ELet v body _ -> ELet v body s;
+      EBinOp op a b _ -> EBinOp op a b s;
+      EBarrier a _ -> EBarrier a s;
+      ENeg a _ -> ENeg a s;
+      EField a f _ -> EField a f s;
+      ERecord fs _ -> ERecord fs s;
+      EUpdate a fs _ -> EUpdate a fs s;
+      EList xs _ -> EList xs s;
+      EAnnot a t _ -> EAnnot a t s;
+      ETry a b _ -> ETry a b s;
+      EQuestion a _ -> EQuestion a s;
+      EModule ds _ -> EModule ds s;
+      EImplicitArg a _ -> EImplicitArg a s;
+      EQuote a _ -> EQuote a s;
+      ESplice a _ -> ESplice a s;
+      EForm word parts _ -> EForm word parts s
+    ];
 
-  exprKey e::Expr =
-    let kind = match e [
-      EVar _ -> "var";
-      ECon _ -> "var";
-      EField _ _ _ -> "field";
-      ERecord _ _ -> "record";
-      EUpdate _ _ _ -> "update";
-      EModule _ _ -> "module";
-      EBinOp _ _ _ _ -> "op";
-      ENeg _ _ -> "neg";
-      EQuestion _ _ -> "question";
-      _ -> "expr"
-    ] in
-    nodeKey kind (exprSpan e);
+  exprId e::Expr = (exprSpan e).node;
 
   declSpan d::Decl =
     match d [

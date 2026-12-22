@@ -1,0 +1,120 @@
+Template = module where [
+  import Ast;
+  import Util;
+  import Walk;
+  import Diagnostics exposing [ Span ];
+
+  splices body::Ast.Expr =
+    match Walk.everywhere (e found -> Walk.Walked e (match e [ Ast.ESplice _ _ -> List.cons e found; _ -> found ])) body ([]) [
+      Walk.Walked _ found -> List.reverse found
+    ];
+
+  spliced body::Ast.Expr = List.map (e -> match e [ Ast.ESplice x _ -> x; other -> other ]) (splices body);
+
+  unsupported body::Ast.Expr =
+    match Walk.everywhere (e found -> Walk.Walked e (match e [
+        Ast.EQuote _ s -> List.cons (Util.pair "another quote" s) found;
+        Ast.EModule _ s -> List.cons (Util.pair "a module" s) found;
+        _ -> found
+      ])) body ([]) [
+      Walk.Walked _ found -> List.head (List.reverse found)
+    ];
+
+  freeNames body::Ast.Expr =
+    match Walk.everywhere (e found -> Walk.Walked e (match e [
+        Ast.EVar n -> if isBuiltin n.text then List.cons { n | text = withoutDot n.text } found else found;
+        _ -> found
+      ])) (fill Map.empty Nothing body) ([]) [
+      Walk.Walked _ found -> List.reverse found
+    ];
+
+  isGlobal name::String = String.startsWith "." name;
+
+  isBuiltin name::String = isGlobal name && String.contains "." (withoutDot name) == False;
+
+  withoutDot name::String = String.slice 1 1000000 name;
+
+  fill holes::Map<Int, Ast.Expr> at::Maybe<Span> body::Ast.Expr =
+    close ({ holes = holes, at = at } :: Filling) Set.empty body;
+
+  Filling = type holes::Map<Int, Ast.Expr>, at::Maybe<Span>;
+
+  private close f::Filling bound::Set<String> e::Ast.Expr =
+    match e [
+      Ast.ESplice x s -> Util.withDefault x (Map.get s.node f.holes);
+      Ast.EVar n -> placed f (Ast.EVar (closeName bound n));
+      Ast.ECon n -> placed f (Ast.ECon (closeName bound n));
+      Ast.EAnnot x t s -> placed f (Ast.EAnnot (close f bound x) (closeType t) s);
+      Ast.ELam ps body s ->
+        placed f (Ast.ELam (List.map closeParam ps) (close f (withParams bound ps) body) s);
+      Ast.EMatch subject arms s ->
+        placed f (Ast.EMatch (close f bound subject) (List.map (closeArm f bound) arms) s);
+      Ast.ELet v body s ->
+        let inner = Set.insert v.valueName.text bound in
+        placed f (Ast.ELet (closeValue f inner v) (close f inner body) s);
+      _ -> match Walk.children (x done -> Walk.Walked (close f bound x) done) e True [
+        Walk.Walked closed _ -> placed f closed
+      ]
+    ];
+
+  private placed f::Filling e::Ast.Expr = match f.at [ Just s -> Ast.withSpan s e; Nothing -> e ];
+
+  private own name::String = name ++ "~";
+
+  private ownName n::Ast.Name = { n | text = own n.text };
+
+  private global n::Ast.Name = if isGlobal n.text then n else { n | text = "." ++ n.text };
+
+  private closeName bound::Set<String> n::Ast.Name = if Set.member n.text bound then ownName n else global n;
+
+  private closeType t::Ast.TypeExpr =
+    match t [
+      Ast.TName n args s -> Ast.TName (global n) (List.map closeType args) s;
+      Ast.TVar _ -> t;
+      Ast.TFun a b s -> Ast.TFun (closeType a) (closeType b) s
+    ];
+
+  private closeParam p::Ast.Param =
+    { p | paramName = ownName p.paramName, paramType = match p.paramType [ Just t -> Just (closeType t); Nothing -> Nothing ] };
+
+  private withParams bound::Set<String> ps::List<Ast.Param> =
+    List.foldl (p::Ast.Param acc -> Set.insert p.paramName.text acc) bound ps;
+
+  private closeArm f::Filling bound::Set<String> a::Ast.Arm =
+    Ast.arm (closePattern a.armPattern) (close f (List.foldl Set.insert bound (patternNames a.armPattern)) a.armBody);
+
+  private patternNames p::Ast.Pattern =
+    match p [
+      Ast.PVar n -> [n.text];
+      Ast.PCon _ args _ -> Util.concatMap patternNames args;
+      Ast.PList items rest _ -> Util.concatMap patternNames (items ++ Util.maybeToList rest);
+      _ -> []
+    ];
+
+  private closePattern p::Ast.Pattern =
+    match p [
+      Ast.PVar n -> Ast.PVar (ownName n);
+      Ast.PCon n args s -> Ast.PCon (global n) (List.map closePattern args) s;
+      Ast.PList items rest s ->
+        Ast.PList (List.map closePattern items) (match rest [ Just r -> Just (closePattern r); Nothing -> Nothing ]) s;
+      _ -> p
+    ];
+
+  private closeValue f::Filling bound::Set<String> v::Ast.Value =
+    let inner = List.foldl declared (withParams bound v.params) v.locals in
+    { v |
+      valueName = ownName v.valueName,
+      params = List.map closeParam v.params,
+      locals = List.map (closeDecl f inner) v.locals,
+      body = close f inner v.body };
+
+  private declared d::Ast.Decl bound::Set<String> =
+    match d [ Ast.DValue v -> Set.insert v.valueName.text bound; _ -> bound ];
+
+  private closeDecl f::Filling bound::Set<String> d::Ast.Decl =
+    match d [
+      Ast.DValue v -> Ast.DValue (closeValue f bound v);
+      Ast.DSig n t s -> Ast.DSig (ownName n) (closeType t) s;
+      _ -> d
+    ]
+]

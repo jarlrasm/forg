@@ -1,0 +1,11 @@
+-- PARSE ERROR --------------------------- tests/syntax/errors/reserved-word.forg
+
+I got stuck while parsing this file:
+
+4│   twice x::Int = x;
+          ^
+
+`twice` belongs to a custom syntax in the grammar here, so it cannot be used as
+a name.
+
+Found 1 error.

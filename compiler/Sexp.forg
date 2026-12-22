@@ -69,7 +69,10 @@ Sexp = module where [
       Ast.ETry b h _ -> spanned "try" s [expr b, expr h];
       Ast.EQuestion x _ -> spanned "question" s [expr x];
       Ast.EModule ds _ -> spanned "module" s (List.map decl ds);
-      Ast.EImplicitArg x _ -> spanned "implicit-arg" s [expr x]
+      Ast.EImplicitArg x _ -> spanned "implicit-arg" s [expr x];
+      Ast.EQuote x _ -> spanned "quote" s [expr x];
+      Ast.ESplice x _ -> spanned "splice" s [expr x];
+      Ast.EForm word parts _ -> spanned "form" s (List.cons word.text (List.map expr parts))
     ];
 
   private param p::Ast.Param =
