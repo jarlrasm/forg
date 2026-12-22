@@ -1,0 +1,7 @@
+StepType = module where [
+  import Do;
+  grammar syntax = syntax |> Do.notation;
+  ifJust next m = match m [ Just x -> next x; Nothing -> Nothing ];
+  bad = do ifJust [ x <- Just 1; y <- "text"; Just (x + y) ];
+  main world::World = Console.print "{bad}" world
+]

@@ -1,7 +1,18 @@
 Syntax = module where [
-  Code = type | Part Int | Template Int List<Code>;
+  Code = type | Part Int | Template Int List<Code> | Group List<Item>;
 
-  Piece = type | Expr | Word String;
+  Item = type option::String, parts::List<Code>;
+
+  Piece = type
+    | Expr
+    | Name
+    | Pattern
+    | Word String
+    | Block List<Option>
+    | Commas List<Piece>
+    | Optional List<Piece>;
+
+  Option = type optionName::String, optionPieces::List<Piece>;
 
   Form = type word::String, pieces::List<Piece>, expand::(List<Code> -> Result<Code, String>);
 
@@ -12,12 +23,34 @@ Syntax = module where [
   form word::String pieces::List<Piece> expand::(List<Code> -> Result<Code, String>) syntax::Syntax =
     { syntax | forms = syntax.forms ++ [({ word = word, pieces = pieces, expand = expand } :: Form)] };
 
-  shapes syntax::Syntax =
-    List.map (f::Form -> List.cons f.word (List.map (p -> match p [ Expr -> ""; Word w -> w ]) f.pieces)) syntax.forms;
+  option name::String pieces::List<Piece> = ({ optionName = name, optionPieces = pieces } :: Option);
 
-  expandAt syntax::Syntax index::Int count::Int =
+  items code::Code =
+    match code [
+      Group found -> found;
+      _ -> []
+    ];
+
+  shapes syntax::Syntax = List.map (f::Form -> List.cons ("word:" ++ f.word) (tokensOf f.pieces)) syntax.forms;
+
+  private tokensOf pieces::List<Piece> = joined (List.map tokens pieces);
+
+  private joined lists::List<List<String>> = List.foldl (xs acc -> acc ++ xs) [] lists;
+
+  private tokens piece::Piece =
+    match piece [
+      Expr -> ["expr"];
+      Name -> ["name"];
+      Pattern -> ["pattern"];
+      Word w -> ["word:" ++ w];
+      Block options -> ["block"] ++ joined (List.map (o::Option -> ["option:" ++ o.optionName] ++ tokensOf o.optionPieces ++ ["end"]) options) ++ ["end"];
+      Commas inner -> ["commas"] ++ tokensOf inner ++ ["end"];
+      Optional inner -> ["optional"] ++ tokensOf inner ++ ["end"]
+    ];
+
+  expandAt syntax::Syntax index::Int parts::List<Code> =
     match nth index syntax.forms [
-      Just f -> f.expand (List.map (n -> Part (n - 1)) (if count > 0 then List.range 1 count else []));
+      Just f -> f.expand parts;
       Nothing -> Err "This form is not in the grammar."
     ];
 

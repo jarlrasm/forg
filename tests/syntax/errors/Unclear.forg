@@ -1,0 +1,4 @@
+Unclear = module where [
+  import Syntax exposing [ Syntax ];
+  pair syntax::Syntax = syntax |> Syntax.form "pair" [Syntax.Expr, Syntax.Expr] (_ -> Err "")
+]

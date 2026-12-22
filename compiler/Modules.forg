@@ -302,6 +302,7 @@ Modules = module where [
   private renamePattern r::Renamer p::Ast.Pattern =
     match p [
       Ast.PVar n -> bound p (Set.singleton n.text);
+      Ast.PSplice x sp -> bound (Ast.PSplice (renameExpr r r.outside Set.empty x) sp) Set.empty;
       Ast.PCon n args sp ->
         let parts = List.map (renamePattern r) args in
         bound (Ast.PCon (renameCtor r n) (List.map (b::Bound -> b.renamedPattern) parts) sp) (unionAll parts);
@@ -350,7 +351,7 @@ Modules = module where [
       Ast.EImplicitArg a sp -> Ast.EImplicitArg (go a) sp;
       Ast.EQuote a sp -> Ast.EQuote (renameExpr { r | outside = locals } Set.empty types a) sp;
       Ast.ESplice a sp -> Ast.ESplice (renameExpr r r.outside types a) sp;
-      Ast.EForm word parts sp -> Ast.EForm word (List.map go parts) sp;
+      Ast.EForm _ _ _ -> e;
       Ast.EModule ds sp ->
         let innerLocals = boundValues locals ds in
         let innerTypes = List.foldl (d acc -> match d [ Ast.DType t -> Set.insert t.typeName.text acc; _ -> acc ]) types ds in

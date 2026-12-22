@@ -1,6 +1,7 @@
 Parse = module where [
   import Ast;
   import Util;
+  import Shape exposing [ Shape ];
   import Diagnostics exposing [ Diagnostic; Span ];
   import Parsec exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; context; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; manyCodes; many1Codes; skipWhile; char; string; eof; notFollowedBy; position; markEnd; lastEnd; inputName ];
 
@@ -187,7 +188,8 @@ Parse = module where [
       map (n::Ast.Name -> if n.text == "_" then Ast.PWild n.span else Ast.PVar n) lowerIdent,
       map (n::Ast.Name -> Ast.PCon n [] n.span) qualifiedUpper,
       listPattern,
-      sym "(" |> next pattern |> skip (sym ")")
+      sym "(" |> next pattern |> skip (sym ")"),
+      located (char "$" |> next splicedCode |> map Ast.PSplice)
     ] |> label "a pattern";
 
   private pattern = located (attempt (map2 Ast.PCon qualifiedUpper (many1 patAtom))) |> orElse patAtom;
@@ -250,7 +252,9 @@ Parse = module where [
     located (attempt (keyword "quote" |> skip (sym "[")) |> next expr |> skip (sym "]") |> map Ast.EQuote)
       |> context "a quote";
 
-  private splice = located (char "$" |> next (map Ast.EVar lowerIdent |> orElse parens) |> map Ast.ESplice);
+  private splicedCode = map Ast.EVar lowerIdent |> orElse parens;
+
+  private splice = located (char "$" |> next splicedCode |> map Ast.ESplice);
 
   private listLiteral = located (sym "[" |> next (sepBy expr comma) |> skip (sym "]") |> map Ast.EList);
 
@@ -432,20 +436,56 @@ Parse = module where [
 
   private tryExpr = located (map2 Ast.ETry (keyword "try" |> next expr) (keyword "catch" |> next expr) |> context "a `try` expression");
 
-  private formPieces shape::List<String> done::List<Ast.Expr> =
-    match shape [
+  private formPieces shapes::List<Shape> done::List<Ast.FormPart> =
+    match shapes [
       [] -> succeed (List.reverse done);
-      ["", ...rest] -> expr |> andThen (e -> formPieces rest (List.cons e done));
-      [word, ...rest] -> keyword word |> andThen (_ -> formPieces rest done)
+      [Shape.Word w, ...rest] -> formWord w |> andThen (_ -> formPieces rest done);
+      [shape, ...rest] -> formPiece shape rest |> andThen (part -> formPieces rest (List.cons part done))
     ];
 
-  private formShape word::String = Parsec.wordShape word |> andThen (shape -> match shape [ [] -> Parsec.never; _ -> succeed (Util.drop 1 shape) ]);
+  private formWord w::String =
+    if Shape.isSymbol w then lexeme (attempt (string w |> skip (notFollowedBy "" (satisfy "" Shape.isSymbolCode)))) |> label "`{w}`"
+    else keyword w;
+
+  private formPiece shape::Shape rest::List<Shape> =
+    match shape [
+      Shape.Name -> map (n -> Ast.FExpr (Ast.EVar n)) lowerIdent;
+      Shape.Pattern -> map Ast.FPattern pattern;
+      Shape.Block options -> map Ast.FItems (bracketBlock (formOptions options));
+      Shape.Commas inner -> map Ast.FItems (sepBy1 (formItem "" inner) comma);
+      Shape.Optional inner -> map (found -> Ast.FItems (Util.maybeToList found)) (optional (formItem "" inner));
+      _ -> map Ast.FExpr (match rest [ [Shape.Block _, ..._] -> exprNoList; _ -> expr ])
+    ];
+
+  private formItem name::String shapes::List<Shape> =
+    map (parts -> ({ itemOption = name, itemParts = parts } :: Ast.FormItem)) (formPieces shapes []);
+
+  private formOptions options::List<Shape.Option> =
+    match options [
+      [] -> Parsec.never;
+      [o] -> formItem o.optionName o.optionShapes;
+      [o, ...rest] -> committed o |> orElse (formOptions rest)
+    ];
+
+  private committed o::Shape.Option =
+    let split = throughWord o.optionShapes [] in
+    attempt (formPieces split.first []) |> andThen (start -> formPieces split.second [] |> map (end ->
+      ({ itemOption = o.optionName, itemParts = start ++ end } :: Ast.FormItem)));
+
+  private throughWord shapes::List<Shape> done::List<Shape> =
+    match shapes [
+      [] -> Util.pair (List.reverse done) [];
+      [Shape.Word w, ...rest] -> Util.pair (List.reverse (List.cons (Shape.Word w) done)) rest;
+      [shape, ...rest] -> throughWord rest (List.cons shape done)
+    ];
+
+  private formShape word::String = Parsec.wordShape word |> andThen (shape -> match shape [ [] -> Parsec.never; _ -> succeed (Shape.read (Util.drop 1 shape)) ]);
 
   private formStart =
     attempt (located (map Ast.name (lexeme lowerRaw)) |> andThen (n::Ast.Name -> formShape n.text |> map (shape -> Util.pair n shape)));
 
   private formExpr =
-    Parsec.withWords (located (formStart |> andThen (start::Util.Pair<Ast.Name, List<String>> ->
+    Parsec.withWords (located (formStart |> andThen (start::Util.Pair<Ast.Name, List<Shape>> ->
       formPieces start.second [] |> map (Ast.EForm start.first) |> context "the syntax `{start.first.text}`")));
 
   private expr = choice [formExpr, lambda, ifExpr, matchExpr, letExpr, tryExpr, moduleExpr, opExpr True];

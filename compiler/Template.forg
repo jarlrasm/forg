@@ -11,6 +11,22 @@ Template = module where [
 
   spliced body::Ast.Expr = List.map (e -> match e [ Ast.ESplice x _ -> x; other -> other ]) (splices body);
 
+  patternHoles body::Ast.Expr =
+    match Walk.everywhere (e found -> Walk.Walked e (match e [
+        Ast.EMatch _ arms _ -> List.foldl Set.insert found (Util.concatMap (a::Ast.Arm -> holesIn a.armPattern) arms);
+        _ -> found
+      ])) body Set.empty [
+      Walk.Walked _ found -> found
+    ];
+
+  private holesIn p::Ast.Pattern =
+    match p [
+      Ast.PSplice _ s -> [s.node];
+      Ast.PCon _ args _ -> Util.concatMap holesIn args;
+      Ast.PList items rest _ -> Util.concatMap holesIn (items ++ Util.maybeToList rest);
+      _ -> []
+    ];
+
   unsupported body::Ast.Expr =
     match Walk.everywhere (e found -> Walk.Walked e (match e [
         Ast.EQuote _ s -> List.cons (Util.pair "another quote" s) found;
@@ -34,14 +50,16 @@ Template = module where [
 
   withoutDot name::String = String.slice 1 1000000 name;
 
-  fill holes::Map<Int, Ast.Expr> at::Maybe<Span> body::Ast.Expr =
+  fill holes::Map<Int, Hole> at::Maybe<Span> body::Ast.Expr =
     close ({ holes = holes, at = at } :: Filling) Set.empty body;
 
-  Filling = type holes::Map<Int, Ast.Expr>, at::Maybe<Span>;
+  Hole = type | Code Ast.Expr | Pat Ast.Pattern;
+
+  Filling = type holes::Map<Int, Hole>, at::Maybe<Span>;
 
   private close f::Filling bound::Set<String> e::Ast.Expr =
     match e [
-      Ast.ESplice x s -> Util.withDefault x (Map.get s.node f.holes);
+      Ast.ESplice x s -> match Map.get s.node f.holes [ Just (Code filled) -> filled; _ -> x ];
       Ast.EVar n -> placed f (Ast.EVar (closeName bound n));
       Ast.ECon n -> placed f (Ast.ECon (closeName bound n));
       Ast.EAnnot x t s -> placed f (Ast.EAnnot (close f bound x) (closeType t) s);
@@ -81,7 +99,7 @@ Template = module where [
     List.foldl (p::Ast.Param acc -> Set.insert p.paramName.text acc) bound ps;
 
   private closeArm f::Filling bound::Set<String> a::Ast.Arm =
-    Ast.arm (closePattern a.armPattern) (close f (List.foldl Set.insert bound (patternNames a.armPattern)) a.armBody);
+    Ast.arm (closePattern f a.armPattern) (close f (List.foldl Set.insert bound (patternNames a.armPattern)) a.armBody);
 
   private patternNames p::Ast.Pattern =
     match p [
@@ -91,12 +109,13 @@ Template = module where [
       _ -> []
     ];
 
-  private closePattern p::Ast.Pattern =
+  private closePattern f::Filling p::Ast.Pattern =
     match p [
+      Ast.PSplice _ s -> match Map.get s.node f.holes [ Just (Pat filled) -> filled; _ -> p ];
       Ast.PVar n -> Ast.PVar (ownName n);
-      Ast.PCon n args s -> Ast.PCon (global n) (List.map closePattern args) s;
+      Ast.PCon n args s -> Ast.PCon (global n) (List.map (closePattern f) args) s;
       Ast.PList items rest s ->
-        Ast.PList (List.map closePattern items) (match rest [ Just r -> Just (closePattern r); Nothing -> Nothing ]) s;
+        Ast.PList (List.map (closePattern f) items) (match rest [ Just r -> Just (closePattern f r); Nothing -> Nothing ]) s;
       _ -> p
     ];
 

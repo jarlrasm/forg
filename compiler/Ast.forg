@@ -11,7 +11,8 @@ Ast = module where [
     | PInt Int Span
     | PString String Span
     | PCon Name List<Pattern> Span
-    | PList List<Pattern> Maybe<Pattern> Span;
+    | PList List<Pattern> Maybe<Pattern> Span
+    | PSplice Expr Span;
 
   Expr = type
     | EVar Name
@@ -38,7 +39,11 @@ Ast = module where [
     | EImplicitArg Expr Span
     | EQuote Expr Span
     | ESplice Expr Span
-    | EForm Name List<Expr> Span;
+    | EForm Name List<FormPart> Span;
+
+  FormPart = type | FExpr Expr | FPattern Pattern | FItems List<FormItem>;
+
+  FormItem = type itemOption::String, itemParts::List<FormPart>;
 
   Part = type | Lit String | Interp Expr;
 
@@ -116,7 +121,8 @@ Ast = module where [
       PInt _ s -> s;
       PString _ s -> s;
       PCon _ _ s -> s;
-      PList _ _ s -> s
+      PList _ _ s -> s;
+      PSplice _ s -> s
     ];
 
   exprSpan e::Expr =

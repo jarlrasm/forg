@@ -42,7 +42,7 @@ Walk = module where [
       Ast.EImplicitArg a s -> one step (x -> Ast.EImplicitArg x s) a state;
       Ast.EQuote a s -> one step (x -> Ast.EQuote x s) a state;
       Ast.ESplice a s -> one step (x -> Ast.ESplice x s) a state;
-      Ast.EForm word xs s -> many step (ys -> Ast.EForm word ys s) xs state
+      Ast.EForm word xs s -> many (formPart step) (ys -> Ast.EForm word ys s) xs state
     ];
 
   private one step build a::Ast.Expr state =
@@ -60,8 +60,36 @@ Walk = module where [
       Ast.Interp e -> match step e state [ Walked x after -> Walked (Ast.Interp x) after ]
     ];
 
+  private formPart step p::Ast.FormPart state =
+    match p [
+      Ast.FExpr e -> match step e state [ Walked x after -> Walked (Ast.FExpr x) after ];
+      Ast.FPattern q -> match pattern step q state [ Walked x after -> Walked (Ast.FPattern x) after ];
+      Ast.FItems items -> many (formItem step) Ast.FItems items state
+    ];
+
+  private formItem step i::Ast.FormItem state =
+    match each (formPart step) i.itemParts state [ Walked parts after -> Walked { i | itemParts = parts } after ];
+
+  private pattern step p::Ast.Pattern state =
+    match p [
+      Ast.PSplice x s -> match step (Ast.ESplice x s) state [
+        Walked (Ast.ESplice y t) after -> Walked (Ast.PSplice y t) after;
+        Walked _ after -> Walked p after
+      ];
+      Ast.PCon n args s -> many (pattern step) (xs -> Ast.PCon n xs s) args state;
+      Ast.PList items rest s -> match each (pattern step) items state [
+        Walked xs after -> match rest [
+          Nothing -> Walked (Ast.PList xs Nothing s) after;
+          Just r -> match pattern step r after [ Walked y end -> Walked (Ast.PList xs (Just y) s) end ]
+        ]
+      ];
+      _ -> Walked p state
+    ];
+
   private arm step a::Ast.Arm state =
-    match step a.armBody state [ Walked x after -> Walked { a | armBody = x } after ];
+    match pattern step a.armPattern state [
+      Walked p afterPattern -> match step a.armBody afterPattern [ Walked x after -> Walked (Ast.arm p x) after ]
+    ];
 
   private field step f::Ast.Field state =
     match step f.fieldValue state [ Walked x after -> Walked { f | fieldValue = x } after ];

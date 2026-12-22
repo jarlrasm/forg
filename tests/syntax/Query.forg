@@ -1,0 +1,35 @@
+Query = module where [
+  import Syntax exposing [ Syntax; Code; Item ];
+
+  from syntax::Syntax =
+    syntax |> Syntax.form "from" [
+      Syntax.Pattern, Syntax.Word "in", Syntax.Expr,
+      Syntax.Optional [Syntax.Word "where", Syntax.Expr],
+      Syntax.Word "select", Syntax.Commas [Syntax.Expr]
+    ] (parts ->
+      match parts [
+        [row, source, condition, columns] -> Ok (selected row (filtered row source (Syntax.items condition)) (Syntax.items columns));
+        _ -> Err "I need a source and something to select."
+      ]);
+
+  private filtered row::Code source::Code conditions::List<Item> =
+    match conditions [
+      [condition] -> match condition.parts [
+        [test_] -> quote [ List.filter (x -> match x [ $row -> $test_ ]) $source ];
+        _ -> source
+      ];
+      _ -> source
+    ];
+
+  private selected row::Code source::Code columns::List<Item> =
+    quote [ List.map (x -> match x [ $row -> $(listed columns) ]) $source ];
+
+  private listed columns::List<Item> =
+    match columns [
+      [] -> quote [ [] ];
+      [column, ...rest] -> match column.parts [
+        [value] -> quote [ List.cons $value $(listed rest) ];
+        _ -> listed rest
+      ]
+    ]
+]

@@ -1,0 +1,5 @@
+UnclearForm = module where [
+  import Unclear;
+  grammar syntax = syntax |> Unclear.pair;
+  main world::World = Console.print "" world
+]

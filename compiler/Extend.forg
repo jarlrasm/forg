@@ -7,6 +7,7 @@ Extend = module where [
   import Eval exposing [ Value; E; St ];
   import Modules;
   import Parse;
+  import Shape;
   import PartialEval;
   import Template;
   import Util;
@@ -53,7 +54,7 @@ Extend = module where [
       PartialEval.Done read ->
         match problems at read.second [
           [] ->
-            let ready = ({ templates = templates, syntax = read.first, state = result.second, order = Util.concatMap (List.take 1) read.second } :: Ready) in
+            let ready = ({ templates = templates, syntax = read.first, state = result.second, order = List.map firstWord read.second } :: Ready) in
             Ok ({ words = wordsOf read.second, expand = expandModule ready } :: Modules.Extension);
           ds -> Err ds
         ];
@@ -63,16 +64,27 @@ Extend = module where [
     ];
 
   private wordsOf shapes::List<List<String>> =
-    let reserved = List.foldl (w acc -> Map.insert w [] acc) Map.empty (List.filter (w -> w != "") (Util.concatMap (s -> s) shapes)) in
-    List.foldl (s acc -> match s [ [first, ..._] -> Map.insert first s acc; [] -> acc ]) reserved shapes;
+    let names = List.filter Parse.isName (Util.concatMap (tokens -> Shape.words (Shape.read tokens)) shapes) in
+    let reserved = List.foldl (w acc -> Map.insert w [] acc) Map.empty names in
+    List.foldl (tokens acc -> Map.insert (firstWord tokens) tokens acc) reserved shapes;
+
+  private firstWord tokens::List<String> = Util.withDefault "" (List.head (Shape.words (Shape.read (List.take 1 tokens))));
 
   private problems at::Span shapes::List<List<String>> =
-    let firsts = Util.concatMap (List.take 1) shapes in
-    let words = Util.distinct (List.filter (w -> w != "") (Util.concatMap (s -> s) shapes)) in
-    List.map (invalidWord at) (List.filter (w -> Parse.isName w == False) words ++ List.filter (w -> w == "") firsts)
+    let firsts = List.map firstWord shapes in
+    let inner = Util.distinct (Util.concatMap (tokens -> Shape.words (Shape.read (Util.drop 1 tokens))) shapes) in
+    List.map (invalidWord at) (List.filter (w -> Parse.isName w == False) firsts)
+      ++ List.map (invalidWord at) (List.filter (w -> Parse.isName w == False && Shape.isSymbol w == False) inner)
       ++ List.map (keywordForm at) (List.filter (w -> Set.member w Parse.keywords) (Util.distinct firsts))
       ++ List.map (twice at) (repeated firsts)
-      ++ List.map (alsoInside at) (List.filter (w -> Util.contains w firsts) (Util.distinct (Util.concatMap (Util.drop 1) shapes)));
+      ++ List.map (alsoInside at) (List.filter (w -> Util.contains w firsts) inner)
+      ++ Util.concatMap (unclearForm at) shapes;
+
+  private unclearForm at::Span tokens::List<String> =
+    match Shape.problem (Util.drop 1 (Shape.read tokens)) [
+      Nothing -> [];
+      Just message -> [Diagnostics.error "UNCLEAR SYNTAX" at "I cannot use the form {code (firstWord tokens)} in this grammar:" [Diagnostics.Text message] Nothing]
+    ];
 
   private repeated xs::List<String> =
     Util.distinct (List.filter (x -> List.length (List.filter (y -> y == x) xs) > 1) xs);
@@ -81,7 +93,7 @@ Extend = module where [
 
   private invalidWord at::Span w::String =
     Diagnostics.error "INVALID SYNTAX WORD" at "This grammar has a form with the word {code w}:"
-      [Diagnostics.Text "A word in a form has to look like a name that starts with a small letter."] Nothing;
+      [Diagnostics.Text "The first word of a form has to look like a name that starts with a small letter. The words inside it can also be symbols, like `<-`."] Nothing;
 
   private keywordForm at::Span w::String =
     Diagnostics.error "SYNTAX COLLISION" at "This grammar has a form that starts with {code w}:"
@@ -119,8 +131,36 @@ Extend = module where [
       [y, ...rest] -> if x == y then i else indexOf x rest (i + 1)
     ];
 
-  private expanded ready::Ready word::Ast.Name parts::List<Ast.Expr> at::Span =
-    let run = call "Syntax.expandAt" [ready.syntax, Eval.VInt (indexOf word.text ready.order 0), Eval.VInt (List.length parts)]
+  private leaves parts::List<Ast.FormPart> =
+    Util.concatMap (p -> match p [
+      Ast.FExpr e -> [Template.Code e];
+      Ast.FPattern q -> [Template.Pat q];
+      Ast.FItems items -> Util.concatMap (i::Ast.FormItem -> leaves i.itemParts) items
+    ]) parts;
+
+  Built<a> = type | Built a Int;
+
+  private partValues parts::List<Ast.FormPart> next::Int done::List<Value> =
+    match parts [
+      [] -> Built (Eval.fromList (List.reverse done)) next;
+      [Ast.FItems items, ...rest] -> match itemValues items next ([]) [
+        Built group after -> partValues rest after (List.cons (Eval.VData 2 "Group" [group] Nothing) done)
+      ];
+      [_, ...rest] -> partValues rest (next + 1) (List.cons (Eval.VData 0 "Part" [Eval.VInt next] Nothing) done)
+    ];
+
+  private itemValues items::List<Ast.FormItem> next::Int done::List<Value> =
+    match items [
+      [] -> Built (Eval.fromList (List.reverse done)) next;
+      [i, ...rest] -> match partValues i.itemParts next ([]) [
+        Built parts after -> itemValues rest after (List.cons (Eval.VData 0 "Item" [Eval.VStr i.itemOption, parts] (Just ["option", "parts"])) done)
+      ]
+    ];
+
+  private expanded ready::Ready word::Ast.Name formParts::List<Ast.FormPart> at::Span =
+    let parts = leaves formParts in
+    let values = match partValues formParts 0 ([]) [ Built built _ -> built ] in
+    let run = call "Syntax.expandAt" [ready.syntax, Eval.VInt (indexOf word.text ready.order 0), values]
       |> Eval.andThen (readResult ready parts at) in
     match (PartialEval.attempt PartialEval.globalBudget run ready.state).first [
       PartialEval.Done r -> match r [
@@ -133,30 +173,51 @@ Extend = module where [
         [Diagnostics.Text message] (Just "This is a problem in the syntax, not in the code that uses it."))
     ];
 
-  private readResult ready::Ready parts::List<Ast.Expr> at::Span result::Value =
+  private readResult ready::Ready parts::List<Template.Hole> at::Span result::Value =
     match result [
-      Eval.VData 0 _ [x] _ -> readCode ready parts at x |> Eval.map Ok;
+      Eval.VData 0 _ [x] _ -> readCode ready parts at x |> Eval.andThen asExpr |> Eval.map Ok;
       Eval.VData _ _ [message] _ -> Eval.str message |> Eval.map Err;
       _ -> Eval.crash "The syntax did not give a Result."
     ];
 
-  private readCode ready::Ready parts::List<Ast.Expr> at::Span v::Value =
+  private asExpr hole::Template.Hole =
+    match hole [
+      Template.Code e -> Eval.ret e;
+      Template.Pat _ -> Eval.crash "The syntax used a pattern where the code needs an expression."
+    ];
+
+  private asPattern hole::Template.Hole =
+    match hole [
+      Template.Pat _ -> Eval.ret hole;
+      Template.Code (Ast.EVar n) -> Eval.ret (Template.Pat (Ast.PVar n));
+      Template.Code _ -> Eval.crash "The syntax used an expression where the code needs a pattern."
+    ];
+
+  private readCode ready::Ready parts::List<Template.Hole> at::Span v::Value =
     Eval.whnf v |> Eval.andThen (w ->
       match w [
         Eval.VData 0 _ [i] _ -> Eval.int i |> Eval.andThen (n -> partAt n parts);
-        Eval.VData _ _ [id, filling] _ -> Eval.int id |> Eval.andThen (n ->
+        Eval.VData 1 _ [id, filling] _ -> Eval.int id |> Eval.andThen (n ->
           match Map.get n ready.templates [
             Nothing -> Eval.crash "The syntax used a quote that does not exist.";
-            Just body -> Eval.toList filling |> Eval.andThen (Eval.mapE (readCode ready parts at)) |> Eval.map (xs ->
-              let holes = List.map (e -> Ast.exprId e) (Template.splices body) in
-              Template.fill (Map.fromList (List.map (p::Util.Pair<Int, Ast.Expr> -> ({ key = p.first, value = p.second } :: Map.Entry<Int, Ast.Expr>)) (Util.zip holes xs))) (Just at) body)
+            Just body -> Eval.toList filling |> Eval.andThen (Eval.mapE (readCode ready parts at)) |> Eval.andThen (filled at body)
           ]);
-        _ -> Eval.crash "The syntax did not give any code."
+        _ -> Eval.crash "The syntax used a group of items as code. `Syntax.items` gives the items."
       ]);
 
-  private partAt n::Int parts::List<Ast.Expr> =
+  private filled at::Span body::Ast.Expr holes::List<Template.Hole> =
+    let patterns = Template.patternHoles body in
+    Eval.mapE (p::Util.Pair<Ast.Expr, Template.Hole> ->
+        let id = Ast.exprId p.first in
+        (if Set.member id patterns then asPattern p.second else asExpr p.second |> Eval.map Template.Code) |> Eval.map (h -> Util.pair id h))
+      (Util.zip (Template.splices body) holes)
+      |> Eval.map (entries ->
+        let known = List.foldl (p::Util.Pair<Int, Template.Hole> acc -> Map.insert p.first p.second acc) Map.empty entries in
+        Template.Code (Template.fill known (Just at) body));
+
+  private partAt n::Int parts::List<Template.Hole> =
     match (if n >= 0 then List.head (Util.drop n parts) else Nothing) [
-      Just e -> Eval.ret e;
+      Just hole -> Eval.ret hole;
       Nothing -> Eval.crash "The syntax used a part that does not exist."
     ]
 ]

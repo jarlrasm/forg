@@ -1,0 +1,11 @@
+-- UNCLEAR SYNTAX ------------------------- tests/syntax/errors/unclear-form.forg
+
+I cannot use the form `pair` in this grammar:
+
+3│   grammar syntax = syntax |> Unclear.pair;
+     ^^^^^^^
+
+I cannot tell where an `Expr` ends when an `Expr` comes right after it. Put a
+word between them.
+
+Found 1 error.

@@ -1,0 +1,6 @@
+LastStep = module where [
+  import Do;
+  grammar syntax = syntax |> Do.notation;
+  bad f::(Int -> Int) = do f [ x <- 1 ];
+  main world::World = Console.print "" world
+]

@@ -1,0 +1,15 @@
+-- MISSING PATTERNS -------------------- tests/syntax/errors/partial-pattern.forg
+
+This `match` does not have branches for all possibilities:
+
+5│   bad = do ifJust [ Just x <- Just (Just 1); Just x ];
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Missing possibilities include:
+
+    Nothing
+
+Hint: Forg functions never crash, so every possibility needs a branch. Add
+branches for these, or use `_` to cover the rest.
+
+Found 1 error.

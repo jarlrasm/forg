@@ -574,7 +574,11 @@ let private filesIn (dirs: string list) =
     |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
     |> List.map (fun f -> f.Replace('\\', '/'))
 
-let private parseCases = filesIn [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib" ]
+let private usesCustomSyntax (file: string) = (File.ReadAllText file).Contains "import Syntax"
+
+let private parseCases =
+    filesIn [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib" ]
+    |> List.filter (fun f -> not (usesCustomSyntax f))
 
 let private importsHostModules (file: string) =
     let text = File.ReadAllText file

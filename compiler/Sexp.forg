@@ -34,7 +34,8 @@ Sexp = module where [
       Ast.PInt i s -> spanned "pint" s [show i];
       Ast.PString v s -> spanned "pstring" s [quote v];
       Ast.PCon n args s -> spanned "pcon" s (List.cons n.text (List.map pattern args));
-      Ast.PList items rest s -> spanned "plist" s (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (Util.maybeToList rest))
+      Ast.PList items rest s -> spanned "plist" s (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (Util.maybeToList rest));
+      Ast.PSplice x s -> spanned "psplice" s [expr x]
     ];
 
   private part p::Ast.Part =
@@ -72,7 +73,14 @@ Sexp = module where [
       Ast.EImplicitArg x _ -> spanned "implicit-arg" s [expr x];
       Ast.EQuote x _ -> spanned "quote" s [expr x];
       Ast.ESplice x _ -> spanned "splice" s [expr x];
-      Ast.EForm word parts _ -> spanned "form" s (List.cons word.text (List.map expr parts))
+      Ast.EForm word parts _ -> spanned "form" s (List.cons word.text (List.map formPart parts))
+    ];
+
+  private formPart p::Ast.FormPart =
+    match p [
+      Ast.FExpr x -> expr x;
+      Ast.FPattern q -> pattern q;
+      Ast.FItems items -> node "items" (List.map (i::Ast.FormItem -> node "item" (List.cons (quote i.itemOption) (List.map formPart i.itemParts))) items)
     ];
 
   private param p::Ast.Param =

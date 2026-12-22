@@ -604,7 +604,7 @@ project has none:
   collide with them, in one error.
 
 **Forms and quotes.** A form has a first word and a list of pieces. The function gets the code the user wrote for each
-`Expr`, and gives new code or an error message. The library `lib/Syntax.forg` has the types:
+piece that is not a `Word`, and gives new code or an error message. The library `lib/Syntax.forg` has the types:
 
 ```
 unless syntax::Syntax =
@@ -615,7 +615,35 @@ unless syntax::Syntax =
     ]);
 ```
 
-- `quote [ … ]` is an expression of type `Syntax.Code`. `$x` and `$(f x)` put other code into it.
+| Piece | Reads |
+|---|---|
+| `Expr` | an expression |
+| `Name` | a name, which can be put in a quote as an expression and as a pattern |
+| `Pattern` | a pattern |
+| `Word "then"`, `Word "<-"` | that word or symbol. A symbol cannot come right after an `Expr` |
+| `Block [option "bind" [ … ], …]` | `[ item; item ]`, where each item is one of the options. They are tried in order |
+| `Commas [ … ]` | one or more items with commas between them |
+| `Optional [Word "where", … ]` | the pieces, if the first word is there |
+
+`Syntax.items` gives the items of a `Block`, `Commas` or `Optional`, each with the name of its option and its parts. An
+option is chosen when everything through its first `Word` fits, so an error after that is reported where it is. Two
+pieces where the first has no clear end, such as `[Expr, Expr]`, are the error `UNCLEAR SYNTAX`.
+
+`lib/Do.forg` is written this way. It has a block for any function that takes a continuation and a value:
+
+```
+total a b = do ifOk [
+  x <- number a;
+  y <- number b;
+  sum = x + y;
+  Ok (sum * 2)
+];
+```
+
+A form is used like `if` and `match`: as an operand it needs parentheses, as in `a before (do f [ … ])`.
+
+- `quote [ … ]` is an expression of type `Syntax.Code`. `$x` and `$(f x)` put other code into it, and in a
+  `match` branch also a pattern: `match $value [ $pattern -> $body ]`.
 - `quote` directly before `[` always starts a quote. To call a function named `quote` with a list, write `quote ([1, 2])`.
 - A quote sees its own names, top-level names (`private` ones too) and built-in functions. Any other name is an error in
   the quote. It cannot contain a module or another quote.
@@ -642,9 +670,11 @@ rules.
 - The grammar must be part of the cache key of every module it applies to.
 
 **How `forgc` does it:** `Modules.readModule` reads the head of a module. If it has a `grammar`, the head is compiled as a
-program of its own and `compiler/Extend.forg` computes the grammar in the evaluator. The compiled parser reads the pieces
-of a form, and only the function that makes the new code runs in the evaluator. A quote is a template that the compiler
-keeps, and the `Code` value only says which template to use and what to put in it. `compiler/Template.forg` fills it in.
+program of its own and `compiler/Extend.forg` computes the grammar in the evaluator. The pieces of each form reach the
+parser as `compiler/Shape.forg`. The compiled parser reads the pieces, and only the function that makes the new code
+runs in the evaluator. A quote is a template that the compiler keeps, and the `Code` value only says which template to
+use and what to put in it. `compiler/Template.forg` fills it in. The F# parser does not know quotes, so libraries that
+use them only work with `forgc`.
 `tests/syntax/` has the tests.
 
 The grammar of a project is loaded and computed once, before the program. Its modules become part of the program, since
@@ -652,7 +682,8 @@ generated code can use them. The `grammar` of a module is called with the result
 
 **Not implemented yet:**
 - `grammar` in the project file, signing, `expand` and `forg expand`.
-- Operators, declarations, patterns, names, repetition in forms, `Syntax.replace` and other languages.
+- Operators, declarations, `Syntax.replace` and other languages.
+- A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
   another quote in the same grammar. The result is type-checked like all other code.
 - An error in generated code points at the use of the form, but does not say that the syntax may be at fault.

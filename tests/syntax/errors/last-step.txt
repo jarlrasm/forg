@@ -1,0 +1,11 @@
+-- SYNTAX PROBLEM ---------------------------- tests/syntax/errors/last-step.forg
+
+The syntax `do` cannot be used like this:
+
+4│   bad f::(Int -> Int) = do f [ x <- 1 ];
+                           ^^^^^^^^^^^^^^^
+
+The last step of a `do` block has to be an expression, because it is the result
+of the block.
+
+Found 1 error.

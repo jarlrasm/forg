@@ -274,6 +274,7 @@ Core = module where [
   private lowerPattern l::Lowering scope::Map<String, Int> p::Ast.Pattern =
     match p [
       Ast.PWild _ -> ret (Util.pair CPAny scope);
+      Ast.PSplice _ _ -> ret (Util.pair CPAny scope);
       Ast.PVar n -> fresh |> map (v -> Util.pair (CPBind v) (Map.insert n.text v scope));
       Ast.PInt i _ -> ret (Util.pair (CPInt i) scope);
       Ast.PString s _ -> ret (Util.pair (CPString s) scope);

@@ -680,6 +680,10 @@ Check = module where [
         ]
       ]);
 
+  private spliceOutside sp::Span =
+    fail (error "SPLICE OUTSIDE A QUOTE" sp "`$` puts code into a quote, but there is no quote around this:" []
+      (Just "Write it inside a quote, like `quote [ f $x ]`."));
+
   private tCode = Types.Con "Syntax.Code" [];
 
   private inferQuote env::Env body::Ast.Expr sp::Span =
@@ -783,6 +787,7 @@ Check = module where [
   private checkPattern bindings::Bindings p::Ast.Pattern expected::Type =
     match p [
       Ast.PWild _ -> ret bindings;
+      Ast.PSplice _ sp -> spliceOutside sp;
       Ast.PVar n ->
         if Map.member n.text bindings.types then
           fail (error "DUPLICATE PATTERN VARIABLE" n.span "The name {code n.text} is used more than once in this pattern:" []
@@ -884,8 +889,7 @@ Check = module where [
             |> Types.next (ret tb)));
       Ast.EQuestion x sp -> inferQuestion env x sp;
       Ast.EQuote body sp -> inferQuote env body sp;
-      Ast.ESplice _ sp -> fail (error "SPLICE OUTSIDE A QUOTE" sp "`$` puts code into a quote, but there is no quote around this:" []
-        (Just "Write it inside a quote, like `quote [ f $x ]`."));
+      Ast.ESplice _ sp -> spliceOutside sp;
       Ast.EForm word _ sp -> fail (error "SYNTAX NOT EXPANDED" sp "The syntax {code word.text} was not expanded:" [] Nothing)
     ];
 
