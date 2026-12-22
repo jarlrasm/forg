@@ -289,9 +289,9 @@ Forgc = module where [
       match result [
         Err p -> k p.first;
         Ok loaded -> withUniverse o loaded (u ->
-          match Check.check o.target u loaded.program [
-            Ok _ -> k [];
-            Err ds -> k (Modules.blamingSyntax loaded.forms ds)
+          match compileProgram o u loaded [
+            Compiled _ warnings _ -> k warnings;
+            Failed ds -> k ds
           ])
       ]),
     hover = loc text k -> loadText o loc.atFile text (result ->

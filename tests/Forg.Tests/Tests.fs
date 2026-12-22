@@ -1432,6 +1432,30 @@ type LanguageServer() =
         Assert.Contains("TYPE MISMATCH", helper.Head)
         Assert.Contains("\"line\":1", helper.Head)
 
+    [<Fact>]
+    member _.``forgc lsp reports a compile-time test that fails``() =
+        // arrange
+        let folder = workDir "lsp-tests"
+        let main = Path.Combine(folder, "Sums.forg")
+        let text = "Sums = module where [\n  add a::Int b::Int = a - b;\n  test \"adding works\" = add 2 3 == 5;\n  main world::World = Console.print \"{add 1 2}\" world\n]\n"
+        File.WriteAllText(main, text)
+        let uri = Text.Json.JsonSerializer.Serialize("file://" + main)
+        let messages =
+            [ sprintf """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":%s,"capabilities":{}}}""" (Text.Json.JsonSerializer.Serialize("file://" + folder))
+              sprintf """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":%s,"languageId":"forg","version":1,"text":%s}}}""" uri (Text.Json.JsonSerializer.Serialize text)
+              """{"jsonrpc":"2.0","id":2,"method":"shutdown"}"""
+              """{"jsonrpc":"2.0","method":"exit"}""" ]
+        let exe, args = (forgcCommand "dotnet").Value
+
+        // act
+        let output, err, code, _ = runIn folder exe (args @ [ "lsp" ]) (messages |> List.map frame |> String.concat "")
+
+        // assert
+        Assert.True((code = 0), err)
+        let published = bodies output |> List.filter (fun b -> b.Contains "publishDiagnostics") |> String.concat "\n"
+        Assert.Contains("TEST FAILED", published)
+        Assert.Contains("\"line\":2", published)
+
 type EditorSupport() =
     [<Fact>]
     member _.``the VS Code grammar highlights the keywords of the parser``() =

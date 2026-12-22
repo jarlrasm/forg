@@ -2426,7 +2426,8 @@ The milestones:
   document. In a file that is not open, a character outside the BMP still counts as one unit.
 - **Imported files:** Errors in a file that the document imports are published under that file's URI. When they are
   gone, the next check of the document publishes an empty list for that file.
-- **Deviations:** Compile-time tests do not run.
+- **Compile-time tests** run on every change, as in `forgc check`: a test that fails is an error at the test, and
+  `TEST NOT RUN` is a warning.
 - **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
   fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.
 
