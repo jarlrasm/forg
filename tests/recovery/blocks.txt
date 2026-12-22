@@ -1,0 +1,28 @@
+-- PARSE ERROR --------------------------------------- tests/recovery/blocks.forg
+
+I got stuck while parsing the branches of a `match`:
+
+4│       0 -> "zero" ++;
+                       ^
+
+I was expecting to see a `-` or an expression here.
+
+-- PARSE ERROR --------------------------------------- tests/recovery/blocks.forg
+
+I got stuck while parsing an `if` expression:
+
+7│     ];
+       ^
+
+I was expecting to see a `else` here.
+
+-- PARSE ERROR --------------------------------------- tests/recovery/blocks.forg
+
+I got stuck while parsing the definition of `broken`:
+
+11│     broken = [1, 2;
+                      ^
+
+I was expecting to see a `,` or a `]` here.
+
+Found 3 errors.

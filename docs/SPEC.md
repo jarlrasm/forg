@@ -1415,8 +1415,9 @@ forg why <package>                why the package is included, and whether it is
 - **Strictness analysis:** the details are deferred.
 - **Exact semantics of `also`** when branches fork from different World ancestors.
 - **Representation of dynamic module values** in the runtime.
-- **Error recovery in the parser:** `forgc` recovers at top-level definitions (§15, "Parser error recovery").
-  Recovery inside blocks (`where`, `match`, forms like `do`) comes with the LSP.
+- **Error recovery in the parser:** `forgc` recovers at top-level definitions and inside `match`, `where` and
+  `module where` blocks (§15, "Parser error recovery"). Recovery inside the blocks of custom syntax (forms like
+  `do`) is still open.
 - **Libraries:** versioning follows the packages (§13.6).
 - **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
 - **Sugar for continuations:** a `do [ … ]` block where `x <- eff; rest` means `eff (x -> rest)`, `e; rest` means
@@ -2322,6 +2323,11 @@ The milestones:
   definition, whichever comes first. Strings and comments are skipped as a whole, so a `;` or `]` in them does not
   count. Then it goes on parsing. `forgc check` reports one error per broken definition, and does not check the
   types of a file with parse errors, so there are no follow-on errors.
+- **Blocks:** Inside a `match`, a `where` block and `module where [ … ]`, a broken arm or definition is skipped the
+  same way, up to the next `;` or the `]` of the block, and the rest of the block is read. After a skipped item a
+  missing `;` is not a second error. The error keeps the context it would have had (`the branches of a match`), since
+  Parsec now keeps recovered errors as notes in its state and `context` adds its name to the notes made inside it.
+  A closing bracket at the start of a line, as far left as the item, still belongs to the item.
 - **For tools:** `Parse.parsePartial` gives the definitions that did parse together with the errors, for the LSP.
 - **Tests:** `tests/recovery/` (only for `forgc`: the F# compiler still stops at the first parse error), and unit
   tests in `compiler/Parse.forg`. The messages for a single error are the same as before.

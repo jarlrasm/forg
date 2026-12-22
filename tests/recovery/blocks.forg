@@ -1,0 +1,16 @@
+Blocks = module where [
+  describe n =
+    match n [
+      0 -> "zero" ++;
+      1 -> "one";
+      _ -> if n < 0 then "negative"
+    ];
+
+  total xs = sum xs where [
+    sum ys = List.foldl (a b -> a + b) 0 ys;
+    broken = [1, 2;
+    fine = 3
+  ];
+
+  last = describe 1
+]

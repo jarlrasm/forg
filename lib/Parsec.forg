@@ -1,7 +1,7 @@
 Parsec = module where [
   Pos = type offset::Int, line::Int, column::Int;
 
-  State = type input::List<Int>, pos::Pos, mark::Pos, name::String, words::Map<String, List<String>>;
+  State = type input::List<Int>, pos::Pos, mark::Pos, name::String, words::Map<String, List<String>>, notes::List<Problem>;
 
   Problem = type at::Pos, origin::Pos, expected::List<String>, messages::List<String>, context::List<String>;
 
@@ -15,7 +15,7 @@ Parsec = module where [
 
   startWith words::Map<String, List<String>> name::String text::String =
     let first = ({ offset = 0, line = 1, column = 1 } :: Pos) in
-    ({ input = String.codePoints text, pos = first, mark = first, name = name, words = words } :: State);
+    ({ input = String.codePoints text, pos = first, mark = first, name = name, words = words, notes = [] } :: State);
 
   run p::Parser<a> s::State = match p [ Parser f -> f s ];
 
@@ -172,16 +172,43 @@ Parsec = module where [
       match run p s [
         Failed True e -> Failed True { e | context = List.cons name e.context };
         Failed False e -> Failed False (merge (expecting s.pos name) { e | expected = [] });
-        Done x rest False e -> Done x rest False (expecting s.pos name);
-        reply -> reply
+        Done x rest False e -> Done x (noted name s rest) False (expecting s.pos name);
+        Done x rest True e -> Done x (noted name s rest) True e
       ]);
 
   within name::String p::Parser<a> =
     Parser (s::State ->
       match run p s [
         Failed used e -> Failed used { e | context = List.cons name e.context };
-        reply -> reply
+        Done x rest used e -> Done x (noted name s rest) used e
       ]);
+
+  private noted name::String before::State after::State =
+    let added = List.length after.notes - List.length before.notes in
+    if added == 0 then after
+    else { after | notes = List.map (e::Problem -> { e | context = List.cons name e.context }) (List.take added after.notes) ++ dropFirst added after.notes };
+
+  private dropFirst n::Int xs =
+    if n <= 0 then xs
+    else match xs [
+      [] -> [];
+      [_, ...rest] -> dropFirst (n - 1) rest
+    ];
+
+  recovering count p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Done x rest consumed e -> Done (Just x) rest consumed e;
+        Failed consumed problem ->
+          let wanted = count s.pos s.input in
+          if wanted == 0 then Failed consumed problem
+          else match skipSome s s.input s.pos wanted 0 [
+            Done _ after _ _ -> Done Nothing { after | notes = List.cons problem after.notes } True (none after.pos);
+            Failed _ _ -> Failed consumed problem
+          ]
+      ]);
+
+  notes = Parser (s::State -> Done (List.reverse s.notes) s False (none s.pos));
 
   markEnd = Parser (s::State -> Done True { s | mark = s.pos } False (none s.pos));
 
