@@ -1436,17 +1436,29 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   large literals, a bignum library in wasm takes over. Each result is made as small as possible, so equal numbers
   always have the same representation.
   - Division truncates towards zero, and the remainder has the same sign as the dividend, as in .NET.
+  - `List.range` counts with the same arithmetic, so a range may start or end past 64 bits.
 - **Exact formatting of floating-point numbers:** the shortest form that reads back to the same value (Burger &
   Dybvig), with .NET's rules for scientific notation.
   - Fixed notation is used when the exponent is between −4 and 16, otherwise the form `1E+17` or `2.5E-05`.
-  - The special values are written `Infinity`, `-Infinity`, `NaN` and `-0.0`.
+  - The special values are written `Infinity`, `-Infinity`, `NaN` and `-0.0`. As an argument of a constructor, a
+    float gets parentheses when it is below zero, so `Just -0.0` but `Just (-1.0)`, as on .NET.
+  - When two shortest forms are equally close, the last digit is even, as in .NET's Dragon4
+    (`5.960464477539062E-07`, not `…063`).
 - **`Int.toFloat` is correctly rounded on both targets.** .NET's own conversion from `BigInteger` to `double`
   truncates, so the .NET runtime now rounds by itself.
 - The program `tests/programs/numbers.forg` compares the edge cases on all three hosts.
+- **Unicode strings:** `String.toUpper` and `String.toLower` map every code point with .NET's culture-invariant
+  simple case mapping, and `String.trim` removes everything `Char.IsWhiteSpace` calls white space. The tables come
+  from .NET: `src/Forg.Backend.Wasm/Unicode.fs` builds them, and `compiler/UnicodeTables.forg` is the same tables
+  for forgc (a test checks that the file matches .NET). A mapping is stored as runs of
+  (first, last, offset, step), searched by binary search; the runtime decodes UTF-8, maps each code point and encodes
+  it again.
+- **Parity tests** (`WasmParity`) run generated input through .NET, wasmtime and Node and compare the output: 10 000
+  random doubles through `show`, 3 000 pairs of random big integers through the arithmetic, and every Unicode code
+  point through the string functions. The golden programs `bigint.forg`, `floats.forg` and `unicode.forg` also run
+  through forgc.
 
 ### Deviations on wasm
-- **Strings:** `String.toUpper` and `String.toLower` only change ASCII, and `String.trim` only removes ASCII
-  whitespace.
 - **No overlap on wasmtime:** Effects do not overlap there, not even asynchronous I/O. On Node, see "JS import, JSPI
   and Http on Node".
 - **Not available on wasm:** `import dotnet`, `simulate` and `simulateValue` when the program runs. Compile-time
@@ -1961,6 +1973,6 @@ The milestones:
 4. .NET import from metadata, `export`, `Ref` and event lists, callbacks (§9.2), libraries with target files (§9.6),
    `lib/Json` and `lib/Http` for `dotnet`.
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
-   floating-point numbers, JS import, overlap between branches with JSPI on Node and `lib/Http` on Node. Remaining:
+   floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node and `lib/Http` on Node. Remaining:
    overlap within a branch and on wasmtime (WASI 0.3), WIT import, `export` and DOM.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.

@@ -1,0 +1,30 @@
+Floats = module where [
+  main world::World =
+    Console.lines (lines -> report (List.map parse lines)) world;
+
+  parse line::String = match String.toInt line [ Just n -> Int.toFloat n; Nothing -> 0.0 ];
+
+  pow x::Float n::Int = if n == 0 then 1.0 else x * pow x (n - 1);
+
+  quotient x::Float y::Float = match x / y [ Ok q -> q; Err _ -> 0.0 ];
+
+  report xs::List<Float> =
+    match xs [
+      [one, zero, ten, three, seven, ...rest] ->
+        Console.print (String.join "\n" [
+          "sums: {0.1 * one + 0.2 * one} {one / ten} {quotient one three} {quotient 2.0 three} {quotient one seven}",
+          "whole: {one} {ten * ten} {-ten} {pow ten 15} {pow ten 16} {pow ten 17} {pow ten 21} {pow ten 22} {1.5e17 * one}",
+          "small: {pow (quotient one ten) 4} {pow (quotient one ten) 5} {1.234e-5 * one} {0.000123 * one} {-1.5e-7 * one}",
+          "fractions: {123456789012345.6 * one} {999999999999999.9 * one} {1234567890123456.0 * one} {12345678901234567.0 * one}",
+          "extremes: {1.7976931348623157e308 * one} {5e-324 * one} {2.2250738585072014e-308 * one} {4.9406564584124654e-324 * ten}",
+          "powers of two: {pow 2.0 52} {pow 2.0 53} {pow 2.0 54} {pow 2.0 60} {pow 2.0 100} {pow 0.5 30} {pow 0.5 1074}",
+          "zero: {zero} {-zero} {zero * -one} {[zero * -one]} {Just (zero * -one)} {Just (-one)}",
+          "special: {quotient one zero} {quotient (-one) zero} {one / zero} {pow ten 400} {-(pow ten 400)} {pow ten 400 - pow ten 400}",
+          "in data: {[one, -one, 0.5 * one, pow ten 20]} {Just (-2.5 * one)} {Ok (pow ten 400)}",
+          "ties: {ten * pow (0.5 * one) 24} {(ten + one) * pow (0.5 * one) 30}",
+          "rounding: {Float.round (2.5 * one)} {Float.round (3.5 * one)} {Float.round (-2.5 * one)} {Float.round (0.49999999999999994 * one)}",
+          "rest: {rest}"
+        ]);
+      _ -> Console.print "not enough input"
+    ]
+]

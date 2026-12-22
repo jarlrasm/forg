@@ -1,0 +1,7 @@
+Unicode = module where [
+  main world::World =
+    Console.lines (lines -> Console.print (String.join "\n" (List.map describe lines))) world;
+
+  describe line::String =
+    "{show line}: length {String.length line}, upper {show (String.toUpper line)}, lower {show (String.toLower line)}, trimmed {show (String.trim line)} ({String.length (String.trim line)})"
+]

@@ -1,0 +1,16 @@
+"æøå ÆØÅ": length 7, upper "ÆØÅ ÆØÅ", lower "æøå æøå", trimmed "æøå ÆØÅ" (7)
+"Straße ǅungla ŉ ﬀ": length 17, upper "STRAßE ǄUNGLA ŉ ﬀ", lower "straße ǆungla ŉ ﬀ", trimmed "Straße ǅungla ŉ ﬀ" (17)
+"ΑΒΓ αβγ ς ΐ ſ ı İ": length 17, upper "ΑΒΓ ΑΒΓ Σ ΐ S ı İ", lower "αβγ αβγ ς ΐ ſ ı İ", trimmed "ΑΒΓ αβγ ς ΐ ſ ı İ" (17)
+"Привет мир": length 10, upper "ПРИВЕТ МИР", lower "привет мир", trimmed "Привет мир" (10)
+"   nbsp and em space 　 ": length 23, upper "   NBSP AND EM SPACE 　 ", lower "   nbsp and em space 　 ", trimmed "nbsp and em space" (17)
+"	 tab and spaces ": length 19, upper "	 TAB AND SPACES ", lower "	 tab and spaces ", trimmed "tab and spaces" (14)
+"​ zero width space is not white space ​": length 39, upper "​ ZERO WIDTH SPACE IS NOT WHITE SPACE ​", lower "​ zero width space is not white space ​", trimmed "​ zero width space is not white space ​" (39)
+"é ǟ combining": length 16, upper "É Ǟ COMBINING", lower "é ǟ combining", trimmed "é ǟ combining" (16)
+"😀 👍🏽 👨‍👩‍👧‍👦 🇳🇴🇸🇪🇫": length 18, upper "😀 👍🏽 👨‍👩‍👧‍👦 🇳🇴🇸🇪🇫", lower "😀 👍🏽 👨‍👩‍👧‍👦 🇳🇴🇸🇪🇫", trimmed "😀 👍🏽 👨‍👩‍👧‍👦 🇳🇴🇸🇪🇫" (18)
+"❤️ ✌🏿 🏳️‍🌈": length 10, upper "❤️ ✌🏿 🏳️‍🌈", lower "❤️ ✌🏿 🏳️‍🌈", trimmed "❤️ ✌🏿 🏳️‍🌈" (10)
+"한국어 각 Hangul jamo": length 19, upper "한국어 각 HANGUL JAMO", lower "한국어 각 hangul jamo", trimmed "한국어 각 Hangul jamo" (19)
+"क्ष กำ Devanagari and Thai": length 26, upper "क्ष กำ DEVANAGARI AND THAI", lower "क्ष กำ devanagari and thai", trimmed "क्ष กำ Devanagari and Thai" (26)
+"؀١ prepend": length 10, upper "؀١ PREPEND", lower "؀١ prepend", trimmed "؀١ prepend" (10)
+"𐐨𐐩 Deseret 𞤢 Adlam Ⱥ ɐ": length 22, upper "𐐀𐐁 DESERET 𞤀 ADLAM Ⱥ Ɐ", lower "𐐨𐐩 deseret 𞤢 adlam ⱥ ɐ", trimmed "𐐨𐐩 Deseret 𞤢 Adlam Ⱥ ɐ" (22)
+"": length 0, upper "", lower "", trimmed "" (0)
+"plain ASCII 123": length 15, upper "PLAIN ASCII 123", lower "plain ascii 123", trimmed "plain ASCII 123" (15)
