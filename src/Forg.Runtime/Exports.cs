@@ -11,12 +11,7 @@ public static class Exports
     public static object Value(object value) => Thunk.Force(value);
 
     public static void Run(object effect) =>
-        BigStack.Run(() =>
-        {
-            var world = (World)Thunk.Force(Fn.Call(effect, World.Initial()));
-            world.Completion.GetAwaiter().GetResult();
-            return 0;
-        }).GetAwaiter().GetResult();
+        Call.Start("export", call => (World)Thunk.Force(Fn.Call(effect, World.ForCall(call)))).GetAwaiter().GetResult();
 
     public static object RunFor(object effectWithResult)
     {

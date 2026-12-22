@@ -619,6 +619,7 @@ WasmCodegen = module where [
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
   ];
 

@@ -18,7 +18,7 @@ Http = module where [
 
   Middleware = type Handler -> Handler;
 
-  Config = type port::Int, address::String;
+  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int;
 
   HttpSig = sig where [
     serve :: Int -> Handler -> World -> World;
@@ -36,7 +36,11 @@ Http = module where [
     post :: String -> String -> Request
   ];
 
-  defaults = ({ port = 8080, address = "0.0.0.0" } :: Config);
+  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000 } :: Config);
+
+  cancelledResponse = text 503 "The request was cancelled before it was answered.";
+
+  describe method::String path::List<String> = "{method} /{String.join "/" path}";
 
   serve port::Int handler::Handler world::World = serveWith { defaults | port = port } handler world;
 

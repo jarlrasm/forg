@@ -26,6 +26,18 @@ public static class Effects
         barrier.Task.ContinueWith(_ => action(), CancellationToken.None,
             TaskContinuationOptions.DenyChildAttach, BigStack.Scheduler);
 
+    private static Func<object> Unless(Call call, Func<object> action) =>
+        () => call.Cancelled ? throw new CallCancelledException() : action();
+
+    private static World Open(object world)
+    {
+        var w = W(world);
+        if (w.Sim is null && w.Call.Ended)
+            throw new ForgRuntimeException(
+                "This World belongs to a call that has ended. A World cannot be kept and used by another call.");
+        return w;
+    }
+
     private sealed class Chain
     {
         public readonly SemaphoreSlim Running = new(1, 1);
@@ -83,43 +95,44 @@ public static class Effects
     public static World Do(object world, string label, Action action, Func<SimulationState, object?> simulate,
         object? serializeOn = null)
     {
-        var w = W(world);
+        var w = Open(world);
         if (w.Sim is { } sim)
         {
-            sim.Record(simulate(sim));
+            if (!w.Call.Cancelled) sim.Record(simulate(sim));
             return w;
         }
 
-        var node = new Node(label, After(w.Barrier, () =>
+        var node = new Node(label, After(w.Barrier, Unless(w.Call, () =>
         {
             action();
             return null!;
-        }, serializeOn));
-        Graph.Record(node, [w.Barrier]);
+        }), serializeOn));
+        Graph.Record(node, [w.Barrier], w.Call);
         return w.Add(node);
     }
 
     public static World WithResult(object world, string label, Func<object> produce,
         Func<SimulationState, (object? Event, object Result)> simulate, object continuation, object? serializeOn = null)
     {
-        var w = W(world);
+        var w = Open(world);
         if (w.Sim is { } sim)
         {
+            if (w.Call.Cancelled) return w;
             var (ev, result) = simulate(sim);
             sim.Record(ev);
             return W(Fn.Call(Fn.Call(continuation, result), w));
         }
 
-        var task = After(w.Barrier, produce, serializeOn);
+        var task = After(w.Barrier, Unless(w.Call, produce), serializeOn);
         var node = new Node(label, task);
-        Graph.Record(node, [w.Barrier]);
+        Graph.Record(node, [w.Barrier], w.Call);
         var w1 = w.Add(node);
         var promise = Thunk.FromTask(task);
 
         var build = BigStack.Run(() => W(Fn.Call(Fn.Call(continuation, promise), w1)));
         var barrier = new Node("continuation", build.ContinueWith(t => t.Result.Barrier.Task).Unwrap());
         var rest = new Node("continuation", build.ContinueWith(t => t.Result.Completion).Unwrap());
-        return new World(barrier, w1.Pending.Add(rest));
+        return new World(barrier, w1.Pending.Add(rest), w.Call);
     }
 
     public static object Merge(object a, object b)
@@ -152,8 +165,7 @@ public static class Effects
         {
             try
             {
-                var world = W(Fn.Call(main, World.Initial()));
-                world.Completion.GetAwaiter().GetResult();
+                Call.Start("main", call => W(Fn.Call(main, World.ForCall(call)))).GetAwaiter().GetResult();
             }
             catch (Exception e)
             {

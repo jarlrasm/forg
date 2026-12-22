@@ -1,0 +1,22 @@
+Timeouts = module where [
+  main world::World =
+    Call.label "timeouts" world
+      |> Call.onCancel (Console.print "cancelled")
+      |> (Call.timeout 100
+           also (Time.sleep 2000 wait Console.print "late")
+           also Console.print "early");
+
+  stopNow = Call.current Call.cancel;
+
+  test "cancelling stops the rest of the call" =
+    simulate [] (Console.print "a" wait stopNow wait Console.print "b") == [Print "a", Barrier, Cancel, Barrier];
+
+  test "the cleanup runs when the call is cancelled" =
+    simulate [] (Call.onCancel (Console.print "cleanup") wait stopNow wait Console.print "b") == [Cancel, Print "cleanup", Barrier];
+
+  test "a cleanup added after the call was cancelled runs at once" =
+    simulate [] (stopNow wait Call.onCancel (Console.print "late cleanup")) == [Cancel, Barrier, Print "late cleanup"];
+
+  test "a timeout does nothing in a simulation" =
+    simulate [] (Call.timeout 10 wait Console.print "still here") == [Print "still here"]
+]

@@ -25,22 +25,28 @@ public static class Callbacks
         var args = Expression.NewArrayInit(typeof(object),
             parameters.Select(p => (Expression)Expression.Convert(p, typeof(object))));
 
+        var name = Expression.Constant(delegateType.Name);
         Expression body;
         if (invoke.ReturnType == typeof(Task))
         {
             body = Expression.Call(typeof(Callbacks).GetMethod(nameof(RunBranch), BindingFlags.NonPublic | BindingFlags.Static)!,
-                Expression.Constant(function), Expression.Constant(fromNet), args);
+                name, Expression.Constant(function), Expression.Constant(fromNet), args);
+        }
+        else if (invoke.ReturnType == typeof(void))
+        {
+            body = Expression.Call(typeof(Callbacks).GetMethod(nameof(RunDetached), BindingFlags.NonPublic | BindingFlags.Static)!,
+                name, Expression.Constant(function), Expression.Constant(fromNet), args);
         }
         else if (invoke.ReturnType.IsGenericType && invoke.ReturnType.GetGenericTypeDefinition() == typeof(Task<>))
         {
             var result = invoke.ReturnType.GetGenericArguments()[0];
             var method = typeof(Callbacks).GetMethod(nameof(RunBranchWithResult), BindingFlags.NonPublic | BindingFlags.Static)!
                 .MakeGenericMethod(result);
-            body = Expression.Call(method, Expression.Constant(function), Expression.Constant(fromNet), args);
+            body = Expression.Call(method, name, Expression.Constant(function), Expression.Constant(fromNet), args);
         }
         else
         {
-            throw new ForgRuntimeException($"Internal error: {delegateType.Name} does not return a Task.");
+            throw new ForgRuntimeException($"Internal error: {delegateType.Name} does not return a Task or nothing.");
         }
 
         return Expression.Lambda(delegateType, body, parameters).Compile();
@@ -72,13 +78,16 @@ public static class Callbacks
         return f;
     }
 
-    private static Task RunBranch(object function, Func<object?, object>[] fromNet, object?[] args) =>
-        BigStack.Run(() => (World)Thunk.Force(Fn.Call(Apply(function, fromNet, args), World.Initial())))
-            .ContinueWith(t => t.Result.Completion, CancellationToken.None, TaskContinuationOptions.DenyChildAttach,
-                TaskScheduler.Default)
-            .Unwrap();
+    private static Task RunBranch(string name, object function, Func<object?, object>[] fromNet, object?[] args) =>
+        Call.Start(name, call => (World)Thunk.Force(Fn.Call(Apply(function, fromNet, args), World.ForCall(call))));
 
-    private static Task<T> RunBranchWithResult<T>(object function, Func<object?, object>[] fromNet, object?[] args)
+    private static void RunDetached(string name, object function, Func<object?, object>[] fromNet, object?[] args) =>
+        RunBranch(name, function, fromNet, args).ContinueWith(t =>
+        {
+            foreach (var e in t.Exception!.Flatten().InnerExceptions) Console.Error.WriteLine($"forg: {e.Message}");
+        }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+
+    private static Task<T> RunBranchWithResult<T>(string name, object function, Func<object?, object>[] fromNet, object?[] args)
     {
         var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var continuation = Fn.Of((value, world) =>
@@ -87,10 +96,7 @@ public static class Callbacks
             return world;
         });
 
-        BigStack.Run(() => (World)Thunk.Force(Fn.Call(Fn.Call(Apply(function, fromNet, args), continuation), World.Initial())))
-            .ContinueWith(t => t.Result.Completion, CancellationToken.None, TaskContinuationOptions.DenyChildAttach,
-                TaskScheduler.Default)
-            .Unwrap()
+        Call.Start(name, call => (World)Thunk.Force(Fn.Call(Fn.Call(Apply(function, fromNet, args), continuation), World.ForCall(call))))
             .ContinueWith(t =>
             {
                 if (t.Exception is { } e) answer.TrySetException(e.InnerExceptions);

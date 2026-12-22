@@ -104,7 +104,9 @@ public sealed class ThunkN(Func<Thunk, object> code, object[]? env) : Thunk(code
     protected override void ReleaseEnv() => Env = null;
 }
 
-public sealed class ForgRuntimeException(string message) : Exception(message);
+public class ForgRuntimeException(string message) : Exception(message);
+
+public sealed class CallCancelledException() : ForgRuntimeException("The call was cancelled.");
 
 public sealed class Bytes(byte[] data)
 {

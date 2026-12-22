@@ -73,7 +73,12 @@ let builtinArity =
       "Char.isAlphaNum", 1
       "Char.isSpace", 1
       "Char.isUpper", 1
-      "Char.isLower", 1 ]
+      "Char.isLower", 1
+      "Call.current", 2
+      "Call.cancel", 2
+      "Call.timeout", 2
+      "Call.onCancel", 2
+      "Call.label", 2 ]
     |> Map.ofList
 
 let wasiPreview1 =
@@ -96,6 +101,9 @@ module K =
     let JsCall = 4
     let Sleep = 5
     let ReadLine = 6
+    let Cancel = 7
+    let Timeout = 8
+    let Timer = 9
 
 type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
     let trackEval = defaultArg trackEval false
@@ -208,6 +216,15 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
     let runNode = fn "runNode" [ node ] []
     let runWorld = fn "runWorld" [ a ] []
     let freshWorld = fn "freshWorld" [] [ wld ]
+    let callInfo = refNull T.CallInfo
+    let newCall = fn "newCall" [] [ callInfo ]
+    let worldFor = fn "worldFor" [ callInfo ] [ wld ]
+    let callCancel = fn "callCancel" [ callInfo ] []
+    let callOnCancel = fn "callOnCancel" [ callInfo; a ] []
+    let startCleanup = fn "startCleanup" [ callInfo; a ] []
+    let callEnded = fn "callEnded" [ callInfo ] [ I32 ]
+    let deadlineOf = fn "deadlineOf" [ node ] [ I64 ]
+    let wake = fn "wake" [ node ] []
     let jsRunNode = fn "forg_run_node" [ a ] []
     let jsFail = fn "forg_fail" [ a; a ] []
     let failNode = fn "failNode" [ node; a ] []
@@ -299,6 +316,7 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
     let awaiting = b.Global(I32, [ I32Const 0 ])
     let jsPending = b.Global(I32, [ I32Const 0 ])
     let smallInts = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
+    let callCount = b.Global(I32, [ I32Const 0 ])
 
     let panicWith (msg: string) = b.Str msg @ [ Call panic; Unreachable ]
     let arg i = [ L 0; I32Const i; ArrayGet T.Env ]
@@ -962,7 +980,47 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
             whileLoop ([ L cur ] @ notNull) (body @ [ L cur; StructGet(T.NodeList, 1); S cur ])
         let item cur = [ L cur; StructGet(T.NodeList, 0) ]
 
-        def newNode [] [ I32Const 0; I32Const 0; RefNull(Idx T.NodeList); L 0; L 1; RefNull Any; I32Const 0; I64Const 0L; StructNew T.Node ]
+        def newNode [] [ I32Const 0; I32Const 0; RefNull(Idx T.NodeList); L 0; L 1; RefNull Any; I32Const 0; I64Const 0L; RefNull(Idx T.CallInfo); StructNew T.Node ]
+
+        def newCall [] [ GlobalGet callCount; I32Const 1; I32Add; GlobalSet callCount; GlobalGet callCount; RefNull Any; I32Const 0; RefNull(Idx T.Cleanups); RefNull(Idx T.Node); StructNew T.CallInfo ]
+
+        def callEnded [] [ L 0; StructGet(T.CallInfo, 4); RefIsNull; If(Result I32, [ I32Const 0 ], [ L 0; StructGet(T.CallInfo, 4); StructGet(T.Node, 0); I32Const 2; I32GeS ]) ]
+
+        def callCancel [ refNull T.Cleanups ] (
+            [ L 0; StructGet(T.CallInfo, 2); If(NoResult, [ Return ], [])
+              L 0; Call callEnded; If(NoResult, [ Return ], [])
+              L 0; I32Const 1; StructSet(T.CallInfo, 2)
+              L 0; StructGet(T.CallInfo, 3); S 1
+              L 0; RefNull(Idx T.Cleanups); StructSet(T.CallInfo, 3)
+              whileLoop [ L 1; RefIsNull; I32Eqz ] [
+                  L 0; L 1; StructGet(T.Cleanups, 0); Call startCleanup
+                  L 1; StructGet(T.Cleanups, 1); S 1 ] ]
+        )
+
+        def callOnCancel [] (
+            [ L 0; Call callEnded; If(NoResult, [ Return ], [])
+              L 0; StructGet(T.CallInfo, 2)
+              If(NoResult, [ L 0; L 1; Call startCleanup ], [ L 0; L 1; L 0; StructGet(T.CallInfo, 3); StructNew T.Cleanups; StructSet(T.CallInfo, 3) ]) ]
+        )
+
+        def startCleanup [ callInfo; node; node ] (
+            [ Call newCall; S 2
+              L 2; L 0; StructGet(T.CallInfo, 1); StructSet(T.CallInfo, 1)
+              L 1; L 2; Call worldFor; Call apply; Call worldOf; Call worldBar; StructGet(T.World, 0); S 3
+              L 2; L 3; StructSet(T.CallInfo, 4)
+              L 0; StructGet(T.CallInfo, 4); S 4
+              L 4; L 3; Call addDep ]
+        )
+
+        def deadlineOf [] (
+            [ L 0; nodeField 8; RefIsNull
+              If(Result I64, [ L 0; nodeField 7 ], [ L 0; nodeField 8; StructGet(T.CallInfo, 2); If(Result I64, [ I64Const 0L ], [ L 0; nodeField 7 ]) ]) ]
+        )
+
+        def wake [] (
+            [ L 0; nodeField 3; I32Const K.Timer; I32Eq
+              If(NoResult, [ L 0; I32Const 2; StructSet(T.Node, 0); L 0; nodeField 8; Call callCancel ], [ L 0; RefNull Any; Call complete ]) ]
+        )
 
         def addDep [] (
             [ L 1; RefIsNull; If(NoResult, [ Return ], [])
@@ -1033,7 +1091,7 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
         queue waitPush waitPop waitHead waitTail
 
         def worldOf [] [ L 0; forceI; RefCast(Idx T.World) ]
-        def worldAdd [] [ L 0; StructGet(T.World, 0); L 1; L 0; StructGet(T.World, 1); StructNew T.NodeList; StructNew T.World ]
+        def worldAdd [] [ L 0; StructGet(T.World, 0); L 1; L 0; StructGet(T.World, 1); StructNew T.NodeList; L 0; StructGet(T.World, 2); StructNew T.World ]
 
         def worldBar [ node; nodes ] (
             [ L 0; StructGet(T.World, 1); RefIsNull; If(NoResult, [ L 0; Return ], [])
@@ -1042,11 +1100,13 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
               L 0; StructGet(T.World, 1); S 2
               forEach 2 ([ L 1 ] @ item 2 @ [ Call addDep ])
               L 1; Call arm
-              L 1; RefNull(Idx T.NodeList); StructNew T.World ]
+              L 1; RefNull(Idx T.NodeList); L 0; StructGet(T.World, 2); StructNew T.World ]
         )
 
         def worldMerge [ nodes; nodes; node; node ] (
-            [ GlobalGet epoch; I32Const 1; I32Add; GlobalSet epoch
+            [ L 0; StructGet(T.World, 2); L 1; StructGet(T.World, 2); RefEq; I32Eqz
+              If(NoResult, panicWith "These two Worlds belong to different calls, so they cannot be merged. A World cannot be kept and used by another call.", [])
+              GlobalGet epoch; I32Const 1; I32Add; GlobalSet epoch
               L 0; StructGet(T.World, 1); S 2
               forEach 2 (item 2 @ [ GlobalGet epoch; StructSet(T.Node, 6) ])
               L 0; StructGet(T.World, 1); S 3
@@ -1058,16 +1118,19 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
                       If(NoResult, [ L 5; GlobalGet epoch; StructSet(T.Node, 6); L 5; L 3; StructNew T.NodeList; S 3 ], []) ]
               )
               L 0; StructGet(T.World, 0); L 1; StructGet(T.World, 0); RefEq
-              If(NoResult, [ L 0; StructGet(T.World, 0); L 3; StructNew T.World; Return ], [])
+              If(NoResult, [ L 0; StructGet(T.World, 0); L 3; L 0; StructGet(T.World, 2); StructNew T.World; Return ], [])
               I32Const K.Join; RefNull(Idx T.Env); Call newNode; S 4
               L 4; L 0; StructGet(T.World, 0); Call addDep
               L 4; L 1; StructGet(T.World, 0); Call addDep
               L 4; Call arm
-              L 4; L 3; StructNew T.World ]
+              L 4; L 3; L 0; StructGet(T.World, 2); StructNew T.World ]
         )
 
         def effect [ node ] (
-            [ L 1; L 2; Call newNode; S 3
+            [ L 0; Call worldOf; StructGet(T.World, 2); Call callEnded
+              If(NoResult, panicWith "This World belongs to a call that has ended. A World cannot be kept and used by another call.", [])
+              L 1; L 2; Call newNode; S 3
+              L 3; L 0; Call worldOf; StructGet(T.World, 2); StructSet(T.Node, 8)
               L 3; L 0; Call worldOf; StructGet(T.World, 0); Call addDep
               L 3; Call arm
               L 3 ]
@@ -1081,8 +1144,9 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
               I32Const K.Cont; RefNull(Idx T.Env); Call newNode; S 6; L 6; I32Const 1; StructSet(T.Node, 1)
               I32Const K.Cont; RefNull(Idx T.Env); Call newNode; S 7; L 7; I32Const 1; StructSet(T.Node, 1)
               I32Const K.Build; L 3; L 4; L 5; L 6; L 7; ArrayNewFixed(T.Env, 5); Call newNode; S 8
+              L 8; L 5; StructGet(T.World, 2); StructSet(T.Node, 8)
               L 8; L 4; Call addDep; L 8; Call arm
-              L 6; L 7; L 5; StructGet(T.World, 1); StructNew T.NodeList; StructNew T.World ]
+              L 6; L 7; L 5; StructGet(T.World, 1); StructNew T.NodeList; L 5; StructGet(T.World, 2); StructNew T.World ]
         )
 
         let argN i = [ L 1; I32Const i; ArrayGet T.Env ]
@@ -1100,8 +1164,18 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
                   I32And
                   If(NoResult, [ GlobalGet jsPending; I32Const 1; I32Add; GlobalSet jsPending; L 0; I32Const 1; StructSet(T.Node, 0); L 0; Call jsSpawn; Return ], []) ]
 
-        def runNode [ refNull T.Env; I32; anyref; refNull T.Ref; wld; nodes; I32 ] (
+        let skipCancelled =
+            [ L 0; nodeField 8; RefIsNull; I32Eqz
+              If(
+                  NoResult,
+                  [ L 0; nodeField 8; StructGet(T.CallInfo, 2)
+                    If(NoResult, [ L 2; I32Const K.Build; I32Eq; If(NoResult, nodeArg 3 @ [ Call release ] @ nodeArg 4 @ [ Call release ], []) ] @ done', []) ],
+                  []
+              ) ]
+
+        def runNode [ refNull T.Env; I32; anyref; refNull T.Ref; wld; nodes; I32; node ] (
             [ L 0; nodeField 4; S 1; L 0; nodeField 3; S 2 ]
+            @ skipCancelled
             @ spawnUserCode
             @ [ L 2; I32Const K.Call; I32Eq; L 2; I32Const K.JsCall; I32Eq; I32Or
                 If(NoResult, [ L 0 ] @ callPartial @ [ Call complete; Return ], []) ]
@@ -1113,6 +1187,18 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
                  @ [ Call intOf; I64Const 1000000L; I64Mul; I64Add; StructSet(T.Node, 7)
                      L 0; I32Const 1; StructSet(T.Node, 0)
                      L 0; GlobalGet sleeps; StructNew T.NodeList; GlobalSet sleeps; Return ])
+            @ case K.Cancel (argN 0 @ [ forceI; RefCast(Idx T.CallInfo); Call callCancel ] @ done')
+            @ case
+                K.Timeout
+                (argN 0 @ [ Call intOf; I64Const 0L; I64LeS; If(NoResult, done', []) ]
+                 @ [ I32Const K.Timer; RefNull(Idx T.Env); Call newNode; S 8
+                     L 8; Call now ]
+                 @ argN 0
+                 @ [ Call intOf; I64Const 1000000L; I64Mul; I64Add; StructSet(T.Node, 7)
+                     L 8; I32Const 1; StructSet(T.Node, 0)
+                     L 8; L 0; nodeField 8; StructSet(T.Node, 8)
+                     L 8; GlobalGet sleeps; StructNew T.NodeList; GlobalSet sleeps ]
+                 @ done')
             @ case
                 K.ReadLine
                 [ GlobalGet waitHead; RefIsNull
@@ -1137,10 +1223,12 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
             @ done'
         )
 
-        def freshWorld [ node ] (
-            [ I32Const K.Join; RefNull(Idx T.Env); Call newNode; S 0; L 0; I32Const 2; StructSet(T.Node, 0)
-              L 0; RefNull(Idx T.NodeList); StructNew T.World ]
+        def worldFor [ node ] (
+            [ I32Const K.Join; RefNull(Idx T.Env); Call newNode; S 1; L 1; I32Const 2; StructSet(T.Node, 0)
+              L 1; RefNull(Idx T.NodeList); L 0; StructNew T.World ]
         )
+
+        def freshWorld [] [ Call newCall; Call worldFor ]
 
         let idle =
             if jsMode then
@@ -1170,7 +1258,8 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
                   ) ]
 
         def runWorld [ node; node; I32 ] (
-            [ L 0; Call worldOf; Call worldBar; StructGet(T.World, 0); S 1 ]
+            [ L 0; Call worldOf; Call worldBar; StructGet(T.World, 0); S 1
+              L 0; Call worldOf; StructGet(T.World, 2); L 1; StructSet(T.CallInfo, 4) ]
             @ awaitOnOtherLoop
             @ [ I32Const 1; GlobalSet loopActive
                 whileLoop [ L 1; nodeField 0; I32Const 2; I32LtS; GlobalGet awaiting; I32Or; GlobalGet readyHead; RefIsNull; I32Eqz; I32Or ] [
@@ -1197,7 +1286,7 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
               If(
                   NoResult,
                   [ I64Const System.Int64.MaxValue; S 1; GlobalGet sleeps; S 2
-                    forEach 2 (item 2 @ [ nodeField 7; S 3; L 3; L 1; I64LtS; If(NoResult, [ L 3; S 1 ], []) ])
+                    forEach 2 (item 2 @ [ Call deadlineOf; S 3; L 3; L 1; I64LtS; If(NoResult, [ L 3; S 1 ], []) ])
                     L 1; Call now; I64Sub; S 1
                     L 1; I64Const 0L; I64LtS; If(NoResult, [ I64Const 0L; S 1 ], [])
                     I32Const 256; I64Const 0L; I64Store 0
@@ -1232,8 +1321,8 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
                   NoResult,
                   [ Call now; S 3; GlobalGet sleeps; S 2; RefNull(Idx T.NodeList); S 4
                     forEach 2 (
-                        item 2 @ [ nodeField 7; L 3; I64LeS ]
-                        @ [ If(NoResult, item 2 @ [ RefNull Any; Call complete ], item 2 @ [ L 4; StructNew T.NodeList; S 4 ]) ]
+                        item 2 @ [ Call deadlineOf; L 3; I64LeS ]
+                        @ [ If(NoResult, item 2 @ [ Call wake ], item 2 @ [ L 4; StructNew T.NodeList; S 4 ]) ]
                     )
                     L 4; GlobalSet sleeps ],
                   []
@@ -1712,6 +1801,13 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
         def "File.writeText" [] (doCall 2 "writeText" [] (arg 0 @ arg 1 @ [ Call writeFile ] @ none))
 
         def "Time.sleep" [] (arg 1 @ [ I32Const K.Sleep ] @ arg 0 @ [ Call env1; Call doEffect ])
+
+        let callOfWorld = arg 1 @ [ Call worldOf; StructGet(T.World, 2) ]
+        def "Call.current" [] (arg 0 @ callOfWorld @ [ Call apply ] @ arg 1 @ [ Call apply ])
+        def "Call.cancel" [] (arg 1 @ [ I32Const K.Cancel ] @ arg 0 @ [ Call env1; Call doEffect ])
+        def "Call.timeout" [] (arg 1 @ [ I32Const K.Timeout ] @ arg 0 @ [ Call env1; Call doEffect ])
+        def "Call.onCancel" [] (callOfWorld @ arg 0 @ [ Call callOnCancel ] @ arg 1)
+        def "Call.label" [] (callOfWorld @ arg 0 @ [ StructSet(T.CallInfo, 1) ] @ arg 1)
 
         def "show" [] ([ Seq(arg 0); Call show ])
 

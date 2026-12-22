@@ -228,6 +228,13 @@ let private forcedWorld (sp: Span) (t: Type) : Diagnostic =
           Text "But `!` only evaluates a value now. It does not put effects in order." ]
         (Some "To make later effects wait for this one, use `wait`, like `a wait b`, or `a wait` at the end.")
 
+let private worldInRef (sp: Span) (t: Type) : Diagnostic =
+    error "WORLD IN A REF" sp "This `Ref` would hold a `World`:"
+        [ Text "The value it holds is:"
+          Block(Printer().Print t)
+          Text "A World belongs to the call that was given it, like `main` or one request to a server. If another call took it out of the `Ref`, it could add effects to a call that has already ended." ]
+        (Some "Keep an effect in the `Ref` instead, a function that takes the World, like `World -> World`.")
+
 let private infinite (reason: Reason) (v: TV) (t: Type) : Diagnostic =
     let p = Printer()
     let name = p.Print(TVar v)
@@ -428,6 +435,7 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
     let fieldIndex = refDict<Expr, int> ()
     let recordOf = refDict<Expr, RecordInfo> ()
     let forced = List<Span * Type>()
+    let stored = List<Span * Type>()
     let globals = Dictionary<string, Scheme>()
     let builtins = Dictionary<string, Scheme>()
     let notOnTarget = Dictionary<string, Prelude.Target list>()
@@ -529,7 +537,7 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
         addCtor "Maybe" 1 [ "Just", 1; "Nothing", 0 ] false [ idOf a ] [] (tMaybe a)
         addCtor "Result" 0 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ a ] (tResult a e)
         addCtor "Result" 1 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ e ] (tResult a e)
-        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1; "ListFiles", 1; "CreateFolder", 1; "Render", 1; "Dom", 1 ]
+        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1; "ListFiles", 1; "CreateFolder", 1; "Render", 1; "Dom", 1; "Cancel", 0 ]
         let tEvent = TCon("Event", [])
         addCtor "Event" 0 events false [] [ tString ] tEvent
         addCtor "Event" 1 events false [] [] tEvent
@@ -545,6 +553,7 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
         addCtor "Event" 11 events false [] [ tString ] tEvent
         addCtor "Event" 12 events false [] [ tString ] tEvent
         addCtor "Event" 13 events false [] [ tString ] tEvent
+        addCtor "Event" 14 events false [] [] tEvent
         addCtor "List" 0 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [] (tList a)
         addCtor "List" 1 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [ a; tList a ] (tList a)
 
@@ -693,7 +702,15 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
         | _ -> ()
 
         match tryValue env n.Text with
-        | Some s -> instantiate s
+        | Some s ->
+            let t = instantiate s
+
+            if n.Text = "Ref.new" && not (env.Locals.ContainsKey n.Text || globals.ContainsKey n.Text) then
+                match prune t with
+                | TFn(a, _) -> stored.Add(n.Span, a)
+                | _ -> ()
+
+            t
         | None ->
             let dot = n.Text.IndexOf '.'
 
@@ -1977,6 +1994,43 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
         for sp, t in forced do
             if isWorldLike t then diagnostics.Add(forcedWorld sp t)
 
+    member private _.ReportStoredWorlds() =
+        let fieldTypes (name: string) =
+            [ match records.TryGetValue name with
+              | true, r -> yield! r.Fields |> List.map snd
+              | _ -> ()
+              for c in ctors.Values do
+                  if c.TypeName = name then
+                      let rec args t =
+                          match prune t with
+                          | TFn(a, b) -> a :: args b
+                          | _ -> []
+
+                      yield! args c.Scheme.Type ]
+
+        let rec holds (visiting: Set<string>) (t: Type) =
+            match resolve t with
+            | TCon("World", []) -> true
+            | TFn _ as f ->
+                let rec ends t =
+                    match t with
+                    | TFn(a, b) ->
+                        match b with
+                        | TFn _ -> ends b
+                        | _ -> a, b
+                    | _ -> t, t
+
+                match ends f with
+                | TCon("World", []), TCon("World", []) -> false
+                | _, r -> holds visiting r
+            | TCon(name, args) ->
+                List.exists (holds visiting) args
+                || (not (visiting.Contains name) && fieldTypes name |> List.exists (holds (visiting.Add name)))
+            | TVar _ -> false
+
+        for sp, t in stored do
+            if holds Set.empty t then diagnostics.Add(worldInRef sp t)
+
     member _.CheckExports() : Wit.Exported list =
         let p = Printer()
 
@@ -2286,6 +2340,7 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
         | _ -> ()
 
         this.ReportForcedWorlds()
+        this.ReportStoredWorlds()
         let exports = this.CheckExports()
 
         if diagnostics.Count > 0 then

@@ -444,6 +444,7 @@ DotNet = module where [
             ]) (Util.indexed inv.invokeParams) in
         let result = match inv.invokeReturns [
           Named _ "System.Threading.Tasks.Task" _ _ -> Just MEffect;
+          Named _ "System.Void" _ _ -> Just MEffect;
           Inst (Named _ "System.Threading.Tasks.Task`1" _ _) [r] -> mapMaybe MTaskOf (mapDirected u True r);
           _ -> Nothing
         ] in
@@ -620,7 +621,7 @@ DotNet = module where [
           NoReturn -> if paramsOk then [candidate u m plainParams Nothing False self] else [];
           Returns r maybe -> if paramsOk then [candidate u m plainParams (Just r) maybe self] else []
         ]) owned in
-    Util.sortBy (x::Candidate y::Candidate -> rankOf x < rankOf y) usable;
+    Util.sortBy (x::Candidate y::Candidate -> rankOf u x < rankOf u y) usable;
 
   private candidate u::Universe m::Member mapped::List<Mapped> r::Maybe<NetType> maybe::Bool self::NetType =
     ({
@@ -633,9 +634,15 @@ DotNet = module where [
       isMaybe = maybe
     } :: Candidate);
 
-  private rankOf c::Candidate = List.sum (List.map rank c.candidateMember.netParams);
+  private rankOf u::Universe c::Candidate = List.sum (List.map (rank u) c.candidateMember.netParams);
 
-  private rank t::NetType =
+  private returnsNothing u::Universe t::NetType =
+    match invokeOf u t [
+      Just inv -> match inv.invokeReturns [ Named _ "System.Void" _ _ -> True; _ -> False ];
+      Nothing -> False
+    ];
+
+  private rank u::Universe t::NetType =
     let full = match t [ Named _ f _ _ -> f; _ -> "" ] in
     if full == "System.Numerics.BigInteger" || full == "System.Int64" || full == "System.Double" then 0
     else if full == "System.Int32" then 1
@@ -643,6 +650,7 @@ DotNet = module where [
     else if full == "System.Decimal" then 3
     else if Util.contains full integers then 4
     else if full == "System.Char" then 5
+    else if isCallback u t && returnsNothing u t then 6
     else 0;
 
   memberNames u::Universe t::TypeAt =

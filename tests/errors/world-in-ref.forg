@@ -1,0 +1,13 @@
+WorldInRef = module where [
+  Box = type world::World, name::String;
+
+  keepWorld world::World = Ref.new world (r -> w -> w) world;
+
+  keepPartial world::World = Ref.new (n::Int -> Console.print "{n}" world) (r -> w -> w) world;
+
+  keepInBox world::World = Ref.new [{ world = world, name = "box" }] (r -> w -> w) world;
+
+  keepEffect world::World = Ref.new (Console.print "fine") (r -> Ref.read r (e -> e)) world;
+
+  main world::World = keepWorld world also keepPartial world also keepInBox world also keepEffect world
+]

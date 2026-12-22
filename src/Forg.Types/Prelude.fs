@@ -25,6 +25,11 @@ let core =
       "Ref.read", "Ref<a> -> (a -> World -> World) -> World -> World"
       "Ref.write", "Ref<a> -> a -> World -> World"
       "Ref.modify", "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World"
+      "Call.current", "(Call -> World -> World) -> World -> World"
+      "Call.cancel", "Call -> World -> World"
+      "Call.timeout", "Int -> World -> World"
+      "Call.onCancel", "(World -> World) -> World -> World"
+      "Call.label", "String -> World -> World"
       "simulate", "List<String> -> (World -> World) -> List<Event>"
       "simulateValue", "List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>"
       "show", "a -> String"
@@ -123,7 +128,8 @@ let builtinTypes =
       "Html", 1
       "Attr", 1
       "App", 1
-      "Node", 0 ]
+      "Node", 0
+      "Call", 0 ]
 
 let source =
     """

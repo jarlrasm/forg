@@ -22,6 +22,8 @@ module T =
     let Big = 14
     let Node = 15
     let NodeList = 16
+    let CallInfo = 17
+    let Cleanups = 18
 
 let private baseTypes: CompType list =
     [ ArrayT(mutField anyref)
@@ -33,7 +35,7 @@ let private baseTypes: CompType list =
       StructT [ field I64 ]
       StructT [ field F64 ]
       StructT [ field I32; field (refOf T.Str); field (refNull T.Env); field (refNull T.Env) ]
-      StructT [ field (refNull T.Node); field (refNull T.NodeList) ]
+      StructT [ field (refNull T.Node); field (refNull T.NodeList); field (refNull T.CallInfo) ]
       StructT [ mutField anyref ]
       FuncT([ refOf T.Env ], [ anyref ])
       StructT [ field (refOf T.Impl); field I32; field (refOf T.Env) ]
@@ -47,8 +49,11 @@ let private baseTypes: CompType list =
             field (refNull T.Env)
             mutField anyref
             mutField I32
-            mutField I64 ]
-      StructT [ field (refNull T.Node); mutField (refNull T.NodeList) ] ]
+            mutField I64
+            mutField (refNull T.CallInfo) ]
+      StructT [ field (refNull T.Node); mutField (refNull T.NodeList) ]
+      StructT [ field I32; mutField anyref; mutField I32; mutField (refNull T.Cleanups); mutField (refNull T.Node) ]
+      StructT [ field anyref; field (refNull T.Cleanups) ] ]
 
 type Builder() =
     let types = List<CompType>(baseTypes)

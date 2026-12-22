@@ -18,6 +18,8 @@ HttpServer = module where [
           Err e -> respond (Http.text 400 "{e}")
         ]);
       ["GET", "silent"] -> (w -> w);
+      ["GET", "slow"] -> Call.onCancel (Console.print "cancelled slow") wait (Time.sleep 3000 wait Console.print "slow finished" wait respond (Http.text 200 "slow"));
+      ["GET", "pause"] -> Time.sleep 800 wait respond (Http.text 200 "paused");
       ["GET", "crash"] -> respond (Http.text 200 "{selfDependent 1}");
       _ -> respond Http.notFound
     ];
@@ -39,5 +41,7 @@ HttpServer = module where [
 
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 
-  main world::World = Ref.new 0 (visits -> Http.serve 18766 (handle visits)) world
+  main world::World =
+    Ref.new 0 (visits -> Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000 } (handle visits)) world
+      wait Console.print "stopped"
 ]

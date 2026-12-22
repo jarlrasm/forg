@@ -16,9 +16,15 @@ public static class Builtins
         ["Console.printError"] = Fn.Of((s, w) => Effects.Do(w, "Console.printError",
             () => Console.Error.WriteLine(Str(s)),
             sim => Simulation.PrintError(Str(s)))),
-        ["Time.sleep"] = Fn.Of((ms, w) => Effects.Do(w, "Time.sleep",
-            () => Thread.Sleep((int)Int(ms)),
-            sim => Simulation.Sleep(Int(ms)))),
+        ["Time.sleep"] = Fn.Of((ms, w) =>
+        {
+            var call = ((World)F(w)).Call;
+            return Effects.Do(w, "Time.sleep", () =>
+                {
+                    if (call.Token.WaitHandle.WaitOne((int)Int(ms))) throw new CallCancelledException();
+                },
+                sim => Simulation.Sleep(Int(ms)));
+        }),
         ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
         ["simulateValue"] = Fn.Of((input, effect) => Simulation.RunValue(input, effect)),
 
@@ -50,6 +56,39 @@ public static class Builtins
                 return next;
             }
             return Effects.WithResult(w, "Ref.modify", Modify, sim => (null, Modify()), k, re);
+        }),
+
+        ["Call.current"] = Fn.Of((k, w) =>
+        {
+            var world = (World)F(w);
+            return Fn.Call(Fn.Call(k, world.Call), world);
+        }),
+        ["Call.cancel"] = Fn.Of((c, w) =>
+        {
+            var call = (Call)F(c);
+            return Effects.Do(w, "Call.cancel", call.Cancel, sim =>
+            {
+                sim.Record(Simulation.Cancel);
+                call.Cancel();
+                return null;
+            });
+        }),
+        ["Call.timeout"] = Fn.Of((ms, w) =>
+        {
+            var call = ((World)F(w)).Call;
+            return Effects.Do(w, "Call.timeout", () => call.CancelAfter((int)Int(ms)), sim => null);
+        }),
+        ["Call.onCancel"] = Fn.Of((cleanup, w) =>
+        {
+            var world = (World)F(w);
+            world.Call.OnCancel(cleanup);
+            return world;
+        }),
+        ["Call.label"] = Fn.Of((label, w) =>
+        {
+            var world = (World)F(w);
+            world.Call.Label = Str(label);
+            return world;
         }),
 
         ["show"] = Fn.Of(v => Prims.Show(v)),

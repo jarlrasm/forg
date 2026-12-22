@@ -89,6 +89,7 @@ and private callbackType (opaque: System.Type -> Type) (t: System.Type) : Type o
 
         let result =
             match taskResult invoke.ReturnType with
+            | _ when invoke.ReturnType = typeof<Void> -> Some tEffect
             | Some None -> Some tEffect
             | Some(Some r) -> mapDirected true opaque r |> Option.map (fun b -> TFn(TFn(b, tEffect), tEffect))
             | None -> None
@@ -237,6 +238,7 @@ let candidates (opaque: System.Type -> Type) (t: System.Type) (name: string) : C
             elif t = typeof<decimal> then 3
             elif integers.Contains t then 4
             elif t = typeof<char> then 5
+            elif isCallback t && t.GetMethod("Invoke").ReturnType = typeof<Void> then 6
             else 0
 
         Array.concat [ methods; fields; properties ]

@@ -56,7 +56,7 @@ Body       = type | Empty | Text String;
 Response   = type status::Int, headers::List<Header>, body::Body;
 Handler    = Request -> (Response -> World -> World) -> World -> World;   # an Eff<Response>
 Middleware = Handler -> Handler;
-Config     = type port::Int, address::String;
+Config     = type port::Int, address::String, timeout::Int, shutdownTimeout::Int;
 HttpError  = type | ReadError String | InvalidBody String;
 
 serve           :: Int -> Handler -> World -> World;     # serveWith { defaults | port = … }
@@ -80,15 +80,34 @@ post            :: String -> String -> Request;          # path, body
 - `path` is split on `/` and URL-decoded: `/users/42` → `["users", "42"]`.
 - **The body is an effect** (`readText`), not a field. It is read only when needed, and limits and streaming can
   be added without changing the API.
-- `serve` runs until the process is stopped. Each request is its own World branch, so requests run in parallel.
+- `serve` runs until the server is stopped. Each request is its own call with its own World (SPEC §5.8), so requests
+  run in parallel.
 - `simulate` is pure forg and shared by all targets. It calls the handler against a simulated World (like `simulate`
   in SPEC §8.2) and returns the response. The list is the input to `Console.readLine`.
 
 ### Rules
 
-- `respond` must be called once. If it is never called, the server responds with 500 when the branch is done.
+- `respond` must be called once. If it is never called, the server responds with 500 when the request's call has
+  ended.
 - An error in a handler gives 500. The server keeps running.
-- Effects after `respond` still run (SPEC §5.6). The response is sent without waiting for them.
+- Effects after `respond` still run (SPEC §5.6), in the same call. The response is sent without waiting for them.
+
+### Timeouts, cancellation and shutdown
+
+```
+main world::World =
+  Http.serveWith { Http.defaults | port = 8080, timeout = 10000, shutdownTimeout = 5000 } handle world
+    wait Console.print "stopped";
+```
+
+- **`timeout`** (milliseconds, 0 for none, the default): a request that is still running after this long is
+  cancelled (`Call.timeout`, SPEC §5.8). The effects it has not started are skipped, and if nothing was answered yet,
+  the client gets 503.
+- **A client that disconnects** before it gets an answer cancels its request in the same way.
+- **Shutdown:** On SIGTERM or SIGINT the server stops taking new requests and waits for the ones that are running.
+  After `shutdownTimeout` (30000 by default) the remaining connections are closed and their requests are cancelled.
+  Then `serve` is done, so effects after it run, like printing "stopped" above.
+- A handler can add its own cleanup with `Call.onCancel`, for example to release something it holds.
 
 ## Implementation
 
@@ -146,8 +165,8 @@ Http = module where [
 ]
 ```
 
-- `(req, res) => …` is a JS callback under the callback rule in SPEC §9.2. Each request gets its own World branch,
-  and the `Promise` the callback returns is done when the branch is done.
+- `(req, res) => …` is a JS callback under the callback rule in SPEC §9.2. Each request is its own call, and the
+  `Promise` the callback returns is done when the call has ended.
 - `NodeConsumers.text` gives a `Promise<string>`. The effect waits for it with JSPI without blocking, so other
   requests run while the body is read.
 - `NodeEvents.once server "close"` is a promise that is only done when the server stops. `main` waits for it, like
@@ -226,9 +245,8 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 | OpenAPI | 1 | `Http.OpenApi` | can be derived from types at compile time, later |
 | TLS, HTTP/2, HTTP/3 | 2 | `Config.tls`, `Config.protocols` | Kestrel or `node:https`/`node:http2` |
 | Compression | 2 | `Config.compression` | the host's own, for performance |
-| Limits and timeouts | 2 | `Config.maxBodyBytes`, `Config.requestTimeout` | enforced by the host and `readText` |
+| Limits | 2 | `Config.maxBodyBytes` | enforced by the host and `readText` |
 | Static files | 2 | `Http.Static.files :: Path -> Middleware` | portable API, implementation per target (sendfile, ETag) |
-| Graceful shutdown | 2 | `Config.shutdownTimeout`, `Http.onShutdown :: Effect -> Config -> Config` | `serve` returns when the branches are done |
 | Streaming and SSE | core | `Body = … \| Stream (List<Bytes>)` | a lazy list is a stream (SPEC §7.1) |
 | Binary bodies | core | `Body = … \| Bytes Bytes`, `Http.readBytes` | needs a `Bytes` type in the core |
 | WebSockets | core | `Http.webSocket :: (List<Message> -> (Message -> Effect) -> Effect) -> Handler` | incoming messages as a lazy list |

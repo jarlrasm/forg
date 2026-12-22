@@ -150,6 +150,53 @@ type Programs() =
         Assert.Equal(2, reads.Length)
         Assert.Equal(reads[0], reads[1])
 
+    [<Fact>]
+    member _.``each callback from the host gets its own call in the effect graph``() =
+        // arrange
+        let dll, work = build "callbacks"
+
+        // act
+        let _, graph, code, _ = run dll work None true
+
+        // assert
+        Assert.Equal(0, code)
+        let calls = graph.Split('\n') |> Array.filter (fun l -> l.StartsWith "-- call #") |> Array.map (fun l -> l.Trim())
+        Assert.Equal(3, calls.Length)
+        Assert.EndsWith(" main --", calls[0])
+        Assert.All(calls[1..], fun c -> Assert.EndsWith(" Func`1 --", c))
+
+    [<Fact>]
+    member _.``a World kept from a call that has ended cannot be used``() =
+        // arrange
+        let work = workDir "kept-world"
+        let file = Path.Combine(work, "KeptWorld.forg")
+
+        let source =
+            String.concat
+                "\n"
+                [ "KeptWorld = module where ["
+                  "  import dotnet \"System.Threading.Tasks\" where [ Task.Run :: (World -> World) -> World ];"
+                  "  main world::World ="
+                  "    Ref.new (w::World -> w) (kept ->"
+                  "      Task.Run (inner -> Ref.write kept (w::World -> Console.print \"from a finished call\" inner) inner)"
+                  "        wait Ref.read kept (effect -> effect)) world"
+                  "]" ]
+
+        File.WriteAllText(file, source)
+
+        let dll =
+            match Driver.build file source (Path.Combine(work, "bin")) with
+            | Ok(dll, _) -> dll
+            | Error ds -> failwithf "KeptWorld did not compile:\n%s" (Driver.renderDiagnostics false file source ds)
+
+        // act
+        let out, err, code, _ = run dll work None false
+
+        // assert
+        Assert.Equal(1, code)
+        Assert.Equal("", out)
+        Assert.Contains("This World belongs to a call that has ended.", err)
+
 let private findExe (name: string) =
     let home = Environment.GetFolderPath Environment.SpecialFolder.UserProfile
 
@@ -438,6 +485,10 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         psi
 
     use server = Process.Start(startInfo ())
+    let clock = Stopwatch.StartNew()
+    let printed = Collections.Generic.List<string * TimeSpan>()
+    server.OutputDataReceived.Add(fun e -> if not (isNull e.Data) then lock printed (fun () -> printed.Add((e.Data.Trim(), clock.Elapsed))))
+    server.BeginOutputReadLine()
 
     try
         use client = new System.Net.Http.HttpClient()
@@ -492,6 +543,32 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             if not exited then p.Kill()
             exited, (if exited then p.ExitCode else 0), err.Result
 
+        let timedOut =
+            let sw = Stopwatch.StartNew()
+            let r = get "/slow"
+            r, sw.Elapsed
+
+        let abortedAt =
+            let started = clock.Elapsed
+            use cancel = new Threading.CancellationTokenSource(200)
+
+            try
+                client.GetAsync(url "/slow", cancel.Token).Wait()
+            with _ ->
+                ()
+
+            Threading.Thread.Sleep 700
+            started
+
+        let pausing = client.GetAsync(url "/pause")
+        Threading.Thread.Sleep 300
+        Process.Start("kill", [ "-TERM"; string server.Id ]).WaitForExit()
+        let paused = pausing.Result
+        let pausedBody = paused.Content.ReadAsStringAsync().Result
+        let stopped = server.WaitForExit 10000
+        if stopped then server.WaitForExit()
+        let lines = lock printed (fun () -> List.ofSeq printed)
+
         // assert
         let status (s, _, _) = s
         let body (_, b, _) = b
@@ -518,6 +595,17 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.True(exited, "a second server on the same port should stop")
         Assert.NotEqual(0, code)
         Assert.Contains("address already in use", err)
+        let (slowStatus, slowBody, _), slowTime = timedOut
+        Assert.Equal((503, "The request was cancelled before it was answered."), (slowStatus, slowBody))
+        Assert.True(slowTime.TotalMilliseconds < 2800.0, sprintf "the timeout answered after %.0f ms" slowTime.TotalMilliseconds)
+        Assert.Equal((200, "paused"), (int paused.StatusCode, pausedBody))
+        Assert.True(stopped, "the server should stop after SIGTERM")
+        let cancels = lines |> List.filter (fun (l, _) -> l = "cancelled slow") |> List.map snd
+        Assert.Equal(2, cancels.Length)
+        let abortCancelled = (cancels |> List.last) - abortedAt
+        Assert.True(abortCancelled.TotalMilliseconds < 1200.0, sprintf "the aborted request was cancelled after %.0f ms" abortCancelled.TotalMilliseconds)
+        Assert.DoesNotContain("slow finished", lines |> List.map fst)
+        Assert.Equal("stopped", fst (List.last lines))
     finally
         server.Kill()
 

@@ -3,8 +3,15 @@ Http = module where [
     WebApplication.CreateSlimBuilder :: WebApplicationBuilder;
     pure WebApplicationBuilder.Logging;
     WebApplicationBuilder.Build :: WebApplicationBuilder -> WebApplication;
+    pure WebApplicationBuilder.WebHost;
     RunExtensions.Run :: WebApplication -> (HttpContext -> World -> World) -> World;
     WebApplication.RunAsync :: WebApplication -> String -> World
+  ];
+  import dotnet "Microsoft.AspNetCore.Hosting" where [
+    HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout :: ConfigureWebHostBuilder -> TimeSpan -> IWebHostBuilder
+  ];
+  import dotnet "System" where [
+    pure TimeSpan.FromMilliseconds :: Float -> TimeSpan
   ];
   import dotnet "Microsoft.Extensions.Logging" where [
     LoggingBuilderExtensions.ClearProviders
@@ -12,6 +19,7 @@ Http = module where [
   import dotnet "Microsoft.AspNetCore.Http" where [
     pure HttpContext.Request;
     pure HttpContext.Response;
+    pure HttpContext.RequestAborted;
     pure HttpRequest.Method;
     pure HttpRequest.Path;
     pure HttpRequest.Query;
@@ -34,7 +42,8 @@ Http = module where [
     pure StringValues.new :: String -> StringValues
   ];
   import dotnet "System.Threading" where [
-    pure CancellationToken.None
+    pure CancellationToken.None;
+    CancellationToken.Register :: CancellationToken -> (World -> World) -> CancellationTokenRegistration
   ];
   import dotnet "System.IO" where [
     StreamReader.new :: Stream -> StreamReader;
@@ -48,9 +57,10 @@ Http = module where [
   serveWith cfg::Config handler::Handler world::World =
     WebApplication.CreateSlimBuilder (orFail (builder ->
       LoggingBuilderExtensions.ClearProviders (WebApplicationBuilder.Logging builder) (orFail (_ ->
-        WebApplicationBuilder.Build builder (orFail (app ->
-          RunExtensions.Run app (ctx -> onRequest handler ctx)
-            wait WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))) world;
+        HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout (WebApplicationBuilder.WebHost builder) (TimeSpan.FromMilliseconds (Int.toFloat cfg.shutdownTimeout)) (orFail (_ ->
+          WebApplicationBuilder.Build builder (orFail (app ->
+            RunExtensions.Run app (ctx -> onRequest cfg handler ctx)
+              wait WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))))) world;
 
   private orFail next r =
     match r [
@@ -58,10 +68,17 @@ Http = module where [
       Err e -> Console.printError "Http.serve: {e}" wait Process.exit 1
     ];
 
-  private onRequest handler::Handler ctx world::World =
+  private onRequest cfg::Config handler::Handler ctx world::World =
+    let req = toRequest ctx in
     Ref.new 0 (answers -> w ->
-      handler (toRequest ctx) (resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse ctx resp else (x -> x))) w
-        wait Ref.read answers (n -> if n == 0 then writeResponse ctx (text 500 "The handler did not respond.") else (x -> x))) world;
+      let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse ctx resp else (x -> x)) in
+      w
+        |> Call.label (describe req.method req.path)
+        |> Call.onCancel (answer cancelledResponse)
+        |> (Call.timeout cfg.timeout
+             also Call.current (me -> CancellationToken.Register (HttpContext.RequestAborted ctx) (Call.cancel me) (_ -> x -> x))
+             also handler req answer
+             wait Ref.read answers (n -> if n == 0 then writeResponse ctx (text 500 "The handler did not respond.") else (x -> x)))) world;
 
   private toRequest ctx =
     let req = HttpContext.Request ctx in

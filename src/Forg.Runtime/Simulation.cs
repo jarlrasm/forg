@@ -38,6 +38,7 @@ public static class Simulation
     public static object CreateFolder(string path) => Data.Of(11, "CreateFolder", [path]);
     public static object Render(string html) => Data.Of(12, "Render", [html]);
     public static object Dom(string what) => Data.Of(13, "Dom", [what]);
+    public static readonly object Cancel = Data.Of(14, "Cancel", []);
 
     public static object Run(object input, object effect)
     {

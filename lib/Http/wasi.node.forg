@@ -3,12 +3,19 @@ Http = module where [
     NodeHttp.createServer :: (IncomingMessage -> ServerResponse -> World -> World) -> Server;
     Server.listen :: Server -> Int -> String -> World;
     Server.on :: Server -> String -> (String -> World -> World) -> World;
+    Server.close :: Server -> World;
+    Server.closeAllConnections :: Server -> World;
     pure IncomingMessage.get_method :: IncomingMessage -> String;
     pure IncomingMessage.get_url :: IncomingMessage -> String;
     pure IncomingMessage.get_rawHeaders :: IncomingMessage -> List<String>;
     ServerResponse.set_statusCode :: ServerResponse -> Int -> World;
     ServerResponse.appendHeader :: ServerResponse -> String -> String -> World;
-    ServerResponse.end :: ServerResponse -> String -> World
+    ServerResponse.end :: ServerResponse -> String -> World;
+    ServerResponse.on :: ServerResponse -> String -> (World -> World) -> World
+  ];
+  import js "globalThis" as NodeGlobal where [
+    pure NodeGlobal.get_process :: NodeProcess;
+    NodeProcess.once :: NodeProcess -> String -> (String -> World -> World) -> World
   ];
   import js "node:events" as NodeEvents where [
     NodeEvents.set_captureRejections :: Bool -> World;
@@ -20,10 +27,18 @@ Http = module where [
 
   serveWith cfg::Config handler::Handler world::World =
     NodeEvents.set_captureRejections True world
-      wait NodeHttp.createServer (req res -> onRequest handler req res) (orFail (server ->
+      wait NodeHttp.createServer (req res -> onRequest cfg handler req res) (orFail (server ->
         Server.on server "error" (e -> Console.printError "Http.serve: {e}" wait Process.exit 1)
+          wait NodeProcess.once NodeGlobal.get_process "SIGTERM" (_ -> shutDown cfg server)
+          wait NodeProcess.once NodeGlobal.get_process "SIGINT" (_ -> shutDown cfg server)
           wait Server.listen server cfg.port cfg.address
           wait NodeEvents.once server "close"));
+
+  private shutDown cfg::Config server world::World =
+    Call.current (me ->
+      Server.close server
+        also (NodeEvents.once server "close" wait Call.cancel me)
+        also (Time.sleep cfg.shutdownTimeout wait Server.closeAllConnections server)) world;
 
   private orFail next r =
     match r [
@@ -31,10 +46,17 @@ Http = module where [
       Err e -> Console.printError "Http.serve: {e}" wait Process.exit 1
     ];
 
-  private onRequest handler::Handler req res world::World =
+  private onRequest cfg::Config handler::Handler req res world::World =
+    let request = toRequest req in
     Ref.new 0 (answers -> w ->
-      handler (toRequest req) (resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse res resp else (x -> x))) w
-        wait Ref.read answers (n -> if n == 0 then writeResponse res (text 500 "The handler did not respond.") else (x -> x))) world;
+      let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse res resp else (x -> x)) in
+      w
+        |> Call.label (describe request.method request.path)
+        |> Call.onCancel (answer cancelledResponse)
+        |> (Call.timeout cfg.timeout
+             also Call.current (me -> ServerResponse.on res "close" (Ref.read answers (n -> if n == 0 then Call.cancel me else (x -> x))))
+             also handler request answer
+             wait Ref.read answers (n -> if n == 0 then writeResponse res (text 500 "The handler did not respond.") else (x -> x)))) world;
 
   private toRequest req =
     let target = IncomingMessage.get_url req in

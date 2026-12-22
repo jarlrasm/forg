@@ -427,6 +427,55 @@ main world::World =
   askName (name -> Console.print "Hello {name}") world;
 ```
 
+### 5.8 Calls
+Programs cannot make a World. Only the host gives one, and each time it does, a **call** starts:
+
+- `main` is a call.
+- Each time the host calls forg code is a call: a callback from .NET or JS (§9.2), such as one request to an HTTP
+  server, or an exported function (§9.7).
+
+A call has its own World and its own graph of effects:
+
+- **Separate:** Nothing in one call's graph waits for another call's effects, and `wait` never reaches across calls.
+  Calls share state only through values they are given, such as a `Ref` or a foreign object, and effects on one such
+  object run one at a time (§9.3).
+- **Ends:** A call ends when every effect in its graph is done. The host's `Task` or `Promise` completes then.
+- **Can be cancelled:** The effects of a cancelled call that have not started are skipped, and their continuations
+  are never called. Effects that are running finish, except `Time.sleep`, which stops at once. A `Ref` is updated
+  atomically, so a cancellation never leaves it half written.
+
+The built-in module `Call`:
+
+```
+Call.current  :: (Call -> World -> World) -> World -> World;   # the call this World belongs to
+Call.cancel   :: Call -> World -> World;                        # cancel a call, this one or another
+Call.timeout  :: Int -> World -> World;                         # cancel this call after n ms, unless it has ended
+Call.onCancel :: (World -> World) -> World -> World;            # an effect to run if this call is cancelled
+Call.label    :: String -> World -> World;                      # a name for the call in the effect graph
+```
+
+- **Cleanup:** An effect given to `Call.onCancel` runs in a new World that is not cancelled. The call does not end
+  until the cleanup is done too. A cleanup added after the call was cancelled runs at once.
+- **Taking effect at once:** `Call.onCancel` and `Call.label` take effect when the graph is built. `Call.timeout` and
+  `Call.cancel` are effects like any other, so `a wait Call.timeout 100` starts the timeout after `a`.
+- **`simulate`:** `Call.cancel` gives the event `Cancel` and skips the rest of the call. A timeout never fires,
+  since simulated time does not pass.
+
+```
+main world::World =
+  Call.onCancel (Console.print "cancelled") world
+    |> (Call.timeout 100 also (Time.sleep 2000 wait Console.print "late"));   # prints "cancelled"
+```
+
+**A World cannot leave its call.** Since only the host makes Worlds, a World could only reach another call through
+shared state:
+
+- **Type check:** The value in a `Ref` may only contain `World` inside an effect, such as `World -> World` or an
+  `Eff<a>`. `Ref<World>`, a list or record that holds a World, or `Int -> World` give the error `WORLD IN A REF`.
+- **Run time:** An effect that ignores its own World and uses a captured one passes the type check. If it adds an
+  effect to a call that has ended, that effect fails with "This World belongs to a call that has ended". Merging
+  Worlds from two different calls fails in the same way.
+
 ---
 
 ## 6. Errors
@@ -519,7 +568,14 @@ main world::World = Http.serve 8080 handle world;
 
 - A handler is an `Eff<Response>`: `Request -> (Response -> World -> World) -> World -> World`.
 - Routing is pattern matching. There is no routing DSL.
-- Each request is its own World branch, so requests run in parallel.
+- Each request is its own call (§5.8), with its own World, so requests run in parallel. The request is done when its
+  graph is done.
+- `Http.serveWith` takes `timeout` (milliseconds, 0 for none). A request that is still running then is cancelled, and
+  answered with 503 if the handler has not answered yet. A client that disconnects before the answer also cancels
+  its request.
+- On SIGTERM or SIGINT the server stops taking new requests and waits for the ones that are running.
+  After `shutdownTimeout` (30 s by default) the remaining connections are closed, which cancels their requests. Then
+  `Http.serve` is done, so `Http.serve 8080 handle wait Console.print "stopped"` prints when the server has stopped.
 - Middleware is `Handler -> Handler`. Values such as the logged-in user are passed on as typed arguments.
   The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README.
 
@@ -818,7 +874,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 
 - **The core exists on all targets:** all pure functions (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`,
   `simulate`, `simulateValue`),
-  `Ref.*`, `Time.sleep` (`setTimeout` in the browser), `Console.print` (`console.log` in the browser) and
+  `Ref.*`, `Call.*` (§5.8), `Time.sleep` (`setTimeout` in the browser), `Console.print` (`console.log` in the browser) and
   `Console.printError` (stderr, `console.error` in the browser). `Float.toBytes` gives the eight bytes of a floating-point number, least significant
   first. A program that only uses the core runs everywhere.
 - **Some targets:** Using one of these on a target that lacks it gives the error `NOT ON THIS TARGET`.
@@ -901,13 +957,17 @@ effect is passed:
 |---|---|
 | `Func<A, Task>`, `RequestDelegate`, `(a) => Promise<void>` | `A -> World -> World` |
 | `Func<A, Task<B>>`, `(a) => Promise<B>` | `A -> (B -> World -> World) -> World -> World` (an `Eff<B>`) |
+| `Action<A>`, `Action` | `A -> World -> World`, `World -> World` |
 
-Each call from the host makes a new World branch. The `Task`/`Promise` completes when the branch's effects are
-done, or with `B` when the continuation is called. The rule is general and lets libraries such as `Http` be written
-in forg.
+Each call from the host starts a new call with its own World (§5.8). The `Task`/`Promise` completes when the call
+has ended, or with `B` when the continuation is called. The rule is general and lets libraries such as `Http` be
+written in forg.
 
-- The rule applies to all delegate types that return `Task` or `Task<B>`, including custom ones such as
+- The rule applies to all delegate types that return `Task`, `Task<B>` or nothing, including custom ones such as
   `RequestDelegate`.
+- A delegate that returns nothing, like the one `CancellationToken.Register` takes, starts a call that the host
+  does not wait for. If it fails, the message is printed on stderr as `forg: …`. When an overload takes a delegate
+  that returns `Task` and another one takes one that returns nothing, the one with `Task` is chosen.
 - If an effect in the branch fails, or the forg code throws while the branch is built, the `Task` fails.
 - If the continuation in an `Eff<B>` is never called, the `Task<B>` fails when the branch is done.
 
@@ -1094,7 +1154,9 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 ## 10. Runtime
 
 - **Graph:** A World points to a "frontier" of nodes. An effect becomes a node with dependencies. `wait`
-  makes a barrier node, and `also` merges the frontier sets.
+  makes a barrier node, and `also` merges the frontier sets. Each World and each effect node also points to its
+  call (§5.8), which says whether the call has been cancelled.
+- **`--dump-graph`** prints the graph one call at a time: `-- call #3 GET /visits --` and then that call's nodes.
 - **Scheduler:** Starts a node as soon as its dependencies are done. The program exits when all nodes and all
   deferred graph extensions are done.
 - **.NET:** Runs on the thread pool.
@@ -2162,3 +2224,27 @@ The milestones:
    `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
    `poll_oneoff`, and the browser target with DOM. Remaining: WASI 0.3 async.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.
+
+### Calls: one World and one graph per call from the host
+- **Calls (§5.8):** `main`, every callback from the host and every exported function now start a call with its own
+  World. `Call.current`, `Call.cancel`, `Call.timeout`, `Call.onCancel` and `Call.label` are core builtins on
+  .NET and wasm (the F# backend and `forgc`), and `simulate` gives the new event `Cancel`.
+- **Cancelling:** A cancelled call skips the effects that have not started. On .NET, `Time.sleep` waits on the
+  call's `CancellationToken`. On wasm, a sleeping node of a cancelled call wakes at once, and a timeout is a timer
+  in the same list as the sleeps that does not keep the call alive.
+- **Cleanup:** An effect from `Call.onCancel` runs as a call of its own. On .NET the host's `Task` waits for it. On
+  wasm its last node is added as a dependency of the cancelled call's last node.
+- **`WORLD IN A REF`:** Both compilers look at the value given to `Ref.new` after inference
+  (`tests/errors/world-in-ref`). A `Ref` whose type is still generic there is not checked. The run-time checks
+  catch the rest: adding an effect to a call that has ended, and merging Worlds from two calls.
+- **Callbacks that return nothing (§9.2):** `Action` delegates become effects in both compilers. Overloads that take
+  such a delegate are ranked after the ones that take a `Func<…, Task>`, so `Task.Run (w -> …)` still waits.
+- **`--dump-graph`** groups the nodes by call on .NET. The wasm runtimes have no graph dump yet.
+- **`lib/Http`:** `Config` has `timeout` and `shutdownTimeout`. Each request gets a label (`GET /users/42`), a
+  cleanup that answers 503, and a link from the host's signal to `Call.cancel` (`HttpContext.RequestAborted` with
+  `CancellationToken.Register` on ASP.NET Core, the `close` event of the response on Node). On ASP.NET Core,
+  shutdown is the host's own, with `UseShutdownTimeout`. On Node, SIGTERM and SIGINT call `server.close()`, and
+  `closeAllConnections()` after `shutdownTimeout`.
+- **Tests:** `tests/programs/timeouts` (all targets and `forgc`), the graph and kept-World tests in `Programs`, and
+  `tests/servers/http.forg` with a timed out request, an aborted request and a shutdown while a request is running,
+  on ASP.NET Core and on Node.

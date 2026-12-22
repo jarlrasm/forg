@@ -22,7 +22,7 @@ Eval = module where [
 
   Reason = type | TooManySteps Int | TooDeep Int | Crash String | Foreign String;
 
-  Sim = type input::List<String>, files::Map<String, String>, fileOrder::List<String>, events::List<Value>, since::Bool;
+  Sim = type input::List<String>, files::Map<String, String>, fileOrder::List<String>, events::List<Value>, since::Bool, cancelled::Bool, cleanups::List<Value>;
 
   St = type heap::Map<Int, Cell>, next::Int, steps::Int, limit::Int, depth::Int, sims::Map<Int, Sim>, refs::Map<Int, Value>, globals::Map<String, Value>;
 
@@ -577,14 +577,58 @@ Eval = module where [
 
   private effect w::Value action =
     simOf w |> andThen (p::Util.Pair<Int, Sim> ->
-      action p.second |> andThen (r::Util.Pair<Maybe<Value>, Sim> -> setSim p.first (record r.first r.second) |> next (ret (VWorld p.first))));
+      if p.second.cancelled then ret (VWorld p.first)
+      else action p.second |> andThen (r::Util.Pair<Maybe<Value>, Sim> -> setSim p.first (record r.first r.second) |> next (ret (VWorld p.first))));
 
   private withResult w::Value k::Value action =
     simOf w |> andThen (p::Util.Pair<Int, Sim> ->
-      action p.second |> andThen (r::Util.Pair<Util.Pair<Maybe<Value>, Value>, Sim> ->
+      if p.second.cancelled then ret (VWorld p.first)
+      else action p.second |> andThen (r::Util.Pair<Util.Pair<Maybe<Value>, Value>, Sim> ->
         setSim p.first (record r.first.first r.second)
           |> next (call k r.first.second)
           |> andThen (f -> call f (VWorld p.first))));
+
+  private callHandle id::Int = VData 0 "<call>" [VInt id] Nothing;
+
+  private callOf v::Value =
+    whnf v |> andThen (x -> match x [ VData _ "<call>" [i] _ -> int i; _ -> crash "Internal error: expected a Call." ]);
+
+  private currentCall k::Value w::Value =
+    simOf w |> andThen (p::Util.Pair<Int, Sim> -> call k (callHandle p.first) |> andThen (f -> call f (VWorld p.first)));
+
+  private cancelCall c::Value w::Value =
+    callOf c |> andThen (id -> effect w (sim::Sim -> same sim (Just (event 14 "Cancel" []))) |> andThen (after ->
+      get |> andThen (s::St -> match Map.get id s.sims [
+        Just sim -> if sim.cancelled then ret after
+          else setSim id { sim | cleanups = [] }
+            |> next (runCleanups id sim.cleanups)
+            |> next get
+            |> andThen (s2::St -> match Map.get id s2.sims [
+              Just later -> setSim id { later | cancelled = True };
+              Nothing -> ret True
+            ])
+            |> next (ret after);
+        Nothing -> ret after
+      ])));
+
+  private runCleanups id::Int cleanups::List<Value> =
+    match cleanups [
+      [] -> ret True;
+      [c, ...rest] -> call c (VWorld id) |> andThen whnf |> next (runCleanups id rest)
+    ];
+
+  private onCancel cleanup::Value w::Value =
+    simOf w |> andThen (p::Util.Pair<Int, Sim> ->
+      if p.second.cancelled then
+        setSim p.first { p.second | cancelled = False }
+          |> next (runCleanups p.first [cleanup])
+          |> next get
+          |> andThen (s::St -> match Map.get p.first s.sims [
+            Just later -> setSim p.first { later | cancelled = True };
+            Nothing -> ret True
+          ])
+          |> next (ret (VWorld p.first))
+      else setSim p.first { p.second | cleanups = p.second.cleanups ++ [cleanup] } |> next (ret (VWorld p.first)));
 
   private same sim::Sim ev::Maybe<Value> = ret (Util.pair ev sim);
 
@@ -597,7 +641,7 @@ Eval = module where [
   private simulate input::Value eff::Value =
     strings input |> andThen (lines -> get |> andThen (s::St ->
       let id = s.next + 1 in
-      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False } :: Sim) x.sims })
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [] } :: Sim) x.sims })
         |> next (call eff (VWorld id))
         |> next get
         |> map (after::St -> match Map.get id after.sims [
@@ -614,7 +658,7 @@ Eval = module where [
             VData 1 "Nothing" _ _ -> writeRef cell (just v);
             _ -> ret True
           ])) |> next (ret w)))))) in
-      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False } :: Sim) x.sims })
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [] } :: Sim) x.sims })
         |> next (call eff continuation)
         |> andThen (f -> call f (VWorld id))
         |> andThen whnf
@@ -736,6 +780,11 @@ Eval = module where [
       "List.cons" -> ret (cons a b);
       "simulate" -> simulate a b;
       "simulateValue" -> simulateValue a b;
+      "Call.current" -> currentCall a b;
+      "Call.cancel" -> cancelCall a b;
+      "Call.timeout" -> effect b (sim::Sim -> int a |> next (same sim Nothing));
+      "Call.onCancel" -> onCancel a b;
+      "Call.label" -> str a |> next (whnf b);
       "Console.print" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
       "Console.printError" -> effect b (sim::Sim -> str a |> map (t -> Util.pair (Just (event 7 "PrintError" [VStr t])) sim));
       "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) sim));

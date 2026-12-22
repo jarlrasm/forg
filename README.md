@@ -308,7 +308,8 @@ Events = module where [
 ### An HTTP service
 
 HTTP is not built in. It is the library [lib/Http](lib/Http/README.md), written in forg on top of ASP.NET Core.
-Routing is pattern matching, and every request is its own branch of the `World`, so requests run in parallel.
+Routing is pattern matching, and every request is its own call with its own `World`, so requests run in parallel.
+A request can be given a timeout, and the server stops cleanly on SIGTERM.
 Build with `-I lib`.
 
 ```forg

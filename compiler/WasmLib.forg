@@ -18,7 +18,7 @@ WasmLib = module where [
   def i::Int locals::List<ValType> body::List<Instr> = ({ defIndex = i, defLocals = locals, defBody = body } :: Def);
 
   tEnv = 0; tStr = 1; tCode = 2; tThunkCode = 3; tClosure = 4; tThunk = 5; tInt = 6; tFloat = 7;
-  tData = 8; tWorld = 9; tRef = 10; tImpl = 11; tPartial = 12; tLimbs = 13; tBig = 14; tNode = 15; tNodeList = 16;
+  tData = 8; tWorld = 9; tRef = 10; tImpl = 11; tPartial = 12; tLimbs = 13; tBig = 14; tNode = 15; tNodeList = 16; tCallInfo = 17; tCleanups = 18;
 
   outBuf = 1024; inBuf = 131072; fileBuf = 196608; bufSize = 65536; errnoAgain = 6; errnoExists = 20; memoryPages = 5;
 
@@ -66,14 +66,16 @@ WasmLib = module where [
     StructT [Wasm.field I64],
     StructT [Wasm.field F64],
     StructT [Wasm.field I32, Wasm.field (Wasm.refOf tStr), Wasm.field (Wasm.refNull tEnv), Wasm.field (Wasm.refNull tEnv)],
-    StructT [Wasm.field (Wasm.refNull tNode), Wasm.field (Wasm.refNull tNodeList)],
+    StructT [Wasm.field (Wasm.refNull tNode), Wasm.field (Wasm.refNull tNodeList), Wasm.field (Wasm.refNull tCallInfo)],
     StructT [Wasm.mutField a],
     FuncT [Wasm.refOf tEnv] [a],
     StructT [Wasm.field (Wasm.refOf tImpl), Wasm.field I32, Wasm.field (Wasm.refOf tEnv)],
     ArrayT (Wasm.mutField I32),
     StructT [Wasm.field I32, Wasm.field (Wasm.refOf tLimbs)],
-    StructT [Wasm.mutField I32, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tNodeList), Wasm.field I32, Wasm.field (Wasm.refNull tEnv), Wasm.mutField a, Wasm.mutField I32, Wasm.mutField I64],
-    StructT [Wasm.field (Wasm.refNull tNode), Wasm.mutField (Wasm.refNull tNodeList)]
+    StructT [Wasm.mutField I32, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tNodeList), Wasm.field I32, Wasm.field (Wasm.refNull tEnv), Wasm.mutField a, Wasm.mutField I32, Wasm.mutField I64, Wasm.mutField (Wasm.refNull tCallInfo)],
+    StructT [Wasm.field (Wasm.refNull tNode), Wasm.mutField (Wasm.refNull tNodeList)],
+    StructT [Wasm.field I32, Wasm.mutField a, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tCleanups), Wasm.mutField (Wasm.refNull tNode)],
+    StructT [Wasm.field a, Wasm.field (Wasm.refNull tCleanups)]
   ];
 
   funcType types::List<CompType> t::CompType =

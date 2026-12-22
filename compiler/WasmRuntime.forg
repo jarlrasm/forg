@@ -2,7 +2,7 @@ WasmRuntime = module where [
   import Util;
   import UnicodeTables;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType ];
-  import WasmLib exposing [ Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1; nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl; tPartial; tLimbs; tBig; tNode; tNodeList; outBuf; inBuf; fileBuf; bufSize; errnoAgain; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; declVar ];
+  import WasmLib exposing [ Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1; nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl; tPartial; tLimbs; tBig; tNode; tNodeList; tCallInfo; tCleanups; outBuf; inBuf; fileBuf; bufSize; errnoAgain; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; declVar ];
   import Wasm exposing [ anyref; refNull; refOf ];
 
   allDeclarations = declarations ++ List.map (p::Util.Pair<String, Int> -> typedDecl ("builtin:" ++ p.first) ("builtin:" ++ p.first) tImpl)
@@ -23,9 +23,9 @@ WasmRuntime = module where [
 
   remSmall = 0; remMag = 1; inPos = 2; inLen = 3; emptyEnv = 4; smallInts = 5;
   inEof = 6; acc = 7; accLen = 8; accStarted = 9; lineOut = 10; inBlocking = 11;
-  readyHead = 12; readyTail = 13; waitHead = 14; waitTail = 15; sleeps = 16; epoch = 17; loopActive = 18; awaiting = 19;
+  readyHead = 12; readyTail = 13; waitHead = 14; waitTail = 15; sleeps = 16; epoch = 17; loopActive = 18; awaiting = 19; callCount = 20;
 
-  kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6;
+  kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6; kCancel = 7; kTimeout = 8; kTimer = 9;
 
   init = [I32Const 0, ArrayNewDefault tEnv, GlobalSet emptyEnv, I32Const 263168, ArrayNewDefault tEnv, GlobalSet smallInts, I32Const 64, ArrayNewDefault tStr, GlobalSet acc];
 
@@ -98,7 +98,12 @@ WasmRuntime = module where [
     Util.pair "Char.isAlphaNum" 1,
     Util.pair "Char.isSpace" 1,
     Util.pair "Char.isUpper" 1,
-    Util.pair "Char.isLower" 1
+    Util.pair "Char.isLower" 1,
+    Util.pair "Call.current" 2,
+    Util.pair "Call.cancel" 2,
+    Util.pair "Call.timeout" 2,
+    Util.pair "Call.onCancel" 2,
+    Util.pair "Call.label" 2
   ];
 
   declarations = [
@@ -190,6 +195,14 @@ WasmRuntime = module where [
     fnDecl "runNode" "runNode" [(refNull tNode)] [],
     fnDecl "runWorld" "runWorld" [a] [],
     fnDecl "freshWorld" "freshWorld" [] [(refNull tWorld)],
+    fnDecl "newCall" "newCall" [] [(refNull tCallInfo)],
+    fnDecl "worldFor" "worldFor" [(refNull tCallInfo)] [(refNull tWorld)],
+    fnDecl "callCancel" "callCancel" [(refNull tCallInfo)] [],
+    fnDecl "callOnCancel" "callOnCancel" [(refNull tCallInfo), a] [],
+    fnDecl "startCleanup" "startCleanup" [(refNull tCallInfo), a] [],
+    fnDecl "callEnded" "callEnded" [(refNull tCallInfo)] [I32],
+    fnDecl "deadlineOf" "deadlineOf" [(refNull tNode)] [I64],
+    fnDecl "wake" "wake" [(refNull tNode)] [],
     fnDecl "now" "now" [] [I64],
     fnDecl "waitHost" "waitHost" [] [],
     fnDecl "fillStdin" "fillStdin" [] [],
@@ -377,6 +390,14 @@ WasmRuntime = module where [
   runNode = fnIndex "runNode";
   runWorld = fnIndex "runWorld";
   freshWorld = fnIndex "freshWorld";
+  newCall = fnIndex "newCall";
+  worldFor = fnIndex "worldFor";
+  callCancel = fnIndex "callCancel";
+  callOnCancel = fnIndex "callOnCancel";
+  startCleanup = fnIndex "startCleanup";
+  callEnded = fnIndex "callEnded";
+  deadlineOf = fnIndex "deadlineOf";
+  wake = fnIndex "wake";
   now = fnIndex "now";
   waitHost = fnIndex "waitHost";
   fillStdin = fnIndex "fillStdin";
@@ -465,6 +486,8 @@ WasmRuntime = module where [
   private nodeArg i::Int = (argN i) ++ [(RefCast (Idx tNode))];
   private callPartial = (argN 0) ++ [(RefCast (Idx tPartial)), (StructGet tPartial 2)] ++ (argN 0) ++ [(RefCast (Idx tPartial)), (StructGet tPartial 0), (CallRef tImpl)];
   private nodeDone = [(L 0), (RefNull Any), (Call complete), Return];
+  private callOfWorld = (arg 1) ++ [(Call worldOf), (StructGet tWorld 2)];
+  private skipCancelled = [(L 0), (nodeField 8), RefIsNull, I32Eqz, (If NoResult [(L 0), (nodeField 8), (StructGet tCallInfo 2), (If NoResult ([(L 2), (I32Const kBuild), I32Eq, (If NoResult ((nodeArg 3) ++ [(Call release)] ++ (nodeArg 4) ++ [(Call release)]) [])] ++ nodeDone) [])] [])];
   private case k::Int body::List<Instr> = [(L 2), (I32Const k), I32Eq, (If NoResult body [])];
   private newJoin = [(I32Const kJoin), (RefNull (Idx tEnv)), (Call newNode)];
   private newCont local::Int = [(I32Const kCont), (RefNull (Idx tEnv)), (Call newNode), (S local), (L local), (I32Const 1), (StructSet tNode 1)];
@@ -534,7 +557,14 @@ WasmRuntime = module where [
     def barrierCode [] [(L 0), (I32Const 0), (ArrayGet tEnv), (L 1), (Call apply), (Call worldOf), (Call worldBar)],
     def thenOp [] ([(L 0), forceI, (S 0), (L 0), (RefTest (Idx tWorld)), (If (Result anyref) [(L 1), (L 0), (RefCast (Idx tWorld)), (Call worldBar), (Call apply)] [(RefFunc thenCode), (L 0), (L 1), (Call env2), (StructNew tClosure)])]),
     def thenCode [] [(L 0), (I32Const 1), (ArrayGet tEnv), (L 0), (I32Const 0), (ArrayGet tEnv), (L 1), (Call apply), (Call worldOf), (Call worldBar), (Call apply)],
-    def newNode [] [(I32Const 0), (I32Const 0), (RefNull (Idx tNodeList)), (L 0), (L 1), (RefNull Any), (I32Const 0), (I64Const 0), (StructNew tNode)],
+    def newNode [] [(I32Const 0), (I32Const 0), (RefNull (Idx tNodeList)), (L 0), (L 1), (RefNull Any), (I32Const 0), (I64Const 0), (RefNull (Idx tCallInfo)), (StructNew tNode)],
+    def newCall [] [(GlobalGet callCount), (I32Const 1), I32Add, (GlobalSet callCount), (GlobalGet callCount), (RefNull Any), (I32Const 0), (RefNull (Idx tCleanups)), (RefNull (Idx tNode)), (StructNew tCallInfo)],
+    def callEnded [] [(L 0), (StructGet tCallInfo 4), RefIsNull, (If (Result I32) [(I32Const 0)] [(L 0), (StructGet tCallInfo 4), (StructGet tNode 0), (I32Const 2), I32GeS])],
+    def callCancel [(refNull tCleanups)] [(L 0), (StructGet tCallInfo 2), (If NoResult [Return] []), (L 0), (Call callEnded), (If NoResult [Return] []), (L 0), (I32Const 1), (StructSet tCallInfo 2), (L 0), (StructGet tCallInfo 3), (S 1), (L 0), (RefNull (Idx tCleanups)), (StructSet tCallInfo 3), (whileLoop [(L 1), RefIsNull, I32Eqz] [(L 0), (L 1), (StructGet tCleanups 0), (Call startCleanup), (L 1), (StructGet tCleanups 1), (S 1)])],
+    def callOnCancel [] [(L 0), (Call callEnded), (If NoResult [Return] []), (L 0), (StructGet tCallInfo 2), (If NoResult [(L 0), (L 1), (Call startCleanup)] [(L 0), (L 1), (L 0), (StructGet tCallInfo 3), (StructNew tCleanups), (StructSet tCallInfo 3)])],
+    def startCleanup [(refNull tCallInfo), (refNull tNode), (refNull tNode)] [(Call newCall), (S 2), (L 2), (L 0), (StructGet tCallInfo 1), (StructSet tCallInfo 1), (L 1), (L 2), (Call worldFor), (Call apply), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 3), (L 2), (L 3), (StructSet tCallInfo 4), (L 0), (StructGet tCallInfo 4), (S 4), (L 4), (L 3), (Call addDep)],
+    def deadlineOf [] [(L 0), (nodeField 8), RefIsNull, (If (Result I64) [(L 0), (nodeField 7)] [(L 0), (nodeField 8), (StructGet tCallInfo 2), (If (Result I64) [(I64Const 0)] [(L 0), (nodeField 7)])])],
+    def wake [] [(L 0), (nodeField 3), (I32Const kTimer), I32Eq, (If NoResult [(L 0), (I32Const 2), (StructSet tNode 0), (L 0), (nodeField 8), (Call callCancel)] [(L 0), (RefNull Any), (Call complete)])],
     def addDep [] [(L 1), RefIsNull, (If NoResult [Return] []), (L 1), (nodeField 0), (I32Const 2), I32Eq, (If NoResult [Return] []), (L 1), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(L 0), (I32Const 3), (StructSet tNode 0), (L 0), (L 1), (nodeField 5), (StructSet tNode 5), Return] []), (L 0), (L 0), (nodeField 1), (I32Const 1), I32Add, (StructSet tNode 1), (L 1), (L 0), (L 1), (nodeField 2), (StructNew tNodeList), (StructSet tNode 2)],
     def arm [] ((readyIfFree 0) ++ [(If NoResult [(L 0), (nodeField 3), (I32Const kJoin), I32Eq, (If NoResult [(L 0), (RefNull Any), (Call complete)] [(L 0), (Call enqueue)])] [])]),
     def complete [(refNull tNodeList), (refNull tNode)] ([(L 0), (I32Const 2), (StructSet tNode 0), (L 0), (L 1), (StructSet tNode 5), (L 0), (nodeField 2), (S 2), (L 0), (RefNull (Idx tNodeList)), (StructSet tNode 2), (forEach 2 ((item 2) ++ [(S 3), (L 3), (L 3), (nodeField 1), (I32Const 1), I32Sub, (StructSet tNode 1)] ++ (readyIfFree 3) ++ [(If NoResult [(L 3), (Call enqueue)] [])]))]),
@@ -544,25 +574,28 @@ WasmRuntime = module where [
     def waitPush [(refNull tNodeList)] (queuePush waitHead waitTail),
     def waitPop [(refNull tNodeList)] (queuePop waitHead waitTail),
     def worldOf [] [(L 0), forceI, (RefCast (Idx tWorld))],
-    def worldAdd [] [(L 0), (StructGet tWorld 0), (L 1), (L 0), (StructGet tWorld 1), (StructNew tNodeList), (StructNew tWorld)],
-    def worldBar [(refNull tNode), (refNull tNodeList)] ([(L 0), (StructGet tWorld 1), RefIsNull, (If NoResult [(L 0), Return] [])] ++ newJoin ++ [(S 1), (L 1), (L 0), (StructGet tWorld 0), (Call addDep), (L 0), (StructGet tWorld 1), (S 2), (forEach 2 ([(L 1)] ++ (item 2) ++ [(Call addDep)])), (L 1), (Call arm), (L 1), (RefNull (Idx tNodeList)), (StructNew tWorld)]),
-    def worldMerge [(refNull tNodeList), (refNull tNodeList), (refNull tNode), (refNull tNode)] ([(GlobalGet epoch), (I32Const 1), I32Add, (GlobalSet epoch), (L 0), (StructGet tWorld 1), (S 2), (forEach 2 ((item 2) ++ [(GlobalGet epoch), (StructSet tNode 6)])), (L 0), (StructGet tWorld 1), (S 3), (L 1), (StructGet tWorld 1), (S 2), (forEach 2 ((item 2) ++ [(S 5), (L 5), (nodeField 6), (GlobalGet epoch), I32Ne, (If NoResult [(L 5), (GlobalGet epoch), (StructSet tNode 6), (L 5), (L 3), (StructNew tNodeList), (S 3)] [])])), (L 0), (StructGet tWorld 0), (L 1), (StructGet tWorld 0), RefEq, (If NoResult [(L 0), (StructGet tWorld 0), (L 3), (StructNew tWorld), Return] [])] ++ newJoin ++ [(S 4), (L 4), (L 0), (StructGet tWorld 0), (Call addDep), (L 4), (L 1), (StructGet tWorld 0), (Call addDep), (L 4), (Call arm), (L 4), (L 3), (StructNew tWorld)]),
-    def effect [(refNull tNode)] [(L 1), (L 2), (Call newNode), (S 3), (L 3), (L 0), (Call worldOf), (StructGet tWorld 0), (Call addDep), (L 3), (Call arm), (L 3)],
+    def worldAdd [] [(L 0), (StructGet tWorld 0), (L 1), (L 0), (StructGet tWorld 1), (StructNew tNodeList), (L 0), (StructGet tWorld 2), (StructNew tWorld)],
+    def worldBar [(refNull tNode), (refNull tNodeList)] ([(L 0), (StructGet tWorld 1), RefIsNull, (If NoResult [(L 0), Return] [])] ++ newJoin ++ [(S 1), (L 1), (L 0), (StructGet tWorld 0), (Call addDep), (L 0), (StructGet tWorld 1), (S 2), (forEach 2 ([(L 1)] ++ (item 2) ++ [(Call addDep)])), (L 1), (Call arm), (L 1), (RefNull (Idx tNodeList)), (L 0), (StructGet tWorld 2), (StructNew tWorld)]),
+    def worldMerge [(refNull tNodeList), (refNull tNodeList), (refNull tNode), (refNull tNode)] ([(L 0), (StructGet tWorld 2), (L 1), (StructGet tWorld 2), RefEq, I32Eqz, (If NoResult (panicWith "These two Worlds belong to different calls, so they cannot be merged. A World cannot be kept and used by another call.") []), (GlobalGet epoch), (I32Const 1), I32Add, (GlobalSet epoch), (L 0), (StructGet tWorld 1), (S 2), (forEach 2 ((item 2) ++ [(GlobalGet epoch), (StructSet tNode 6)])), (L 0), (StructGet tWorld 1), (S 3), (L 1), (StructGet tWorld 1), (S 2), (forEach 2 ((item 2) ++ [(S 5), (L 5), (nodeField 6), (GlobalGet epoch), I32Ne, (If NoResult [(L 5), (GlobalGet epoch), (StructSet tNode 6), (L 5), (L 3), (StructNew tNodeList), (S 3)] [])])), (L 0), (StructGet tWorld 0), (L 1), (StructGet tWorld 0), RefEq, (If NoResult [(L 0), (StructGet tWorld 0), (L 3), (L 0), (StructGet tWorld 2), (StructNew tWorld), Return] [])] ++ newJoin ++ [(S 4), (L 4), (L 0), (StructGet tWorld 0), (Call addDep), (L 4), (L 1), (StructGet tWorld 0), (Call addDep), (L 4), (Call arm), (L 4), (L 3), (L 0), (StructGet tWorld 2), (StructNew tWorld)]),
+    def effect [(refNull tNode)] ([(L 0), (Call worldOf), (StructGet tWorld 2), (Call callEnded), (If NoResult (panicWith "This World belongs to a call that has ended. A World cannot be kept and used by another call.") []), (L 1), (L 2), (Call newNode), (S 3), (L 3), (L 0), (Call worldOf), (StructGet tWorld 2), (StructSet tNode 8), (L 3), (L 0), (Call worldOf), (StructGet tWorld 0), (Call addDep), (L 3), (Call arm), (L 3)]),
     def doEffect [] [(L 0), (Call worldOf), (L 0), (L 1), (L 2), (Call effect), (Call worldAdd)],
-    def withResult [(refNull tNode), (refNull tWorld), (refNull tNode), (refNull tNode), (refNull tNode)] ([(L 0), (L 1), (L 2), (Call effect), (S 4), (L 0), (Call worldOf), (L 4), (Call worldAdd), (S 5)] ++ (newCont 6) ++ (newCont 7) ++ [(I32Const kBuild), (L 3), (L 4), (L 5), (L 6), (L 7), (ArrayNewFixed tEnv 5), (Call newNode), (S 8), (L 8), (L 4), (Call addDep), (L 8), (Call arm), (L 6), (L 7), (L 5), (StructGet tWorld 1), (StructNew tNodeList), (StructNew tWorld)]),
-    def runNode [(refNull tEnv), I32, anyref, (refNull tRef), (refNull tWorld), (refNull tNodeList), I32] ([(L 0), (nodeField 4), (S 1), (L 0), (nodeField 3), (S 2), (L 2), (I32Const kCall), I32Eq, (L 2), (I32Const kJsCall), I32Eq, I32Or, (If NoResult ([(L 0)] ++ callPartial ++ [(Call complete), Return]) [])]
+    def withResult [(refNull tNode), (refNull tWorld), (refNull tNode), (refNull tNode), (refNull tNode)] ([(L 0), (L 1), (L 2), (Call effect), (S 4), (L 0), (Call worldOf), (L 4), (Call worldAdd), (S 5)] ++ (newCont 6) ++ (newCont 7) ++ [(I32Const kBuild), (L 3), (L 4), (L 5), (L 6), (L 7), (ArrayNewFixed tEnv 5), (Call newNode), (S 8), (L 8), (L 5), (StructGet tWorld 2), (StructSet tNode 8), (L 8), (L 4), (Call addDep), (L 8), (Call arm), (L 6), (L 7), (L 5), (StructGet tWorld 1), (StructNew tNodeList), (L 5), (StructGet tWorld 2), (StructNew tWorld)]),
+    def runNode [(refNull tEnv), I32, anyref, (refNull tRef), (refNull tWorld), (refNull tNodeList), I32, (refNull tNode)] ([(L 0), (nodeField 4), (S 1), (L 0), (nodeField 3), (S 2)] ++ skipCancelled ++ [(L 2), (I32Const kCall), I32Eq, (L 2), (I32Const kJsCall), I32Eq, I32Or, (If NoResult ([(L 0)] ++ callPartial ++ [(Call complete), Return]) [])]
       ++ (case kSleep ((argN 0) ++ [(Call intOf), (I64Const 0), I64LeS, (If NoResult nodeDone [])] ++ [(L 0), (Call now)] ++ (argN 0) ++ [(Call intOf), (I64Const 1000000), I64Mul, I64Add, (StructSet tNode 7), (L 0), (I32Const 1), (StructSet tNode 0), (L 0), (GlobalGet sleeps), (StructNew tNodeList), (GlobalSet sleeps), Return]))
+      ++ (case kCancel ((argN 0) ++ [forceI, (RefCast (Idx tCallInfo)), (Call callCancel)] ++ nodeDone))
+      ++ (case kTimeout ((argN 0) ++ [(Call intOf), (I64Const 0), I64LeS, (If NoResult nodeDone [])] ++ [(I32Const kTimer), (RefNull (Idx tEnv)), (Call newNode), (S 8), (L 8), (Call now)] ++ (argN 0) ++ [(Call intOf), (I64Const 1000000), I64Mul, I64Add, (StructSet tNode 7), (L 8), (I32Const 1), (StructSet tNode 0), (L 8), (L 0), (nodeField 8), (StructSet tNode 8), (L 8), (GlobalGet sleeps), (StructNew tNodeList), (GlobalSet sleeps)] ++ nodeDone))
       ++ (case kReadLine [(GlobalGet waitHead), RefIsNull, (If NoResult [(Call tryReadLine), (S 7), (L 7), (If NoResult ([(L 0), (L 7)] ++ lineOrEmpty ++ [(Call complete), Return]) [])] []), (L 0), (I32Const 1), (StructSet tNode 0), (L 0), (Call waitPush), Return])
       ++ (case kBuild ((argN 0) ++ (nodeArg 1) ++ [(nodeField 5), (Call apply)] ++ (argN 2) ++ [(Call apply), (Call worldOf), (S 5)] ++ (nodeArg 3) ++ [(L 5), (StructGet tWorld 0), (Call addDep)] ++ (nodeArg 4) ++ [(L 5), (StructGet tWorld 0), (Call addDep), (L 5), (StructGet tWorld 1), (S 6), (forEach 6 ((nodeArg 4) ++ (item 6) ++ [(Call addDep)]))] ++ (nodeArg 3) ++ [(Call release)] ++ (nodeArg 4) ++ [(Call release)] ++ nodeDone))
       ++ nodeDone),
-    def freshWorld [(refNull tNode)] (newJoin ++ [(S 0), (L 0), (I32Const 2), (StructSet tNode 0), (L 0), (RefNull (Idx tNodeList)), (StructNew tWorld)]),
-    def runWorld [(refNull tNode), (refNull tNode), I32] ([(L 0), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 1), (I32Const 1), (GlobalSet loopActive), (whileLoop [(L 1), (nodeField 0), (I32Const 2), I32LtS, (GlobalGet awaiting), I32Or, (GlobalGet readyHead), RefIsNull, I32Eqz, I32Or] [(Call dequeue), (S 2), (L 2), RefIsNull, (If NoResult ([(GlobalGet sleeps), RefIsNull, (GlobalGet waitHead), RefIsNull, I32And, (If NoResult (panicWith "Internal error: effects are waiting for each other and can never finish.") []), (Call waitHost)]) [(L 2), (Call runNode)])]), (I32Const 0), (GlobalSet loopActive), (L 1), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(L 1), (nodeField 5), (Call strOf), (Call panic)] [])]),
+    def worldFor [(refNull tNode)] (newJoin ++ [(S 1), (L 1), (I32Const 2), (StructSet tNode 0), (L 1), (RefNull (Idx tNodeList)), (L 0), (StructNew tWorld)]),
+    def freshWorld [] [(Call newCall), (Call worldFor)],
+    def runWorld [(refNull tNode), (refNull tNode), I32] ([(L 0), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 1), (L 0), (Call worldOf), (StructGet tWorld 2), (L 1), (StructSet tCallInfo 4), (I32Const 1), (GlobalSet loopActive), (whileLoop [(L 1), (nodeField 0), (I32Const 2), I32LtS, (GlobalGet awaiting), I32Or, (GlobalGet readyHead), RefIsNull, I32Eqz, I32Or] [(Call dequeue), (S 2), (L 2), RefIsNull, (If NoResult ([(GlobalGet sleeps), RefIsNull, (GlobalGet waitHead), RefIsNull, I32And, (If NoResult (panicWith "Internal error: effects are waiting for each other and can never finish.") []), (Call waitHost)]) [(L 2), (Call runNode)])]), (I32Const 0), (GlobalSet loopActive), (L 1), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(L 1), (nodeField 5), (Call strOf), (Call panic)] [])]),
     def now [] [(I32Const 1), (I64Const 1), (I32Const 40), (Call clockTimeGet), Drop, (I32Const 40), (I64Load 0)],
-    def waitHost [I32, I64, (refNull tNodeList), I64, (refNull tNodeList), I32, I32, I32, I32] ([(I32Const 0), (S 0), (GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(I64Const 9223372036854775807), (S 1), (GlobalGet sleeps), (S 2), (forEach 2 ((item 2) ++ [(nodeField 7), (S 3), (L 3), (L 1), I64LtS, (If NoResult [(L 3), (S 1)] [])])), (L 1), (Call now), I64Sub, (S 1), (L 1), (I64Const 0), I64LtS, (If NoResult [(I64Const 0), (S 1)] []), (I32Const 256), (I64Const 0), (I64Store 0), (I32Const 264), (I32Const 0), (I32Store 0), (I32Const 272), (I32Const 1), (I32Store 0), (I32Const 280), (L 1), (I64Store 0), (I32Const 288), (I64Const 0), (I64Store 0), (I32Const 296), (I32Const 0), (I32Store 0), (I32Const 1), (S 0)] []),
+    def waitHost [I32, I64, (refNull tNodeList), I64, (refNull tNodeList), I32, I32, I32, I32] ([(I32Const 0), (S 0), (GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(I64Const 9223372036854775807), (S 1), (GlobalGet sleeps), (S 2), (forEach 2 ((item 2) ++ [(Call deadlineOf), (S 3), (L 3), (L 1), I64LtS, (If NoResult [(L 3), (S 1)] [])])), (L 1), (Call now), I64Sub, (S 1), (L 1), (I64Const 0), I64LtS, (If NoResult [(I64Const 0), (S 1)] []), (I32Const 256), (I64Const 0), (I64Store 0), (I32Const 264), (I32Const 0), (I32Store 0), (I32Const 272), (I32Const 1), (I32Store 0), (I32Const 280), (L 1), (I64Store 0), (I32Const 288), (I64Const 0), (I64Store 0), (I32Const 296), (I32Const 0), (I32Store 0), (I32Const 1), (S 0)] []),
       (GlobalGet waitHead), RefIsNull, I32Eqz, (GlobalGet inBlocking), I32Or, (If NoResult [(I32Const 256), (L 0), (I32Const 48), I32Mul, I32Add, (S 7), (L 7), (I64Const 1), (I64Store 0), (L 7), (I32Const 1), (I32Store 8), (L 7), (I32Const 0), (I32Store 16), (L 0), (I32Const 1), I32Add, (S 0)] []),
       (L 0), I32Eqz, (If NoResult [Return] []), (I32Const 256), (I32Const 352), (L 0), (I32Const 416), (Call pollOneoff), Drop, (I32Const 0), (S 6), (I32Const 0), (S 5),
       (whileLoop [(L 5), (I32Const 416), (I32Load 0), I32LtS] [(I32Const 352), (L 5), (I32Const 32), I32Mul, I32Add, (I64Load 0), (I64Const 1), I64Eq, (If NoResult [(I32Const 1), (S 6)] []), (L 5), (I32Const 1), I32Add, (S 5)]),
-      (GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(Call now), (S 3), (GlobalGet sleeps), (S 2), (RefNull (Idx tNodeList)), (S 4), (forEach 2 ((item 2) ++ [(nodeField 7), (L 3), I64LeS, (If NoResult ((item 2) ++ [(RefNull Any), (Call complete)]) ((item 2) ++ [(L 4), (StructNew tNodeList), (S 4)]))])), (L 4), (GlobalSet sleeps)] []),
+      (GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(Call now), (S 3), (GlobalGet sleeps), (S 2), (RefNull (Idx tNodeList)), (S 4), (forEach 2 ((item 2) ++ [(Call deadlineOf), (L 3), I64LeS, (If NoResult ((item 2) ++ [(Call wake)]) ((item 2) ++ [(L 4), (StructNew tNodeList), (S 4)]))])), (L 4), (GlobalSet sleeps)] []),
       (L 6), (If NoResult [(Call fillStdin), (Call serveStdin)] [])]),
     def fillStdin [I32] [(GlobalGet inPos), (GlobalGet inLen), I32LtS, (GlobalGet inEof), I32Or, (If NoResult [Return] []), (I32Const 16), (I32Const inBuf), (I32Store 0), (I32Const 20), (I32Const bufSize), (I32Store 0), (I32Const 0), (I32Const 16), (I32Const 1), (I32Const 24), (Call fdRead), (S 0), (L 0), (I32Const errnoAgain), I32Eq, (If NoResult [Return] []), (L 0), (If NoResult [(I32Const 1), (GlobalSet inEof), Return] []), (I32Const 24), (I32Load 0), I32Eqz, (If NoResult [(I32Const 1), (GlobalSet inEof), Return] []), (I32Const 24), (I32Load 0), (GlobalSet inLen), (I32Const 0), (GlobalSet inPos)],
     def tryReadLine [I32, (refNull tStr)] [(Block NoResult [(Loop NoResult ([(GlobalGet inPos), (GlobalGet inLen), I32GeS, (If NoResult ([(GlobalGet inEof), I32Eqz, (If NoResult [(I32Const 0), Return] []), (GlobalGet accStarted), I32Eqz, (If NoResult [(I32Const 2), Return] [])] ++ lineDone ++ [(I32Const 1), Return]) []), (GlobalGet inPos), (I32Const inBuf), I32Add, (I32Load8U 0), (S 0), (GlobalGet inPos), (I32Const 1), I32Add, (GlobalSet inPos), (I32Const 1), (GlobalSet accStarted), (L 0), (I32Const 10), I32Eq, (If NoResult (lineDone ++ [(I32Const 1), Return]) []), (L 0), (I32Const 13), I32Ne, (If NoResult [(GlobalGet accLen), (GlobalGet acc), ArrayLen, I32Eq, (If NoResult [(GlobalGet acc), ArrayLen, (I32Const 2), I32Mul, (ArrayNewDefault tStr), (S 1), (L 1), (I32Const 0), (GlobalGet acc), (I32Const 0), (GlobalGet accLen), (ArrayCopy tStr tStr), (L 1), (GlobalSet acc)] []), (GlobalGet acc), (GlobalGet accLen), (L 0), (ArraySet tStr), (GlobalGet accLen), (I32Const 1), I32Add, (GlobalSet accLen)] []), (Br 0)]))]), (I32Const 0)],
@@ -663,6 +696,11 @@ WasmRuntime = module where [
     def (impl "File.writeText") [] (doCall 2 "writeText"),
     def (action "writeText") [] ((arg 0) ++ (arg 1) ++ [(Call writeFile)] ++ none),
     def (impl "Time.sleep") [] ((arg 1) ++ [(I32Const kSleep)] ++ (arg 0) ++ [(Call env1), (Call doEffect)]),
+    def (impl "Call.current") [] ((arg 0) ++ callOfWorld ++ [(Call apply)] ++ (arg 1) ++ [(Call apply)]),
+    def (impl "Call.cancel") [] ((arg 1) ++ [(I32Const kCancel)] ++ (arg 0) ++ [(Call env1), (Call doEffect)]),
+    def (impl "Call.timeout") [] ((arg 1) ++ [(I32Const kTimeout)] ++ (arg 0) ++ [(Call env1), (Call doEffect)]),
+    def (impl "Call.onCancel") [] (callOfWorld ++ (arg 0) ++ [(Call callOnCancel)] ++ (arg 1)),
+    def (impl "Call.label") [] (callOfWorld ++ (arg 0) ++ [(StructSet tCallInfo 1)] ++ (arg 1)),
     def (impl "show") [] ([(Seq (arg 0)), (Call show)]),
     def (impl "String.length") [(refNull tStr), I32, I32] ([(Seq (arg 0)), (Call strOf), (S 1), (I32Const 0), (S 2), (I32Const 0), (S 3), (whileLoop [(L 2), (L 1), ArrayLen, I32LtS] [(L 1), (L 2), (ArrayGetU tStr), (I32Const 192), I32And, (I32Const 128), I32Ne, (If NoResult [(L 3), (I32Const 1), I32Add, (S 3)] []), (L 2), (I32Const 1), I32Add, (S 2)]), (L 3), I64ExtendI32S, (Call mkInt)]),
     def (impl "String.trim") [(refNull tStr), I32, I32, I32] [Seq (arg 0), Call strOf, S 1, I32Const 0, S 2, L 1, ArrayLen, S 3, whileLoop (andThenI [L 2, L 3, I32LtS] [L 1, L 2, Call utf8Decode, Call isWhite]) [L 2, L 1, L 2, ArrayGetU tStr, Call utf8Len, I32Add, S 2], Block NoResult [Loop NoResult [L 3, L 2, I32LeS, BrIf 1, L 3, I32Const 1, I32Sub, S 4, whileLoop (andThenI [L 4, L 2, I32GtS] [L 1, L 4, ArrayGetU tStr, I32Const 192, I32And, I32Const 128, I32Eq]) [L 4, I32Const 1, I32Sub, S 4], L 1, L 4, Call utf8Decode, Call isWhite, I32Eqz, BrIf 1, L 4, S 3, Br 0]], L 1, L 2, L 3, L 2, I32Sub, Call substr],

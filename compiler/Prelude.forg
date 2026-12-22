@@ -15,6 +15,11 @@ Prelude = module where [
     ({ name = "Ref.read", signature = "Ref<a> -> (a -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.write", signature = "Ref<a> -> a -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.modify", signature = "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World", targets = [] } :: Builtin),
+    ({ name = "Call.current", signature = "(Call -> World -> World) -> World -> World", targets = [] } :: Builtin),
+    ({ name = "Call.cancel", signature = "Call -> World -> World", targets = [] } :: Builtin),
+    ({ name = "Call.timeout", signature = "Int -> World -> World", targets = [] } :: Builtin),
+    ({ name = "Call.onCancel", signature = "(World -> World) -> World -> World", targets = [] } :: Builtin),
+    ({ name = "Call.label", signature = "String -> World -> World", targets = [] } :: Builtin),
     ({ name = "simulate", signature = "List<String> -> (World -> World) -> List<Event>", targets = [] } :: Builtin),
     ({ name = "simulateValue", signature = "List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>", targets = [] } :: Builtin),
     ({ name = "show", signature = "a -> String", targets = [] } :: Builtin),
@@ -121,7 +126,8 @@ Prelude = module where [
     ({ typeName = "Html", arity = 1 } :: BuiltinType),
     ({ typeName = "Attr", arity = 1 } :: BuiltinType),
     ({ typeName = "App", arity = 1 } :: BuiltinType),
-    ({ typeName = "Node", arity = 0 } :: BuiltinType)
+    ({ typeName = "Node", arity = 0 } :: BuiltinType),
+    ({ typeName = "Call", arity = 0 } :: BuiltinType)
   ];
 
   operatorMembers = [

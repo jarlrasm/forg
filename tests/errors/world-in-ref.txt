@@ -1,0 +1,53 @@
+-- WORLD IN A REF -------------------------------- tests/errors/world-in-ref.forg
+
+This `Ref` would hold a `World`:
+
+4│   keepWorld world::World = Ref.new world (r -> w -> w) world;
+                              ^^^^^^^
+
+The value it holds is:
+
+    World
+
+A World belongs to the call that was given it, like `main` or one request to a
+server. If another call took it out of the `Ref`, it could add effects to a call
+that has already ended.
+
+Hint: Keep an effect in the `Ref` instead, a function that takes the World, like
+`World -> World`.
+
+-- WORLD IN A REF -------------------------------- tests/errors/world-in-ref.forg
+
+This `Ref` would hold a `World`:
+
+6│   keepPartial world::World = Ref.new (n::Int -> Console.print "{n}" world) (r -> w -> w) world;
+                                ^^^^^^^
+
+The value it holds is:
+
+    Int -> World
+
+A World belongs to the call that was given it, like `main` or one request to a
+server. If another call took it out of the `Ref`, it could add effects to a call
+that has already ended.
+
+Hint: Keep an effect in the `Ref` instead, a function that takes the World, like
+`World -> World`.
+
+-- WORLD IN A REF -------------------------------- tests/errors/world-in-ref.forg
+
+This `Ref` would hold a `World`:
+
+8│   keepInBox world::World = Ref.new [{ world = world, name = "box" }] (r -> w -> w) world;
+                              ^^^^^^^
+
+The value it holds is:
+
+    List<Box>
+
+A World belongs to the call that was given it, like `main` or one request to a
+server. If another call took it out of the `Ref`, it could add effects to a call
+that has already ended.
+
+Hint: Keep an effect in the `Ref` instead, a function that takes the World, like
+`World -> World`.

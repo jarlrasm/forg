@@ -67,6 +67,7 @@ Check = module where [
     implicitModules::List<ImplicitModule>,
     serial::Int,
     forced::List<Util.Pair<Span, Type>>,
+    stored::List<Util.Pair<Span, Type>>,
     target::String,
     topLevelNames::List<String>;
 
@@ -496,12 +497,12 @@ Check = module where [
   private eventCtors = [
     sibling "Print" 1, sibling "ReadLine" 0, sibling "ReadFile" 1, sibling "WriteFile" 2, sibling "Sleep" 1, sibling "Barrier" 0,
     sibling "DotNet" 1, sibling "PrintError" 1, sibling "WriteBytes" 2, sibling "Exit" 1, sibling "ListFiles" 1, sibling "CreateFolder" 1,
-    sibling "Render" 1, sibling "Dom" 1
+    sibling "Render" 1, sibling "Dom" 1, sibling "Cancel" 0
   ];
 
   private eventFields = [
     [Types.tString], [], [Types.tString], [Types.tString, Types.tString], [Types.tInt], [], [Types.tString], [Types.tString], [Types.tString, Types.tInt], [Types.tInt], [Types.tString], [Types.tString],
-    [Types.tString], [Types.tString]
+    [Types.tString], [Types.tString], []
   ];
 
   private isPreludeFile s::Span = String.startsWith Modules.preludePrefix s.file;
@@ -657,7 +658,10 @@ Check = module where [
       match blocked [
         Just targets -> notOnTarget n s.target targets;
         Nothing -> match tryValue env s n.text [
-          Just sc -> Types.instantiate sc;
+          Just sc ->
+            if n.text == "Ref.new" && Map.member n.text env.locals == False && Map.member n.text s.globals == False
+            then Types.instantiate sc |> Types.andThen (t -> remember n.span t |> Types.next (ret t))
+            else Types.instantiate sc;
           Nothing ->
             let dot = Util.indexOf 46 n.text in
             match (if dot > 0 then tryValue env s (String.slice 0 dot n.text) else Nothing) [
@@ -666,6 +670,12 @@ Check = module where [
             ]
         ]
       ]);
+
+  private remember sp::Span t::Type =
+    modify (x::St -> match t [
+      Types.Fn a _ -> { x | stored = List.cons (Util.pair sp a) x.stored };
+      _ -> x
+    ]);
 
   private notOnTarget n::Ast.Name target::String targets::List<String> =
     if target == projectTarget then fail (error "EFFECT IN A PROJECT FILE" n.span "{code n.text} cannot be used in a project file:"
@@ -1902,7 +1912,7 @@ Check = module where [
     fieldIndex = Map.empty, recordOf = Map.empty, globals = Map.empty, builtins = Map.empty, builtinOrder = [], notOnTarget = Map.empty,
     skolemId = 0, tries = [], signatures = Map.empty, preludeRecords = Set.empty, recordHint = Nothing, sigAbstract = Map.empty,
     aliases = Map.empty, opaqueTypes = Map.empty, dotnetTypes = Map.empty, imports = Map.empty, memberAccess = Map.empty, moduleOf = Map.empty, pendingRev = [],
-    implicitSlots = Map.empty, operatorSlots = Map.empty, deferredRev = [], deferredCount = 0, implicitModules = [], serial = 0, forced = [],
+    implicitSlots = Map.empty, operatorSlots = Map.empty, deferredRev = [], deferredCount = 0, implicitModules = [], serial = 0, forced = [], stored = [],
     target = target,
     topLevelNames = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) program.decls
   } :: St);
@@ -1913,7 +1923,7 @@ Check = module where [
       Types.Failed _ u -> Err u.checker.diagnostics;
       Types.Done chosen u ->
         let s = u.checker in
-        let found = s.diagnostics ++ forcedWorlds u (List.reverse s.forced) in
+        let found = s.diagnostics ++ forcedWorlds u (List.reverse s.forced) ++ storedWorlds u s (List.reverse s.stored) in
         match found [
           [_, ..._] -> Err found;
           [] -> Ok ({
@@ -1940,6 +1950,43 @@ Check = module where [
     error "TYPE MISMATCH" s "This `!` is on a `World` or an effect:"
       [text "It is:", block (Types.showIn u t), text "But `!` only evaluates a value now. It does not put effects in order."]
       (Just "To make later effects wait for this one, use `wait`, like `a wait b`, or `a wait` at the end.");
+
+  private storedWorlds u::Unifier<St> s::St stored::List<Util.Pair<Span, Type>> =
+    Util.concatMap (f::Util.Pair<Span, Type> -> if holdsWorld u s [] f.second then [worldInRef u f.first f.second] else []) stored;
+
+  private worldInRef u::Unifier<St> sp::Span t::Type =
+    error "WORLD IN A REF" sp "This `Ref` would hold a `World`:"
+      [text "The value it holds is:", block (Types.showIn u t),
+       text "A World belongs to the call that was given it, like `main` or one request to a server. If another call took it out of the `Ref`, it could add effects to a call that has already ended."]
+      (Just "Keep an effect in the `Ref` instead, a function that takes the World, like `World -> World`.");
+
+  private holdsWorld u::Unifier<St> s::St visiting::List<String> t::Type =
+    match Types.pruneIn u t [
+      Types.Con "World" [] -> True;
+      Types.Fn a b ->
+        let p = lastArrow u a b in
+        if isWorldIn u p.first && isWorldIn u p.second then False else holdsWorld u s visiting p.second;
+      Types.Con name args ->
+        Util.any (holdsWorld u s visiting) args
+          || (Util.contains name visiting == False && Util.any (holdsWorld u s (List.cons name visiting)) (fieldTypesOf u s name));
+      _ -> False
+    ];
+
+  private lastArrow u::Unifier<St> a::Type b::Type =
+    match Types.pruneIn u b [
+      Types.Fn x y -> lastArrow u x y;
+      r -> Util.pair a r
+    ];
+
+  private fieldTypesOf u::Unifier<St> s::St name::String =
+    let own = match Map.get name s.records [ Just r -> List.map (f::FieldType -> f.ftype) r.fields; Nothing -> [] ] in
+    own ++ Util.concatMap (c::CtorInfo -> if c.ctorType == name then arrowArgs u c.ctorScheme.schemeType else []) (Map.values s.ctors);
+
+  private arrowArgs u::Unifier<St> t::Type =
+    match Types.pruneIn u t [
+      Types.Fn a b -> List.cons a (arrowArgs u b);
+      _ -> []
+    ];
 
   private isWorldLike u::Unifier<St> t::Type =
     match Types.pruneIn u t [
