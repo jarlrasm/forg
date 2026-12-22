@@ -1,0 +1,10 @@
+-- EFFECT IN A PROJECT FILE ---------------------------------------- Project.forg
+
+`File.readText` cannot be used in a project file:
+
+3│   main = File.readText "main.txt" (r w -> w)
+            ^^^^^^^^^^^^^
+
+A project file only describes the project. It gets no World.
+
+Found 1 error.

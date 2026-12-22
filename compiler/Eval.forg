@@ -730,6 +730,7 @@ Eval = module where [
       "Console.print" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
       "Console.printError" -> effect b (sim::Sim -> str a |> map (t -> Util.pair (Just (event 7 "PrintError" [VStr t])) sim));
       "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) sim));
+      "File.createFolder" -> effect b (sim::Sim -> str a |> map (path -> Util.pair (Just (event 11 "CreateFolder" [VStr path])) sim));
       "Process.exit" -> effect b (sim::Sim -> int a |> map (c -> Util.pair (Just (event 9 "Exit" [VInt c])) sim));
       "Console.readLine" -> withResult b a (sim::Sim -> match sim.input [
         [line, ...rest] -> ret (Util.pair (Util.pair (Just (event 1 "ReadLine" [])) (VStr line)) { sim | input = rest });

@@ -995,6 +995,115 @@ type CustomSyntax() =
         Assert.NotEqual(0, code)
         golden (Path.GetFullPath(Path.ChangeExtension(file, ".txt"))) err
 
+type Projects() =
+    static let folder = Path.GetFullPath "tests/projects"
+
+    static let forgcIn (host: string) (cwd: string) (args: string list) =
+        match host with
+        | "dotnet" -> Some(runIn cwd "dotnet" (forgcDll.Force() :: args) "")
+        | _ -> findExe host |> Option.map (fun exe -> runIn cwd exe (snd (Driver.wasmCommand host (forgcWasm.Force())) @ args) "")
+
+    static let onDotnet (cwd: string) (args: string list) = (forgcIn "dotnet" cwd args).Value
+
+    static let succeeds (cwd: string) (args: string list) =
+        let output, err, code, _ = onDotnet cwd args
+        Assert.True((code = 0), err)
+        output
+
+    static member Errors =
+        Directory.GetDirectories(Path.Combine(folder, "errors")) |> Array.sort |> Array.map (fun d -> [| box (Path.GetFileName d) |])
+
+    [<Fact>]
+    member _.``check without a file checks every target of the project``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "shop")) [ "check" ]
+
+        // assert
+        Assert.Equal("No errors in src/Main.forg for dotnet. 2 tests passed.\nNo errors in src/Main.forg for wasi. 2 tests passed.\n", normalize output)
+
+    [<Fact>]
+    member _.``a file in the project is read with the project file``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "shop")) [ "check"; "src/Main.forg"; "--target"; "wasm" ]
+
+        // assert
+        Assert.Contains("No errors in src/Main.forg. 2 tests passed.", output)
+
+    [<Fact>]
+    member _.``check of a library checks its modules``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "shapes")) [ "check"; "--target"; "dotnet" ]
+
+        // assert
+        Assert.Contains("No errors in test/shapes. 1 test passed.", output)
+
+    [<Fact>]
+    member _.``each package is read with its own grammar on every target``() =
+        // arrange
+        let out = workDir "project-shop"
+        succeeds (Path.Combine(folder, "shop")) [ "build"; "-o"; out; "--runtime"; runtimeDll ] |> ignore
+
+        // act
+        let onDotnet, err, code, _ = runIn out "dotnet" [ Path.Combine(out, "dotnet", "Main.dll") ] ""
+        let onWasm = runWasm "wasmtime" (Path.Combine(out, "wasi", "Main.wasm")) None
+
+        // assert
+        Assert.True((code = 0), err)
+        golden (Path.Combine(folder, "shop", "shop.out")) onDotnet
+
+        match onWasm with
+        | Some(output, _, _) -> golden (Path.Combine(folder, "shop", "shop.out")) output
+        | None -> ()
+
+    [<Theory>]
+    [<InlineData("dotnet")>]
+    [<InlineData("wasmtime")>]
+    member _.``a new project checks without errors``(host: string) =
+        // arrange
+        let out = workDir ("project-new-" + host)
+
+        match forgcIn host out [ "new"; "me/hello" ] with
+        | None -> ()
+        | Some(_, newErr, newCode, _) ->
+            Assert.True((newCode = 0), newErr)
+
+            // act
+            let output, err, code, _ = (forgcIn host (Path.Combine(out, "hello")) [ "check" ]).Value
+
+            // assert
+            Assert.True((code = 0), err)
+            Assert.Contains("No errors in src/Main.forg. 1 test passed.", output)
+
+    [<Theory>]
+    [<InlineData("me/hello")>]
+    [<InlineData("../hello")>]
+    [<InlineData("a b")>]
+    member _.``new refuses a folder that has a project and a name that is not one``(name: string) =
+        // arrange
+        let out = workDir ("project-refused-" + string (name.Length) + string name.[0])
+        Directory.CreateDirectory(Path.Combine(out, "hello")) |> ignore
+        File.WriteAllText(Path.Combine(out, "hello", "Project.forg"), "mine")
+
+        // act
+        let _, _, code, _ = onDotnet out [ "new"; name ]
+
+        // assert
+        Assert.Equal(1, code)
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(out, "hello", "Project.forg")))
+
+    [<Theory>]
+    [<MemberData("Errors")>]
+    member _.``a problem with a project gives the golden message``(name: string) =
+        // arrange
+        let project = Path.Combine(folder, "errors", name)
+
+        // act
+        let _, err, code, _ = onDotnet project [ "check" ]
+
+        // assert
+        Assert.NotEqual(0, code)
+        golden (Path.Combine(project, "expected.txt")) err
+
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end
 

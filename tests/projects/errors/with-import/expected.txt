@@ -1,0 +1,10 @@
+-- IMPORT IN A PROJECT FILE ---------------------------------------- Project.forg
+
+A project file cannot import anything:
+
+2│   import Util;
+     ^^^^^^^^^^^
+
+I read it before I know where the packages of the project are.
+
+Found 1 error.

@@ -1,0 +1,9 @@
+Folders = module where [
+  main world::World =
+    File.createFolder "outer/inner" world
+      before File.createFolder "outer/inner"
+      before File.writeText "outer/inner/note.txt" "found"
+      before File.readText "outer/inner/note.txt" (r -> Console.print "{r}");
+
+  test "a new folder is an event" = simulate [] (File.createFolder "a/b") == [CreateFolder "a/b"]
+]

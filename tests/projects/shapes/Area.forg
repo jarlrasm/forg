@@ -1,0 +1,3 @@
+Area = module where [
+  square side::Int = side * side
+]

@@ -1,0 +1,11 @@
+Grammar = module where [
+  import Syntax exposing [ Syntax ];
+
+  grammar syntax = syntax |> Syntax.form "same" [Syntax.Expr] (parts ->
+    match parts [
+      [value] -> Ok (quote [ framed (show $value) ]);
+      _ -> Err "I need one value."
+    ]);
+
+  private framed text::String = "shapes [{text}]"
+]

@@ -1,0 +1,5 @@
+Project = module where [
+  import Util;
+  name = "test/bad";
+  main = "Main.forg"
+]

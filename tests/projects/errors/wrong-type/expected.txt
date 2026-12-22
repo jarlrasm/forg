@@ -1,0 +1,18 @@
+-- TYPE MISMATCH --------------------------------------------------- Project.forg
+
+Something is off with the body of the `deps` definition:
+
+4│   deps = ["../a"]
+            ^^^^^^^^
+
+The body is:
+
+    List<String>
+
+But the type annotation on `deps` says it should be:
+
+    List<Dependency>
+
+The difference is that one has `Dependency` where the other has `String`.
+
+Found 1 error.

@@ -85,6 +85,7 @@ let targetOnly =
       "File.readBytes", "String -> (Result<Bytes, String> -> World -> World) -> World -> World", files
       "File.writeText", "String -> String -> World -> World", files
       "File.writeBytes", "String -> List<Int> -> World -> World", files
+      "File.createFolder", "String -> World -> World", files
       "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
       "Process.exit", "Int -> World -> World", processes ]

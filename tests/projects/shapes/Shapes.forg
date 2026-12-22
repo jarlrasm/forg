@@ -1,0 +1,8 @@
+Shapes = module where [
+  import Area;
+  import Words;
+
+  described side::Int = "{same (Area.square side)} {Words.shout side}";
+
+  test "a package has its own syntax" = (same 1) == "shapes [1]"
+]

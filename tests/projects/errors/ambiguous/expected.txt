@@ -1,0 +1,14 @@
+-- AMBIGUOUS MODULE --------------------------------------------------- Main.forg
+
+More than one of the packages in `deps` has a module called `Words`:
+
+2│   import Words;
+     ^^^^^^^^^^^^
+
+    ../../words/Words.forg
+    other/Words.forg
+
+Hint: Modules are used by their name, so only one of these packages can be in
+the project.
+
+Found 1 error.

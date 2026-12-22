@@ -545,7 +545,7 @@ test "greets by name" =
 - A failing test is a compile error. If the test is a comparison (`a == b`), the error message shows both sides.
 - `simulate :: List<String> -> (World -> World) -> List<Event>` runs an effect against a fake World and returns
   the effects as `Event` values: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
-  `PrintError`, `WriteBytes` (path and number of bytes), `Exit` and `ListFiles`. In a simulation, `Process.args` is
+  `PrintError`, `WriteBytes` (path and number of bytes), `Exit`, `ListFiles` and `CreateFolder`. In a simulation, `Process.args` is
   an empty list.
   - The list is input to `Console.readLine`. The file system is empty and simulated in memory.
   - The effects run one at a time, in the order they are put on World, so the result is deterministic.
@@ -573,7 +573,7 @@ syntax as a value of type `Syntax`, and only the compiler uses it:
 Code that uses a custom syntax has no marking of its own. The `grammar` declaration says what applies.
 
 **For a project or for a module.** A developer can set the syntax for the whole project, for single modules, or both.
-The project file names a grammar module (§13.1). Until there are project files, `--grammar <file>` does:
+The project file names a grammar module (§13.1), and `--grammar <file>` does without a project file:
 
 ```
 Grammar = module where [
@@ -740,7 +740,7 @@ The grammar of a project is loaded and computed once, before the program. Its mo
 generated code can use them. The `grammar` of a module is called with the result of the one for the project.
 
 **Not implemented yet:**
-- `grammar` in the project file, and signing.
+- Signing of packages with syntax.
 - `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
 - A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
@@ -817,7 +817,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | Built-in | dotnet | wasi | browser |
 |---|---|---|---|
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
-| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
+| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
 
@@ -1120,7 +1120,8 @@ Prioritized early:
 
 ## 13. Projects and packages
 
-> Design. Nothing in this chapter is implemented yet.
+> Partly implemented, only in `forgc`: the project file, `path` dependencies, `grammar` and `forgc new`. Everything else is
+> design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
 A project is described in `Project.forg`. It is an ordinary forg module that the compiler evaluates at compile time:
@@ -1132,6 +1133,7 @@ Project = module where [
   kind    = App;                      # App, Library or Wrapper
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
+  grammar = "src/Grammar.forg";
   deps = [
     git  "github.com/jarl/forg-json" "v1.2.0",
     path "../forg-util",
@@ -1142,10 +1144,26 @@ Project = module where [
 
 - The project file gets no World, so it cannot do I/O. It is type-checked, and errors in it give ordinary
   error messages.
+- It cannot import anything, because it is read before the packages are known. A definition that is not a setting has to
+  be `private`.
+- `name` is required. `kind` is `App` and `targets` is `[DotNet]` if they are left out.
+- An app needs `main`. A library needs `modules = ["Json"]` instead, the names of the modules that others can import. The rest
+  of its modules are internal, and importing one from outside is the error `INTERNAL MODULE`.
 - `targets` uses the same targets as the compiler.
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
+
+**How `forgc` uses it:**
+- It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
+- `forgc check` and `forgc build` need no file. They go through all of `targets`, and `--target` picks one of them. `build` puts
+  each target in a folder of its own, like `out/dotnet`. For a library, `check` checks everything in `modules`.
+- `forgc check src/Other.forg` in the folder also uses the project file, so a file is always read with the same grammar and
+  packages. A file outside the folder does not.
+- `-I` and `--grammar` still work, and `--grammar` replaces the grammar in the project file.
+- `kind = Wrapper`, `native` and `git` are the error `NOT SUPPORTED YET`.
+- `compiler/Packages.forg` reads the project file. `Check.projectTarget` is the target it is checked for, where `main` can be a
+  string and no effect that needs a host exists.
 
 ### 13.2 Importing packages
 Each dependency becomes a library directory (§15, "Library directories"), like `-I`. Its modules are imported like
@@ -1159,7 +1177,15 @@ import Npgsql;                        # the forg API from the wrapper jarl/forg-
 - Where the package comes from, and which version, is only in the project file. The source code does not change on
   upgrade.
 - If the same module name exists in two dependencies, it is an error (`AMBIGUOUS MODULE`). The error message names
-  both packages.
+  both files.
+- A module can only import from the packages in its own project's `deps`. The dependencies of a dependency are not visible.
+- Each package is read with its own `grammar`, and never with that of the project that uses it.
+- A folder without a `Project.forg` also works in `path`. It is then like a folder given with `-I`, so
+  `path "../forg/lib"` gives the libraries that come with forg.
+- Packages cannot depend on each other in a circle (`DEPENDENCY CYCLE`).
+- Module names have to be different within one program, also for internal modules. The grammar module of a package is an
+  exception, because nobody imports it.
+- `forgc` on wasm only sees the folders it is given, so a package outside the project folder needs a `--dir` of its own.
 - Targets are decided as for libraries with target files (§9.6): a package supports the intersection of its own
   targets and the targets of the packages it uses.
 
@@ -1232,7 +1258,7 @@ publisher signs the whole list every time it changes.
 
 ### 13.9 Commands
 ```
-forg new <name> [--wrapper]       create a new project
+forg new <name> [--wrapper]       create a new project (`forgc new <name>` works)
 forg add <source>@<version>       add a dependency and update forg.lock
 forg fetch | update | vendor
 forg build | run | check          without a file argument: the whole project

@@ -1,0 +1,15 @@
+-- MODULE NOT FOUND --------------------------------------------------- Main.forg
+
+I cannot find the module `Words`. I looked for these files:
+
+2│   import Words;
+     ^^^^^^^^^^^^
+
+    Words.forg
+    ../../shapes/Words.forg
+
+Hint: Imports are relative to the file that imports them (`import
+Compiler.Lexer;` reads Compiler/Lexer.forg), or to a library folder given with
+`-I folder` or FORG_PATH.
+
+Found 1 error.

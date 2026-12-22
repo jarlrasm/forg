@@ -1,0 +1,5 @@
+Main = module where [
+  import Words;
+
+  main world::World = Console.print (Words.shout 1) world
+]

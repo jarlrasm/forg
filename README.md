@@ -398,10 +398,11 @@ code, and users only see the forg signature. More in [lib/README.md](lib/README.
 
 ---
 
-## Projects and packages (planned)
+## Projects and packages (partly planned)
 
-> **Not implemented yet.** This is the design in SPEC [§13](docs/SPEC.md#13-projects-and-packages). The
-> files and commands below do not work today.
+> `forgc` can use a `Project.forg` with packages from other folders: `forgc new`, `forgc check` and `forgc build`. Packages
+> from git, wrappers, signing and versions are **not implemented yet**. This is the design in SPEC
+> [§13](docs/SPEC.md#13-projects-and-packages), which says what works today.
 
 ### A project: `Project.forg`
 
@@ -423,7 +424,9 @@ Project = module where [
 ]
 ```
 
-`kind` is `App`, `Library` or `Wrapper`. Without a project file, `forg build file.forg` works as before.
+`kind` is `App`, `Library` or `Wrapper`. A library has `modules = ["Json"]` instead of `main`, the modules that others can
+import. `grammar = "src/Grammar.forg"` gives the whole project a custom syntax. Without a project file,
+`forg build file.forg` works as before.
 
 ### Using packages
 

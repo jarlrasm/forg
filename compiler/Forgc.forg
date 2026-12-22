@@ -15,16 +15,17 @@ Forgc = module where [
   import Metadata;
   import PartialEval;
   import Extend;
+  import Packages;
   import Source;
   import Diagnostics exposing [ Diagnostic ];
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "dotnet", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -44,56 +45,134 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports\n  forgc check <file.forg> [-I <folder>]   type-check a program and run its tests\n  forgc build <file.forg> [-I <folder>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand <file.forg> [-I <folder>]  print a module with its custom syntax expanded to standard forg\n\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+
+  private projectCommands = ["check", "build", "expand", "types", "core", "resolve"];
 
   private start o::Options world::World =
-    match o.grammar [
-      Nothing -> startWith o Nothing world;
-      Just file -> File.readText file (r ->
-        match r [
-          Ok text -> startWith o (Just ({ grammarFile = file, grammarSource = text } :: Modules.ProjectGrammar));
-          Err _ -> w -> Console.printError "forg: I cannot find the file {file}" w before Process.exit 1
-        ]) world
-    ];
-
-  private startWith o::Options grammar::Maybe<Modules.ProjectGrammar> world::World =
-    if (o.command == "types" || o.command == "core" || o.command == "build" || o.command == "check") && o.file != "" then
-      File.readText o.file (r ->
-        match r [
-          Ok text -> Modules.load (extend o) preludeModules o.libraries (platformOf o) grammar o.file text (result ->
-            match result [
-              Ok loaded -> withUniverse o loaded (u -> if o.command == "core" then coreOf o u loaded else if o.command == "build" then buildOf o u loaded else if o.command == "check" then checkOf o u loaded else typesOf u loaded);
-              Err p -> report p.second p.first
-            ]);
-          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w before Process.exit 1
-        ]) world
-    else if o.command == "resolve" && o.file != "" then
-      File.readText o.file (r ->
-        match r [
-          Ok text -> Modules.load (extend o) preludeModules o.libraries (platformOf o) grammar o.file text (result ->
-            match result [
-              Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)));
-              Err p -> report p.second p.first
-            ]);
-          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w before Process.exit 1
-        ]) world
-    else if o.command == "expand" && o.file != "" then
-      File.readText o.file (r ->
-        match r [
-          Ok text -> Modules.expanded (extend o) preludeModules o.libraries (platformOf o) grammar o.file text (result ->
-            match result [
-              Ok m -> Console.print (Source.moduleText m);
-              Err p -> report p.second p.first
-            ]);
-          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w before Process.exit 1
-        ]) world
+    if o.command == "new" && o.file != "" then newProject o.file world
     else if o.command == "parse" && o.file != "" then
       readFirst [o.file] (found ->
         match found [
           Just source -> load o.libraries [source] Map.empty Map.empty finish;
-          Nothing -> w -> Console.printError "forgc: I cannot find the file {o.file}" w before Process.exit 1
+          Nothing -> cannotFind o.file
         ]) world
-    else Console.print usage world before Process.exit (if o.command == "" then 0 else 1);
+    else if Util.contains o.command projectCommands == False then Console.print usage world before Process.exit (if o.command == "" then 0 else 1)
+    else if o.file != "" && Packages.isInside o.file == False then withoutProject o world
+    else File.readText Packages.projectFile (r ->
+      match r [
+        Ok text -> openProject (if o.file == Packages.projectFile then { o | file = "" } else o) text;
+        Err _ -> if o.file != "" then withoutProject o else stop "There is no {Packages.projectFile} in this folder. Pass a file, like `forgc {o.command} Main.forg`, or make a project with `forgc new <name>`."
+      ]) world;
+
+  private stop message::String world::World = Console.printError "forgc: {message}" world before Process.exit 1;
+
+  private cannotFind file::String = stop "I cannot find the file {file}";
+
+  private withoutProject o::Options world::World =
+    let targeted = if o.target == "" then { o | target = "dotnet" } else o in
+    grammarFrom o.grammar (grammar -> runCommand { targeted | workspace = workspaceOf o.libraries grammar }) world;
+
+  private grammarFrom file::Maybe<String> k world::World =
+    match file [
+      Nothing -> k Nothing world;
+      Just path -> File.readText path (r ->
+        match r [
+          Ok text -> k (Just ({ grammarFile = path, grammarSource = text } :: Modules.ProjectGrammar));
+          Err _ -> cannotFind path
+        ]) world
+    ];
+
+  private openProject o::Options text::String world::World =
+    Packages.open preludeModules (if o.target == "" then Nothing else Just o.target) text (result ->
+      match result [
+        Err f -> report o f.failedSources f.problems;
+        Ok project -> grammarFrom o.grammar (grammar -> runTargets o (withGrammar grammar project))
+      ]) world;
+
+  private withGrammar grammar::Maybe<Modules.ProjectGrammar> project::Packages.Opened =
+    match grammar [
+      Nothing -> project;
+      _ -> { project | packages = List.map (p::Modules.Package -> if p.folder == Modules.rootFolder then { p | packageGrammar = grammar } else p) project.packages }
+    ];
+
+  private runTargets o::Options project::Packages.Opened =
+    let settings = project.settings in
+    let all = settings.targets in
+    let targets = if o.command == "check" || o.command == "build" then all else Util.concatMap Util.maybeToList [List.head all] in
+    let isWhole = o.file == "" && Util.isJust settings.main == False in
+    if isWhole && o.command != "check" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
+    else
+      let ready = { o |
+        file = if o.file != "" then o.file else Util.withDefault Packages.projectFile settings.main,
+        library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
+        subject = if isWhole then settings.projectName else "",
+        sources = project.sources,
+        workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) } in
+      inOrder (List.map (t -> runCommand { ready |
+        target = t, scope = if List.length targets > 1 then " for {t}" else "", outDir = o.outDir ++ "/" ++ t }) targets);
+
+  private inOrder effects =
+    match effects [
+      [] -> (w -> w);
+      [f] -> f;
+      [f, ...rest] -> w -> f w before inOrder rest
+    ];
+
+  private loadProgram o::Options k world::World =
+    let loaded = result -> match result [
+      Ok program -> k program;
+      Err p -> report o p.second p.first
+    ] in
+    match o.library [
+      Just m -> Modules.loadParsed (extend o) preludeModules o.workspace (platformOf o) o.file (Util.withDefault "" (Map.get o.file o.sources)) m loaded world;
+      Nothing -> File.readText o.file (r ->
+        match r [
+          Ok text -> Modules.load (extend o) preludeModules o.workspace (platformOf o) o.file text loaded;
+          Err _ -> cannotFind o.file
+        ]) world
+    ];
+
+  private runCommand o::Options world::World =
+    if o.command == "expand" then File.readText o.file (r ->
+      match r [
+        Ok text -> Modules.expanded (extend o) preludeModules o.workspace (platformOf o) o.file text (result ->
+          match result [
+            Ok m -> Console.print (Source.moduleText m);
+            Err p -> report o p.second p.first
+          ]);
+        Err _ -> cannotFind o.file
+      ]) world
+    else if o.command == "resolve" then loadProgram o (loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)))) world
+    else loadProgram o (loaded -> withUniverse o loaded (u ->
+      match o.command [
+        "core" -> coreOf o u loaded;
+        "build" -> buildOf o u loaded;
+        "check" -> checkOf o u loaded;
+        _ -> typesOf o u loaded
+      ])) world;
+
+  private newProject name::String world::World =
+    let folder = Util.withDefault "" (Util.last (String.split "/" name)) in
+    if isProjectName name == False then stop "{name} cannot be the name of a project. Use letters, digits and `-`, like `my-app` or `me/my-app`." world
+    else File.readText (folder ++ "/" ++ Packages.projectFile) (existing ->
+      match existing [
+        Ok _ -> stop "There is already a project in the folder {folder}.";
+        Err _ -> w -> File.createFolder (folder ++ "/src") w
+          before File.writeText (folder ++ "/" ++ Packages.projectFile) "Project = module where [\n  name    = \"{name}\";\n  version = \"0.1.0\";\n  kind    = App;\n  targets = [DotNet];\n  main    = \"src/Main.forg\"\n]\n"
+          before File.writeText (folder ++ "/src/Main.forg") "Main = module where [\n  greeting name::String = \"Hello, \{name}!\";\n\n  test \"greets by name\" = greeting \"Ada\" == \"Hello, Ada!\";\n\n  main world::World = Console.print (greeting \"world\") world\n]\n"
+          before Console.print "Made {folder}. Check it with `forgc check` in that folder."
+      ]) world;
+
+  private isProjectName name::String =
+    let parts = String.split "/" name in
+    List.length parts <= 2 && Util.any (p -> p == "" || Util.any (c -> Char.isAlphaNum c == False && c != 45 && c != 95) (String.codePoints p)) parts == False;
+
+  private workspaceOf libraries::List<String> grammar::Maybe<Modules.ProjectGrammar> =
+    ({
+      packages = [({ folder = Modules.rootFolder, uses = [], packageGrammar = grammar, exposed = Nothing, packageName = "" } :: Modules.Package)],
+      shared = libraries
+    } :: Modules.Workspace);
 
   private programOf loaded::Modules.Loaded = loaded.program;
 
@@ -198,7 +277,7 @@ Forgc = module where [
       Ok c ->
         let lowered = Core.lower c in
         Console.print (CoreText.programText (if Util.contains "--strict" o.flags then Strictness.annotate lowered else lowered));
-      Err ds -> report loaded.sources ds
+      Err ds -> report o loaded.sources ds
     ];
 
   Compiled = type | Compiled Core.Program List<Diagnostic> List<String> | Failed List<Diagnostic>;
@@ -226,20 +305,20 @@ Forgc = module where [
         let notRun = List.length (List.filter (d::Diagnostic -> d.title == "TEST NOT RUN") warnings) in
         let tests = List.length program.tests - notRun in
         let passed = (if tests > 0 then " {plural tests "test"} passed." else "") ++ (if notRun > 0 then " {plural notRun "test"} not run." else "") in
-        printWarnings loaded.sources warnings w before Console.print "No errors in {o.file}.{passed}";
-      Failed ds -> report loaded.sources ds
+        printWarnings loaded.sources warnings w before Console.print "No errors in {if o.subject == "" then o.file else o.subject}{o.scope}.{passed}";
+      Failed ds -> report o loaded.sources ds
     ];
 
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w before Process.exit 1
     else match compileProgram o u loaded [
       Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w before emitProgram o loaded program frameworks;
-      Failed ds -> report loaded.sources ds
+      Failed ds -> report o loaded.sources ds
     ];
 
   private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
     if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then
-      report loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+      report o loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
         "This module has no `main` definition, so there is nothing to run." []
         (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
     else if o.target == "wasi" then emitWasm o loaded program
@@ -250,7 +329,7 @@ Forgc = module where [
       match r [
         Ok runtime ->
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
-          File.writeBytes dll (CilCodegen.compile program)
+          File.createFolder o.outDir before File.writeBytes dll (CilCodegen.compile program)
             before File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") (CilCodegen.runtimeConfig frameworks)
             before File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
             before Console.print "Built {dll}";
@@ -261,18 +340,18 @@ Forgc = module where [
         match WasmCodegen.compile program [
           WasmCodegen.Compiled bytes ->
             let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
-            File.writeBytes wasm bytes
+            File.createFolder o.outDir before File.writeBytes wasm bytes
               before File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (WasmCodegen.nodeRunner (program.programName ++ ".wasm"))
               before Console.print "Built {wasm}";
-          WasmCodegen.NotOnWasm message name -> report loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+          WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
             (Just "Build it for .NET instead (without `--target wasm`).")]
         ];
 
-  private typesOf u::DotNet.Universe loaded::Modules.Loaded =
+  private typesOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check "dotnet" u loaded.program [
       Ok c -> Console.print (Check.globalTypes c);
-      Err ds -> report loaded.sources ds
+      Err ds -> report o loaded.sources ds
     ];
 
   Loaded = type modules::Map<String, Ast.Module>, sources::Map<String, String>;
@@ -295,12 +374,12 @@ Forgc = module where [
   private dropNewline text::String =
     if String.endsWith "\n" text then String.slice 0 (String.length text - 1) text else text;
 
-  private report sources::Map<String, String> ds::List<Diagnostic> world::World =
+  private report o::Options sources::Map<String, String> ds::List<Diagnostic> world::World =
     let errors = List.length (List.filter Diagnostics.isError ds) in
     let warnings = List.length ds - errors in
     let ws = if warnings > 0 then " and " ++ plural warnings "warning" else "" in
     Console.printError (dropNewline (Diagnostics.render False (linesOf sources) ds)) world
-      before Console.printError "Found {plural errors "error"}{ws}."
+      before Console.printError "Found {plural errors "error"}{ws}{o.scope}."
       before Process.exit 1;
 
   private plural n::Int word::String = if n == 1 then "1 {word}" else "{n} {word}s";
@@ -314,7 +393,7 @@ Forgc = module where [
           Ok m ->
             findAll (List.map (Modules.candidateBases libraries path) (importsOf m)) [] (found ->
               load libraries (rest ++ found) (Map.insert path m done) (Map.insert path text sources) k) world;
-          Err d -> report (Map.insert path text sources) [d] world
+          Err d -> report (options []) (Map.insert path text sources) [d] world
         ]
     ];
 

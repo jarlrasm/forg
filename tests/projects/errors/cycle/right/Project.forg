@@ -1,0 +1,6 @@
+Project = module where [
+  name = "test/right";
+  kind = Library;
+  modules = [];
+  deps = [path "../left"]
+]

@@ -1,0 +1,333 @@
+Packages = module where [
+  import Ast;
+  import Check;
+  import Core;
+  import Diagnostics exposing [ Diagnostic; Span ];
+  import DotNet;
+  import Eval exposing [ Value; E; St ];
+  import Modules;
+  import Parse;
+  import PartialEval;
+  import Util;
+  import Walk;
+
+  projectFile = "Project.forg";
+
+  Kind = type | App | Library;
+
+  Settings = type
+    projectName::String,
+    kind::Kind,
+    targets::List<String>,
+    main::Maybe<String>,
+    modules::List<String>,
+    grammar::Maybe<String>,
+    deps::List<String>,
+    folder::String,
+    file::String,
+    text::String,
+    values::Map<String, Ast.Expr>;
+
+  Opened = type settings::Settings, packages::List<Modules.Package>, sources::Map<String, String>;
+
+  Failed = type problems::List<Diagnostic>, failedSources::Map<String, String>;
+
+  private vocabulary = Parse.parseDecls "<project>"
+    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser;\nDependency = type | Path String | Git String String;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
+
+  private known = [
+    Util.pair "name" "String", Util.pair "version" "String", Util.pair "kind" "Kind", Util.pair "targets" "List<Target>",
+    Util.pair "main" "String", Util.pair "modules" "List<String>", Util.pair "grammar" "String",
+    Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>"
+  ];
+
+  private settingNames = List.map (p::Util.Pair<String, String> -> p.first) known;
+
+  private code t::String = "`" ++ t ++ "`";
+
+  private failed file::String text::String ds::List<Diagnostic> =
+    Err ({ problems = ds, failedSources = Map.insert file text Map.empty } :: Failed);
+
+  inFolder folder::String path::String = normal (if folder == "" || String.startsWith "/" path then path else folder ++ "/" ++ path);
+
+  private normal path::String =
+    (if String.startsWith "/" path then "/" else "") ++ String.join "/" (List.reverse (List.foldl step ([]) (String.split "/" path)));
+
+  private step part::String done::List<String> =
+    if part == "" || part == "." then done
+    else if part != ".." then List.cons part done
+    else match done [
+      [] -> [part];
+      ["..", ..._] -> List.cons part done;
+      [_, ...rest] -> rest
+    ];
+
+  test "a path is written the shortest way" =
+    List.map normal ["./a/../b", "../a", "a/../../b", "/a/./b/", "."] == ["b", "../a", "../b", "/a/b", ""];
+
+  isInside path::String = String.startsWith "/" path == False && String.startsWith ".." (normal path) == False;
+
+  open prelude::List<Modules.ModuleText> wanted::Maybe<String> text::String k world::World =
+    readSettings prelude "" projectFile text (read ->
+      match read [
+        Err f -> k (Err f);
+        Ok s -> match targetsOf wanted s [
+          Err d -> k (failed s.file s.text [d]);
+          Ok targets -> addPackage prelude targets [] s ({ foundPackages = [], foundSources = Map.empty } :: Found) (added ->
+            k (match added [
+              Err f -> Err f;
+              Ok found -> Ok ({ settings = { s | targets = targets }, packages = found.foundPackages, sources = found.foundSources } :: Opened)
+            ]))
+        ]
+      ]) world;
+
+  Found = type foundPackages::List<Modules.Package>, foundSources::Map<String, String>;
+
+  private targetsOf wanted::Maybe<String> s::Settings =
+    match wanted [
+      Nothing -> Ok s.targets;
+      Just t -> if Util.contains t s.targets then Ok [t] else Err (Diagnostics.error "NOT ON THIS TARGET" (spanOf s "targets")
+        "The project {code s.projectName} is not for {t}:" [Diagnostics.Text "It supports: {String.join ", " s.targets}."]
+        (Just "Add the target to {code "targets"} in {s.file}."))
+    ];
+
+  private spanOf s::Settings name::String =
+    match Map.get name s.values [
+      Just e -> Ast.exprSpan e;
+      Nothing -> Diagnostics.span s.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 8)
+    ];
+
+  private stringSpan s::Settings name::String written::String =
+    match Map.get name s.values [
+      Nothing -> spanOf s name;
+      Just e -> match Walk.everywhere (x found -> Walk.Walked x (match x [ Ast.EString [Ast.Lit t] at -> if t == written then Just at else found; _ -> found ])) e Nothing [
+        Walk.Walked _ (Just at) -> at;
+        _ -> spanOf s name
+      ]
+    ];
+
+  private readSettings prelude::List<Modules.ModuleText> folder::String file::String text::String k world::World =
+    match Parse.parseModule file text [
+      Err d -> k (failed file text [d]) world;
+      Ok m -> match shapeProblems file m [
+        [] ->
+          let nothing = Modules.Extend (_ _ done -> done (Err [])) in
+          let workspace = ({ packages = [], shared = [] } :: Modules.Workspace) in
+          let platform = ({ target = Check.projectTarget, host = Nothing } :: Modules.Platform) in
+          Modules.loadParsed nothing prelude workspace platform file text (typed m) (loaded ->
+            k (match loaded [
+              Err p -> Err ({ problems = p.first, failedSources = p.second } :: Failed);
+              Ok program -> match evaluated folder file text m program [
+                Ok s -> Ok s;
+                Err ds -> Err ({ problems = ds, failedSources = program.sources } :: Failed)
+              ]
+            ])) world;
+        ds -> k (failed file text ds) world
+      ]
+    ];
+
+  private shapeProblems file::String m::Ast.Module =
+    (if m.moduleName.text == "Project" then [] else [Diagnostics.error "MODULE NAME MISMATCH" m.moduleName.span
+      "The module in {file} is called {code m.moduleName.text}:" [] (Just "Rename it to {code "Project"}.")])
+      ++ Util.concatMap declProblems m.decls;
+
+  private declProblems d::Ast.Decl =
+    match d [
+      Ast.DValue v -> if v.isPrivate || Util.contains v.valueName.text settingNames then [] else [unknownSetting v.valueName];
+      Ast.DImport i -> [notInProject i.importSpan];
+      Ast.DModuleImport i -> [notInProject i.moduleImportSpan];
+      _ -> []
+    ];
+
+  private unknownSetting n::Ast.Name =
+    Diagnostics.error "UNKNOWN SETTING" n.span "A project file has no setting called {code n.text}:"
+      (match Diagnostics.suggestions n.text settingNames [
+        [] -> [Diagnostics.Text "The settings are: {String.join ", " settingNames}."];
+        close -> [Diagnostics.Text "These names seem close though:", Diagnostics.Block (String.join "\n" close)]
+      ])
+      (Just "Write `private` before it if it is a helper for the other settings.");
+
+  private notInProject at::Span =
+    Diagnostics.error "IMPORT IN A PROJECT FILE" at "A project file cannot import anything:"
+      [Diagnostics.Text "I read it before I know where the packages of the project are."] Nothing;
+
+  private typed m::Ast.Module =
+    let isSetting = n::Ast.Name -> Util.contains n.text settingNames in
+    let written = List.filter (d -> match d [ Ast.DSig n _ _ -> isSetting n == False; _ -> True ]) m.decls in
+    { m | decls = vocabulary ++ written ++ Util.concatMap (d -> match d [ Ast.DValue v -> signatureFor v.valueName; _ -> [] ]) m.decls };
+
+  private signatureFor n::Ast.Name =
+    match Util.find (p::Util.Pair<String, String> -> p.first == n.text) known [
+      Just p -> [Ast.DSig n (Parse.parseType "<project>" p.second) n.span];
+      Nothing -> []
+    ];
+
+  private evaluated folder::String file::String text::String m::Ast.Module loaded::Modules.Loaded =
+    match Check.check Check.projectTarget DotNet.empty loaded.program [
+      Err ds -> Err ds;
+      Ok checked ->
+        let start = PartialEval.startState (Core.lower checked) in
+        let values = List.foldl (d acc -> match d [ Ast.DValue v -> Map.insert v.valueName.text v.body acc; _ -> acc ]) Map.empty m.decls in
+        let blank = ({
+          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, deps = [],
+          folder = folder, file = file, text = text, values = values } :: Settings) in
+        match List.foldl (n acc -> setting start n acc) (Ok blank) (List.filter (n -> Map.member n values) settingNames) [
+          Err d -> Err [d];
+          Ok s -> match complete s [ [] -> Ok s; ds -> Err ds ]
+        ]
+    ];
+
+  private setting start::St name::String result::Result<Settings, Diagnostic> =
+    match result [
+      Err d -> Err d;
+      Ok s -> match (PartialEval.attempt PartialEval.globalBudget (Eval.whnf (Util.withDefault (Eval.VBool False) (Map.get name start.globals)) |> Eval.andThen (assign s name)) start).first [
+        PartialEval.Done r -> r;
+        PartialEval.GaveUp reason -> Err (notComputed s name "I gave up {PartialEval.gaveUpText reason}.");
+        PartialEval.Crashed message -> Err (notComputed s name message)
+      ]
+    ];
+
+  private notComputed s::Settings name::String reason::String =
+    Diagnostics.error "SETTING NOT COMPUTED" (spanOf s name) "I could not compute {code name}:" [Diagnostics.Text reason] Nothing;
+
+  private assign s::Settings name::String v::Value =
+    match name [
+      "name" -> Eval.str v |> Eval.map (t -> Ok { s | projectName = t });
+      "main" -> Eval.str v |> Eval.map (t -> Ok { s | main = Just t });
+      "grammar" -> Eval.str v |> Eval.map (t -> Ok { s | grammar = Just t });
+      "modules" -> Eval.strings v |> Eval.map (ts -> Ok { s | modules = ts });
+      "targets" -> each v |> Eval.map (vs -> Ok { s | targets = Util.distinct (List.map (x -> targetNamed (tagOf x)) vs) });
+      "kind" -> Eval.ret (match tagOf v [
+        0 -> Ok { s | kind = App };
+        1 -> Ok { s | kind = Library };
+        _ -> Err (notYet s name "a wrapper project")
+      ]);
+      "deps" -> each v |> Eval.andThen (Eval.mapE dependency) |> Eval.map (found ->
+        if Util.contains Nothing found then Err (notYet s name "a package from git")
+        else Ok { s | deps = Util.concatMap Util.maybeToList found });
+      "native" -> Eval.ret (Err (notYet s name "a package from NuGet or npm"));
+      _ -> Eval.str v |> Eval.map (_ -> Ok s)
+    ];
+
+  private each v::Value = Eval.toList v |> Eval.andThen (Eval.mapE Eval.whnf);
+
+  private tagOf v::Value = match v [ Eval.VData tag _ _ _ -> tag; _ -> 0 ];
+
+  private targetNamed tag::Int = if tag == 0 then "dotnet" else if tag == 1 then "wasi" else "browser";
+
+  private dependency v::Value =
+    match v [
+      Eval.VData 0 _ [folder] _ -> Eval.str folder |> Eval.map Just;
+      _ -> Eval.ret Nothing
+    ];
+
+  private notYet s::Settings name::String what::String =
+    Diagnostics.error "NOT SUPPORTED YET" (spanOf s name) "This project needs {what}, which forgc cannot use yet:" []
+      (Just "Put the package in a folder on this computer and use {code "path \"../folder\""} in {code "deps"}.");
+
+  private complete s::Settings =
+    let has = n -> Map.member n s.values in
+    let missing = n -> hint -> if has n then [] else [Diagnostics.error "MISSING SETTING" (spanOf s "") "This project file has no {code n}:" [] (Just hint)] in
+    missing "name" "Add it, for example {code "name = \"me/my-project\";"}."
+      ++ (if s.targets == [] then [Diagnostics.error "NO TARGETS" (spanOf s "targets") "This project has no targets:" [] (Just "The targets are {code "DotNet"}, {code "Wasi"} and {code "Browser"}.")] else [])
+      ++ (match s.kind [
+        App -> missing "main" "An app needs the file that has {code "main"}, for example {code "main = \"src/Main.forg\";"}."
+          ++ (if has "modules" then [onlyFor s "modules" "a library"] else []);
+        Library -> missing "modules" "A library needs the names of the modules that others can import, for example {code "modules = [\"Shapes\"];"}."
+          ++ (if has "main" then [onlyFor s "main" "an app"] else [])
+      ]);
+
+  private onlyFor s::Settings name::String kind::String =
+    Diagnostics.error "SETTING NOT USED" (spanOf s name) "Only {kind} can have {code name}:" [] (Just "Remove it, or change {code "kind"}.");
+
+  private addPackage prelude::List<Modules.ModuleText> targets::List<String> stack::List<String> s::Settings found::Found k world::World =
+    let known = { found | foundSources = Map.insert s.file s.text found.foundSources } in
+    addDeps prelude targets (List.cons s.folder stack) s s.deps known (result ->
+      match result [
+        Err f -> k (Err f);
+        Ok after -> readGrammar s after (read ->
+          k (match read [
+            Err f -> Err f;
+            Ok grammar ->
+              let uses = List.map (inFolder s.folder) s.deps in
+              Ok { after | foundPackages = after.foundPackages ++ [({
+                folder = s.folder, uses = if s.folder == Modules.rootFolder then uses else List.cons s.folder uses, packageGrammar = grammar,
+                exposed = match s.kind [ Library -> Just s.modules; App -> Nothing ], packageName = s.projectName } :: Modules.Package)] }
+          ]))
+      ]) world;
+
+  private fail found::Found d::Diagnostic = Err ({ problems = [d], failedSources = found.foundSources } :: Failed);
+
+  private readGrammar s::Settings found::Found k world::World =
+    match s.grammar [
+      Nothing -> k (Ok Nothing) world;
+      Just written ->
+        let path = inFolder s.folder written in
+        File.readText path (r ->
+          k (match r [
+            Ok text -> Ok (Just ({ grammarFile = path, grammarSource = text } :: Modules.ProjectGrammar));
+            Err _ -> fail found (Diagnostics.error "FILE NOT FOUND" (spanOf s "grammar") "I cannot find the grammar of this project:"
+              [Diagnostics.Block path] Nothing)
+          ])) world
+    ];
+
+  private addDeps prelude::List<Modules.ModuleText> targets::List<String> stack::List<String> s::Settings pending::List<String> found::Found k world::World =
+    match pending [
+      [] -> k (Ok found) world;
+      [written, ...rest] ->
+        let folder = inFolder s.folder written in
+        let at = stringSpan s "deps" written in
+        let continue = r -> match r [
+          Err f -> k (Err f);
+          Ok more -> addDeps prelude targets stack s rest more k
+        ] in
+        if Util.contains folder stack then
+          let shown = d -> if d == "" then "." else d in
+          k (fail found (Diagnostics.error "DEPENDENCY CYCLE" at "These packages depend on each other in a circle:"
+            [Diagnostics.Block (String.join "\n  -> " (List.map shown (dropUntil folder (List.reverse stack) ++ [folder])))] Nothing)) world
+        else if Util.any (p::Modules.Package -> p.folder == folder) found.foundPackages then continue (Ok found) world
+        else File.readText (inFolder folder projectFile) (r ->
+          match r [
+            Ok text -> readSettings prelude folder (inFolder folder projectFile) text (read ->
+              match read [
+                Err f -> k (Err f);
+                Ok package -> match unsuitable at targets package [
+                  Just d -> k (fail found d);
+                  Nothing -> addPackage prelude targets stack package found continue
+                ]
+              ]);
+            Err _ -> File.list folder (files ->
+              continue (match files [
+                Ok _ -> Ok { found | foundPackages = found.foundPackages ++ [plainFolder folder] };
+                Err _ -> fail found (Diagnostics.error "PACKAGE NOT FOUND" at "I cannot find the folder of this package:"
+                  [Diagnostics.Block folder] (Just "The path is relative to the folder of {s.file}."))
+              ]))
+          ]) world
+    ];
+
+  private dropUntil x::String xs::List<String> =
+    match xs [
+      [] -> [];
+      [y, ...rest] -> if y == x then xs else dropUntil x rest
+    ];
+
+  private plainFolder folder::String =
+    ({ folder = folder, uses = [folder], packageGrammar = Nothing, exposed = Nothing, packageName = folder } :: Modules.Package);
+
+  private unsuitable at::Span targets::List<String> package::Settings =
+    match package.kind [
+      App -> Just (Diagnostics.error "NOT A LIBRARY" at "The package {code package.projectName} is an app, so nothing can be imported from it:" []
+        (Just "Move the shared modules to a project with {code "kind = Library"}."));
+      Library -> match List.filter (t -> Util.contains t package.targets == False) targets [
+        [] -> Nothing;
+        [t, ..._] -> Just (Diagnostics.error "NOT ON THIS TARGET" at "The package {code package.projectName} is not for {t}:"
+          [Diagnostics.Text "It supports: {String.join ", " package.targets}."] Nothing)
+      ]
+    ];
+
+  libraryModule s::Settings =
+    let at = spanOf s "modules" in
+    ({ moduleName = Ast.name "Library" at, decls = List.map (m ->
+      let nameAt = stringSpan s "modules" m in
+      Ast.DModuleImport ({ path = List.map (p -> Ast.name p nameAt) (String.split "." m), exposed = [], moduleImportSpan = nameAt } :: Ast.ModuleImport)) s.modules } :: Ast.Module)
+]

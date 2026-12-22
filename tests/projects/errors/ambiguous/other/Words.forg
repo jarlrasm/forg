@@ -1,0 +1,3 @@
+Words = module where [
+  shout n::Int = "{n}"
+]

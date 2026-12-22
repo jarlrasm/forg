@@ -1,0 +1,9 @@
+Grammar = module where [
+  import Syntax exposing [ Syntax ];
+
+  grammar syntax = syntax |> Syntax.form "same" [Syntax.Expr] (parts ->
+    match parts [
+      [value] -> Ok (quote [ "shop " ++ show $value ]);
+      _ -> Err "I need one value."
+    ])
+]

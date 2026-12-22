@@ -1,7 +1,7 @@
 WasmRuntime = module where [
   import Util;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType ];
-  import WasmLib exposing [ Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1; nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl; tPartial; tLimbs; tBig; outBuf; inBuf; fileBuf; bufSize; errnoAgain; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; declVar ];
+  import WasmLib exposing [ Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1; nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl; tPartial; tLimbs; tBig; outBuf; inBuf; fileBuf; bufSize; errnoAgain; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; declVar ];
   import Wasm exposing [ anyref; refNull; refOf ];
 
   allDeclarations = declarations ++ List.map (p::Util.Pair<String, Int> -> typedDecl ("builtin:" ++ p.first) ("builtin:" ++ p.first) tImpl)
@@ -30,6 +30,7 @@ WasmRuntime = module where [
     Util.pair "Console.printError" 2,
     Util.pair "File.writeBytes" 3,
     Util.pair "File.list" 3,
+    Util.pair "File.createFolder" 2,
     Util.pair "Process.args" 2,
     Util.pair "Process.exit" 2,
     Util.pair "Float.toBytes" 1,
@@ -94,6 +95,7 @@ WasmRuntime = module where [
     importDecl "fdWrite" "wasi_snapshot_preview1" "fd_write" [I32, I32, I32, I32] [I32],
     importDecl "fdRead" "wasi_snapshot_preview1" "fd_read" [I32, I32, I32, I32] [I32],
     importDecl "pathOpen" "wasi_snapshot_preview1" "path_open" [I32, I32, I32, I32, I32, I64, I64, I32, I32] [I32],
+    importDecl "pathCreateDirectory" "wasi_snapshot_preview1" "path_create_directory" [I32, I32, I32] [I32],
     importDecl "fdClose" "wasi_snapshot_preview1" "fd_close" [I32] [I32],
     importDecl "pollOneoff" "wasi_snapshot_preview1" "poll_oneoff" [I32, I32, I32, I32] [I32],
     importDecl "procExit" "wasi_snapshot_preview1" "proc_exit" [I32] [],
@@ -170,6 +172,7 @@ WasmRuntime = module where [
     fnDecl "listBytes" "listBytes" [a] [a],
     fnDecl "writeFile" "writeFile" [a, a] [],
     fnDecl "writeBytes" "writeBytes" [a, a] [],
+    fnDecl "createFolder" "createFolder" [a] [],
     fnDecl "argsList" "argsList" [] [a],
     fnDecl "listFiles" "listFiles" [a] [a],
     fnDecl "mapList" "mapList" [a, a] [a],
@@ -348,6 +351,8 @@ WasmRuntime = module where [
   utf8Encode = fnIndex "utf8Encode";
   utf8EncodedLen = fnIndex "utf8EncodedLen";
   utf8Len = fnIndex "utf8Len";
+  createFolder = fnIndex "createFolder";
+  pathCreateDirectory = fnIndex "pathCreateDirectory";
   writeBytes = fnIndex "writeBytes";
   writeFile = fnIndex "writeFile";
   writeStr = fnIndex "writeStr";
@@ -450,6 +455,7 @@ WasmRuntime = module where [
     def listBytes [anyref, I32, (refNull tStr), I32] ([(L 0), (S 1), (I32Const 0), (S 2), (whileLoop [(L 1), forceI, (Tee 1), tagOf0, tagOf1, (I32Const 1), I32Eq] [(L 2), (I32Const 1), I32Add, (S 2), (L 1), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 1)]), (L 2), (ArrayNewDefault tStr), (S 3), (I32Const 0), (S 4), (L 0), (S 1), (whileLoop [(L 4), (L 2), I32LtS] [(L 1), forceI, (S 1), (L 3), (L 4), (L 1), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv), (Call intOf), I32WrapI64, (ArraySet tStr), (L 1), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 1), (L 4), (I32Const 1), I32Add, (S 4)]), (L 3), (Call mkBytes)]),
     def writeBytes [(refNull tStr), I32, anyref, I32, (refNull tStr), I32] ([(L 0), (Call strOf), (S 2), (L 2), (Call resolvePath), (I32Const 24), (I32Load 0), (I32Const 1), (I32Const outBuf), (I32Const 28), (I32Load 0), (I32Const 9), (I64Const 2097216), (I64Const 0), (I32Const 0), (I32Const 8), (Call pathOpen), (If NoResult [(Seq (strI "Could not write file '")), (L 2), (Call concat2), (Seq (strI "'.")), (Call concat2), (Call panic), Unreachable] []), (I32Const 8), (I32Load 0), (S 3), (L 1), (S 4), (I32Const 0), (S 5), (whileLoop [(L 4), forceI, (Tee 4), tagOf0, tagOf1, (I32Const 1), I32Eq] [(L 5), (I32Const 1), I32Add, (S 5), (L 4), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 4)]), (L 5), (ArrayNewDefault tStr), (S 6), (I32Const 0), (S 7), (L 1), (S 4), (whileLoop [(L 7), (L 5), I32LtS] [(L 4), forceI, (S 4), (L 6), (L 7), (L 4), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv), (Call intOf), I32WrapI64, (ArraySet tStr), (L 4), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 4), (L 7), (I32Const 1), I32Add, (S 7)]), (L 3), (L 6), (Call writeStr), (L 3), (Call fdClose), Drop]),
     def listFiles [(refNull tStr), I32, I64, I32, I32, I32, (refNull tStr), I32, anyref, I32] ([(L 0), (Call strOf), (S 1), (L 1), (Call resolvePath), (I32Const 24), (I32Load 0), (I32Const 1), (I32Const outBuf), (I32Const 28), (I32Load 0), (I32Const 2), (I64Const 16384), (I64Const 0), (I32Const 0), (I32Const 8), (Call pathOpen), (If NoResult [(Seq (strI "Could not find a part of the path '")), (L 1), (Call concat2), (Seq (strI "'.")), (Call concat2), (Call err), Return] []), (I32Const 8), (I32Load 0), (S 2), (Call nil), (S 9), (I64Const 0), (S 3), (I32Const 0), (S 10), (whileLoop [(L 10), I32Eqz] [(L 2), (I32Const fileBuf), (I32Const bufSize), (L 3), (I32Const 12), (Call fdReaddir), Drop, (I32Const 12), (I32Load 0), (S 4), (L 4), (I32Const bufSize), I32LtS, (S 10), (I32Const 0), (S 5), (whileLoop [(L 5), (I32Const 24), I32Add, (L 4), I32LeS] [(L 5), (I32Const (fileBuf + 16)), I32Add, (I32Load 0), (S 6), (L 5), (I32Const 24), I32Add, (L 6), I32Add, (L 4), I32GtS, (If NoResult [(L 4), (S 5)] [(L 5), (I32Const fileBuf), I32Add, (I64Load 0), (S 3), (L 5), (I32Const (fileBuf + 20)), I32Add, (I32Load8U 0), (I32Const 4), I32Eq, (If NoResult [(L 6), (ArrayNewDefault tStr), (S 7), (I32Const 0), (S 8), (whileLoop [(L 8), (L 6), I32LtS] [(L 7), (L 8), (L 5), (I32Const (fileBuf + 24)), I32Add, (L 8), I32Add, (I32Load8U 0), (ArraySet tStr), (L 8), (I32Const 1), I32Add, (S 8)]), (L 7), (L 9), (Call cons), (S 9)] []), (L 5), (I32Const 24), I32Add, (L 6), I32Add, (S 5)])])]), (L 2), (Call fdClose), Drop, (L 9), (Call ok)]),
+    def createFolder [(refNull tStr), I32, I32] ([(L 0), (Call strOf), (S 1), (L 1), (Call resolvePath), (I32Const 1), (S 2), (whileLoop [(L 2), (I32Const 28), (I32Load 0), I32LeS] [(L 2), (I32Const 28), (I32Load 0), I32Eq, (L 2), (I32Const outBuf), I32Add, (I32Load8U 0), (I32Const 47), I32Eq, I32Or, (If NoResult [(I32Const 24), (I32Load 0), (I32Const outBuf), (L 2), (Call pathCreateDirectory), (S 3)] []), (L 2), (I32Const 1), I32Add, (S 2)]), (L 3), I32Eqz, (L 3), (I32Const errnoExists), I32Eq, I32Or, I32Eqz, (If NoResult [(Seq (strI "Could not create folder '")), (L 1), (Call concat2), (Seq (strI "'.")), (Call concat2), (Call panic), Unreachable] [])]),
     def argsList [I32, I32, I32, I32, (refNull tStr), anyref, I32] ([(I32Const fileBuf), (I32Const (fileBuf + 4)), (Call argsSizesGet), Drop, (I32Const fileBuf), (I32Load 0), (S 0), (I32Const (fileBuf + 16)), (I32Const (fileBuf + 8192)), (Call argsGet), Drop, (Call nil), (S 5), (L 0), (I32Const 1), I32Sub, (S 1), (whileLoop [(L 1), (I32Const 1), I32GeS] [(L 1), (I32Const 4), I32Mul, (I32Const (fileBuf + 16)), I32Add, (I32Load 0), (S 2), (I32Const 0), (S 3), (whileLoop [(L 2), (L 3), I32Add, (I32Load8U 0), (I32Const 0), I32Ne] [(L 3), (I32Const 1), I32Add, (S 3)]), (L 3), (ArrayNewDefault tStr), (S 4), (I32Const 0), (S 6), (whileLoop [(L 6), (L 3), I32LtS] [(L 4), (L 6), (L 2), (L 6), I32Add, (I32Load8U 0), (ArraySet tStr), (L 6), (I32Const 1), I32Add, (S 6)]), (L 4), (L 5), (Call cons), (S 5), (L 1), (I32Const 1), I32Sub, (S 1)]), (L 5)]),
     def utf8Len [] [(L 0), (I32Const 128), I32LtU, (If NoResult [(I32Const 1), Return] []), (L 0), (I32Const 224), I32LtU, (If NoResult [(I32Const 2), Return] []), (L 0), (I32Const 240), I32LtU, (If NoResult [(I32Const 3), Return] []), (I32Const 4)],
     def utf8Decode [I32, I32, I32] [(L 0), (L 1), (ArrayGetU tStr), (Call utf8Len), (S 2), (L 2), (I32Const 1), I32Eq, (If NoResult [(L 0), (L 1), (ArrayGetU tStr), Return] []), (L 0), (L 1), (ArrayGetU tStr), (I32Const 255), (L 2), (I32Const 1), I32Add, I32ShrU, I32And, (S 3), (I32Const 1), (S 4), (whileLoop [(L 4), (L 2), I32LtS, (L 1), (L 4), I32Add, (L 0), ArrayLen, I32LtS, I32And] [(L 3), (I32Const 6), I32Shl, (L 0), (L 1), (L 4), I32Add, (ArrayGetU tStr), (I32Const 63), I32And, I32Or, (S 3), (L 4), (I32Const 1), I32Add, (S 4)]), (L 3)],
@@ -504,6 +510,7 @@ WasmRuntime = module where [
     def (impl "Console.printError") [] ((worldArg 1) ++ [(I32Const 2), (Seq (arg 0)), (Call strOf), (Call writeStr), (I32Const 2), (Seq (strI "\n")), (Call writeStr)] ++ world),
     def (impl "File.writeBytes") [] ((worldArg 2) ++ (arg 0) ++ [(Seq (arg 1)), (Call writeBytes)] ++ world),
     def (impl "File.list") [] ((worldArg 2) ++ (continueWith 1 [(Seq (arg 0)), (Call listFiles)])),
+    def (impl "File.createFolder") [] ((worldArg 1) ++ (arg 0) ++ [(Call createFolder)] ++ world),
     def (impl "Process.args") [] ((worldArg 1) ++ (continueWith 0 [(Call argsList)])),
     def (impl "Process.exit") [] ((worldArg 1) ++ [(Seq (arg 0)), (Call intOf), I32WrapI64, (Call procExit)] ++ world),
     def (impl "Float.toBytes") [I64, anyref, I32] ([(Seq (arg 0)), (Call floatOf), I64ReinterpretF64, (S 1), (Call nil), (S 2), (I32Const 7), (S 3), (whileLoop [(L 3), (I32Const 0), I32GeS] [(L 1), (L 3), I64ExtendI32U, (I64Const 8), I64Mul, I64ShrU, (I64Const 255), I64And, (Call mkInt), (L 2), (Call cons), (S 2), (L 3), (I32Const 1), I32Sub, (S 3)]), (L 2)]),
