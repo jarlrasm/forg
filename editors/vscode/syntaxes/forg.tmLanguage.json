@@ -1,0 +1,67 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "forg",
+  "scopeName": "source.forg",
+  "patterns": [{ "include": "#expression" }],
+  "repository": {
+    "expression": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#keyword" },
+        { "include": "#number" },
+        { "include": "#annotation" },
+        { "include": "#definition" },
+        { "include": "#upper" },
+        { "include": "#operator" }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.number-sign.forg",
+      "match": "#.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.forg",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.forg", "match": "\\\\(u\\{[0-9a-fA-F]+\\}|[nrt\"\\\\{}])" },
+        {
+          "name": "meta.interpolation.forg",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.forg" } },
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.forg" } },
+          "patterns": [{ "include": "#expression" }]
+        }
+      ]
+    },
+    "keyword": {
+      "name": "keyword.control.forg",
+      "match": "\\b(module|where|type|sig|let|in|if|then|else|match|import|exposing|pure|private|implicit|test|try|catch|export|also|wait)\\b"
+    },
+    "number": {
+      "name": "constant.numeric.forg",
+      "match": "\\b[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?\\b"
+    },
+    "annotation": {
+      "match": "(::)\\s*([A-Z][A-Za-z0-9_.]*)",
+      "captures": {
+        "1": { "name": "keyword.operator.type.forg" },
+        "2": { "name": "entity.name.type.forg" }
+      }
+    },
+    "definition": {
+      "match": "^\\s*(?:(?:private|implicit)\\s+)*([a-z][A-Za-z0-9_']*)(?=[^=;\\[\\]]*[^=!<>]=[^=])",
+      "captures": { "1": { "name": "entity.name.function.forg" } }
+    },
+    "upper": {
+      "name": "entity.name.type.forg",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    "operator": {
+      "name": "keyword.operator.forg",
+      "match": "->|\\|>|>>|\\+\\+|&&|\\|\\||==|!=|<=|>=|::|[-+*/%<>!?|=]"
+    }
+  }
+}

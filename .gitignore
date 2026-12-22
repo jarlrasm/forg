@@ -22,3 +22,4 @@ packages
 # forg
 out/
 *.tmp
+editors/vscode/node_modules/

@@ -1308,6 +1308,23 @@ type LanguageServer() =
         let answers = bodies output |> List.map (fun b -> b.Replace(repoRoot.TrimEnd('/'), "<root>")) |> String.concat "\n"
         golden (Path.GetFullPath "tests/lsp/session.out") answers
 
+type EditorSupport() =
+    [<Fact>]
+    member _.``the VS Code grammar highlights the keywords of the parser``() =
+        // arrange
+        let parse = File.ReadAllText "compiler/Parse.forg"
+        let list = Regex.Match(parse, @"keywords = Set\.fromList \[([^\]]*)\]").Groups.[1].Value
+        let parserKeywords = Regex.Matches(list, "\"([a-z]+)\"") |> Seq.map (fun m -> m.Groups.[1].Value) |> Set.ofSeq
+        let grammar = Text.Json.JsonDocument.Parse(File.ReadAllText "editors/vscode/syntaxes/forg.tmLanguage.json")
+
+        // act
+        let pattern = grammar.RootElement.GetProperty("repository").GetProperty("keyword").GetProperty("match").GetString()
+        let grammarKeywords = Regex.Match(pattern, @"\(([a-z|]+)\)").Groups.[1].Value.Split('|') |> Set.ofArray
+
+        // assert
+        Assert.NotEmpty(parserKeywords)
+        Assert.Equal<Set<string>>(parserKeywords, grammarKeywords)
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"

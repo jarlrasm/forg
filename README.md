@@ -106,6 +106,18 @@ dotnet out/dotnet/Main.dll
 wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/HelloWorld.wasm
 ```
 
+### Tools
+
+```bash
+forgc fmt src/Main.forg                 # format in place; --check lists files that would change
+forgc type src/Main.forg:12:8           # the type at line 12, column 8; --json for scripts
+forgc def src/Main.forg:12:8            # where the name there is defined
+forgc symbols src/Main.forg             # the definitions of a file
+forgc lsp -I lib                        # a language server on stdin and stdout
+```
+
+The VS Code extension in [editors/vscode](editors/vscode/README.md) runs `forgc lsp`.
+
 ---
 
 ## A tour in code
@@ -608,6 +620,7 @@ src/                  the bootstrap compiler in F# and the runtime in C#
   Forg.Runtime          (C#) thunks, closures, World graph, scheduler, built-ins
   forg                  the CLI
 compiler/             forgc, the compiler written in forg
+editors/vscode/       VS Code extension: highlighting and the forgc language server
 lib/                  libraries: Parsec, Json, Http, HttpJson
 tests/                golden tests: programs/, errors/, errors-wasm/, servers/
 docs/SPEC.md          the language design and the implementation status

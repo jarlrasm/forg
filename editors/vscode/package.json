@@ -1,0 +1,51 @@
+{
+  "name": "forg",
+  "displayName": "forg",
+  "description": "forg language support: highlighting, and errors, types on hover, go to definition, formatting and symbols from forgc lsp",
+  "version": "0.1.0",
+  "publisher": "forg",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Programming Languages", "Formatters"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "forg",
+        "aliases": ["forg"],
+        "extensions": [".forg"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "forg",
+        "scopeName": "source.forg",
+        "path": "./syntaxes/forg.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "forg",
+      "properties": {
+        "forg.server.command": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["forgc", "lsp"],
+          "description": "The command that starts the language server, with its arguments."
+        },
+        "forg.server.libraries": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Library folders passed to the language server with -I, relative to the workspace folder."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}
