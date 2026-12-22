@@ -1,0 +1,8 @@
+-- TEST CRASHED --------------------------- tests/errors/simulate-page-event.forg
+
+The test "clicks a link that is not there" crashed:
+
+6│   test "clicks a link that is not there" = simulate ["click a"] (Dom.app "#root" app) == []
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+simulate: nothing on the page matches `a` and listens for click.

@@ -183,6 +183,8 @@ type Instr =
     | RefCast of HeapType
     | RefCastNull of HeapType
     | RefI31
+    | AnyConvertExtern
+    | ExternConvertAny
     | I31GetS
     | I31GetU
 
@@ -560,6 +562,8 @@ let rec private instr (w: Writer) (i: Instr) =
     | RefI31 -> gc w 28
     | I31GetS -> gc w 29
     | I31GetU -> gc w 30
+    | AnyConvertExtern -> gc w 26
+    | ExternConvertAny -> gc w 27
 
 let private section (out: Writer) (id: byte) (build: Writer -> unit) =
     let w = Writer()

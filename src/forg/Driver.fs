@@ -104,12 +104,16 @@ let private findUse (m: Ast.Module) (name: string) : Span option =
 
     decls m.Decls
 
-let buildWasmOn (host: string option) (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
-    match compileOn Prelude.Wasi host file source with
+let private buildWasmWith (target: Prelude.Target) (host: string option) (file: string) (source: string) (outDir: string) : Result<string * Diagnostic list, Diagnostic list> =
+    match compileOn target host file source with
     | Result.Error ds -> Result.Error ds
     | Result.Ok compiled ->
         try
-            Result.Ok(Backend.Wasm.Codegen.compileFor host compiled.Program outDir, compiled.Warnings)
+            let output =
+                if target = Prelude.Browser then Backend.Wasm.Codegen.compileBrowser compiled.Program outDir
+                else Backend.Wasm.Codegen.compileFor host compiled.Program outDir
+
+            Result.Ok(output, compiled.Warnings)
         with Backend.Wasm.Codegen.NotOnWasm(message, name) ->
             let span =
                 match name with
@@ -133,6 +137,9 @@ let buildWasmOn (host: string option) (file: string) (source: string) (outDir: s
                 :: compiled.Warnings
             )
 
+let buildWasmOn (host: string option) (file: string) (source: string) (outDir: string) =
+    buildWasmWith Prelude.Wasi host file source outDir
+
 let buildWasm (file: string) (source: string) (outDir: string) = buildWasmOn None file source outDir
 
 let buildComponent (file: string) (source: string) (outDir: string) (providers: string list) : Result<string * Diagnostic list, Diagnostic list> =
@@ -155,6 +162,58 @@ let buildComponent (file: string) (source: string) (outDir: string) (providers: 
                 error "NOT AVAILABLE IN A COMPONENT" whole "This program uses something a wasm component does not support yet:" [ Text message ] None
                 :: compiled.Warnings
             )
+
+let buildBrowser (file: string) (source: string) (outDir: string) = buildWasmWith Prelude.Browser None file source outDir
+
+let serve (dir: string) (port: int) =
+    let types =
+        dict [ ".html", "text/html; charset=utf-8"; ".mjs", "text/javascript"; ".js", "text/javascript"; ".wasm", "application/wasm"; ".css", "text/css" ]
+
+    let rec start p tries =
+        let listener = new System.Net.HttpListener()
+        listener.Prefixes.Add(sprintf "http://localhost:%d/" p)
+
+        try
+            listener.Start()
+            Some(listener, p)
+        with :? System.Net.HttpListenerException when tries > 0 ->
+            listener.Close()
+            start (p + 1) (tries - 1)
+
+    match start port 20 with
+    | None ->
+        eprintfn "forg: I could not find a free port from %d." port
+        1
+    | Some(listener, p) ->
+        let root = System.IO.Path.GetFullPath dir
+        printfn "Serving %s at http://localhost:%d/ (stop with Ctrl+C)" root p
+
+        while true do
+            let ctx = listener.GetContext()
+            let path = System.Uri.UnescapeDataString(ctx.Request.Url.AbsolutePath).TrimStart('/')
+            let path = if path = "" then "index.html" else path
+            let full = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, path))
+
+            try
+                if full.StartsWith(root + string System.IO.Path.DirectorySeparatorChar) && System.IO.File.Exists full then
+                    let bytes = System.IO.File.ReadAllBytes full
+
+                    ctx.Response.ContentType <-
+                        match types.TryGetValue(System.IO.Path.GetExtension full) with
+                        | true, t -> t
+                        | _ -> "application/octet-stream"
+
+                    ctx.Response.Headers["Cache-Control"] <- "no-store"
+                    ctx.Response.ContentLength64 <- int64 bytes.Length
+                    ctx.Response.OutputStream.Write(bytes)
+                else
+                    ctx.Response.StatusCode <- 404
+
+                ctx.Response.Close()
+            with _ ->
+                ()
+
+        0
 
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with

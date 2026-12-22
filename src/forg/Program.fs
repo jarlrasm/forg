@@ -10,8 +10,9 @@ let private usage =
 Usage:
   forg check <file.forg> [--target dotnet|wasm|browser] [--host wasmtime|node]
                                           type check a file for a target (default: dotnet)
-  forg build <file.forg> [-o <dir>] [--target dotnet|wasm] [--host wasmtime|node]
-                                          compile to <dir>/<Module>.dll or .wasm (default: ./out)
+  forg build <file.forg> [-o <dir>] [--target dotnet|wasm|browser] [--host wasmtime|node]
+                                          compile to <dir>/<Module>.dll or .wasm (default: ./out);
+                                          for the browser also <Module>.mjs and index.html
   forg build <file.forg> --target wasm --component [--with <Other.wasm>]...
                                           compile to a wasm component, with <Module>.wit for its exports;
                                           --with composes it with components that export what it imports
@@ -20,8 +21,8 @@ Usage:
                                           print the whole program after imports are resolved
   forg types <file.forg>                  print the type of every top-level definition
   forg core <file.forg> [--strict]        print the program in the core language, before optimisation
-  forg run <file.forg> [--dump-graph] [--target dotnet|wasm] [--host wasmtime|node]
-                                          compile and run
+  forg run <file.forg> [--dump-graph] [--target dotnet|wasm|browser] [--host wasmtime|node] [--port <n>]
+                                          compile and run; for the browser, serve the page on localhost
 
 Options for all commands:
   -I <folder>                             also look for imported modules in <folder> (FORG_PATH works too)
@@ -30,6 +31,7 @@ Options for all commands:
 Run a built program with: dotnet <dir>/<Module>.dll
                       or: wasmtime run -W gc=y,function-references=y,tail-call=y --dir . <dir>/<Module>.wasm
                       or: node <dir>/<Module>.mjs
+                      or (browser): serve <dir> over http and open index.html
 """
 
 let private useColor () =
@@ -169,12 +171,13 @@ let main argv =
         | Error message, _ ->
             eprintfn "%s" message
             1
-        | Ok Prelude.Browser, _ ->
-            eprintfn "forg: There is no backend for the browser yet. Use `forg check --target browser` to check a program for it."
-            1
         | _, None -> 1
         | Ok target, Some source ->
-            let wasm = target = Prelude.Wasi
+            let build =
+                match target with
+                | Prelude.Wasi -> Driver.buildWasmOn (hostOption rest)
+                | Prelude.Browser -> Driver.buildBrowser
+                | Prelude.DotNet -> Driver.build
 
             let rec providers =
                 function
@@ -182,12 +185,13 @@ let main argv =
                 | _ :: tl -> providers tl
                 | [] -> []
 
-            let builder =
-                if wasm && List.contains "--component" rest then fun f s o -> Driver.buildComponent f s o (providers rest)
-                elif wasm then Driver.buildWasmOn (hostOption rest)
-                else Driver.build
+            let build =
+                if target = Prelude.Wasi && List.contains "--component" rest then
+                    fun f s o -> Driver.buildComponent f s o (providers rest)
+                else
+                    build
 
-            match builder file source outDir with
+            match build file source outDir with
             | Ok(output, warnings) ->
                 printDiagnostics file source warnings
                 printfn "Built %s" output
@@ -202,7 +206,7 @@ let main argv =
 
         let rec others =
             function
-            | ("--target" | "--host") :: _ :: tl -> others tl
+            | ("--target" | "--host" | "--port") :: _ :: tl -> others tl
             | "--dump-graph" :: tl -> others tl
             | a :: tl -> a :: others tl
             | [] -> []
@@ -211,10 +215,23 @@ let main argv =
         | Error message, _ ->
             eprintfn "%s" message
             1
-        | Ok Prelude.Browser, _ ->
-            eprintfn "forg: There is no backend for the browser yet. Use `forg check --target browser` to check a program for it."
-            1
         | _, None -> 1
+        | Ok Prelude.Browser, Some source ->
+            let outDir = Path.Combine(Path.GetTempPath(), "forg-run", Path.GetFileNameWithoutExtension(file) + "-browser-" + string (abs (hash (Path.GetFullPath file))))
+
+            match Driver.buildBrowser file source outDir with
+            | Ok(_, warnings) ->
+                printDiagnostics file source warnings
+
+                let port =
+                    option "--port" rest
+                    |> Option.bind (fun p ->
+                        match Int32.TryParse p with
+                        | true, n -> Some n
+                        | _ -> None)
+
+                Driver.serve outDir (defaultArg port 8000)
+            | Error ds -> report file source ds
         | Ok target, Some source ->
             let dumpGraph = List.contains "--dump-graph" rest
             let wasm = target = Prelude.Wasi

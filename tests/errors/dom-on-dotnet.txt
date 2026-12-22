@@ -1,0 +1,29 @@
+-- NOT ON THIS TARGET --------------------------- tests/errors/dom-on-dotnet.forg
+
+`Html.p` does not exist on the `dotnet` target:
+
+2│   view n::Int = Html.p [] [Html.text "{n}"];
+                   ^^^^^^
+
+It only exists on: browser.
+
+Everything in the core library works on every target, but this one needs
+something that not every platform has.
+
+Hint: Use only core builtins in code meant for every target, or pass the effect
+in from target-specific code.
+
+-- NOT ON THIS TARGET --------------------------- tests/errors/dom-on-dotnet.forg
+
+`Dom.app` does not exist on the `dotnet` target:
+
+3│   main world::World = Dom.app "#root" (msgs -> Dom.render (List.map view msgs)) world
+                         ^^^^^^^
+
+It only exists on: browser.
+
+Everything in the core library works on every target, but this one needs
+something that not every platform has.
+
+Hint: Use only core builtins in code meant for every target, or pass the effect
+in from target-specific code.

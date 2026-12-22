@@ -653,6 +653,15 @@ Eval = module where [
         _ -> ret nil
       ]);
 
+  private lazyScan f::Value acc::Value xs::Value = delayed (scanRest f acc xs) |> map (tail -> cons acc tail);
+
+  private scanRest f::Value acc::Value xs::Value =
+    whnf xs |> andThen (d ->
+      match d [
+        VData 1 _ [h, t] _ -> delayed (call f h |> andThen (g -> call g acc)) |> andThen (next -> lazyScan f next t);
+        _ -> ret nil
+      ]);
+
   private foldlV f::Value acc::Value xs::Value =
     whnf xs |> andThen (d ->
       match d [
@@ -746,6 +755,7 @@ Eval = module where [
       "String.slice" -> int a |> andThen (x -> int b |> andThen (y -> str c |> map (t -> VStr (String.slice x y t))));
       "String.replace" -> str a |> andThen (x -> str b |> andThen (y -> str c |> map (t -> VStr (String.replace x y t))));
       "List.foldl" -> foldlV a b c;
+      "List.scan" -> lazyScan a b c;
       "Ref.new" -> withResult c b (sim::Sim -> newRef a |> map (r -> Util.pair (Util.pair Nothing r) sim));
       "Ref.read" -> withResult c b (sim::Sim -> refOf a |> andThen readRef |> map (v -> Util.pair (Util.pair Nothing v) sim));
       "Ref.write" -> effect c (sim::Sim -> refOf a |> andThen (i -> writeRef i b) |> next (same sim Nothing));

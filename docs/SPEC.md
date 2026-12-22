@@ -818,8 +818,8 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 
 - **The core exists on all targets:** all pure functions (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`,
   `simulate`, `simulateValue`),
-  `Ref.*`, `Time.sleep`, `Console.print` (`console.log` in the browser) and `Console.printError` (stderr,
-  `console.error` in the browser). `Float.toBytes` gives the eight bytes of a floating-point number, least significant
+  `Ref.*`, `Time.sleep` (`setTimeout` in the browser), `Console.print` (`console.log` in the browser) and
+  `Console.printError` (stderr, `console.error` in the browser). `Float.toBytes` gives the eight bytes of a floating-point number, least significant
   first. A program that only uses the core runs everywhere.
 - **Some targets:** Using one of these on a target that lacks it gives the error `NOT ON THIS TARGET`.
 
@@ -829,15 +829,15 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
+| `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
 `Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
-a `wait`. Browser-specific effects
-(`Dom.*`, `Html.*`, `fetch`) go in the second group when they come.
+a `wait`. `Dom.*` and `Html.*` only exist in the browser (§9.4).
 
 `forg check --target <target>` checks for a target (the default is `dotnet`). `wasm` is the same target as `wasi`,
-and `forg build/run --target wasm` checks against it. The browser has no backend yet.
+and `forg build/run --target wasm` checks against it. `forg build --target browser` gives a page (§9.4).
 
 ### 9.2 Import from .NET and WIT
 .NET assemblies and wasm components (WIT) are imported automatically from metadata.
@@ -929,7 +929,7 @@ State = type clicks::Int;
 
 view state::State =
   Html.div [] [
-    Html.text "Clicks: {state.clicks}";
+    Html.text "Clicks: {state.clicks}",
     Html.button [Html.onClick Inc] [Html.text "+"]
   ];
 
@@ -941,10 +941,38 @@ main world::World =
 ```
 
 - `view` and `update` are pure and can be tested at compile time.
-- Events are a lazy list.
-- `Dom.render` is the effect and runs on the main thread.
+- Events are a lazy list: `msgs` gets a new element each time the user does something a handler listens for.
+- `Dom.render` turns the lazy list of views into an `App<msg>`. `Dom.app` is the effect: it finds the root
+  element, shows each view as soon as it can be computed, and changes the page from one view to the next with as
+  few DOM operations as it can.
 - Direct DOM effects (`Dom.query`, `Node.setAttribute` …) exist for special cases. They are serialized as
   mutable foreign objects.
+
+| Built-in | Type |
+|---|---|
+| `Dom.app` | `String -> (List<msg> -> App<msg>) -> World -> World` |
+| `Dom.render` | `List<Html<msg>> -> App<msg>` |
+| `Dom.query` | `String -> (Maybe<Node> -> World -> World) -> World -> World` |
+| `Node.setAttribute` | `Node -> String -> String -> World -> World` |
+| `Html.div`, `Html.span`, `Html.p`, `Html.h1`–`h3`, `Html.button`, `Html.input`, `Html.label`, `Html.ul`, `Html.ol`, `Html.li`, `Html.a`, `Html.section`, `Html.header`, `Html.footer`, `Html.form`, `Html.strong`, `Html.em` | `List<Attr<msg>> -> List<Html<msg>> -> Html<msg>` |
+| `Html.node` | `String -> List<Attr<msg>> -> List<Html<msg>> -> Html<msg>` (any other element) |
+| `Html.text` | `String -> Html<msg>` |
+| `Html.attr` | `String -> String -> Attr<msg>`; `Html.id` and `Html.class` are short forms |
+| `Html.onClick` | `msg -> Attr<msg>` |
+| `Html.onInput` | `(String -> msg) -> Attr<msg>`, given the input's value |
+
+`List.scan f start xs` (core) is `start` followed by each step of `List.foldl`, lazily, so it works on endless lists.
+
+**Testing pages at compile time.** `simulate` takes user actions as its input lines: `click <selector>` and
+`input <selector> <text>`. The selector is a tag name, `#id` or `.class`, and the action goes to the first element in
+document order that matches and listens for the event. Each view becomes a `Render` event with its HTML (without
+handlers), and direct DOM effects become `Dom` events (`Dom.query` gives `Nothing` in a simulation):
+
+```
+test "clicks" =
+  simulate ["click button"] (Dom.app "#root" app)
+    == [Render "<div>Clicks: 0<button>+</button></div>", Render "<div>Clicks: 1<button>+</button></div>"];
+```
 
 ### 9.5 Entrypoints
 - `main :: World -> World` is the entrypoint for executable programs, both as a .NET exe and as a WASI command.
@@ -1436,8 +1464,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   closures, data, show, equality, lazy lists, World and WASI I/O.
 - **Representation:** The same as on .NET. Everything is `anyref`, thunks and closures are GC structs, and strings
   are UTF-8 arrays.
-- **Effects** run one at a time in the order they are put on World, as `simulate` does, but for real. This is a
-  valid schedule under the semantics in §5, because barriers and data dependencies are always respected.
+- **Effects** form a graph and overlap; see "Overlap within a branch and on wasmtime" below.
 - **Tests:** All the golden programs, except the .NET import, give identical output on .NET, wasmtime and Node.
   The test suite runs them on both hosts.
 
@@ -1468,11 +1495,9 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   through forgc.
 
 ### Deviations on wasm
-- **No overlap on wasmtime:** Effects do not overlap there, not even asynchronous I/O. On Node, see "JS import, JSPI
-  and Http on Node".
+- **Continuations start when the result is there:** see "Overlap within a branch and on wasmtime".
 - **Not available on wasm:** `import dotnet`, `simulate` and `simulateValue` when the program runs. Compile-time
   tests with `simulate` work, because the compiler runs them. The compiler points to the place in the code.
-- **Not implemented yet:** DOM.
 
 ### WIT import, `export` and components
 - **Exporting:** `Geometry = export module where [ … ] :: GeometryApi` exports the members of the signature, as in
@@ -1998,9 +2023,8 @@ Still different from §9.7 and §9.2:
 ### Deviations in JS import and Http on Node
 - **Types are required** on every JS member, since there is no metadata. TypeScript declarations are not read.
 - **`Int` is `number`** at the boundary for JS import, not `bigint` as for `export` in §9.7.
-- **Overlap** happens between branches and while a branch waits for JS. Effects in the same branch still run one at a
-  time, in the order they are put on the World, and `&` runs the sides one after the other. `Console.readLine` and
-  files still block, because they go through WASI preview 1.
+- **Overlap** happens between branches, within a branch and while a branch waits for JS; see "Overlap within a branch
+  and on wasmtime". Files still block, because they go through WASI preview 1.
 - **The browser:** The glue uses `node:wasi` and only exists for Node. The form of the import is the same for the
   browser.
 - **Port in use:** .NET prints `forg: WebApplication.RunAsync failed: …`, Node prints `Http.serve: Error: listen
@@ -2008,6 +2032,43 @@ Still different from §9.7 and §9.2:
 - **500 on a crash** has the text "Internal Server Error" on Node and an empty body on .NET.
 - **A callback that fails** where JS does not look at the promise (such as `setTimeout`) is only noted as `forg: …` on
   stderr.
+
+### Overlap within a branch and on wasmtime (milestone 5)
+- **The World on wasm** is now a graph, as on .NET (`World.cs`): a barrier node and the nodes put on the World since
+  it. `!` joins them into a new barrier, `before` puts that barrier in front of the next effect, and `&` merges two
+  worlds (each pending node once, and a join of the two barriers if they differ).
+- **Event loop:** `_start` builds the graph of `main world` and then runs a loop on one thread. It runs the nodes whose
+  dependencies are done, in the order they became ready. `Time.sleep` and `Console.readLine` start and stay pending,
+  so independent effects overlap: two `Time.sleep 200` on the same world take 200 ms, also on wasmtime.
+- **One place that blocks:** `poll_oneoff`, with a clock subscription for the nearest sleep and an `fd_read`
+  subscription on stdin while a line is wanted. On wasmtime that is WASI preview 1 itself. On Node the `.mjs` gives an
+  async `poll_oneoff` as `WebAssembly.Suspending`, calls `_start` through `WebAssembly.promising` and reads stdin as a
+  stream, so timers and input keep going while the program waits. The same `.wasm` runs on both hosts.
+- **Continuations:** The continuation of an effect with a result (`Console.readLine`, `File.readText`, `Ref.read` …)
+  runs when the result is there, as a node of its own. Forcing the result therefore never waits. Effects in the
+  continuation that do not use the result start a little later than on .NET, where the continuation gets a promise
+  at once. Barriers and data dependencies are the same.
+- **Mutable objects (§9.3):** Each node runs to the end without being interrupted, so two effects on one `Ref` never
+  overlap, and effects that are ready at the same time run in the order they became ready. No node waits for an
+  effect on the same object that is not ready yet.
+- **`Console.lines`:** Forcing the next line from pure code cannot be suspended, so no other effect starts until the
+  line is there. Sleeps that end meanwhile are still noted.
+- **With `--host node` and JS imports:** JS effects are nodes too. Nodes that run forg code (actions,
+  continuations, JS calls) run on a stack of their own (`forg_run_node` through `WebAssembly.promising`), so a branch
+  that waits for a `Promise` does not stop the loop. A callback from JS builds its graph and runs the loop itself, or
+  waits (suspended) until the stack that already runs the loop has finished its part. If a node fails, the error goes
+  to the nodes after it: a callback's promise is rejected (Http answers 500), and in `main` the program prints
+  `forg: …` and exits with code 1, as before.
+- **forgc:** `compiler/WasmRuntime.forg` and `WasmCodegen.forg` have the same World, loop and `.mjs`, so programs
+  that forgc builds overlap too.
+- **In components:** the `poll_oneoff` shim subscribes one `wasi:io` pollable per subscription
+  (`subscribe-duration` for the clock, `input-stream.subscribe` for stdin) and waits with `wasi:io/poll.poll`;
+  `clock_time_get` is `wasi:clocks/monotonic-clock.now`. Effects from WIT imports are nodes like JS imports, and the
+  exports run their effect through the same loop.
+- **What remains for WASI 0.3:** Files are read and written synchronously, and on wasmtime only sleeps and stdin
+  overlap. WASI 0.3 async functions and streams would let files, sockets and WIT imports overlap too.
+- **Tests:** `WasmOverlap` checks that two parallel 200 ms sleeps overlap on wasmtime and on Node. All golden
+  programs give the same output on .NET, wasmtime and Node, also when forgc builds them.
 
 ### `before` and evaluating with `!`
 - **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the
@@ -2033,6 +2094,61 @@ Still different from §9.7 and §9.2:
   effect is a type error that points to `wait` (`tests/errors/force-on-world`), so old code cannot lose its order
   without anyone noticing. In a generic function such as `same x = x!`, `x` can still be a World.
 
+### The browser target and DOM (milestone 5)
+- **Commands:** `forg build file.forg --target browser` gives `Module.wasm`, `Module.mjs` (JS glue) and
+  `index.html`, which has `<div id="root">` and loads the glue. `forg run file.forg --target browser [--port n]`
+  builds into a temporary folder, serves it on `http://localhost:8000/` (or the next free port) and prints the URL.
+- **The same backend:** The page uses the wasm backend and its effect graph ("Overlap within a branch and on
+  wasmtime"). The glue gives the module small WASI functions: output goes to `console.log` (stdout) and
+  `console.error` (stderr), line by line, a panic stops the page with `forg: …` on the console, stdin is empty, and
+  `clock_time_get` reads `performance.now()`. `poll_oneoff` is async (`WebAssembly.Suspending`, with `_start` run
+  through `WebAssembly.promising`) and waits with `setTimeout`, so `Time.sleep` waits without blocking the page and
+  independent sleeps overlap, as on Node. JS import (§9.2) needs `--host node` and is not available in the browser yet.
+- **Effects:** `Dom.app`, `Dom.query` and `Node.setAttribute` are nodes in the effect graph, like the other effectful
+  built-ins: an action that gets the built-in's arguments (`action:domApp`, `action:domQuery`,
+  `action:nodeSetAttribute`). `Dom.app` finds the root, makes the app and asks the page to show it; the page calls
+  `step` in a microtask, so the first view is shown while other effects of `main` still wait (for example a
+  `Time.sleep`).
+- **Values:** `Html` is `Element tag attrs children` or `Text s`, and `Attr` is `Attr name value`, `On event msg` or
+  `OnValue event f`. The .NET runtime (`src/Forg.Runtime/Dom.cs`) and the wasm runtime
+  (`src/Forg.Backend.Wasm/Dom.fs`) use the same shapes. A DOM node is an `externref` from the page, held as an
+  `anyref`; `show` gives `<node>`.
+- **The virtual DOM:** The runtime keeps the shown tree: for each node the view it came from, the DOM node and its
+  children. A new view is compared with it: the same tag keeps the node, attributes are set or removed when they
+  differ, text is changed in place, children are compared by position, extra ones are added or removed, and anything
+  else is built anew. Each change is one call to a small JS function (`create`, `text`, `setAttr`, `removeAttr`,
+  `setText`, `append`, `replace`, `remove`, `listen`, `unlisten`). Strings go through linear memory as UTF-8.
+  `value` and `checked` are also set as properties, so inputs follow the state.
+- **Events:** `Dom.app` keeps a log of messages. The message list reads it by position. A
+  handler appends its message (`dispatch`), and the page then calls `step`, which shows every view that can be
+  computed from the messages so far. When the next view needs a message that has not come yet, forcing the list
+  calls a JS function that throws. The page catches it, and `unwind` marks the thunks that were being evaluated as
+  not evaluated, so the work is done again after the next event. `step` remembers how deep the evaluation was when
+  it started, and `unwind` only resets what came after, so a `main` that waits in `poll_oneoff` at the same time is
+  not touched. Because messages are read by position, nothing is
+  lost or repeated, also when a view needs more than one new message (for example after `List.filter`).
+- **Tests:** `tests/browser/*.forg` are built for the browser and run in Node with a small fake DOM
+  (`tests/browser/harness.mjs`). The harness performs the actions in `<name>.events` and prints the page and the
+  number of new DOM nodes after each one, so the golden files show that views are patched rather than rebuilt.
+  Programs in `tests/programs` that only use the core give the same console output in a page (`parallel.forg` and
+  `callbacks.forg` sleep there). `clock.forg` shows a page while two sleeps overlap.
+  The counter and todo apps were also checked by hand in a browser with `forg run --target browser`.
+
+### Deviations for the browser
+- **JSPI:** `Time.sleep` needs a browser with JS promise integration (`WebAssembly.Suspending`). Without it the
+  program runs, and a `Time.sleep` stops it with an error on the console.
+- **Messages from handlers are not graph nodes:** `step` and `dispatch` run directly from the event handler, not as
+  nodes in the loop. They only evaluate views (pure code) and change the DOM, so they need nothing from the loop, and
+  they run while `main` waits in `poll_oneoff`. Forcing the message list happens in pure code, which cannot be
+  suspended (as for `Console.lines`), so the throw, `unwind` and retry stay. A view cannot start effects, so there is
+  nothing yet that would need a handler to wake the loop.
+- **Few events:** Only `click` and `input` have handlers (`Html.onClick`, `Html.onInput`).
+- **Children by position:** There are no keys, so inserting at the front of a list changes every item after it.
+- **Messages are kept** in the log until the message list has read them.
+- **forgc:** The self-hosted compiler knows the types of `Dom.*` and `Html.*` (from the generated prelude), but has no
+  browser target, and its evaluator does not run them, so compile-time tests of pages only run in the F# compiler. `ForgcErrors` leaves such tests out.
+  `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
+
 The milestones:
 
 1. **Vertical slice to .NET:** parser, HM types, records, sum types, match, generics, lambdas, World runtime with
@@ -2043,6 +2159,6 @@ The milestones:
    `lib/Json` and `lib/Http` for `dotnet`.
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
    floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
-   `lib/Http` on Node, WIT import, `export` and wasm components. Remaining: overlap within a branch and on wasmtime
-   (WASI 0.3) and DOM.
+   `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
+   `poll_oneoff`, and the browser target with DOM. Remaining: WASI 0.3 async.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.

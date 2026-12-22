@@ -1,0 +1,15 @@
+<body><div id="root" title="todo"><div><input id="draft" value=""></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul></ul></div></div></body> (9 new nodes)
+> input #draft milk
+<body><div id="root" title="todo"><div><input id="draft" value="milk"></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul></ul></div></div></body> (0 new nodes)
+> click #add
+<body><div id="root" title="todo"><div><input id="draft" value=""></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul><li>milk</li></ul></div></div></body> (2 new nodes)
+> click #noop
+<body><div id="root" title="todo"><div><input id="draft" value=""></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul><li>milk</li></ul></div></div></body> (0 new nodes)
+> click #noop
+<body><div id="root" title="todo"><div><input id="draft" value=""></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul><li>milk</li></ul></div></div></body> (0 new nodes)
+> input #draft eggs
+<body><div id="root" title="todo"><div><input id="draft" value="eggs"></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul><li>milk</li></ul></div></div></body> (0 new nodes)
+> click #add
+<body><div id="root" title="todo"><div><input id="draft" value=""></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul><li>milk</li><li>eggs</li></ul></div></div></body> (2 new nodes)
+> click #clear
+<body><div id="root" title="todo"><div><input id="draft" value=""></input><button id="add">Add</button><button id="clear">Clear</button><button id="noop">Nothing</button><ul></ul></div></div></body> (0 new nodes)

@@ -1,0 +1,12 @@
+starting
+<body><div id="root"><div id="counter"><h1>Hello, world!</h1><p class="clicks">Clicks: 0</p><button id="dec">-</button><button id="inc">+</button><input value="world"></input><span></span></div></div></body> (11 new nodes)
+> click #inc
+<body><div id="root"><div id="counter"><h1>Hello, world!</h1><p class="clicks">Clicks: 1</p><button id="dec">-</button><button id="inc">+</button><input value="world"></input><span></span></div></div></body> (0 new nodes)
+> click #inc
+<body><div id="root"><div id="counter"><h1>Hello, world!</h1><p class="clicks">Clicks: 2</p><button id="dec">-</button><button id="inc">+</button><input value="world"></input><span></span></div></div></body> (0 new nodes)
+> click #inc
+<body><div id="root"><div id="counter"><h1>Hello, world!</h1><p class="clicks">Clicks: 3</p><button id="dec">-</button><button id="inc">+</button><input value="world"></input><p>That is a lot of clicks.</p></div></div></body> (2 new nodes)
+> click #dec
+<body><div id="root"><div id="counter"><h1>Hello, world!</h1><p class="clicks">Clicks: 2</p><button id="dec">-</button><button id="inc">+</button><input value="world"></input><span></span></div></div></body> (1 new nodes)
+> input input Ada
+<body><div id="root"><div id="counter"><h1>Hello, Ada!</h1><p class="clicks">Clicks: 2</p><button id="dec">-</button><button id="inc">+</button><input value="Ada"></input><span></span></div></div></body> (0 new nodes)

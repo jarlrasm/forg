@@ -1,0 +1,7 @@
+input #draft milk
+click #add
+click #noop
+click #noop
+input #draft eggs
+click #add
+click #clear

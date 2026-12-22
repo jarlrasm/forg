@@ -1,0 +1,7 @@
+# target: browser
+SimulatePageEvent = module where [
+  Msg = type | Inc;
+  view n::Int = Html.button [Html.onClick Inc] [Html.text "{n}"];
+  app msgs::List<Msg> = Dom.render (List.scan (m n -> n + 1) 0 msgs |> List.map view);
+  test "clicks a link that is not there" = simulate ["click a"] (Dom.app "#root" app) == []
+]

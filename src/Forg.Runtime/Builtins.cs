@@ -145,9 +145,10 @@ public static class Builtins
         ["List.take"] = Fn.Of((n, xs) => Take(Int(n), xs)),
         ["List.cons"] = Fn.Of((x, xs) => Data.Cons(x, xs)),
         ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate(Prims.IntOf(0), Prims.Add)),
+        ["List.scan"] = Fn.Of((f, acc, xs) => Scan(f, acc, xs)),
     };
 
-    private static readonly Dictionary<string, object> TargetOnly = new()
+    private static readonly Dictionary<string, object> TargetOnly = WithHtmlElements(new()
     {
         ["Console.readLine"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.readLine",
             () => Console.In.ReadLine() ?? "",
@@ -237,7 +238,55 @@ public static class Builtins
                 Environment.Exit((int)Int(code));
             },
             sim => Simulation.Exit(Int(code)))),
-    };
+
+        ["Dom.app"] = Fn.Of((selector, app, w) => Effects.Do(w, "Dom.app",
+            () => throw NotInBrowser("Dom.app"),
+            sim =>
+            {
+                Dom.Simulate(sim, selector, app);
+                return null;
+            })),
+        ["Dom.render"] = Fn.Of(views => Dom.App(views)),
+        ["Dom.query"] = Fn.Of((selector, k, w) => Effects.WithResult(w, "Dom.query",
+            () => throw NotInBrowser("Dom.query"),
+            sim => (Simulation.Dom($"query {Str(selector)}"), Data.Nothing),
+            k)),
+        ["Node.setAttribute"] = Fn.Of((node, name, value, w) => Effects.Do(w, "Node.setAttribute",
+            () => throw NotInBrowser("Node.setAttribute"),
+            sim => Simulation.Dom($"setAttribute {Str(name)} {Str(value)}"), F(node))),
+        ["Html.text"] = Fn.Of(s => Dom.Text(s)),
+        ["Html.node"] = Fn.Of((tag, attrs, children) => Dom.Element(tag, attrs, children)),
+        ["Html.attr"] = Fn.Of((name, value) => Dom.Attr(name, value)),
+        ["Html.id"] = Fn.Of(value => Dom.Attr("id", value)),
+        ["Html.class"] = Fn.Of(value => Dom.Attr("class", value)),
+        ["Html.onClick"] = Fn.Of(msg => Dom.On("click", msg)),
+        ["Html.onInput"] = Fn.Of(f => Dom.OnValue("input", f)),
+    });
+
+    private static string[] HtmlElements =>
+    [
+        "div", "span", "p", "h1", "h2", "h3", "button", "input", "label", "ul", "ol", "li", "a", "section",
+        "header", "footer", "form", "strong", "em"
+    ];
+
+    private static Dictionary<string, object> WithHtmlElements(Dictionary<string, object> table)
+    {
+        foreach (var e in HtmlElements)
+            table["Html." + e] = Fn.Of((attrs, children) => Dom.Element(e, attrs, children));
+        return table;
+    }
+
+    private static ForgRuntimeException NotInBrowser(string name) =>
+        new($"`{name}` only runs in the browser (build with --target browser).");
+
+    private static object Scan(object f, object acc, object xs) =>
+        Data.Cons(acc, new Thunk(_ =>
+        {
+            var d = (Data)F(xs);
+            if (d.Tag == 0) return Data.Nil;
+            var head = d[0];
+            return Scan(f, new Thunk(_ => Fn.Call(Fn.Call(f, head), acc)), d[1]);
+        }));
 
     private static byte[] ByteArray(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
 

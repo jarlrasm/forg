@@ -3,7 +3,7 @@ WasmCodegen = module where [
   import Core exposing [ CExpr; CPat ];
   import Strictness;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType; CompType ];
-  import WasmLib exposing [ Decl; Def; L; S; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tPartial; tLimbs; tBig; tImpl; a ];
+  import WasmLib exposing [ Decl; Def; L; S; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tPartial; tLimbs; tBig; tImpl; tNodeList; a ];
   import WasmRuntime;
 
   Location = type | Arg | EnvSlot Int | Local Int;
@@ -602,11 +602,24 @@ WasmCodegen = module where [
   private runtimeGlobals = [
     ({ globalType = I64, globalMutable = True, init = [I64Const 0] } :: Wasm.Global),
     ({ globalType = WasmLib.mag, globalMutable = True, init = [RefNull (Idx tLimbs)] } :: Wasm.Global),
-    ({ globalType = a, globalMutable = True, init = [RefNull Any] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = Wasm.refNull tEnv, globalMutable = True, init = [RefNull (Idx tEnv)] } :: Wasm.Global),
-    ({ globalType = Wasm.refNull tEnv, globalMutable = True, init = [RefNull (Idx tEnv)] } :: Wasm.Global)
+    ({ globalType = Wasm.refNull tEnv, globalMutable = True, init = [RefNull (Idx tEnv)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = WasmLib.str, globalMutable = True, init = [RefNull (Idx tStr)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = WasmLib.str, globalMutable = True, init = [RefNull (Idx tStr)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
   ];
 
   private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);
@@ -659,7 +672,7 @@ WasmCodegen = module where [
               ]) (Util.zip p.globals bodies)
             |> andThen (globalInit -> get |> map (s::Cg ->
               WasmRuntime.init ++ builtinInit ++ Util.concatMap (i -> i) (List.reverse s.constantInits) ++ globalInit
-                ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), GlobalGet WasmRuntime.worldGlobal, Call WasmRuntime.apply, Call WasmRuntime.force, Drop]))) in
+                ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld]))) in
     match run initCode s2 [
       Out code s3 ->
         let runtimeBodies = List.foldl (d::Def acc -> Map.insert d.defIndex d acc) Map.empty runtimeDefs.first in
@@ -696,5 +709,5 @@ WasmCodegen = module where [
   private declName d::Decl = match d [ WasmLib.FnDecl _ n _ _ -> n; WasmLib.TypedDecl _ n _ -> n; WasmLib.ImportDecl _ _ n _ _ -> n ];
 
   nodeRunner wasmFile::String =
-    "import \{ readFile } from 'node:fs/promises';\nimport \{ WASI } from 'node:wasi';\nimport process from 'node:process';\n\nconst wasi = new WASI(\{ version: 'preview1', args: process.argv.slice(1), env: process.env, preopens: \{ '.': '.' }, returnOnExit: true });\nconst module = await WebAssembly.compile(await readFile(new URL('./{wasmFile}', import.meta.url)));\nconst instance = await WebAssembly.instantiate(module, wasi.getImportObject());\nprocess.exitCode = wasi.start(instance);\n"
+    "import \{ readFile } from 'node:fs/promises';\nimport \{ WASI } from 'node:wasi';\nimport process from 'node:process';\n\nconst wasi = new WASI(\{ version: 'preview1', args: process.argv.slice(1), env: process.env, preopens: \{ '.': '.' }, returnOnExit: false });\nlet memory;\nconst input = \{ chunks: [], eof: false, started: false };\nconst wakers = new Set();\nconst wakeAll = () => \{ const ws = [...wakers]; wakers.clear(); for (const w of ws) w(); };\nconst inputReady = () => input.chunks.length > 0 || input.eof;\nconst startInput = () => \{\n  if (input.started) return;\n  input.started = true;\n  process.stdin.on('data', c => \{ input.chunks.push(c); wakeAll(); });\n  process.stdin.on('end', () => \{ input.eof = true; wakeAll(); });\n  process.stdin.on('error', () => \{ input.eof = true; wakeAll(); });\n};\n\nconst asyncHost = (p1, memory) => \{\n  const fdRead = p1.fd_read;\n  const readStdin = (iovs, iovsLen, nread) => \{\n    startInput();\n    const view = new DataView(memory().buffer);\n    let n = 0;\n    for (let i = 0; i < iovsLen && input.chunks.length > 0; i++) \{\n      const ptr = view.getUint32(iovs + 8 * i, true), len = view.getUint32(iovs + 8 * i + 4, true);\n      let off = 0;\n      while (off < len && input.chunks.length > 0) \{\n        const c = input.chunks[0], k = Math.min(len - off, c.length);\n        new Uint8Array(memory().buffer, ptr + off, k).set(c.subarray(0, k));\n        off += k;\n        n += k;\n        if (k === c.length) input.chunks.shift(); else input.chunks[0] = c.subarray(k);\n      }\n    }\n    if (n === 0 && !input.eof) return 6;\n    view.setUint32(nread, n, true);\n    return 0;\n  };\n  const poll = async (subs, events, count, neventsPtr) => \{\n    let view = new DataView(memory().buffer);\n    const start = process.hrtime.bigint();\n    const parsed = [];\n    for (let i = 0; i < count; i++) \{\n      const at = subs + 48 * i;\n      const userdata = view.getBigUint64(at, true), tag = view.getUint8(at + 8);\n      if (tag === 0) \{\n        const timeout = view.getBigUint64(at + 24, true), abs = (view.getUint16(at + 40, true) & 1) !== 0;\n        parsed.push(\{ userdata, tag, deadline: abs ? timeout : start + timeout });\n      } else \{\n        const fd = view.getUint32(at + 16, true);\n        if (fd === 0) startInput();\n        parsed.push(\{ userdata, tag, fd });\n      }\n    }\n    const ready = s => s.tag === 0 ? process.hrtime.bigint() >= s.deadline : s.fd !== 0 || inputReady();\n    if (!parsed.some(ready)) \{\n      await new Promise(resolve => \{\n        let timer;\n        const done = () => \{ clearTimeout(timer); wakers.delete(done); resolve(); };\n        const clocks = parsed.filter(s => s.tag === 0).map(s => s.deadline);\n        if (clocks.length > 0) \{\n          const ms = Number(clocks.reduce((a, b) => a < b ? a : b) - process.hrtime.bigint()) / 1e6;\n          timer = setTimeout(done, Math.max(0, Math.ceil(ms)));\n        }\n        wakers.add(done);\n      });\n    }\n    view = new DataView(memory().buffer);\n    let n = 0;\n    for (const s of parsed) \{\n      if (!ready(s)) continue;\n      const at = events + 32 * n++;\n      for (let j = 0; j < 32; j += 4) view.setUint32(at + j, 0, true);\n      view.setBigUint64(at, s.userdata, true);\n      view.setUint8(at + 10, s.tag);\n      if (s.tag !== 0) view.setBigUint64(at + 16, BigInt(input.chunks.reduce((a, c) => a + c.length, 0)), true);\n    }\n    view.setUint32(neventsPtr, n, true);\n    return 0;\n  };\n  return \{\n    ...p1,\n    fd_read: (fd, iovs, iovsLen, nread) => fd === 0 ? readStdin(iovs, iovsLen, nread) : fdRead(fd, iovs, iovsLen, nread),\n    poll_oneoff: new WebAssembly.Suspending(poll)\n  };\n};\n\nconst module = await WebAssembly.compile(await readFile(new URL('./{wasmFile}', import.meta.url)));\nconst instance = await WebAssembly.instantiate(module, \{ wasi_snapshot_preview1: asyncHost(wasi.getImportObject().wasi_snapshot_preview1, () => memory) });\nmemory = instance.exports.memory;\nwasi.finalizeBindings(instance);\nawait WebAssembly.promising(instance.exports._start)();\nprocess.exit(0);\n"
 ]

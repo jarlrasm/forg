@@ -495,11 +495,13 @@ Check = module where [
 
   private eventCtors = [
     sibling "Print" 1, sibling "ReadLine" 0, sibling "ReadFile" 1, sibling "WriteFile" 2, sibling "Sleep" 1, sibling "Barrier" 0,
-    sibling "DotNet" 1, sibling "PrintError" 1, sibling "WriteBytes" 2, sibling "Exit" 1, sibling "ListFiles" 1, sibling "CreateFolder" 1
+    sibling "DotNet" 1, sibling "PrintError" 1, sibling "WriteBytes" 2, sibling "Exit" 1, sibling "ListFiles" 1, sibling "CreateFolder" 1,
+    sibling "Render" 1, sibling "Dom" 1
   ];
 
   private eventFields = [
-    [Types.tString], [], [Types.tString], [Types.tString, Types.tString], [Types.tInt], [], [Types.tString], [Types.tString], [Types.tString, Types.tInt], [Types.tInt], [Types.tString], [Types.tString]
+    [Types.tString], [], [Types.tString], [Types.tString, Types.tString], [Types.tInt], [], [Types.tString], [Types.tString], [Types.tString, Types.tInt], [Types.tInt], [Types.tString], [Types.tString],
+    [Types.tString], [Types.tString]
   ];
 
   private isPreludeFile s::Span = String.startsWith Modules.preludePrefix s.file;

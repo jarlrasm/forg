@@ -587,7 +587,10 @@ let wasiFuncs =
       f "io/streams" "[method]input-stream.blocking-read" [ "self", WBorrow "input-stream"; "len", WU64 ] (Some(WResult(Some(WList WU8), Some streamError)))
       f "cli/exit" "exit" [ "status", WResult(None, None) ] None
       f "clocks/monotonic-clock" "subscribe-duration" [ "when", WU64 ] (Some(WOwn "pollable"))
-      f "io/poll" "[method]pollable.block" [ "self", WBorrow "pollable" ] None ]
+      f "io/poll" "[method]pollable.block" [ "self", WBorrow "pollable" ] None
+      f "io/poll" "poll" [ "in", WList(WBorrow "pollable") ] (Some(WList WU32))
+      f "io/streams" "[method]input-stream.subscribe" [ "self", WBorrow "input-stream" ] (Some(WOwn "pollable"))
+      f "clocks/monotonic-clock" "now" [] (Some WU64) ]
 
 type WasiImports =
     { Instances: (string * int) list
@@ -613,6 +616,7 @@ let importWasi (w: Writer) : WasiImports =
 
     let streamsT = InstanceType()
     streamsT.UseResource("error", errorType)
+    streamsT.UseResource("pollable", pollable)
     streamsT.ExportResource "input-stream" |> ignore
     streamsT.ExportResource "output-stream" |> ignore
     funcsOf "io/streams" streamsT

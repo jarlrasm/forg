@@ -1,0 +1,38 @@
+Todo = module where [
+  Msg = type | Add | Edit String | Clear | Ignore;
+  State = type items::List<String>, draft::String;
+
+  view state::State =
+    Html.div [] [
+      Html.input [Html.id "draft", Html.attr "value" state.draft, Html.onInput Edit] [],
+      Html.button [Html.id "add", Html.onClick Add] [Html.text "Add"],
+      Html.button [Html.id "clear", Html.onClick Clear] [Html.text "Clear"],
+      Html.button [Html.id "noop", Html.onClick Ignore] [Html.text "Nothing"],
+      Html.ul [] (List.map (item -> Html.li [] [Html.text item]) state.items)
+    ];
+
+  update msg::Msg state::State =
+    match msg [
+      Add -> { items = state.items ++ [state.draft], draft = "" };
+      Edit text -> { state | draft = text };
+      Clear -> { state | items = [] };
+      Ignore -> state
+    ];
+
+  useful msg::Msg = match msg [ Ignore -> False; _ -> True ];
+
+  start = { items = [], draft = "" };
+
+  app msgs::List<Msg> = Dom.render (List.scan update start (List.filter useful msgs) |> List.map view);
+
+  main world::World =
+    Dom.query "#root" (found ->
+      match found [
+        Just root -> Node.setAttribute root "title" "todo";
+        Nothing -> Console.print "no root"
+      ]) world
+    wait Dom.app "#root" app;
+
+  test "query" =
+    simulate [] (Dom.query "#root" (found -> Console.print "{found == Nothing}")) == [Dom "query #root", Print "True"]
+]
