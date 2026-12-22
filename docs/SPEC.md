@@ -1249,6 +1249,7 @@ Prioritized early:
   `forgc symbols <file> [--json]` lists the definitions of a file: values, functions, types with their constructors
   or fields, signatures with their members, and tests, each with its line and column. It only parses the file, with
   error recovery, so it also works on a file with errors.
+  `editors/vscode/` is a VS Code extension that starts it.
 - **Visualization of the effect graph:** both static and at run time, with parallelism and barriers. On .NET,
   `FORG_DUMP_GRAPH=1` prints the graph as text on stderr when the program ends, one block per call, and
   `FORG_DUMP_GRAPH=<file>.json` writes it to that file as JSON: `{"calls": [{"id", "label", "nodes": [{"id", "label",
@@ -1960,8 +1961,7 @@ Still different from §9.7 and §9.2:
     (`Ast.exprId`), which `compiler/Number.forg` gives every expression before type checking.
   - `forg types <file>` and `forgc types <file>` print the type of each global name, or the errors. The tests
     compare them for all programs and error tests that do not import from .NET.
-  - **Remaining:** import from .NET. It will come via a reader for .NET metadata written in forg, so that it also
-    works when `forgc` runs on wasm.
+  - Import from .NET came later, with a reader for .NET metadata written in forg (see "Import from .NET in `forgc`").
 - **Lowering and strictness (`compiler/Core.forg`, `compiler/Strictness.forg`):** They produce the same Core program
   as `Forg.Core` and `Forg.Strictness`, with the same variable numbers too. `forg core <file> [--strict]` and
   `forgc core <file> [--strict]` print the program (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), and the tests
@@ -2332,7 +2332,10 @@ The milestones:
    `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
    `poll_oneoff`, the browser target with DOM, and components on WASI 0.3 from `forgc` with sleeps, stdin and files. Remaining:
    file reads that overlap, and Http on WASI 0.3.
-6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.
+6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting. Done: `forgc fmt`, `type`, `def`, `symbols`,
+   `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer and on wasm, and parser
+   recovery. Remaining: the deviations listed in the sections below, a static effect graph and a browser target in
+   `forgc`.
 
 ### Calls: one World and one graph per call from the host
 - **Calls (§5.8):** `main`, every callback from the host and every exported function now start a call with its own
@@ -2422,6 +2425,14 @@ The milestones:
 - **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
   fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.
 
+
+### VS Code extension (milestone 6)
+- **`editors/vscode/`** highlights `.forg` files with a TextMate grammar (`syntaxes/forg.tmLanguage.json`) and starts
+  `forgc lsp` for errors, hover, go to definition, formatting and the outline. `forg.server.command` and
+  `forg.server.libraries` choose the command and the `-I` folders. It is installed with a link into
+  `~/.vscode/extensions` (see its README).
+- **Tests:** `EditorSupport` checks that the grammar highlights every keyword of the parser.
+- **Deviations:** It is not packaged as a `.vsix`, and nothing tests it inside VS Code.
 ### Errors in generated code (milestone 6)
 - Code that a form makes has the span of the whole form, and the pieces the user wrote keep their own spans, so hover
   and go to definition work on them. `Modules` notes where each form was used before it is expanded
