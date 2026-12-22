@@ -123,7 +123,7 @@ WasmCodegen = module where [
   private declareFn name::String ps::List<ValType> rs::List<ValType> =
     get |> andThen (s::Cg ->
       let r = WasmLib.funcType s.types (FuncT ps rs) in
-      modify (x::Cg -> { x | types = r.first }) |> next (declareTyped name r.second));
+      match r.first [ types -> match r.second [ index -> modify (x::Cg -> { x | types = types }) |> next (declareTyped name index) ] ]);
 
   private newGlobal t::ValType init::List<Instr> =
     C (s::Cg -> match s.globalCount [ n -> match List.cons ({ globalType = t, globalMutable = True, init = init } :: Wasm.Global) s.globals [ gs ->

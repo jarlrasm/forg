@@ -30,11 +30,11 @@ Component = module where [
       Func -> byte 1; TypeSort -> byte 3; Instance -> byte 5; ComponentSort -> byte 4
     ];
 
-  private name s::String = Wasm.name (String.replace "%" "" s);
+  name s::String = Wasm.name (String.replace "%" "" s);
 
-  private externName s::String = join (byte 0) (name s);
+  externName s::String = join (byte 0) (name s);
 
-  private vec items::List<Builder> = join (len (List.length items)) (all items);
+  vec items::List<Builder> = join (len (List.length items)) (all items);
 
   Writer = type componentSections::List<Builder>, componentCounts::Map<String, Int>;
 
@@ -57,8 +57,10 @@ Component = module where [
 
   typeDef body::Builder w::Writer = one 7 body TypeSort w;
 
-  importInstance n::String t::InstanceType w::Writer =
-    match typeDef (instanceBytes t) w [
+  importInstance n::String t::InstanceType w::Writer = importInstanceType n (instanceBytes t) w;
+
+  importInstanceType n::String typeBytes::Builder w::Writer =
+    match typeDef typeBytes w [
       Made w2 ti -> one 10 (all [externName n, byte 5, u32 ti]) Instance w2
     ];
 
@@ -81,7 +83,7 @@ Component = module where [
   coreInline items::List<CoreItem> w::Writer =
     one 2 (all [byte 1, vec (List.map (i::CoreItem -> all [name i.itemName, byte (if i.itemSort == CoreMemory then 2 else 0), u32 i.itemIndex]) items)]) CoreInstance w;
 
-  private options memory::Int realloc::Int = all [len 3, byte 0, byte 3, u32 memory, byte 4, u32 realloc];
+  options memory::Int realloc::Int = all [len 3, byte 0, byte 3, u32 memory, byte 4, u32 realloc];
 
   canonLower func::Int memory::Int realloc::Int w::Writer = one 8 (all [byte 1, byte 0, u32 func, options memory realloc]) CoreFunc w;
 
@@ -89,6 +91,10 @@ Component = module where [
     one 8 (all [byte 0, byte 0, u32 coreFunc, options memory realloc, u32 typeIndex]) Func w;
 
   resourceDrop typeIndex::Int w::Writer = one 8 (all [byte 3, u32 typeIndex]) CoreFunc w;
+
+  canon body::Builder w::Writer = one 8 body CoreFunc w;
+
+  canonFunc body::Builder w::Writer = one 8 body Func w;
 
   inlineInstance items::List<CoreItem> w::Writer =
     one 5 (all [byte 1, vec (List.map (i::CoreItem -> all [externName i.itemName, sortBytes i.itemSort, u32 i.itemIndex]) items)]) Instance w;
@@ -263,7 +269,7 @@ Component = module where [
       _ -> Util.pair [] []
     ];
 
-  private iface n::String = "wasi:" ++ n ++ wasiVersion;
+  iface n::String = "wasi:" ++ n ++ wasiVersion;
 
   private funcsOf n::String t::InstanceType =
     List.foldl (wf::WasiFunc acc -> funcIn wf.wasiFunc acc) t (List.filter (wf::WasiFunc -> wf.wasiInterface == iface n) wasiFuncs);
@@ -303,15 +309,15 @@ Component = module where [
 
   private chunkSize = 4096;
 
-  private funcType ps::List<ValType> rs::List<ValType> = Wasm.FuncT ps rs;
+  funcType ps::List<ValType> rs::List<ValType> = Wasm.FuncT ps rs;
 
-  private moduleOf types::List<CompType> imports::List<Wasm.Import> functions::List<Wasm.Function> globals::List<Wasm.Global> pages::Int memoryImport::Bool exports::List<Util.Pair<String, Int>> =
+  moduleOf types::List<CompType> imports::List<Wasm.Import> functions::List<Wasm.Function> globals::List<Wasm.Global> pages::Int memoryImport::Bool exports::List<Util.Pair<String, Int>> =
     Wasm.encode ({
       types = types, recGroupSize = 0, imports = imports, functions = functions, globals = globals,
       memoryPages = pages, memoryImport = memoryImport, data = [], exports = exports, declared = []
     } :: Wasm.Module);
 
-  private fn n::String t::Int locals::List<ValType> body::List<Instr> = ({ functionName = n, functionType = t, locals = locals, body = body } :: Wasm.Function);
+  fn n::String t::Int locals::List<ValType> body::List<Instr> = ({ functionName = n, functionType = t, locals = locals, body = body } :: Wasm.Function);
 
   memModule =
     let types = [funcType [I32, I32, I32, I32] [I32], funcType [] [I32], funcType [I32] []] in
@@ -512,7 +518,7 @@ Component = module where [
     match (exportAs ("wasi:cli/run" ++ wasiVersion) Instance runInst w19) [ Made w20 _ -> bytes w20 ]
     ]]]]]]]]]]]]]]]]]]]]]]]];
 
-  private runnerModule =
+  runnerModule =
     moduleOf [funcType [] [], funcType [] [I32]] [({ importModule = "main", importName = "_start", importType = 0 } :: Wasm.Import)]
       [fn "run" 1 [] [Call 0, I32Const 0]] [] 0 False [Util.pair "run" 1];
 

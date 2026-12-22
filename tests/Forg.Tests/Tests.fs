@@ -1971,29 +1971,97 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         [ "barrier"; "bigint"; "calculator"; "collections"; "events"; "floats"; "json"; "multimodule"; "parallel"; "readline"; "strings"; "timeouts"; "unicode"; "wait" ]
         |> List.map (fun n -> [| box n |])
 
+    static member P3Programs =
+        [ "barrier"; "calculator"; "events"; "parallel"; "readline"; "timeouts"; "wait" ]
+        |> List.map (fun n -> [| box n |])
+
+    static member private BuildComponent(file: string, out: string, flags: string list) =
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-I"; dir "programs"; "--target"; "wasm"; "--component"; "-o"; out ] @ flags)).Value
+        Assert.True((code = 0), err)
+        Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne
+
+    static member private RunP3(wasm: string, stdin: string option) =
+        findExe "wasmtime"
+        |> Option.map (fun exe ->
+            let psi = ProcessStartInfo(exe)
+
+            for a in [ "run"; "-S"; "p3"; "-W"; "gc=y,function-references=y,tail-call=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; wasm ] do
+                psi.ArgumentList.Add a
+
+            execute psi stdin)
+
+    static member private Expected(name: string) =
+        let wasiGolden = Path.Combine(dir "programs", name + ".wasi.out")
+        normalize (File.ReadAllText(if File.Exists wasiGolden then wasiGolden else Path.Combine(dir "programs", name + ".out")))
+
+    static member private Input(name: string) =
+        let input = Path.Combine(dir "programs", name + ".in")
+        if File.Exists input then Some(File.ReadAllText input) else None
+
     [<Theory>]
     [<MemberData("ComponentPrograms")>]
     member _.``a program built as a component by forgc prints its golden output on wasmtime``(name: string) =
         // arrange
-        let out = workDir ("forgc-component-" + name)
-        let file = Path.Combine(dir "programs", name + ".forg")
-        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-I"; dir "programs"; "--target"; "wasm"; "--component"; "-o"; out ]).Value
-        Assert.True((code = 0), err)
-        let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne
+        let wasm = Wit.BuildComponent(Path.Combine(dir "programs", name + ".forg"), workDir ("forgc-component-" + name), [])
         validate output wasm
-        let input = Path.Combine(dir "programs", name + ".in")
-        let wasiGolden = Path.Combine(dir "programs", name + ".wasi.out")
-        let expected = if File.Exists wasiGolden then wasiGolden else Path.Combine(dir "programs", name + ".out")
 
         // act
-        let result = runWasm "wasmtime" wasm (if File.Exists input then Some(File.ReadAllText input) else None)
+        let result = runWasm "wasmtime" wasm (Wit.Input name)
 
         // assert
         match result with
         | None -> output.WriteLine "wasmtime is not installed; skipped."
         | Some(stdout, runErr, runCode) ->
             Assert.True((runCode = 0), runErr)
-            Assert.Equal(normalize (File.ReadAllText expected), normalize stdout)
+            Assert.Equal(Wit.Expected name, normalize stdout)
+
+    [<Theory>]
+    [<MemberData("P3Programs")>]
+    member _.``a program built for WASI 0.3 prints its golden output on wasmtime``(name: string) =
+        // arrange
+        let wasm = Wit.BuildComponent(Path.Combine(dir "programs", name + ".forg"), workDir ("forgc-p3-" + name), [ "--p3" ])
+
+        // act
+        let result = Wit.RunP3(wasm, Wit.Input name)
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, runErr, runCode, _) ->
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(Wit.Expected name, normalize stdout)
+
+    [<Fact>]
+    member _.``on WASI 0.3 a sleep ends while a line from stdin is still awaited``() =
+        // arrange
+        let work = workDir "forgc-p3-overlap"
+        let file = Path.Combine(work, "overlap.forg")
+        File.WriteAllText(file, "Overlap = module where [\n  main world::World = world |> (Console.readLine (line -> Console.print \"got {line}\") also (Time.sleep 200 wait Console.print \"tick\"))\n]\n")
+        let wasm = Wit.BuildComponent(file, Path.Combine(work, "bin"), [ "--p3" ])
+
+        match findExe "wasmtime" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some exe ->
+            let psi = ProcessStartInfo(exe)
+
+            for a in [ "run"; "-S"; "p3"; "-W"; "gc=y,function-references=y,tail-call=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; wasm ] do
+                psi.ArgumentList.Add a
+
+            psi.RedirectStandardInput <- true
+            psi.RedirectStandardOutput <- true
+            psi.UseShellExecute <- false
+
+            // act
+            use p = Process.Start psi
+            let first = p.StandardOutput.ReadLine()
+            p.StandardInput.WriteLine "hi"
+            p.StandardInput.Close()
+            let second = p.StandardOutput.ReadLine()
+            p.WaitForExit()
+
+            // assert
+            Assert.Equal("tick", first)
+            Assert.Equal("got hi", second)
 
     [<Fact>]
     member _.``an exported module becomes a component with a WIT file``() =

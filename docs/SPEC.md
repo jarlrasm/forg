@@ -2215,8 +2215,19 @@ Still different from §9.7 and §9.2:
   (`subscribe-duration` for the clock, `input-stream.subscribe` for stdin) and waits with `wasi:io/poll.poll`;
   `clock_time_get` is `wasi:clocks/monotonic-clock.now`. Effects from WIT imports are nodes like JS imports, and the
   exports run their effect through the same loop.
-- **What remains for WASI 0.3:** Files are read and written synchronously, and on wasmtime only sleeps and stdin
-  overlap. WASI 0.3 async functions and streams would let files, sockets and WIT imports overlap too.
+- **WASI 0.3:** `forgc build --target wasm --component --p3` (`compiler/WasiP3.forg`) gives a component on WASI 0.3
+  (`@0.3.0`). It runs with `wasmtime run -S p3 -W component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y`
+  and the usual GC flags. The runtime still calls the preview 1 functions. A second core module gives them over WASI
+  0.3:
+  - `run` is lifted as an async function without a callback (stackful), so the loop may block inside it, and it ends
+    with `task.return`.
+  - Output goes to a `stream<u8>` per file descriptor, given to `wasi:cli/stdout.write-via-stream` the first time, and
+    written with `stream.write`. The writable ends are dropped when the program ends.
+  - Input is read with an async `stream.read` into a buffer of 64 KiB. `poll_oneoff` starts an async
+    `monotonic-clock.wait-for` for the nearest sleep, puts it and the pending read in one waitable set and waits with
+    `waitable-set.wait`. A sleep that is still running when input comes is cancelled with `subtask.cancel`.
+- **What remains for WASI 0.3:** Files are read and written synchronously, and in a component not at all (on 0.2 and
+  0.3). Next are `wasi:filesystem` streams as nodes of the loop, so file reads overlap, and `wasi:http` for `lib/Http`.
 - **Tests:** `WasmOverlap` checks that two parallel 200 ms sleeps overlap on wasmtime and on Node. All golden
   programs give the same output on .NET, wasmtime and Node, also when forgc builds them.
 
@@ -2310,7 +2321,8 @@ The milestones:
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
    floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
    `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
-   `poll_oneoff`, and the browser target with DOM. Remaining: WASI 0.3 async.
+   `poll_oneoff`, the browser target with DOM, and components on WASI 0.3 from `forgc` with sleeps and stdin. Remaining:
+   files and Http on WASI 0.3.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.
 
 ### Calls: one World and one graph per call from the host
