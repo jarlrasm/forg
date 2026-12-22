@@ -1,0 +1,11 @@
+Main = module where [
+  import Extended;
+  import Standard;
+  import Plain;
+
+  main world::World =
+    Console.print (if False then "wrong" else "project") world
+      before Console.print (Extended.text 4)
+      before Console.print (Standard.text 4)
+      before Console.print (Plain.text 4)
+]

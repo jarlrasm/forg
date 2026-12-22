@@ -696,7 +696,28 @@ rules.
 - A syntax gets no World, so it cannot read files. It does not see the types of the code it is given.
 - A syntax that does not finish within its limit is a compile error. There is no runtime code to fall back to.
 - An error points at the user's text and names the syntax that read it. If the generated code is wrong in itself, the
-  error says that the syntax has a bug. `forg expand` prints the result as standard forg.
+  error says that the syntax has a bug. `forgc expand` prints the result as standard forg.
+
+**Seeing what a syntax makes.** `forgc expand <file>` prints a module as standard forg, the way the type checker sees it.
+It does not type-check the module first, so it also works when the generated code is what is wrong.
+
+- A name that the syntax made up is printed with a `'` after it, as many as it takes to be unused in the module. A local
+  name in the module that hides a built-in function the generated code calls gets one too.
+- A name from the module that defines the syntax is printed with the name of that module, like `Symbols.raise`. Such a name can
+  be `private`, or in a module that this one does not import. Then the output is for reading only, and does not compile.
+- Comments and the layout of the original are not kept, and `grammar` is left out.
+
+In a test, `Syntax.expand` gives the same code as text on one line, so its layout does not matter:
+
+```
+test "unless swaps the branches" =
+  Syntax.expand Control.unless "unless ready then wait else go" == Ok "if ready then go else wait";
+```
+
+- The first argument is a function like `grammar`. The text is an expression or definitions, or the source of a language:
+  `Syntax.expand (_ -> Logic.language) "…"`.
+- `Err` has the message if the text cannot be read, or if the syntax refuses it.
+- It only exists while compiling. If the program still needs it when it runs, it is the error `ONLY WHILE COMPILING`.
 
 **What it requires in the compiler:**
 - Every node needs a unique id, because generated nodes can share a position. Done: `compiler/Number.forg` numbers the
@@ -711,13 +732,15 @@ parser as `compiler/Shape.forg`. The compiled parser reads the pieces, and only 
 runs in the evaluator. A quote is a template that the compiler keeps, and the `Code` value only says which template to
 use and what to put in it. `compiler/Template.forg` fills it in. The F# parser does not know quotes, so libraries that
 use them only work with `forgc`.
-`tests/syntax/` has the tests.
+`compiler/Source.forg` prints a syntax tree as forg, and `Extend.compileTime` gives `Syntax.expand` its meaning in the evaluator.
+`tests/syntax/` has the tests. Every forg file in the repository without a grammar is also printed and parsed again, and has
+to give the same syntax tree.
 
 The grammar of a project is loaded and computed once, before the program. Its modules become part of the program, since
 generated code can use them. The `grammar` of a module is called with the result of the one for the project.
 
 **Not implemented yet:**
-- `grammar` in the project file, signing, `expand` and `forg expand`.
+- `grammar` in the project file, and signing.
 - `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
 - A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use

@@ -50,8 +50,9 @@ PartialEval = module where [
       globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc) Map.empty (Util.indexed p.globals)
     } :: St);
 
-  optimize p::Core.Program =
-    let start = startState p in
+  optimize known::Map<String, Value> p::Core.Program =
+    let empty = startState p in
+    let start = { empty | globals = List.foldl (e::Map.Entry<String, Value> acc -> Map.insert e.key e.value acc) empty.globals (Map.toList known) } in
     let globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> -> globalStep p ig acc) (Util.pair (Util.pair [] []) start) (Util.indexed p.globals) in
     let tests = List.foldl (t::Core.Test acc::Util.Pair<List<Diagnostic>, St> -> testStep t acc) (Util.pair [] globals.second) p.tests in
     let testDiagnostics = List.reverse tests.first in
@@ -83,21 +84,7 @@ PartialEval = module where [
       Eval.Stop _ _ -> foldInside e s
     ];
 
-  private hasLambda e::CExpr =
-    match e [
-      Core.CLam _ _ -> True;
-      Core.CApp f a -> hasLambda f || hasLambda a;
-      Core.CLet binds body -> hasLambda body || Util.any (b::Core.Bind -> hasLambda b.bindValue) binds;
-      Core.CCon _ _ _ args -> Util.any hasLambda args;
-      Core.CPrim _ args -> Util.any hasLambda args;
-      Core.CIf c t f -> hasLambda c || hasLambda t || hasLambda f;
-      Core.CMatch x cases -> hasLambda x || Util.any (c::Core.Case -> hasLambda c.caseBody) cases;
-      Core.CField r _ -> hasLambda r;
-      Core.CForce x -> hasLambda x;
-      Core.CUpdate r sets -> hasLambda r || Util.any (u::Core.FieldSet -> hasLambda u.setValue) sets;
-      Core.CConcat parts -> Util.any (p -> match p [ Core.PExpr x -> hasLambda x; _ -> False ]) parts;
-      _ -> False
-    ];
+  private hasLambda e::CExpr = match e [ Core.CLam _ _ -> True; _ -> Util.any hasLambda (Core.children e) ];
 
   private foldAll es::List<CExpr> s::St acc::List<CExpr> =
     match es [

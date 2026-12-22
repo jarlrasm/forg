@@ -1,0 +1,48 @@
+Expand = module where [
+  import Control;
+  import Do;
+  import JsonRecord;
+  import Logic;
+  import Pairs;
+  import Swapped;
+  import Symbols;
+  import Syntax;
+
+  test "a form" = Syntax.expand Control.unless "unless ready then wait else go" == Ok "if ready then go else wait";
+
+  test "a form in a form" =
+    Syntax.expand Control.twice "f (twice (twice 1))" == Ok "f (let x' = let x' = 1 in x' + x' in x' + x')";
+
+  test "a made name does not take a name that is in use" =
+    Syntax.expand Control.twice "twice x'" == Ok "let x'' = x' in x'' + x''";
+
+  test "a local name that hides a built-in function" =
+    Syntax.expand Control.described "show -> described show"
+      == Ok "show' -> match Just show' [ Just n' -> show n' ++ \" \" ++ Control.describe n'; Nothing -> \"\" ]";
+
+  test "an operator" = Syntax.expand Symbols.power "2 * a ** -b" == Ok "Symbols.raise (2 * a) (-b)";
+
+  test "a block" = Syntax.expand Do.notation "do bind [ x <- a; run x ]" == Ok "bind (x' -> match x' [ x -> run x ]) a";
+
+  test "definitions" =
+    Syntax.expand JsonRecord.notation "a = 1; json rekord User [ ]" == Err "I was expecting to see a `record` here.";
+
+  test "a language" = Syntax.expand (_ -> Logic.language) "parent \"Ada\"" == Err "I expected a value or a variable or `if` or `.` here.";
+
+  test "a type and a value" =
+    Syntax.expand Pairs.notation "pair Point; origin = 0" == Ok "Point = type x::Int, y::Int; origin = 0";
+
+  test "several syntaxes" =
+    Syntax.expand (Control.unless >> Control.sum) "unless a then total 1 and 2 else 3" == Ok "if a then 3 else 0 + 1 + 2";
+
+  test "a syntax that refuses" = Syntax.expand Do.notation "do bind [ ]" == Err "A `do` block needs at least one step.";
+
+  test "a grammar with a collision" =
+    Syntax.expand (Control.unless >> Control.unless) "1" == Err "I choose the form from its first word, so each form needs its own.";
+
+  test "a module that defines a syntax" = Syntax.expand Swapped.notation "swapped [1, 2]" == Ok "Swapped.swap [1, 2]";
+
+  shown = Syntax.expand Control.unless "unless a then b else c";
+
+  main world::World = Console.print "{shown}" world
+]

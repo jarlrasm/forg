@@ -15,9 +15,10 @@ Forgc = module where [
   import Metadata;
   import PartialEval;
   import Extend;
+  import Source;
   import Diagnostics exposing [ Diagnostic ];
 
-  Source = type | Source String String;
+  SourceFile = type | SourceFile String String;
 
   Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>;
 
@@ -43,7 +44,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports\n  forgc check <file.forg> [-I <folder>]   type-check a program and run its tests\n  forgc build <file.forg> [-I <folder>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc parse <file.forg> [-I <folder>]   print the syntax tree of a file and the files it imports\n  forgc check <file.forg> [-I <folder>]   type-check a program and run its tests\n  forgc build <file.forg> [-I <folder>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand <file.forg> [-I <folder>]  print a module with its custom syntax expanded to standard forg\n\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
   private start o::Options world::World =
     match o.grammar [
@@ -72,6 +73,16 @@ Forgc = module where [
           Ok text -> Modules.load (extend o) preludeModules o.libraries (platformOf o) grammar o.file text (result ->
             match result [
               Ok loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)));
+              Err p -> report p.second p.first
+            ]);
+          Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w before Process.exit 1
+        ]) world
+    else if o.command == "expand" && o.file != "" then
+      File.readText o.file (r ->
+        match r [
+          Ok text -> Modules.expanded (extend o) preludeModules o.libraries (platformOf o) grammar o.file text (result ->
+            match result [
+              Ok m -> Console.print (Source.moduleText m);
               Err p -> report p.second p.first
             ]);
           Err _ -> w -> Console.printError "forg: I cannot find the file {o.file}" w before Process.exit 1
@@ -195,8 +206,8 @@ Forgc = module where [
   private compileProgram o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check o.target u loaded.program [
       Ok c ->
-        let optimized = PartialEval.optimize (Core.lower c) in
-        match optimized.errors [
+        let optimized = PartialEval.optimize (Extend.compileTime c) (Core.lower c) in
+        match optimized.errors ++ Extend.leftToRun optimized.program [
           [] -> Compiled (Strictness.annotate optimized.program) optimized.warnings (frameworksFor u c.imports);
           errors -> Failed (errors ++ optimized.warnings)
         ];
@@ -294,10 +305,10 @@ Forgc = module where [
 
   private plural n::Int word::String = if n == 1 then "1 {word}" else "{n} {word}s";
 
-  private load libraries::List<String> queue::List<Source> done::Map<String, Ast.Module> sources::Map<String, String> k world::World =
+  private load libraries::List<String> queue::List<SourceFile> done::Map<String, Ast.Module> sources::Map<String, String> k world::World =
     match queue [
       [] -> k ({ modules = done, sources = sources } :: Loaded) world;
-      [Source path text, ...rest] ->
+      [SourceFile path text, ...rest] ->
         if Map.member path done then load libraries rest done sources k world
         else match Parse.parseModule path text [
           Ok m ->
@@ -310,7 +321,7 @@ Forgc = module where [
   private importsOf m::Ast.Module =
     Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls;
 
-  private findAll pending::List<List<String>> found::List<Source> k world::World =
+  private findAll pending::List<List<String>> found::List<SourceFile> k world::World =
     match pending [
       [] -> k found world;
       [bases, ...rest] -> readImport bases (sources -> findAll rest (found ++ sources) k) world
@@ -321,22 +332,22 @@ Forgc = module where [
       [] -> k [] world;
       [base, ...rest] -> File.readText (base ++ ".forg") (r ->
         match r [
-          Ok text -> k [Source (base ++ ".forg") text];
+          Ok text -> k [SourceFile (base ++ ".forg") text];
           Err _ -> File.readText (base ++ "/module.forg") (m ->
             match m [
               Ok text -> Modules.targetFiles base (files ->
-                readAll (List.map (f -> base ++ "/" ++ f) files) [Source (base ++ "/module.forg") text] k);
+                readAll (List.map (f -> base ++ "/" ++ f) files) [SourceFile (base ++ "/module.forg") text] k);
               Err _ -> readImport rest k
             ])
         ]) world
     ];
 
-  private readAll paths::List<String> found::List<Source> k world::World =
+  private readAll paths::List<String> found::List<SourceFile> k world::World =
     match paths [
       [] -> k found world;
       [path, ...rest] -> File.readText path (r ->
         match r [
-          Ok text -> readAll rest (found ++ [Source path text]) k;
+          Ok text -> readAll rest (found ++ [SourceFile path text]) k;
           Err _ -> readAll rest found k
         ]) world
     ];
@@ -346,7 +357,7 @@ Forgc = module where [
       [] -> k Nothing world;
       [path, ...rest] -> File.readText path (r ->
         match r [
-          Ok text -> k (Just (Source path text));
+          Ok text -> k (Just (SourceFile path text));
           Err _ -> readFirst rest k
         ]) world
     ]

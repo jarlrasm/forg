@@ -1,0 +1,16 @@
+Swapped = module where [
+  import Syntax exposing [ Syntax ];
+
+  notation syntax::Syntax =
+    syntax |> Syntax.form "swapped" [Syntax.Expr] (parts ->
+      match parts [
+        [pair] -> Ok (quote [ swap $pair ]);
+        _ -> Err "I need a pair."
+      ]);
+
+  private swap pair = match pair [ [a, b] -> [b, a]; _ -> pair ];
+
+  main world::World = Console.print "{Syntax.expand notation "swapped [1, 2]"}" world;
+
+  test "a quote names its module, also where it is defined" = Syntax.expand notation "swapped [1, 2]" == Ok "Swapped.swap [1, 2]"
+]

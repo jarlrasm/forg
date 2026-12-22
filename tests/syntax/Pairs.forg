@@ -1,0 +1,12 @@
+Pairs = module where [
+  import Syntax exposing [ Syntax ];
+
+  notation syntax::Syntax =
+    syntax |> Syntax.declaration "pair" [Syntax.TypeName] (parts ->
+      match parts [
+        [name] -> Ok [Syntax.RecordType name [
+          Syntax.entry (Syntax.Named "x") (Syntax.TypeNamed "Int" []),
+          Syntax.entry (Syntax.Named "y") (Syntax.TypeNamed "Int" [])]];
+        _ -> Err "I need a name."
+      ])
+]

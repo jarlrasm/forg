@@ -48,6 +48,46 @@ Core = module where [
 
   case p::CPat b::CExpr = ({ casePattern = p, caseBody = b } :: Case);
 
+  children e::CExpr =
+    match e [
+      CApp f x -> [f, x];
+      CLam _ body -> [body];
+      CLet binds body -> List.map (b::Bind -> b.bindValue) binds ++ [body];
+      CCon _ _ _ args -> args;
+      CPrim _ args -> args;
+      CIf c t f -> [c, t, f];
+      CMatch x cases -> List.cons x (List.map (c::Case -> c.caseBody) cases);
+      CField r _ -> [r];
+      CUpdate r sets -> List.cons r (List.map (u::FieldSet -> u.setValue) sets);
+      CConcat parts -> Util.concatMap (p -> match p [ PExpr x -> [x]; PText _ -> [] ]) parts;
+      CForce x -> [x];
+      _ -> []
+    ];
+
+  globalsIn e::CExpr = globalsFrom [e] Set.empty;
+
+  private globalsFrom pending::List<CExpr> found::Set<String> =
+    match pending [
+      [] -> found;
+      [CGlobal n, ...rest] -> globalsFrom rest (Set.insert n found)!;
+      [e, ...rest] -> globalsFrom (children e ++ rest) found
+    ];
+
+  reachable root::String p::Program =
+    let bodies = List.foldl (g::Global acc -> Map.insert g.globalName g.globalExpr acc) Map.empty p.globals in
+    reachableFrom bodies [root] Set.empty;
+
+  private reachableFrom bodies::Map<String, CExpr> pending::List<String> found::Set<String> =
+    match pending [
+      [] -> found;
+      [n, ...rest] ->
+        if Set.member n found then reachableFrom bodies rest found
+        else match Map.get n bodies [
+          Just body -> reachableFrom bodies (Set.toList (globalsIn body) ++ rest) (Set.insert n found)!;
+          Nothing -> reachableFrom bodies rest found
+        ]
+    ];
+
   Gen<a> = type | Gen (Int -> Generated<a>);
 
   Generated<a> = type | Generated a Int;

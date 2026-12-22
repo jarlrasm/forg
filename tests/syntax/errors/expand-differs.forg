@@ -1,0 +1,6 @@
+ExpandDiffers = module where [
+  import Control;
+  import Syntax;
+
+  test "unless" = Syntax.expand Control.unless "unless a then b else c" == Ok "if a then b else c"
+]

@@ -1,0 +1,16 @@
+-- TEST FAILED -------------------------- tests/syntax/errors/expand-differs.forg
+
+The test "unless" failed:
+
+5│   test "unless" = Syntax.expand Control.unless "unless a then b else c" == Ok "if a then b else c"
+          ^^^^^^^^
+
+I expected these two values to be equal, but they are not. The left side is:
+
+    Ok "if a then c else b"
+
+And the right side is:
+
+    Ok "if a then b else c"
+
+Found 1 error.

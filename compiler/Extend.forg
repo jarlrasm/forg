@@ -11,6 +11,7 @@ Extend = module where [
   import Modules;
   import Parse;
   import Shape;
+  import Source;
   import PartialEval;
   import Strictness;
   import Template;
@@ -57,18 +58,85 @@ Extend = module where [
     ];
 
   private readGrammar grammars::List<String> =
-    List.foldl (name syntax -> syntax |> Eval.andThen (s -> call name [s])) (global "Syntax.standard") grammars |> Eval.andThen (syntax ->
-      call "Syntax.shapes" [syntax] |> Eval.andThen Eval.toList |> Eval.andThen (Eval.mapE Eval.strings)
-        |> Eval.andThen (shapes -> call "Syntax.isLanguage" [syntax]
-          |> Eval.map (answer -> ({ words = shapes, value = syntax, isLanguage = answer == Eval.VBool True } :: Grammar))));
+    List.foldl (name syntax -> syntax |> Eval.andThen (s -> call name [s])) (global "Syntax.standard") grammars |> Eval.andThen readSyntax;
+
+  private readSyntax syntax::Value =
+    call "Syntax.shapes" [syntax] |> Eval.andThen Eval.toList |> Eval.andThen (Eval.mapE Eval.strings)
+      |> Eval.andThen (shapes -> call "Syntax.isLanguage" [syntax]
+        |> Eval.map (answer -> ({ words = shapes, value = syntax, isLanguage = answer == Eval.VBool True } :: Grammar)));
+
+  expandName = "Syntax.expand";
+
+  compileTime checked::Check.Checked =
+    let templates = templatesIn checked.program in
+    let show = shownIn checked.program in
+    Map.insert expandName (Eval.VFn (Eval.Native (notation -> Eval.ret (Eval.VFn (Eval.Native (source ->
+      Eval.str source |> Eval.andThen (expandSource templates show notation) |> Eval.map answered)))))) Map.empty;
+
+  leftToRun p::Core.Program =
+    let reached = Core.reachable "main" p in
+    if Set.member expandName reached == False then []
+    else Util.concatMap (g::Core.Global ->
+        if Set.member g.globalName reached && Set.member expandName (Core.globalsIn g.globalExpr) then [expandLater (Util.withDefault Diagnostics.noSpan (Map.get g.globalName p.spans))]
+        else []) p.globals;
+
+  private expandLater at::Span =
+    Diagnostics.error "ONLY WHILE COMPILING" at "This needs {code expandName} when the program runs:"
+      [Diagnostics.Text "Only the compiler can expand syntax, and I could not compute the result while compiling."]
+      (Just "Use it in a `test`, or in a value that does not depend on anything from the World.");
+
+  private answered result::Result<String, String> =
+    match result [
+      Ok text -> Eval.ok (Eval.VStr text);
+      Err message -> Eval.err (Eval.VStr message)
+    ];
+
+  private shownIn program::Ast.Module fragment::Parse.Fragment =
+    let own = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) program.decls in
+    match fragment [
+      Parse.Expression e -> Source.exprText program.moduleName.text own e;
+      Parse.Definitions ds -> Source.declsText program.moduleName.text own ds
+    ];
+
+  private expandSource templates::Map<Int, Ast.Expr> show notation::Value source::String =
+    global "Syntax.standard" |> Eval.andThen (standard -> applied notation [standard]) |> Eval.andThen readSyntax |> Eval.andThen (read ->
+      match grammarProblems Diagnostics.noSpan read [
+        [] -> Eval.get |> Eval.andThen (s ->
+          let ready = readyWith templates read s in
+          (if read.isLanguage then call "Syntax.readWith" [read.value, Eval.VStr source] |> Eval.andThen (languageResult ready (fragmentBody source)) |> Eval.map (r ->
+              match r [ Ok ds -> Ok (Parse.Definitions ds); Err problems -> Err problems ])
+            else Eval.ret (expandFragment ready (Parse.parseFragment (wordsOf read.words) fragmentFile source)))
+          |> Eval.map (r -> match r [ Ok fragment -> Ok (show fragment); Err problems -> Err (messageOf problems) ]));
+        problems -> Eval.ret (Err (messageOf problems))
+      ]);
+
+  private fragmentFile = "<expand>";
+
+  private fragmentBody source::String = ({ bodyFile = fragmentFile, bodyText = source, bodyLine = 1, bodyColumn = 1 } :: Modules.Body);
+
+  private messageOf problems::List<Diagnostic> =
+    String.join "\n" (Util.concatMap (d::Diagnostic -> List.map (p -> match p [ Diagnostics.Text t -> t; Diagnostics.Block t -> t ]) d.details) problems);
+
+  private expandFragment ready::Ready parsed::Result<Parse.Fragment, Diagnostic> =
+    match parsed [
+      Err d -> Err [d];
+      Ok (Parse.Expression e) -> match Walk.everywhere (expandForm ready) e ([]) [
+        Walk.Walked x [] -> Ok (Parse.Expression x);
+        Walk.Walked _ found -> Err (List.reverse found)
+      ];
+      Ok (Parse.Definitions ds) -> match expandDecls ready ds [
+        Ok expandedDecls -> Ok (Parse.Definitions expandedDecls);
+        Err problems -> Err problems
+      ]
+    ];
 
   private evaluated grammars::List<String> at::Span templates::Map<Int, Ast.Expr> start::St readBody =
     let result = PartialEval.attempt PartialEval.globalBudget (readGrammar grammars) start in
     match result.first [
       PartialEval.Done read ->
-        match problems at read.words ++ (if read.isLanguage && List.length read.words > 0 then [formsInLanguage at] else []) [
+        match grammarProblems at read [
           [] ->
-            let ready = ({ templates = templates, syntax = read.value, state = result.second, order = List.map firstWord read.words, place = _ _ -> Nothing } :: Ready) in
+            let ready = readyWith templates read result.second in
             Ok ({
               words = wordsOf read.words, expand = expandModule ready,
               language = if read.isLanguage then Just (Modules.Language (readBody ready)) else Nothing
@@ -79,6 +147,12 @@ Extend = module where [
         [Diagnostics.Text "I gave up {PartialEval.gaveUpText reason}."] Nothing];
       PartialEval.Crashed message -> Err [Diagnostics.error "GRAMMAR CRASHED" at "Computing this grammar fails:" [Diagnostics.Text message] Nothing]
     ];
+
+  private readyWith templates::Map<Int, Ast.Expr> read::Grammar state::St =
+    ({ templates = templates, syntax = read.value, state = state, order = List.map firstWord read.words, place = _ _ -> Nothing } :: Ready);
+
+  private grammarProblems at::Span read::Grammar =
+    problems at read.words ++ (if read.isLanguage && List.length read.words > 0 then [formsInLanguage at] else []);
 
   private formsInLanguage at::Span =
     Diagnostics.error "SYNTAX COLLISION" at "This grammar adds forms to a language that reads its own text:"
@@ -224,12 +298,18 @@ Extend = module where [
       (Just "Use another word in one of the forms.");
 
   private expandModule ready::Ready m::Ast.Module =
-    match Walk.decls (Walk.everywhere (expandForm ready)) m.decls ([]) [
+    match expandDecls ready m.decls [
+      Ok ds -> Ok { m | decls = ds };
+      Err found -> Err found
+    ];
+
+  private expandDecls ready::Ready written::List<Ast.Decl> =
+    match Walk.decls (Walk.everywhere (expandForm ready)) written ([]) [
       Walk.Walked ds found ->
         let added = List.map (expandDecl ready) ds in
         match List.reverse found ++ Util.concatMap (r -> match r [ Err d -> [d]; Ok _ -> [] ]) added [
-          [] -> Ok { m | decls = Util.concatMap (r -> match r [ Ok xs -> xs; Err _ -> [] ]) added };
-          problems -> Err problems
+          [] -> Ok (Util.concatMap (r -> match r [ Ok xs -> xs; Err _ -> [] ]) added);
+          failures -> Err failures
         ]
     ];
 

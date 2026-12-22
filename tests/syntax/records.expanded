@@ -1,0 +1,87 @@
+Records = module where [
+  import Json;
+  import JsonRecord;
+
+  User = type name::String, age::Int, tags::List<String>;
+
+  implicit UserToJson =
+    (module where [
+      toJson =
+        x' ->
+          match x' [
+            value' ->
+              Json.JObject
+                (List.cons
+                  (Json.pair "name" (Json.toValue (value' :: User).name))
+                  (List.cons
+                    (Json.pair "age" (Json.toValue (value' :: User).age))
+                    (List.cons (Json.pair "tags" (Json.toValue (value' :: User).tags)) [])))
+          ]
+    ] :: Json.ToJson<User>);
+
+  implicit UserFromJson =
+    (module where [
+      fromJson =
+        x' ->
+          match x' [
+            value' ->
+              match Json.andThen Json.fromValue (Json.field "name" value') [
+                Ok name' ->
+                  match Json.andThen Json.fromValue (Json.field "age" value') [
+                    Ok age' ->
+                      match Json.andThen Json.fromValue (Json.field "tags" value') [
+                        Ok tags' -> Ok ({ name = name', age = age', tags = tags' } :: User);
+                        Err problem' -> Err problem'
+                      ];
+                    Err problem' -> Err problem'
+                  ];
+                Err problem' -> Err problem'
+              ]
+          ]
+    ] :: Json.FromJson<User>);
+
+  Team = type title::String, members::List<User>;
+
+  implicit TeamToJson =
+    (module where [
+      toJson =
+        x' ->
+          match x' [
+            value' ->
+              Json.JObject
+                (List.cons
+                  (Json.pair "title" (Json.toValue (value' :: Team).title))
+                  (List.cons (Json.pair "members" (Json.toValue (value' :: Team).members)) []))
+          ]
+    ] :: Json.ToJson<Team>);
+
+  implicit TeamFromJson =
+    (module where [
+      fromJson =
+        x' ->
+          match x' [
+            value' ->
+              match Json.andThen Json.fromValue (Json.field "title" value') [
+                Ok title' ->
+                  match Json.andThen Json.fromValue (Json.field "members" value') [
+                    Ok members' -> Ok ({ title = title', members = members' } :: Team);
+                    Err problem' -> Err problem'
+                  ];
+                Err problem' -> Err problem'
+              ]
+          ]
+    ] :: Json.FromJson<Team>);
+
+  ada = ({ name = "Ada", age = 36, tags = ["math"] } :: User);
+
+  team = ({ title = "Engines", members = [ada] } :: Team);
+
+  private read text::String = (Json.decode text :: Result<Team, Json.JsonError>);
+
+  test "a record survives a round trip" = read (Json.encode team) == Ok team;
+
+  main world::World =
+    Console.print (Json.encode team) world
+      before Console.print
+        (match read "\{\"title\": \"x\"}" [ Ok _ -> "ok"; Err e -> Json.describe e ])
+]

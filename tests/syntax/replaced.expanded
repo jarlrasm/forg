@@ -1,0 +1,6 @@
+Replaced = module where [
+  import Symbols;
+  import Syntax;
+
+  main world::World = Console.print ((if True then "{"{1}+{2}"}" else "no") ++ "!") world
+]

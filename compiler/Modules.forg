@@ -483,6 +483,19 @@ Modules = module where [
 
   Renamed = type renamedDecls::List<Ast.Decl>, renameProblems::List<Diagnostic>;
 
+  private pointing words::List<String> =
+    ({
+      own = ({ moduleName = "", file = "", values = Set.empty, types = Set.empty, ctors = Set.empty, typeCtors = Map.empty, privates = Set.empty } :: Exports),
+      prefix = "", exposedValues = List.foldl (w acc -> Map.insert w ("." ++ w) acc) Map.empty words,
+      exposedTypes = Map.empty, exposedCtors = Map.empty, outside = Set.empty
+    } :: Renamer);
+
+  markGlobal words::List<String> e::Ast.Expr = renameExpr (pointing words) Set.empty Set.empty e;
+
+  markGlobalIn words::List<String> ds::List<Ast.Decl> =
+    let defined = boundValues Set.empty ds in
+    Util.concatMap (d -> match d [ Ast.DModuleImport _ -> [d]; _ -> renameDecls (pointing words) defined Set.empty False [d] ]) ds;
+
   private renameModule exports::Map<String, Exports> preludeNames::List<String> file::String m::Ast.Module prefix::String =
     let imports = Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls in
     let isPrelude = String.startsWith preludePrefix file in
@@ -515,15 +528,30 @@ Modules = module where [
   ModuleText = type textName::String, textSource::String;
 
   load extend::Extend prelude::List<ModuleText> libraries::List<String> platform::Platform grammar::Maybe<ProjectGrammar> rootFile::String rootSource::String k world::World =
-    let plain = env prelude extend (virtualFilesOf prelude) libraries platform in
+    readRoot (env prelude extend (virtualFilesOf prelude) libraries platform) grammar rootFile rootSource (result ->
+      match result [
+        Err failed -> k (Err failed);
+        Ok root -> loadRoot root.rootEnv rootFile root.rootModule [] root.rootState k
+      ]) world;
+
+  expanded extend::Extend prelude::List<ModuleText> libraries::List<String> platform::Platform grammar::Maybe<ProjectGrammar> file::String source::String k world::World =
+    readRoot (env prelude extend (virtualFilesOf prelude) libraries platform) grammar file source (result ->
+      k (match result [
+        Err failed -> Err failed;
+        Ok root -> Ok root.rootModule
+      ])) world;
+
+  Root = type rootEnv::Env, rootModule::Ast.Module, rootState::LoadState;
+
+  private readRoot plain::Env grammar::Maybe<ProjectGrammar> file::String source::String k world::World =
     withProject plain grammar (result ->
       match result [
         Err failed -> k (Err failed);
-        Ok e -> readModule e rootFile rootSource [] (inProject rootFile (withSource rootFile rootSource (startState e))) (read st::LoadState ->
-          match read [
-            Nothing -> k (Err (Util.pair st.problems st.sources));
-            Just root -> loadRoot e rootFile root [] st k
-          ])
+        Ok e -> readModule e file source [] (inProject file (withSource file source (startState e))) (read st::LoadState ->
+          k (match read [
+            Nothing -> Err (Util.pair st.problems st.sources);
+            Just root -> Ok ({ rootEnv = e, rootModule = root, rootState = st } :: Root)
+          ]))
       ]) world;
 
   private withProject e::Env grammar::Maybe<ProjectGrammar> k world::World =

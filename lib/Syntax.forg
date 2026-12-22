@@ -130,6 +130,8 @@ Syntax = module where [
       Optional inner -> ["optional"] ++ tokensOf inner ++ ["end"]
     ];
 
+  expand _notation::(Syntax -> Syntax) _source::String = (Err "Only the compiler can expand syntax." :: Result<String, String>);
+
   expandAt syntax::Syntax index::Int parts::List<Code> =
     match nth index syntax.forms [
       Just f -> f.expand parts;

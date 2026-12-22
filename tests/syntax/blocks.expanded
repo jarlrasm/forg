@@ -1,0 +1,44 @@
+Blocks = module where [
+  import Do;
+  import Query;
+
+  User = type | User String Int;
+
+  users = [User "Ada" 36, User "Bo" 12, User "Cato" 50];
+
+  private ifOk next r = match r [ Ok x -> next x; Err e -> Err e ];
+
+  private number text::String =
+    match String.toInt text [ Just n -> Ok n; Nothing -> Err "not a number: {text}" ];
+
+  total a::String b::String =
+    ifOk
+      (x' ->
+        match x' [
+          x ->
+            ifOk
+              (x' -> match x' [ y -> match x + y [ sum -> ifOk (_ -> Ok (sum * 2)) (number "1") ] ])
+              (number b)
+        ])
+      (number a);
+
+  adults limit::Int =
+    List.map
+      (x' -> match x' [ User name age -> List.cons name (List.cons "{age}" []) ])
+      (List.filter (x' -> match x' [ User name age -> age > limit ]) users);
+
+  names = List.map (x' -> match x' [ User name _ -> List.cons name [] ]) users;
+
+  test "a block stops at the first error" = total "2" "b" == Err "not a number: b";
+
+  test "a block gives its last step" = total "2" "3" == Ok 10;
+
+  main world::World =
+    Console.print "{total "2" "3"} {adults 20} {names}" world
+      before after
+        (x' ->
+          match x' [ a -> after (x' -> match x' [ b -> Console.print "read {b}" ]) (Ref.read a) ])
+        (Ref.new 1);
+
+  private after k effect = effect k
+]

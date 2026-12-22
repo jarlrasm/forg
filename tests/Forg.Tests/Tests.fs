@@ -2,6 +2,7 @@
 
 open System
 open System.IO
+open System.Text.RegularExpressions
 open System.Diagnostics
 open System.Runtime
 open Xunit
@@ -826,6 +827,36 @@ let private syntaxFiles (folder: string) =
     |> Array.filter (fun f -> Char.IsLower((Path.GetFileName f).[0]))
     |> Array.map (fun f -> f.Replace('\\', '/'))
 
+type PrintedSource() =
+    static let withoutPositions (tree: string) = Regex.Replace(tree, @"@\d+:\d+-\d+:\d+", "")
+
+    static let treeOf (file: string) =
+        let trees, _ = (runForgc "dotnet" file).Value
+        let start = trees.IndexOf("(file \"" + file + "\"")
+        let next = trees.IndexOf("\n(file ", start)
+        let tree = if next < 0 then trees.Substring start else trees.Substring(start, next - start)
+        withoutPositions (tree.Substring(tree.IndexOf '\n').TrimEnd())
+
+    static member Files =
+        filesIn [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib"; "tests/syntax" ]
+        |> List.filter (fun f -> let text = File.ReadAllText f in not (text.Contains "  grammar" || text.Contains "import Family"))
+        |> theoryData
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``code that forgc prints has the same syntax tree as the original``(file: string) =
+        // arrange
+        let output, err, code, _ = (runForgcWith "dotnet" [ "expand"; file; "-I"; "lib" ]).Value
+        Assert.True((code = 0), err)
+        let printed = Path.Combine(workDir ("printed-" + file.Replace('/', '-')), "printed.forg").Replace('\\', '/')
+        File.WriteAllText(printed, output)
+
+        // act
+        let actual = treeOf printed
+
+        // assert
+        Assert.Equal(treeOf file, actual)
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"
@@ -869,6 +900,55 @@ type CustomSyntax() =
             // assert
             Assert.True((code = 0), err)
             Assert.Contains("1 test passed", output)
+
+    static member private Expand(file: string) =
+        let output, err, code, _ = (runForgcWith "dotnet" [ "expand"; file; "-I"; "lib"; "-I"; "tests/syntax" ]).Value
+        Assert.True((code = 0), err)
+        output
+
+    static member Expanded =
+        Array.append (syntaxFiles "tests/syntax") [| "tests/syntax/Family.forg" |]
+        |> Array.filter (fun f -> (File.ReadAllText f).Contains "  grammar")
+        |> Array.map (fun f -> [| box f |])
+
+    [<Theory>]
+    [<MemberData("Expanded")>]
+    member _.``forgc expand prints the golden code``(file: string) =
+        // act
+        let output = CustomSyntax.Expand file
+
+        // assert
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".expanded"))) output
+
+    [<Theory>]
+    [<InlineData("blocks")>]
+    [<InlineData("records")>]
+    [<InlineData("replaced")>]
+    member _.``an expanded program does the same as the original``(name: string) =
+        // arrange
+        let out = workDir ("expanded-" + name)
+        let expanded = Path.Combine(out, name + ".forg")
+        Directory.CreateDirectory(Path.Combine(out, "bin")) |> ignore
+        File.WriteAllText(expanded, CustomSyntax.Expand("tests/syntax/" + name + ".forg"))
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; expanded; "-I"; "lib"; "-I"; "tests/syntax"; "-o"; Path.Combine(out, "bin"); "--runtime"; runtimeDll ]).Value
+        Assert.True((code = 0), err)
+        let dll = Directory.GetFiles(Path.Combine(out, "bin"), "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+
+        // act
+        let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+
+        // assert
+        Assert.True((runCode = 0), runErr)
+        golden (Path.GetFullPath("tests/syntax/" + name + ".out")) output
+
+    [<Fact>]
+    member _.``forgc expand with a project grammar prints a module of the project``() =
+        // act
+        let output, err, code, _ = (runForgcWith "dotnet" ([ "expand"; CustomSyntax.Project + "/main.forg" ] @ CustomSyntax.WithGrammar "Grammar.forg")).Value
+
+        // assert
+        Assert.True((code = 0), err)
+        golden (Path.GetFullPath(CustomSyntax.Project + "/main.expanded")) output
 
     static member private Project = "tests/syntax/project"
 

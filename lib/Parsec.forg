@@ -176,6 +176,13 @@ Parsec = module where [
         reply -> reply
       ]);
 
+  within name::String p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Failed used e -> Failed used { e | context = List.cons name e.context };
+        reply -> reply
+      ]);
+
   markEnd = Parser (s::State -> Done True { s | mark = s.pos } False (none s.pos));
 
   inputName = Parser (s::State -> Done s.name s False (none s.pos));

@@ -1,0 +1,311 @@
+Source = module where [
+  import Ast;
+  import Modules;
+  import Parse;
+  import Pretty exposing [ Doc ];
+  import Template;
+  import Util;
+
+  lineWidth = 100;
+
+  moduleText m::Ast.Module =
+    let marked = { m | decls = Modules.markGlobalIn (hidden (Pretty.names (moduleDoc m))) m.decls } in
+    let doc = moduleDoc marked in
+    Pretty.render lineWidth (readable m.moduleName.text [] (Pretty.names doc)) doc;
+
+  exprText home::String own::List<String> e::Ast.Expr =
+    shortText home own (expr (Modules.markGlobal (hidden (Pretty.names (expr e))) e));
+
+  declsText home::String own::List<String> ds::List<Ast.Decl> =
+    let written = xs -> Pretty.separated (Pretty.Text "; ") (List.map decl xs) in
+    shortText home own (written (Modules.markGlobalIn (hidden (Pretty.names (written ds))) ds));
+
+  private hidden names::List<String> =
+    let all = Set.fromList names in
+    List.filter (n -> Parse.isName n && Set.member n all) (List.map Template.withoutDot (List.filter Template.isBuiltin (Util.distinct names)));
+
+  private shortText home::String own::List<String> doc::Doc = Pretty.oneLine (readable home own (Pretty.names doc)) doc;
+
+  private readable home::String own::List<String> names::List<String> =
+    let taken = Set.fromList names in
+    let made = List.filter isMade (Util.distinct names) ++ hidden names in
+    let chosen = (List.foldl choose (Util.pair Map.empty taken) made).first in
+    name -> match Map.get name chosen [
+      Just readableName -> readableName;
+      Nothing -> if Template.isGlobal name then globalName home own (Template.withoutDot name) else name
+    ];
+
+  private globalName home::String own::List<String> name::String =
+    if Util.contains name own then home ++ "." ++ name else name;
+
+  private isMade name::String = String.endsWith "~" name || String.endsWith "^" name;
+
+  private choose name::String acc::Util.Pair<Map<String, String>, Set<String>> =
+    let written = if isMade name then String.slice 0 (String.length name - 1) name else name in
+    let free = if written == "_" then written else firstFree acc.second (written ++ "'") in
+    Util.pair (Map.insert name free acc.first) (Set.insert free acc.second);
+
+  private firstFree taken::Set<String> name::String = if Set.member name taken then firstFree taken (name ++ "'") else name;
+
+  private text t::String = Pretty.Text t;
+
+  private join parts::List<Doc> = Pretty.Join parts;
+
+  private name n::Ast.Name = Pretty.Name n.text;
+
+  private label n::Ast.Name = text n.text;
+
+  private parens d::Doc = join [text "(", d, text ")"];
+
+  private block items::List<Doc> =
+    match items [
+      [] -> text "[ ]";
+      _ -> join [text "[", Pretty.Nest (join [Pretty.Line, Pretty.separated (join [text ";", Pretty.Line]) items]), Pretty.Line, text "]"]
+    ];
+
+  private enclosed open::String close::String items::List<Doc> =
+    match items [
+      [] -> text (open ++ close);
+      _ -> Pretty.Group (join [text open, Pretty.Nest (join [Pretty.Edge, Pretty.commas items]), Pretty.Edge, text close])
+    ];
+
+  private hanging head::Doc body::Doc = Pretty.Group (join [head, Pretty.Nest (join [Pretty.Line, body])]);
+
+  private escaped t::String =
+    t |> String.replace "\\" "\\\\" |> String.replace "\"" "\\\"" |> String.replace "\n" "\\n" |> String.replace "\r" "\\r"
+      |> String.replace "\t" "\\t" |> String.replace "\{" "\\\{";
+
+  private quoted t::String = text ("\"" ++ escaped t ++ "\"");
+
+  private typeExpr t::Ast.TypeExpr =
+    match t [
+      Ast.TFun a b _ -> join [typeAtom a, text " -> ", typeExpr b];
+      _ -> typeAtom t
+    ];
+
+  private typeAtom t::Ast.TypeExpr =
+    match t [
+      Ast.TName n [] _ -> name n;
+      Ast.TName n args _ -> join [name n, text "<", Pretty.separated (text ", ") (List.map typeExpr args), text ">"];
+      Ast.TVar n -> name n;
+      Ast.TFun _ _ _ -> parens (typeExpr t)
+    ];
+
+  private pattern p::Ast.Pattern =
+    match p [
+      Ast.PCon n args _ -> Pretty.separated (text " ") (List.cons (name n) (List.map patternAtom args));
+      _ -> patternAtom p
+    ];
+
+  private patternAtom p::Ast.Pattern =
+    match p [
+      Ast.PWild _ -> text "_";
+      Ast.PVar n -> name n;
+      Ast.PInt i _ -> text (show i);
+      Ast.PString t _ -> quoted t;
+      Ast.PCon n [] _ -> name n;
+      Ast.PCon _ _ _ -> parens (pattern p);
+      Ast.PList items rest _ ->
+        let more = List.map (r -> join [text "...", pattern r]) (Util.maybeToList rest) in
+        join [text "[", Pretty.separated (text ", ") (List.map pattern items ++ more), text "]"];
+      Ast.PSplice x _ -> spliced x
+    ];
+
+  private spliced x::Ast.Expr =
+    match x [
+      Ast.EVar n -> if String.contains "." n.text then join [text "$", parens (name n)] else join [text "$", name n];
+      _ -> join [text "$", parens (expr x)]
+    ];
+
+  Place = type strength::Int, lists::Bool;
+
+  private anywhere = ({ strength = -1, lists = True } :: Place);
+
+  private subject = ({ strength = -1, lists = False } :: Place);
+
+  private operandStrength = 10;
+
+  private applicationStrength = 11;
+
+  private argumentStrength = 12;
+
+  private at strength::Int place::Place = { place | strength = strength };
+
+  private expr e::Ast.Expr = exprAt anywhere e;
+
+  private only strength::Int place::Place doc::Doc = if place.strength > strength then parens doc else doc;
+
+  private openEnded place::Place doc::Doc = if place.strength >= 0 || place.lists == False then parens doc else doc;
+
+  private exprAt place::Place e::Ast.Expr =
+    match e [
+      Ast.EVar n -> name n;
+      Ast.ECon n -> name n;
+      Ast.EInt i _ -> text (show i);
+      Ast.EFloat f _ -> text (show f);
+      Ast.EString parts _ -> Pretty.OneLine (join ([text "\""] ++ List.map stringPart parts ++ [text "\""]));
+      Ast.EList items _ -> let list = enclosed "[" "]" (List.map expr items) in if place.lists then list else parens list;
+      Ast.EApp _ _ _ -> only applicationStrength place (application place e []);
+      Ast.ENeg x _ -> only operandStrength place (join [text "-", exprAt (at applicationStrength place) x]);
+      Ast.EBinOp op a b _ -> operation place op a b;
+      Ast.EBarrier x _ -> join [suffixed place x, text "!"];
+      Ast.EQuestion x _ -> join [suffixed place x, text "?"];
+      Ast.EField x f _ -> join [fieldOwner place x, text ".", label f];
+      Ast.ERecord [] _ -> text "\{}";
+      Ast.ERecord fs _ -> braces (Pretty.commas (List.map field fs));
+      Ast.EUpdate x fs _ -> braces (join [expr x, text " | ", Pretty.commas (List.map field fs)]);
+      Ast.EImplicitArg x _ -> join [text "\{", expr x, text "}"];
+      Ast.EAnnot x t _ -> parens (join [expr x, text " :: ", typeExpr t]);
+      Ast.EQuote x _ -> Pretty.Group (join [text "quote ", block [expr x]]);
+      Ast.ESplice x _ -> spliced x;
+      Ast.ELam ps body _ -> openEnded place (hanging (join [params ps, text "->"]) (expr body));
+      Ast.EIf c t f _ -> openEnded place (Pretty.Group (join [
+        text "if ", expr c, Pretty.Line, text "then ", Pretty.Nest (expr t), Pretty.Line, text "else ", Pretty.Nest (expr f)]));
+      Ast.EMatch x arms _ -> openEnded place (Pretty.Group (join [text "match ", exprAt subject x, text " ", block (List.map arm arms)]));
+      Ast.ELet v body _ -> openEnded place (Pretty.Group (join [text "let ", value v, text " in", Pretty.Line, expr body]));
+      Ast.ETry x handler _ -> openEnded place (Pretty.Group (join [text "try ", expr x, Pretty.Line, text "catch ", expr handler]));
+      Ast.EModule ds _ -> openEnded place (Pretty.Group (join [text "module where ", block (List.map decl ds)]));
+      Ast.EForm word parts _ -> openEnded place (form word parts)
+    ];
+
+  private braces inside::Doc = Pretty.Group (join [text "\{", Pretty.Nest (join [Pretty.Line, inside]), Pretty.Line, text "}"]);
+
+  private field f::Ast.Field = join [label f.fieldName, text " = ", expr f.fieldValue];
+
+  private stringPart p::Ast.Part =
+    match p [
+      Ast.Lit t -> text (escaped t);
+      Ast.Interp x -> join [text "\{", expr x, text "}"]
+    ];
+
+  private application place::Place e::Ast.Expr args::List<Ast.Expr> =
+    match e [
+      Ast.EApp f a _ -> application place f (List.cons a args);
+      _ -> hanging (exprAt (at argumentStrength place) e) (Pretty.separated Pretty.Line (arguments place e args))
+    ];
+
+  private arguments place::Place f::Ast.Expr args::List<Ast.Expr> =
+    let docs = List.map (exprAt (at argumentStrength place)) args in
+    match args [
+      [Ast.EList _ _, ..._] -> if isQuoteWord f && place.lists then List.cons (parens (Util.withDefault Pretty.empty (List.head docs))) (Util.drop 1 docs) else docs;
+      _ -> docs
+    ];
+
+  private isQuoteWord f::Ast.Expr = match f [ Ast.EVar n -> n.text == "quote"; _ -> False ];
+
+  private suffixed place::Place x::Ast.Expr = exprAt (at argumentStrength place) x;
+
+  private fieldOwner place::Place x::Ast.Expr =
+    match x [
+      Ast.ECon _ -> parens (expr x);
+      Ast.EInt _ _ -> parens (expr x);
+      _ -> suffixed place x
+    ];
+
+  private operation place::Place op::Ast.Name a::Ast.Expr b::Ast.Expr =
+    let strength = Parse.precedence op.text in
+    let whole = chain place strength op a b in
+    only strength place (Pretty.Group (join [whole.first, Pretty.Nest (join whole.second)]));
+
+  private chain place::Place strength::Int op::Ast.Name a::Ast.Expr b::Ast.Expr =
+    let step = d -> join [Pretty.Line, text (op.text ++ " "), d] in
+    if Parse.rightAssoc op.text then
+      let more = chainFrom place strength b in
+      Util.pair (exprAt (at (strength + 1) place) a) (List.cons (step more.first) more.second)
+    else
+      let earlier = chainFrom place strength a in
+      Util.pair earlier.first (earlier.second ++ [step (exprAt (at (strength + 1) place) b)]);
+
+  private chainFrom place::Place strength::Int e::Ast.Expr =
+    match e [
+      Ast.EBinOp op a b _ ->
+        if Parse.precedence op.text == strength then chain place strength op a b else Util.pair (exprAt (at strength place) e) [];
+      _ -> Util.pair (exprAt (at strength place) e) []
+    ];
+
+  private arm a::Ast.Arm = hanging (join [pattern a.armPattern, text " ->"]) (expr a.armBody);
+
+  private params ps::List<Ast.Param> = join (Util.concatMap (p -> [param p, text " "]) ps);
+
+  private param p::Ast.Param =
+    match p.paramType [
+      Nothing -> name p.paramName;
+      Just t -> if p.isImplicit then join [text "\{", name p.paramName, text " :: ", typeExpr t, text "}"]
+        else join [name p.paramName, text "::", typeAtom t]
+    ];
+
+  private formParts parts::List<Ast.FormPart> = Pretty.separated (text " ") (List.map formPart parts);
+
+  private formPart p::Ast.FormPart =
+    match p [
+      Ast.FExpr x -> exprAt (at argumentStrength anywhere) x;
+      Ast.FPattern q -> patternAtom q;
+      Ast.FType t -> typeAtom t;
+      Ast.FItems items -> block (List.map (i::Ast.FormItem -> formParts i.itemParts) items)
+    ];
+
+  private form word::Ast.Name parts::List<Ast.FormPart> = join [name word, text " ", formParts parts];
+
+  private value v::Ast.Value =
+    let marks = (if v.isPrivate then "private " else "") ++ (if v.isImplicitValue then "implicit " else "") in
+    let head = join [text marks, name v.valueName, text " ", params v.params, text "="] in
+    let defined = hanging head (expr v.body) in
+    match v.locals [
+      [] -> defined;
+      ds -> join [defined, text " where ", Pretty.Group (block (List.map decl ds))]
+    ];
+
+  private headed n::Ast.Name ps::List<Ast.Name> kind::String =
+    join [name n, match ps [ [] -> Pretty.empty; _ -> join [text "<", Pretty.separated (text ", ") (List.map name ps), text ">"] ], text (" = " ++ kind)];
+
+  private typeBody b::Ast.TypeBody =
+    match b [
+      Ast.Record fs -> Pretty.commas (List.map (f::Ast.RecordField -> join [label f.recordFieldName, text "::", typeExpr f.recordFieldType]) fs);
+      Ast.Sum cs -> Pretty.separated Pretty.Line (List.map ctor cs);
+      Ast.Alias t -> typeExpr t
+    ];
+
+  private ctor c::Ast.Ctor = Pretty.separated (text " ") ([text "|", name c.ctorName] ++ List.map ctorField c.ctorFields);
+
+  private ctorField f::Ast.CtorField =
+    match f.label [
+      Just l -> join [label l, text "::", typeAtom f.ctorFieldType];
+      Nothing -> typeAtom f.ctorFieldType
+    ];
+
+  private entry e::Ast.Entry =
+    join [text (if e.isPure then "pure " else ""), name e.entryName,
+      match e.entryType [ Just t -> join [text " :: ", typeExpr t]; Nothing -> Pretty.empty ]];
+
+  private decl d::Ast.Decl =
+    match d [
+      Ast.DValue v -> value v;
+      Ast.DSig n t _ -> join [name n, text " :: ", typeExpr t];
+      Ast.DType t -> hanging (headed t.typeName t.typeParams "type") (typeBody t.typeBody);
+      Ast.DSigDecl s -> Pretty.Group (join [headed s.sigName s.sigParams "sig where ", block (
+        List.map (n -> join [name n, text " :: type"]) s.abstractTypes
+          ++ List.map (m::Ast.Member -> join [name m.memberName, text " :: ", typeExpr m.memberType]) s.members)]);
+      Ast.DImport i -> Pretty.Group (join [
+        text ("import " ++ i.kind ++ " "), quoted i.namespace,
+        match i.alias [ Just n -> join [text " as ", name n]; Nothing -> Pretty.empty ],
+        text " where ", block (List.map entry i.entries)]);
+      Ast.DModuleImport i -> Pretty.Group (join [
+        text "import ", Pretty.separated (text ".") (List.map name i.path),
+        match i.exposed [ [] -> Pretty.empty; ns -> join [text " exposing ", block (List.map name ns)] ]]);
+      Ast.DForm word parts _ -> form word parts;
+      Ast.DTest title _ body _ -> hanging (join [text "test ", quoted title, text " ="]) (expr body)
+    ];
+
+  private moduleDoc m::Ast.Module =
+    join [name m.moduleName, text " = module where [", Pretty.Nest (join (List.cons Pretty.Line (declLines m.decls))), Pretty.Line, text "]"];
+
+  private declLines ds::List<Ast.Decl> =
+    match ds [
+      [] -> [];
+      [d] -> [decl d];
+      [d, next, ...rest] ->
+        List.cons (join [decl d, text ";", if isImport d && isImport next then Pretty.Line else Pretty.Blank]) (declLines (List.cons next rest))
+    ];
+
+  private isImport d::Ast.Decl = match d [ Ast.DModuleImport _ -> True; _ -> False ]
+]

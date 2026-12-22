@@ -693,7 +693,7 @@ Check = module where [
           (Just "Add `import Syntax;` to this module. It is in the library folder, `-I lib`."))
       else match Template.unsupported body [
         Just found -> fail (error "NOT ALLOWED IN A QUOTE" found.second "A quote cannot contain {found.first}:" [] Nothing);
-        Nothing -> match Util.find (n::Ast.Name -> Map.member n.text s.builtins == False && Map.member n.text s.notOnTarget == False) (Template.freeNames body) [
+        Nothing -> match Util.find (n::Ast.Name -> Map.member n.text s.builtins == False && Map.member n.text s.notOnTarget == False && Util.contains n.text s.topLevelNames == False) (Template.freeNames body) [
           Just n -> fail (error "UNKNOWN NAME IN A QUOTE" n.span "I cannot find a {code n.text} that this quote can use:"
             [text "The code in a quote only sees names in the quote itself, top-level names and built-in functions."]
             (Just "To put in the code that a variable holds, write `${n.text}`."));

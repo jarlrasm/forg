@@ -1,0 +1,15 @@
+Operators = module where [
+  import Symbols;
+
+  test "a custom operator uses its precedence" = 1 + Symbols.raise 2 3 == 9;
+
+  test "left associative" = Symbols.raise (Symbols.raise 2 3) 2 == 64;
+
+  first =
+    match Nothing [
+      Just x' -> Just x';
+      Nothing -> match Just 2 [ Just x' -> Just x'; Nothing -> Just 3 ]
+    ];
+
+  main world::World = Console.print "{first} {Symbols.raise (2 * 2) 2} {Symbols.raise (-2) 2}" world
+]

@@ -23,6 +23,19 @@ Parse = module where [
       Err _ -> Nothing
     ];
 
+  Fragment = type | Expression Ast.Expr | Definitions List<Ast.Decl>;
+
+  parseFragment words::Map<String, List<String>> file::String text::String =
+    match Parsec.parseWith words file (ws |> next expr |> skip eof) text [
+      Ok e -> Ok (Expression e);
+      Err notExpression -> match Parsec.parseWith words file (ws |> next (sepEndBy (formDecl |> orElse decl) semi) |> skip eof) text [
+        Ok ds -> Ok (Definitions ds);
+        Err notDefinitions -> Err (toDiagnostic file text (furthest notExpression notDefinitions))
+      ]
+    ];
+
+  private furthest a::Parsec.Problem b::Parsec.Problem = if b.origin.offset > a.origin.offset then b else a;
+
   Foreign = type foreignHead::Ast.Module, bodyStart::Parsec.Pos;
 
   parseForeign file::String text::String =
@@ -360,7 +373,7 @@ Parse = module where [
       string "%"
     ])));
 
-  private precedence op::String =
+  precedence op::String =
     match op [
       "before" -> 0;
       "&" -> 1;
@@ -377,7 +390,7 @@ Parse = module where [
       _ -> 6
     ];
 
-  private rightAssoc op::String = op == "before" || op == "||" || op == "&&" || op == "++";
+  rightAssoc op::String = op == "before" || op == "||" || op == "&&" || op == "++";
 
   Operation = type | Operation Operator Ast.Expr;
 
@@ -528,7 +541,7 @@ Parse = module where [
 
   private formOf pieces kind::Shape.Kind build =
     Parsec.withWords (located (formStart kind |> andThen (start::Util.Pair<Ast.Name, List<Shape>> ->
-      pieces start.second [] |> map (build start.first) |> context "the syntax `{start.first.text}`")));
+      pieces start.second [] |> map (build start.first) |> Parsec.within "the syntax `{start.first.text}`")));
 
   private formExpr = formOf formPieces Shape.Expression Ast.EForm;
 
