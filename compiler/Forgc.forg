@@ -242,7 +242,8 @@ Forgc = module where [
   private textOf c::Check.Checked name::String = computed c name (v -> Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]));
 
   private computed c::Check.Checked name::String shown =
-    let start = PartialEval.startState (Core.lower c) in
+    let empty = PartialEval.startState (Core.lower c) in
+    let start = { empty | globals = List.foldl (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc) empty.globals (Map.toList (Extend.compileTime c)) } in
     let r = PartialEval.attempt PartialEval.testBudget (Eval.evalIn Map.empty (Core.CGlobal name) |> Eval.andThen shown) start in
     match r.first [
       PartialEval.Done t -> Ok t;

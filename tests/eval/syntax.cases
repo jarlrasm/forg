@@ -1,0 +1,3 @@
+--load tests/syntax/expand.forg -I lib -I tests/syntax
+Syntax.expand Control.unless "unless ready then stay else go"
+Syntax.expand Control.twice "twice 1"

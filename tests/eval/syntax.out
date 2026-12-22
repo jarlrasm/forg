@@ -1,0 +1,4 @@
+$ forgc eval 'Syntax.expand Control.unless "unless ready then stay else go"' --load tests/syntax/expand.forg -I lib -I tests/syntax
+Ok "if ready then go else stay" :: Result<String, String>
+$ forgc eval 'Syntax.expand Control.twice "twice 1"' --load tests/syntax/expand.forg -I lib -I tests/syntax
+Ok "let x' = 1 in x' + x'" :: Result<String, String>

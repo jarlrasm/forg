@@ -2456,7 +2456,8 @@ The milestones:
 - **`Eff<a>`:** A value of type `(a -> World -> World) -> World -> World` runs with `simulateValue`, and eval prints the
   value it gives, its type and the events.
 - **Errors** in the expression point at the expression itself (`<expression>`, line 1), also with `--load`.
-- **Deviations:** Calls to .NET cannot run, and `Syntax.expand` is not available.
+- **Compile time:** The evaluator gets the same compile-time values as `forgc check`, so `Syntax.expand` works.
+- **Deviations:** Calls to .NET cannot run.
 - **Tests:** `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
   sets options for the lines after it.
 
