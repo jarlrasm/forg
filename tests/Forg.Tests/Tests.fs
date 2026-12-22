@@ -1268,6 +1268,29 @@ type Formatter() =
         Assert.Equal("", laterOutput.Trim())
 
     [<Fact>]
+    member _.``forgc fmt without files formats every module of the project``() =
+        // arrange
+        let folder = workDir "format-project"
+        Directory.CreateDirectory(Path.Combine(folder, "src")) |> ignore
+        File.WriteAllText(Path.Combine(folder, "Project.forg"), "Project = module where [\n  name = \"test/tidy\";\n  version = \"0.1.0\";\n  kind = App;\n  targets = [DotNet];\n  main = \"src/Main.forg\"\n]\n")
+        File.WriteAllText(Path.Combine(folder, "src", "Main.forg"), "Main = module where [\n  import Helper;\n  main world::World = Console.print (Helper.shown   3) world\n]\n")
+        File.WriteAllText(Path.Combine(folder, "src", "Helper.forg"), "Helper = module where [\n  shown n::Int =    \"{n}\"\n]\n")
+        let exe, args = (forgcCommand "dotnet").Value
+
+        // act
+        let checkOutput, _, checkCode, _ = runIn folder exe (args @ [ "fmt"; "--check" ]) ""
+        let _, err, code, _ = runIn folder exe (args @ [ "fmt" ]) ""
+        let laterOutput, _, laterCode, _ = runIn folder exe (args @ [ "fmt"; "--check" ]) ""
+
+        // assert
+        Assert.Equal(1, checkCode)
+        Assert.Equal("src/Helper.forg\nsrc/Main.forg", (normalize checkOutput).Trim())
+        Assert.True((code = 0), err)
+        Assert.Equal("Helper = module where [\n  shown n::Int = \"{n}\"\n]\n", File.ReadAllText(Path.Combine(folder, "src", "Helper.forg")))
+        Assert.Equal(0, laterCode)
+        Assert.Equal("", laterOutput.Trim())
+
+    [<Fact>]
     member _.``forgc fmt can format every file of the compiler and the libraries``() =
         // arrange
         let files = filesIn [ "compiler"; "lib" ]

@@ -2375,8 +2375,8 @@ The milestones:
   formats without errors. Unit tests in `compiler/Layout.forg` and `compiler/Format.forg`.
 - **Deviations:** Files with custom syntax (§8.3) cannot be formatted yet: `fmt` reads files with the standard
   grammar only, so a grammar's words and operators are parse errors. Escapes like `\u{e9}` become the character itself,
-  and floating-point numbers are written the way `show` writes them. Without files, `forgc fmt` does not yet
-  format all modules of a project. `compiler/` and `lib/` are not formatted yet.
+  and floating-point numbers are written the way `show` writes them. Without files, in a folder with a
+  `Project.forg`, `forgc fmt` formats `Project.forg` and every module the project loads from its own folder. `compiler/` and `lib/` are not formatted yet.
 
 ### Parser error recovery (milestone 6)
 - **Top-level definitions:** When a definition of a module does not parse, `forgc` notes the error and skips to the

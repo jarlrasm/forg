@@ -55,9 +55,9 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
-  private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def"];
+  private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def", "fmt"];
 
   private queries = ["type", "def"];
 
@@ -77,7 +77,7 @@ Forgc = module where [
           Just source -> load o.libraries [source] Map.empty Map.empty finish;
           Nothing -> cannotFind o.file
         ]) world
-    else if o.command == "fmt" then formatFiles o world
+    else if o.command == "fmt" && o.file != "" then formatFiles o world
     else if o.command == "symbols" && o.file != "" then symbolsOfFile o world
     else if o.command == "lsp" then languageServer o world
     else if o.command == "eval" && o.file != "" then evaluate o world
@@ -272,9 +272,13 @@ Forgc = module where [
 
   private formatFiles o::Options world::World =
     match List.filter (f -> f != "") (List.cons o.file o.moreFiles) [
-      [] -> stop "Pass the files to format, like `forgc fmt src/Main.forg`." world;
+      [] -> stop "Pass the files to format, like `forgc fmt src/Main.forg`, or run it in a folder with a Project.forg." world;
       files -> formatEach o (Util.contains "--check" o.flags) files [] world
     ];
+
+  private projectSources loaded::Modules.Loaded =
+    Util.sortBy (a b -> a < b) (List.filter (f::String -> String.endsWith ".forg" f && Packages.isInside f && String.startsWith "<" f == False) (List.cons Packages.projectFile (Map.keys loaded.sources)))
+      |> Util.distinct;
 
   private formatEach o::Options checking::Bool files::List<String> changed::List<String> world::World =
     let printing = Util.contains "--stdout" o.flags in
@@ -330,7 +334,7 @@ Forgc = module where [
     let all = settings.targets in
     let targets = if o.command == "check" || o.command == "build" then all else Util.concatMap Util.maybeToList [List.head all] in
     let isWhole = o.file == "" && Util.isJust settings.main == False in
-    if isWhole && o.command != "check" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
+    if isWhole && o.command != "check" && o.command != "fmt" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
     else
       let ready = { o |
         file = if o.file != "" then o.file else Util.withDefault Packages.projectFile settings.main,
@@ -372,6 +376,7 @@ Forgc = module where [
           ]);
         Err _ -> cannotFind o.file
       ]) world
+    else if o.command == "fmt" then loadProgram o (loaded -> formatEach o (Util.contains "--check" o.flags) (projectSources loaded) []) world
     else if o.command == "resolve" then loadProgram o (loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)))) world
     else if o.command == "def" then loadProgram o (loaded -> definitionOf o loaded) world
     else loadProgram o (loaded -> withUniverse o loaded (u ->
