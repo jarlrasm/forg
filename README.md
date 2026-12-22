@@ -34,7 +34,7 @@ Hello = module where [
 2. [A tour in code](#a-tour-in-code)
 3. [Targets](#targets)
 4. [Libraries with target files](#libraries-with-target-files)
-5. [Projects and packages (planned)](#projects-and-packages-planned)
+5. [Projects and packages (partly planned)](#projects-and-packages-partly-planned)
 6. [Calling forg from C# and JavaScript (planned)](#calling-forg-from-c-and-javascript-planned)
 7. [Repository layout](#repository-layout)
 
@@ -72,6 +72,34 @@ dotnet out/HelloWorld.dll
 
 ```bash
 node out/HelloWorld.mjs
+```
+
+### Installing `forgc`
+
+`forgc`, the compiler written in forg, is needed for [projects](#projects-and-packages-partly-planned) and custom
+syntax. Build it with the F# compiler, and again whenever `compiler/` or `src/Forg.Runtime` changes:
+
+```bash
+dotnet run --project src/forg -- build compiler/Forgc.forg -I lib -o out/forgc
+```
+
+To run it as `forgc` from any folder, save this as `~/.local/bin/forgc`, with the path to your copy of this
+repository, and make it executable with `chmod +x ~/.local/bin/forgc`:
+
+```sh
+#!/bin/sh
+forgc="$HOME/Development/forg/out/forgc"
+exec dotnet "$forgc/Forgc.dll" --runtime "$forgc/Forg.Runtime.dll" "$@"
+```
+
+Then make a project, and check, build and run it:
+
+```bash
+forgc new me/hello
+cd hello
+forgc check
+forgc build
+dotnet out/dotnet/Main.dll
 ```
 
 ```bash
