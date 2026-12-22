@@ -1,4 +1,4 @@
-Parsec = module where [
+Combinators = module where [
   Pos = type offset::Int, line::Int, column::Int;
 
   State = type input::List<Int>, pos::Pos, mark::Pos, name::String, words::Map<String, List<String>>;

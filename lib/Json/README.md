@@ -1,6 +1,6 @@
 # Json
 
-> Status: works. Pure forg (`lib/Json/module.forg`, no target files) on `lib/Parsec.forg`, tested on .NET, wasmtime and
+> Status: works. Pure forg (`lib/Json/module.forg`, no target files) on `lib/Combinators.forg`, tested on .NET, wasmtime and
 > Node (`tests/programs/jsonlib.forg`). Additions to the API below are listed in SPEC §15.
 
 Reading and writing JSON. The module knows nothing about Http and works just as well for files, config and `fetch`.
