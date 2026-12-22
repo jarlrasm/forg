@@ -12,9 +12,9 @@ Lsp = module where [
     hover::(Query.Location -> String -> (Maybe<String> -> World -> World) -> World -> World),
     define::(Query.Location -> String -> (Maybe<Query.Found> -> World -> World) -> World -> World);
 
-  Session = type documents::Map<String, String>, root::String;
+  Session = type documents::Map<String, String>, root::String, others::Map<String, List<String>>;
 
-  serve services::Services world::World = loop services ({ documents = Map.empty, root = "" } :: Session) world;
+  serve services::Services world::World = loop services ({ documents = Map.empty, root = "", others = Map.empty } :: Session) world;
 
   private loop services::Services session::Session world::World =
     readMessage (message ->
@@ -162,7 +162,18 @@ Lsp = module where [
 
   private changed services::Services session::Session uri::String text::String k world::World =
     let next = { session | documents = Map.insert uri text session.documents } in
-    services.diagnose (pathOf uri) text (ds -> publishIn text uri (List.filter (d::Diagnostic -> d.span.file == pathOf uri) ds) wait k next) world;
+    services.diagnose (pathOf uri) text (ds ->
+      let own = List.filter (d::Diagnostic -> d.span.file == pathOf uri) ds in
+      let elsewhere = List.filter (d::Diagnostic -> d.span.file != pathOf uri && d.span.file != "") ds in
+      let files = Util.distinct (List.map (d::Diagnostic -> d.span.file) elsewhere) in
+      let before = Util.withDefault [] (Map.get uri next.others) in
+      let gone = List.filter (f::String -> Util.contains f files == False) before in
+      publishIn text uri own
+        wait publishAll (List.map (f::String -> Util.pair f (List.filter (d::Diagnostic -> d.span.file == f) elsewhere)) files ++ List.map (f::String -> Util.pair f []) gone) next
+        wait k { next | others = Map.insert uri files next.others }) world;
+
+  private publishAll each::List<Util.Pair<String, List<Diagnostic>>> session::Session world::World =
+    List.foldl (p::Util.Pair<String, List<Diagnostic>> w -> w wait publishIn (Util.withDefault "" (Map.get (uriOf (absolute session.root p.first)) session.documents)) (uriOf (absolute session.root p.first)) p.second) world each;
 
   private publish uri::String ds::List<Diagnostic> = publishIn "" uri ds;
 

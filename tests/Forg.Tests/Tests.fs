@@ -1382,6 +1382,33 @@ type LanguageServer() =
         let answers = bodies output |> List.map (fun b -> b.Replace(repoRoot.TrimEnd('/'), "<root>")) |> String.concat "\n"
         golden (Path.GetFullPath "tests/lsp/project.out") answers
 
+    [<Fact>]
+    member _.``forgc lsp publishes the errors of an imported file under that file``() =
+        // arrange
+        let folder = workDir "lsp-imported"
+        File.WriteAllText(Path.Combine(folder, "Helper.forg"), "Helper = module where [\n  twice n::Int = n * \"two\"\n]\n")
+        let main = Path.Combine(folder, "Main.forg")
+        let text = "Main = module where [\n  import Helper;\n  main world::World = Console.print \"{Helper.twice 2}\" world\n]\n"
+        File.WriteAllText(main, text)
+        let uri = Text.Json.JsonSerializer.Serialize("file://" + main)
+        let messages =
+            [ sprintf """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":%s,"capabilities":{}}}""" (Text.Json.JsonSerializer.Serialize("file://" + folder))
+              sprintf """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":%s,"languageId":"forg","version":1,"text":%s}}}""" uri (Text.Json.JsonSerializer.Serialize text)
+              """{"jsonrpc":"2.0","id":2,"method":"shutdown"}"""
+              """{"jsonrpc":"2.0","method":"exit"}""" ]
+        let exe, args = (forgcCommand "dotnet").Value
+
+        // act
+        let output, err, code, _ = runIn folder exe (args @ [ "lsp" ]) (messages |> List.map frame |> String.concat "")
+
+        // assert
+        Assert.True((code = 0), err)
+        let published = bodies output |> List.filter (fun b -> b.Contains "publishDiagnostics")
+        let helper = published |> List.filter (fun b -> b.Contains "Helper.forg")
+        Assert.Single helper |> ignore
+        Assert.Contains("TYPE MISMATCH", helper.Head)
+        Assert.Contains("\"line\":1", helper.Head)
+
 type EditorSupport() =
     [<Fact>]
     member _.``the VS Code grammar highlights the keywords of the parser``() =

@@ -2421,8 +2421,9 @@ The milestones:
   package) are made absolute with the folder from `initialize` (`rootUri`, or the first of `workspaceFolders`).
 - **Columns** are UTF-16 units, as the protocol says. The server turns them into code points with the text of the open
   document. In a file that is not open, a character outside the BMP still counts as one unit.
-- **Deviations:** Only the document's own diagnostics are published, not those of the files it imports. Compile-time
-  tests do not run.
+- **Imported files:** Errors in a file that the document imports are published under that file's URI. When they are
+  gone, the next check of the document publishes an empty list for that file.
+- **Deviations:** Compile-time tests do not run.
 - **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
   fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.
 
