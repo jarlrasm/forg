@@ -1427,8 +1427,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   closures, data, show, equality, lazy lists, World and WASI I/O.
 - **Representation:** The same as on .NET. Everything is `anyref`, thunks and closures are GC structs, and strings
   are UTF-8 arrays.
-- **Effects** run one at a time in the order they are put on World, as `simulate` does, but for real. This is a
-  valid schedule under the semantics in §5, because barriers and data dependencies are always respected.
+- **Effects** form a graph and overlap; see "Overlap within a branch and on wasmtime" below.
 - **Tests:** All the golden programs, except the .NET import, give identical output on .NET, wasmtime and Node.
   The test suite runs them on both hosts.
 
@@ -1459,8 +1458,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   through forgc.
 
 ### Deviations on wasm
-- **No overlap on wasmtime:** Effects do not overlap there, not even asynchronous I/O. On Node, see "JS import, JSPI
-  and Http on Node".
+- **Continuations start when the result is there:** see "Overlap within a branch and on wasmtime".
 - **Not available on wasm:** `import dotnet`, `simulate` and `simulateValue` when the program runs. Compile-time
   tests with `simulate` work, because the compiler runs them. The compiler points to the place in the code.
 - **Not implemented yet:** DOM.
@@ -1989,9 +1987,8 @@ Still different from §9.7 and §9.2:
 ### Deviations in JS import and Http on Node
 - **Types are required** on every JS member, since there is no metadata. TypeScript declarations are not read.
 - **`Int` is `number`** at the boundary for JS import, not `bigint` as for `export` in §9.7.
-- **Overlap** happens between branches and while a branch waits for JS. Effects in the same branch still run one at a
-  time, in the order they are put on the World, and `&` runs the sides one after the other. `Console.readLine` and
-  files still block, because they go through WASI preview 1.
+- **Overlap** happens between branches, within a branch and while a branch waits for JS; see "Overlap within a branch
+  and on wasmtime". Files still block, because they go through WASI preview 1.
 - **The browser:** The glue uses `node:wasi` and only exists for Node. The form of the import is the same for the
   browser.
 - **Port in use:** .NET prints `forg: WebApplication.RunAsync failed: …`, Node prints `Http.serve: Error: listen
@@ -1999,6 +1996,43 @@ Still different from §9.7 and §9.2:
 - **500 on a crash** has the text "Internal Server Error" on Node and an empty body on .NET.
 - **A callback that fails** where JS does not look at the promise (such as `setTimeout`) is only noted as `forg: …` on
   stderr.
+
+### Overlap within a branch and on wasmtime (milestone 5)
+- **The World on wasm** is now a graph, as on .NET (`World.cs`): a barrier node and the nodes put on the World since
+  it. `!` joins them into a new barrier, `before` puts that barrier in front of the next effect, and `&` merges two
+  worlds (each pending node once, and a join of the two barriers if they differ).
+- **Event loop:** `_start` builds the graph of `main world` and then runs a loop on one thread. It runs the nodes whose
+  dependencies are done, in the order they became ready. `Time.sleep` and `Console.readLine` start and stay pending,
+  so independent effects overlap: two `Time.sleep 200` on the same world take 200 ms, also on wasmtime.
+- **One place that blocks:** `poll_oneoff`, with a clock subscription for the nearest sleep and an `fd_read`
+  subscription on stdin while a line is wanted. On wasmtime that is WASI preview 1 itself. On Node the `.mjs` gives an
+  async `poll_oneoff` as `WebAssembly.Suspending`, calls `_start` through `WebAssembly.promising` and reads stdin as a
+  stream, so timers and input keep going while the program waits. The same `.wasm` runs on both hosts.
+- **Continuations:** The continuation of an effect with a result (`Console.readLine`, `File.readText`, `Ref.read` …)
+  runs when the result is there, as a node of its own. Forcing the result therefore never waits. Effects in the
+  continuation that do not use the result start a little later than on .NET, where the continuation gets a promise
+  at once. Barriers and data dependencies are the same.
+- **Mutable objects (§9.3):** Each node runs to the end without being interrupted, so two effects on one `Ref` never
+  overlap, and effects that are ready at the same time run in the order they became ready. No node waits for an
+  effect on the same object that is not ready yet.
+- **`Console.lines`:** Forcing the next line from pure code cannot be suspended, so no other effect starts until the
+  line is there. Sleeps that end meanwhile are still noted.
+- **With `--host node` and JS imports:** JS effects are nodes too. Nodes that run forg code (actions,
+  continuations, JS calls) run on a stack of their own (`forg_run_node` through `WebAssembly.promising`), so a branch
+  that waits for a `Promise` does not stop the loop. A callback from JS builds its graph and runs the loop itself, or
+  waits (suspended) until the stack that already runs the loop has finished its part. If a node fails, the error goes
+  to the nodes after it: a callback's promise is rejected (Http answers 500), and in `main` the program prints
+  `forg: …` and exits with code 1, as before.
+- **forgc:** `compiler/WasmRuntime.forg` and `WasmCodegen.forg` have the same World, loop and `.mjs`, so programs
+  that forgc builds overlap too.
+- **In components:** the `poll_oneoff` shim subscribes one `wasi:io` pollable per subscription
+  (`subscribe-duration` for the clock, `input-stream.subscribe` for stdin) and waits with `wasi:io/poll.poll`;
+  `clock_time_get` is `wasi:clocks/monotonic-clock.now`. Effects from WIT imports are nodes like JS imports, and the
+  exports run their effect through the same loop.
+- **What remains for WASI 0.3:** Files are read and written synchronously, and on wasmtime only sleeps and stdin
+  overlap. WASI 0.3 async functions and streams would let files, sockets and WIT imports overlap too.
+- **Tests:** `WasmOverlap` checks that two parallel 200 ms sleeps overlap on wasmtime and on Node. All golden
+  programs give the same output on .NET, wasmtime and Node, also when forgc builds them.
 
 ### `before` and evaluating with `!`
 - **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the
@@ -2022,6 +2056,6 @@ The milestones:
    `lib/Json` and `lib/Http` for `dotnet`.
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
    floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
-   `lib/Http` on Node, WIT import, `export` and wasm components. Remaining: overlap within a branch and on wasmtime
-   (WASI 0.3) and DOM.
+   `lib/Http` on Node, WIT import, `export`, wasm components, and overlap within a branch and on wasmtime through
+   `poll_oneoff`. Remaining: WASI 0.3 async and DOM.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.

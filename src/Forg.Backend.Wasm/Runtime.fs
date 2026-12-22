@@ -84,7 +84,17 @@ let wasiPreview1 =
       "proc_exit", [ I32 ], []
       "args_sizes_get", [ I32; I32 ], [ I32 ]
       "fd_readdir", [ I32; I32; I32; I64; I32 ], [ I32 ]
-      "args_get", [ I32; I32 ], [ I32 ] ]
+      "args_get", [ I32; I32 ], [ I32 ]
+      "clock_time_get", [ I32; I64; I32 ], [ I32 ] ]
+
+module K =
+    let Join = 0
+    let Cont = 1
+    let Build = 2
+    let Call = 3
+    let JsCall = 4
+    let Sleep = 5
+    let ReadLine = 6
 
 type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
     let wasiFns =
@@ -101,9 +111,13 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
     let argsSizesGet = wasiFns[6]
     let fdReaddir = wasiFns[7]
     let argsGet = wasiFns[8]
+    let clockTimeGet = wasiFns[9]
     let jsPanic = if jsMode then b.Import("forg", "panic", [ I32 ], []) else -1
     let jsYield = if jsMode then b.Import("forg", "yield", [], []) else -1
-    let jsSleep = if jsMode then b.Import("forg", "sleep", [ F64 ], []) else -1
+    let jsSpawn = if jsMode then b.Import("forg", "spawn", [ anyref ], []) else -1
+    let jsWake = if jsMode then b.Import("forg", "wake", [], []) else -1
+    let jsAwait = if jsMode then b.Import("forg", "await_node", [ anyref ], []) else -1
+    let jsNotify = if jsMode then b.Import("forg", "notify", [ anyref ], []) else -1
 
     let a = anyref
     let str = refNull T.Str
@@ -169,7 +183,36 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
     let thenCode = b.DeclareWithType("thenCode", T.Code)
     let builtinStep = b.DeclareWithType("builtinStep", T.Code)
 
-    let readByte = fn "readByte" [] [ I32 ]
+    let node = refNull T.Node
+    let nodes = refNull T.NodeList
+    let wld = refNull T.World
+    let newNode = fn "newNode" [ I32; refNull T.Env ] [ node ]
+    let addDep = fn "addDep" [ node; node ] []
+    let arm = fn "arm" [ node ] []
+    let complete = fn "complete" [ node; a ] []
+    let release = fn "release" [ node ] []
+    let enqueue = fn "enqueue" [ node ] []
+    let dequeue = fn "dequeue" [] [ node ]
+    let waitPush = fn "waitPush" [ node ] []
+    let waitPop = fn "waitPop" [] [ node ]
+    let worldOf = fn "worldOf" [ a ] [ wld ]
+    let worldAdd = fn "worldAdd" [ wld; node ] [ wld ]
+    let worldBar = fn "worldBar" [ wld ] [ wld ]
+    let worldMerge = fn "worldMerge" [ wld; wld ] [ wld ]
+    let effect = fn "effect" [ a; I32; refNull T.Env ] [ node ]
+    let doEffect = fn "doEffect" [ a; I32; refNull T.Env ] [ a ]
+    let withResult = fn "withResult" [ a; I32; refNull T.Env; a ] [ a ]
+    let runNode = fn "runNode" [ node ] []
+    let runWorld = fn "runWorld" [ a ] []
+    let freshWorld = fn "freshWorld" [] [ wld ]
+    let jsRunNode = fn "forg_run_node" [ a ] []
+    let jsFail = fn "forg_fail" [ a; a ] []
+    let failNode = fn "failNode" [ node; a ] []
+    let now = fn "now" [] [ I64 ]
+    let waitHost = fn "waitHost" [] []
+    let fillStdin = fn "fillStdin" [] []
+    let tryReadLine = fn "tryReadLine" [] [ I32 ]
+    let serveStdin = fn "serveStdin" [] []
     let readLine = fn "readLine" [] [ str ]
     let copyToMem = fn "copyToMem" [ str; I32 ] []
     let readFile = fn "readFile" [ a ] [ a ]
@@ -225,16 +268,29 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
         for KeyValue(name, _) in builtinArity do
             impls[name] <- b.DeclareWithType("builtin:" + name, T.Impl)
 
-    let worldGlobal = b.Global(anyref, [ RefNull Any ])
     let inPos = b.Global(I32, [ I32Const 0 ])
     let inLen = b.Global(I32, [ I32Const 0 ])
     let emptyEnv = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
     let currentStack = b.Global(I32, [ I32Const 0 ])
     let nextStack = b.Global(I32, [ I32Const 0 ])
+    let inEof = b.Global(I32, [ I32Const 0 ])
+    let acc = b.Global(str, [ RefNull(Idx T.Str) ])
+    let accLen = b.Global(I32, [ I32Const 0 ])
+    let accStarted = b.Global(I32, [ I32Const 0 ])
+    let lineOut = b.Global(str, [ RefNull(Idx T.Str) ])
+    let inBlocking = b.Global(I32, [ I32Const 0 ])
+    let readyHead = b.Global(nodes, [ RefNull(Idx T.NodeList) ])
+    let readyTail = b.Global(nodes, [ RefNull(Idx T.NodeList) ])
+    let waitHead = b.Global(nodes, [ RefNull(Idx T.NodeList) ])
+    let waitTail = b.Global(nodes, [ RefNull(Idx T.NodeList) ])
+    let sleeps = b.Global(nodes, [ RefNull(Idx T.NodeList) ])
+    let epoch = b.Global(I32, [ I32Const 0 ])
+    let loopActive = b.Global(I32, [ I32Const 0 ])
+    let awaiting = b.Global(I32, [ I32Const 0 ])
+    let jsPending = b.Global(I32, [ I32Const 0 ])
     let smallInts = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
 
     let panicWith (msg: string) = b.Str msg @ [ Call panic; Unreachable ]
-    let world = [ GlobalGet worldGlobal ]
     let arg i = [ L 0; I32Const i; ArrayGet T.Env ]
     let forceI = Call force
     let ifA cond thenI elseI = cond @ [ If(Result anyref, thenI, elseI) ]
@@ -249,7 +305,10 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
 
     member _.Force = force
     member _.Apply = apply
-    member _.WorldGlobal = worldGlobal
+    member _.RunWorld = runWorld
+    member _.FreshWorld = freshWorld
+    member _.DoEffect = doEffect
+    member _.WithResult = withResult
     member _.Panic = panic
     member _.IsTrue = isTrue
     member _.Field = field
@@ -289,7 +348,9 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
               "forg_err", err
               "forg_apply", apply
               "forg_run", jsRun
-              "forg_run_eff", jsRunEff ]
+              "forg_run_eff", jsRunEff
+              "forg_run_node", jsRunNode
+              "forg_fail", jsFail ]
 
     member _.IntOf = intOf
     member _.MkInt = mkInt
@@ -325,8 +386,8 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
         | other -> failwithf "unknown primitive %s" other
 
     member _.Init: Instr list =
-        [ I32Const 0; StructNew T.World; GlobalSet worldGlobal; I32Const 0; ArrayNewDefault T.Env; GlobalSet emptyEnv
-          I32Const 263168; ArrayNewDefault T.Env; GlobalSet smallInts ]
+        [ I32Const 0; ArrayNewDefault T.Env; GlobalSet emptyEnv; I32Const 263168; ArrayNewDefault T.Env; GlobalSet smallInts
+          I32Const 64; ArrayNewDefault T.Str; GlobalSet acc ]
 
     member this.Define() =
         let def index locals body = b.Define(index, locals, body)
@@ -406,14 +467,13 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
 
         let enterNewStack = [ GlobalGet nextStack; I32Const 1; I32Add; GlobalSet nextStack; GlobalGet nextStack; GlobalSet currentStack ]
 
-        def jsRun [] (enterNewStack @ [ L 0 ] @ world @ [ Call apply; forceI ])
+        def jsRun [] (enterNewStack @ [ L 0; Call freshWorld; Call apply; Call runWorld; RefNull Any ])
 
         def jsRunEff [ refNull T.Ref ] (
             enterNewStack
             @ [ RefNull Any; StructNew T.Ref; S 1
-                L 0; b.RefFunc captureCode; L 1; Call env1; StructNew T.Closure; Call apply ]
-            @ world
-            @ [ Call apply; forceI; Drop; L 1; StructGet(T.Ref, 0) ]
+                L 0; b.RefFunc captureCode; L 1; Call env1; StructNew T.Closure; Call apply
+                Call freshWorld; Call apply; Call runWorld; L 1; StructGet(T.Ref, 0) ]
         )
 
         def captureCode [] (
@@ -831,25 +891,386 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
         )
 
         def merge [] (
-            [ L 0; forceI; RefTest(Idx T.World)
-              If(Result anyref, [ L 1; forceI; Drop ] @ world, [ b.RefFunc mergeCode; L 0; L 1; Call env2; StructNew T.Closure ]) ]
+            [ L 0; forceI; S 0
+              L 0; RefTest(Idx T.World)
+              If(Result anyref, [ L 0; RefCast(Idx T.World); L 1; Call worldOf; Call worldMerge ], [ b.RefFunc mergeCode; L 0; L 1; Call env2; StructNew T.Closure ]) ]
         )
 
         def mergeCode [] (
-            [ L 0; I32Const 0; ArrayGet T.Env; L 1; Call apply; forceI; Drop
-              L 0; I32Const 1; ArrayGet T.Env; L 1; Call apply; forceI; Drop ] @ world
+            [ L 0; I32Const 0; ArrayGet T.Env; L 1; Call apply; Call worldOf
+              L 0; I32Const 1; ArrayGet T.Env; L 1; Call apply; Call worldOf
+              Call worldMerge ]
         )
 
-        def barrier [] [ L 0; forceI; S 0; L 0; RefTest(Idx T.World); If(Result anyref, [ L 0 ], [ b.RefFunc barrierCode; L 0; Call env1; StructNew T.Closure ]) ]
-        def barrierCode [] [ L 0; I32Const 0; ArrayGet T.Env; L 1; Call apply; forceI ]
+        def barrier [] [ L 0; forceI; S 0; L 0; RefTest(Idx T.World); If(Result anyref, [ L 0; RefCast(Idx T.World); Call worldBar ], [ b.RefFunc barrierCode; L 0; Call env1; StructNew T.Closure ]) ]
+        def barrierCode [] [ L 0; I32Const 0; ArrayGet T.Env; L 1; Call apply; Call worldOf; Call worldBar ]
 
         def thenOp [] (
             [ L 0; forceI; S 0
               L 0; RefTest(Idx T.World)
-              If(Result anyref, [ L 1; L 0; Call apply ], [ b.RefFunc thenCode; L 0; L 1; Call env2; StructNew T.Closure ]) ]
+              If(Result anyref, [ L 1; L 0; RefCast(Idx T.World); Call worldBar; Call apply ], [ b.RefFunc thenCode; L 0; L 1; Call env2; StructNew T.Closure ]) ]
         )
 
-        def thenCode [] [ L 0; I32Const 1; ArrayGet T.Env; L 0; I32Const 0; ArrayGet T.Env; L 1; Call apply; forceI; Call apply ]
+        def thenCode [] [ L 0; I32Const 1; ArrayGet T.Env; L 0; I32Const 0; ArrayGet T.Env; L 1; Call apply; Call worldOf; Call worldBar; Call apply ]
+
+        let nodeField i = StructGet(T.Node, i)
+        let notNull = [ RefIsNull; I32Eqz ]
+        let forEach cur body =
+            whileLoop ([ L cur ] @ notNull) (body @ [ L cur; StructGet(T.NodeList, 1); S cur ])
+        let item cur = [ L cur; StructGet(T.NodeList, 0) ]
+
+        def newNode [] [ I32Const 0; I32Const 0; RefNull(Idx T.NodeList); L 0; L 1; RefNull Any; I32Const 0; I64Const 0L; StructNew T.Node ]
+
+        def addDep [] (
+            [ L 1; RefIsNull; If(NoResult, [ Return ], [])
+              L 1; nodeField 0; I32Const 2; I32Eq; If(NoResult, [ Return ], [])
+              L 1; nodeField 0; I32Const 3; I32Eq; If(NoResult, [ L 0; I32Const 3; StructSet(T.Node, 0); L 0; L 1; nodeField 5; StructSet(T.Node, 5); Return ], [])
+              L 0; L 0; nodeField 1; I32Const 1; I32Add; StructSet(T.Node, 1)
+              L 1; L 0; L 1; nodeField 2; StructNew T.NodeList; StructSet(T.Node, 2) ]
+        )
+
+        def arm [] (
+            [ L 0; nodeField 1; I32Eqz; L 0; nodeField 0; I32Eqz; I32And
+              If(
+                  NoResult,
+                  [ L 0; nodeField 3; I32Const K.Join; I32Eq
+                    If(NoResult, [ L 0; RefNull Any; Call complete ], [ L 0; Call enqueue ]) ],
+                  []
+              ) ]
+        )
+
+        let notifyAwaited =
+            if not jsMode then
+                []
+            else
+                [ L 0; nodeField 7; I64Const -1L; I64Eq
+                  If(NoResult, [ GlobalGet awaiting; I32Const 1; I32Sub; GlobalSet awaiting; L 0; Call jsNotify ], []) ]
+
+        def complete [ nodes; node ] (
+            [ L 0; I32Const 2; StructSet(T.Node, 0); L 0; L 1; StructSet(T.Node, 5)
+              L 0; nodeField 2; S 2; L 0; RefNull(Idx T.NodeList); StructSet(T.Node, 2)
+              forEach 2 (
+                  item 2
+                  @ [ S 3
+                      L 3; L 3; nodeField 1; I32Const 1; I32Sub; StructSet(T.Node, 1)
+                      L 3; nodeField 1; I32Eqz; L 3; nodeField 0; I32Eqz; I32And; If(NoResult, [ L 3; Call enqueue ], []) ]
+              ) ]
+            @ notifyAwaited
+        )
+
+        def failNode [ nodes ] (
+            [ L 0; nodeField 0; I32Const 2; I32GeS; If(NoResult, [ Return ], [])
+              L 0; I32Const 3; StructSet(T.Node, 0); L 0; L 1; StructSet(T.Node, 5)
+              L 0; nodeField 2; S 2; L 0; RefNull(Idx T.NodeList); StructSet(T.Node, 2)
+              forEach 2 (item 2 @ [ L 1; Call failNode ]) ]
+            @ notifyAwaited
+        )
+
+        def release [] (
+            [ L 0; L 0; nodeField 1; I32Const 1; I32Sub; StructSet(T.Node, 1)
+              L 0; nodeField 1; I32Eqz; L 0; nodeField 0; I32Eqz; I32And; If(NoResult, [ L 0; Call enqueue ], []) ]
+        )
+
+        let queue push pop head tail =
+            def push [ nodes ] (
+                [ L 0; RefNull(Idx T.NodeList); StructNew T.NodeList; S 1
+                  GlobalGet tail; RefIsNull
+                  If(NoResult, [ L 1; GlobalSet head ], [ GlobalGet tail; L 1; StructSet(T.NodeList, 1) ])
+                  L 1; GlobalSet tail ]
+            )
+            def pop [ nodes ] (
+                [ GlobalGet head; S 0
+                  L 0; RefIsNull; If(NoResult, [ RefNull(Idx T.Node); Return ], [])
+                  L 0; StructGet(T.NodeList, 1); GlobalSet head
+                  GlobalGet head; RefIsNull; If(NoResult, [ RefNull(Idx T.NodeList); GlobalSet tail ], [])
+                  L 0; StructGet(T.NodeList, 0) ]
+            )
+
+        queue enqueue dequeue readyHead readyTail
+        queue waitPush waitPop waitHead waitTail
+
+        def worldOf [] [ L 0; forceI; RefCast(Idx T.World) ]
+        def worldAdd [] [ L 0; StructGet(T.World, 0); L 1; L 0; StructGet(T.World, 1); StructNew T.NodeList; StructNew T.World ]
+
+        def worldBar [ node; nodes ] (
+            [ L 0; StructGet(T.World, 1); RefIsNull; If(NoResult, [ L 0; Return ], [])
+              I32Const K.Join; RefNull(Idx T.Env); Call newNode; S 1
+              L 1; L 0; StructGet(T.World, 0); Call addDep
+              L 0; StructGet(T.World, 1); S 2
+              forEach 2 ([ L 1 ] @ item 2 @ [ Call addDep ])
+              L 1; Call arm
+              L 1; RefNull(Idx T.NodeList); StructNew T.World ]
+        )
+
+        def worldMerge [ nodes; nodes; node; node ] (
+            [ GlobalGet epoch; I32Const 1; I32Add; GlobalSet epoch
+              L 0; StructGet(T.World, 1); S 2
+              forEach 2 (item 2 @ [ GlobalGet epoch; StructSet(T.Node, 6) ])
+              L 0; StructGet(T.World, 1); S 3
+              L 1; StructGet(T.World, 1); S 2
+              forEach 2 (
+                  item 2
+                  @ [ S 5
+                      L 5; nodeField 6; GlobalGet epoch; I32Ne
+                      If(NoResult, [ L 5; GlobalGet epoch; StructSet(T.Node, 6); L 5; L 3; StructNew T.NodeList; S 3 ], []) ]
+              )
+              L 0; StructGet(T.World, 0); L 1; StructGet(T.World, 0); RefEq
+              If(NoResult, [ L 0; StructGet(T.World, 0); L 3; StructNew T.World; Return ], [])
+              I32Const K.Join; RefNull(Idx T.Env); Call newNode; S 4
+              L 4; L 0; StructGet(T.World, 0); Call addDep
+              L 4; L 1; StructGet(T.World, 0); Call addDep
+              L 4; Call arm
+              L 4; L 3; StructNew T.World ]
+        )
+
+        def effect [ node ] (
+            [ L 1; L 2; Call newNode; S 3
+              L 3; L 0; Call worldOf; StructGet(T.World, 0); Call addDep
+              L 3; Call arm
+              L 3 ]
+        )
+
+        def doEffect [] [ L 0; Call worldOf; L 0; L 1; L 2; Call effect; Call worldAdd ]
+
+        def withResult [ node; wld; node; node; node ] (
+            [ L 0; L 1; L 2; Call effect; S 4
+              L 0; Call worldOf; L 4; Call worldAdd; S 5
+              I32Const K.Cont; RefNull(Idx T.Env); Call newNode; S 6; L 6; I32Const 1; StructSet(T.Node, 1)
+              I32Const K.Cont; RefNull(Idx T.Env); Call newNode; S 7; L 7; I32Const 1; StructSet(T.Node, 1)
+              I32Const K.Build; L 3; L 4; L 5; L 6; L 7; ArrayNewFixed(T.Env, 5); Call newNode; S 8
+              L 8; L 4; Call addDep; L 8; Call arm
+              L 6; L 7; L 5; StructGet(T.World, 1); StructNew T.NodeList; StructNew T.World ]
+        )
+
+        let argN i = [ L 1; I32Const i; ArrayGet T.Env ]
+        let nodeArg i = argN i @ [ RefCast(Idx T.Node) ]
+        let callPartial = argN 0 @ [ RefCast(Idx T.Partial); StructGet(T.Partial, 2) ] @ argN 0 @ [ RefCast(Idx T.Partial); StructGet(T.Partial, 0); CallRef T.Impl ]
+        let done' = [ L 0; RefNull Any; Call complete; Return ]
+        let case k body = [ L 2; I32Const k; I32Eq; If(NoResult, body, []) ]
+
+        let spawnUserCode =
+            if not jsMode then
+                []
+            else
+                [ L 0; nodeField 0; I32Eqz
+                  L 2; I32Const K.Call; I32Eq; L 2; I32Const K.JsCall; I32Eq; I32Or; L 2; I32Const K.Build; I32Eq; I32Or
+                  I32And
+                  If(NoResult, [ GlobalGet jsPending; I32Const 1; I32Add; GlobalSet jsPending; L 0; I32Const 1; StructSet(T.Node, 0); L 0; Call jsSpawn; Return ], []) ]
+
+        def runNode [ refNull T.Env; I32; anyref; refNull T.Ref; wld; nodes; I32 ] (
+            [ L 0; nodeField 4; S 1; L 0; nodeField 3; S 2 ]
+            @ spawnUserCode
+            @ [ L 2; I32Const K.Call; I32Eq; L 2; I32Const K.JsCall; I32Eq; I32Or
+                If(NoResult, [ L 0 ] @ callPartial @ [ Call complete; Return ], []) ]
+            @ case
+                K.Sleep
+                (argN 0 @ [ Call intOf; I64Const 0L; I64LeS; If(NoResult, done', []) ]
+                 @ [ L 0; Call now ]
+                 @ argN 0
+                 @ [ Call intOf; I64Const 1000000L; I64Mul; I64Add; StructSet(T.Node, 7)
+                     L 0; I32Const 1; StructSet(T.Node, 0)
+                     L 0; GlobalGet sleeps; StructNew T.NodeList; GlobalSet sleeps; Return ])
+            @ case
+                K.ReadLine
+                [ GlobalGet waitHead; RefIsNull
+                  If(
+                      NoResult,
+                      [ Call tryReadLine; S 7
+                        L 7
+                        If(NoResult, [ L 0; L 7; I32Const 1; I32Eq; If(Result anyref, [ GlobalGet lineOut ], [ Seq(b.Str "") ]); Call complete; Return ], []) ],
+                      []
+                  )
+                  L 0; I32Const 1; StructSet(T.Node, 0)
+                  L 0; Call waitPush; Return ]
+            @ case
+                K.Build
+                (argN 0 @ nodeArg 1 @ [ nodeField 5; Call apply ] @ argN 2 @ [ Call apply; Call worldOf; S 5 ]
+                 @ nodeArg 3 @ [ L 5; StructGet(T.World, 0); Call addDep ]
+                 @ nodeArg 4 @ [ L 5; StructGet(T.World, 0); Call addDep ]
+                 @ [ L 5; StructGet(T.World, 1); S 6 ]
+                 @ [ forEach 6 (nodeArg 4 @ item 6 @ [ Call addDep ]) ]
+                 @ nodeArg 3 @ [ Call release ] @ nodeArg 4 @ [ Call release ]
+                 @ done')
+            @ done'
+        )
+
+        def freshWorld [ node ] (
+            [ I32Const K.Join; RefNull(Idx T.Env); Call newNode; S 0; L 0; I32Const 2; StructSet(T.Node, 0)
+              L 0; RefNull(Idx T.NodeList); StructNew T.World ]
+        )
+
+        let idle =
+            if jsMode then
+                [ Call waitHost ]
+            else
+                [ GlobalGet sleeps; RefIsNull; GlobalGet waitHead; RefIsNull; I32And
+                  If(NoResult, panicWith "Internal error: effects are waiting for each other and can never finish.", [])
+                  Call waitHost ]
+
+        let failed = [ L 1; nodeField 0; I32Const 3; I32Eq; If(NoResult, [ L 1; nodeField 5; Call strOf; Call panic ], []) ]
+
+        let awaitOnOtherLoop =
+            if not jsMode then
+                []
+            else
+                [ GlobalGet loopActive
+                  If(
+                      NoResult,
+                      [ L 1; nodeField 0; I32Const 2; I32GeS; If(NoResult, failed @ [ Return ], [])
+                        L 1; I64Const -1L; StructSet(T.Node, 7)
+                        GlobalGet awaiting; I32Const 1; I32Add; GlobalSet awaiting
+                        Call jsWake
+                        GlobalGet currentStack; S 3; L 1; Call jsAwait; L 3; GlobalSet currentStack ]
+                      @ failed
+                      @ [ Return ],
+                      []
+                  ) ]
+
+        def runWorld [ node; node; I32 ] (
+            [ L 0; Call worldOf; Call worldBar; StructGet(T.World, 0); S 1 ]
+            @ awaitOnOtherLoop
+            @ [ I32Const 1; GlobalSet loopActive
+                whileLoop [ L 1; nodeField 0; I32Const 2; I32LtS; GlobalGet awaiting; I32Or; GlobalGet readyHead; RefIsNull; I32Eqz; I32Or ] [
+                    Call dequeue; S 2
+                    L 2; RefIsNull
+                    If(NoResult, idle, [ L 2; Call runNode ]) ]
+                I32Const 0; GlobalSet loopActive ]
+            @ failed
+        )
+
+        def jsRunNode [] (
+            [ GlobalGet nextStack; I32Const 1; I32Add; GlobalSet nextStack; GlobalGet nextStack; GlobalSet currentStack
+              L 0; RefCast(Idx T.Node); Call runNode
+              GlobalGet jsPending; I32Const 1; I32Sub; GlobalSet jsPending ]
+        )
+
+        def jsFail [] [ GlobalGet jsPending; I32Const 1; I32Sub; GlobalSet jsPending; L 0; RefCast(Idx T.Node); L 1; Call failNode ]
+
+        def now [] [ I32Const 1; I64Const 1L; I32Const 40; Call clockTimeGet; Drop; I32Const 40; I64Load 0 ]
+
+        def waitHost [ I32; I64; nodes; I64; nodes; I32; I32; I32; I32 ] (
+            [ I32Const 0; S 0
+              GlobalGet sleeps; RefIsNull; I32Eqz
+              If(
+                  NoResult,
+                  [ I64Const System.Int64.MaxValue; S 1; GlobalGet sleeps; S 2
+                    forEach 2 (item 2 @ [ nodeField 7; S 3; L 3; L 1; I64LtS; If(NoResult, [ L 3; S 1 ], []) ])
+                    L 1; Call now; I64Sub; S 1
+                    L 1; I64Const 0L; I64LtS; If(NoResult, [ I64Const 0L; S 1 ], [])
+                    I32Const 256; I64Const 0L; I64Store 0
+                    I32Const 264; I32Const 0; I32Store 0
+                    I32Const 272; I32Const 1; I32Store 0
+                    I32Const 280; L 1; I64Store 0
+                    I32Const 288; I64Const 0L; I64Store 0
+                    I32Const 296; I32Const 0; I32Store 0
+                    I32Const 1; S 0 ],
+                  []
+              )
+              GlobalGet waitHead; RefIsNull; I32Eqz; GlobalGet inBlocking; I32Or
+              If(
+                  NoResult,
+                  [ I32Const 256; L 0; I32Const 48; I32Mul; I32Add; S 7
+                    L 7; I64Const 1L; I64Store 0
+                    L 7; I32Const 1; I32Store 8
+                    L 7; I32Const 0; I32Store 16
+                    L 0; I32Const 1; I32Add; S 0 ],
+                  []
+              )
+              Seq(if jsMode then [] else [ L 0; I32Eqz; If(NoResult, [ Return ], []) ])
+              GlobalGet currentStack; S 8
+              I32Const 256; I32Const 352; L 0; I32Const 416; Call pollOneoff; Drop
+              L 8; GlobalSet currentStack
+              I32Const 0; S 6; I32Const 0; S 5
+              whileLoop [ L 5; I32Const 416; I32Load 0; I32LtS ] [
+                  I32Const 352; L 5; I32Const 32; I32Mul; I32Add; I64Load 0; I64Const 1L; I64Eq; If(NoResult, [ I32Const 1; S 6 ], [])
+                  L 5; I32Const 1; I32Add; S 5 ]
+              GlobalGet sleeps; RefIsNull; I32Eqz
+              If(
+                  NoResult,
+                  [ Call now; S 3; GlobalGet sleeps; S 2; RefNull(Idx T.NodeList); S 4
+                    forEach 2 (
+                        item 2 @ [ nodeField 7; L 3; I64LeS ]
+                        @ [ If(NoResult, item 2 @ [ RefNull Any; Call complete ], item 2 @ [ L 4; StructNew T.NodeList; S 4 ]) ]
+                    )
+                    L 4; GlobalSet sleeps ],
+                  []
+              )
+              L 6; If(NoResult, [ Call fillStdin; Call serveStdin ], []) ]
+        )
+
+        def fillStdin [ I32 ] (
+            [ GlobalGet inPos; GlobalGet inLen; I32LtS; GlobalGet inEof; I32Or; If(NoResult, [ Return ], [])
+              I32Const 16; I32Const InBuf; I32Store 0; I32Const 20; I32Const BufSize; I32Store 0
+              I32Const 0; I32Const 16; I32Const 1; I32Const 24; Call fdRead; S 0
+              L 0; I32Const 6; I32Eq; If(NoResult, [ Return ], [])
+              L 0; If(NoResult, [ I32Const 1; GlobalSet inEof; Return ], [])
+              I32Const 24; I32Load 0; I32Eqz; If(NoResult, [ I32Const 1; GlobalSet inEof; Return ], [])
+              I32Const 24; I32Load 0; GlobalSet inLen; I32Const 0; GlobalSet inPos ]
+        )
+
+        let lineDone =
+            [ GlobalGet acc; I32Const 0; GlobalGet accLen; Call substr; GlobalSet lineOut
+              I32Const 0; GlobalSet accLen; I32Const 0; GlobalSet accStarted ]
+
+        def tryReadLine [ I32; str ] (
+            [ Block(
+                  NoResult,
+                  [ Loop(
+                        NoResult,
+                        [ GlobalGet inPos; GlobalGet inLen; I32GeS
+                          If(
+                              NoResult,
+                              [ GlobalGet inEof; I32Eqz; If(NoResult, [ I32Const 0; Return ], [])
+                                GlobalGet accStarted; I32Eqz; If(NoResult, [ I32Const 2; Return ], []) ]
+                              @ lineDone @ [ I32Const 1; Return ],
+                              []
+                          )
+                          GlobalGet inPos; I32Const InBuf; I32Add; I32Load8U 0; S 0
+                          GlobalGet inPos; I32Const 1; I32Add; GlobalSet inPos
+                          I32Const 1; GlobalSet accStarted
+                          L 0; I32Const 10; I32Eq; If(NoResult, lineDone @ [ I32Const 1; Return ], [])
+                          L 0; I32Const 13; I32Ne
+                          If(
+                              NoResult,
+                              [ GlobalGet accLen; GlobalGet acc; ArrayLen; I32Eq
+                                If(
+                                    NoResult,
+                                    [ GlobalGet acc; ArrayLen; I32Const 2; I32Mul; ArrayNewDefault T.Str; S 1
+                                      L 1; I32Const 0; GlobalGet acc; I32Const 0; GlobalGet accLen; ArrayCopy(T.Str, T.Str)
+                                      L 1; GlobalSet acc ],
+                                    []
+                                )
+                                GlobalGet acc; GlobalGet accLen; L 0; ArraySet T.Str
+                                GlobalGet accLen; I32Const 1; I32Add; GlobalSet accLen ],
+                              []
+                          )
+                          Br 0 ]
+                    ) ]
+              )
+              I32Const 0 ]
+        )
+
+        def serveStdin [ I32 ] (
+            [ whileLoop [ GlobalGet waitHead; RefIsNull; I32Eqz ] [
+                  Call tryReadLine; S 0; L 0; I32Eqz; BrIf 1
+                  Call waitPop; L 0; I32Const 1; I32Eq; If(Result anyref, [ GlobalGet lineOut ], [ Seq(b.Str "") ]); Call complete ] ]
+        )
+
+        def readLine [ I32 ] (
+            [ Block(
+                  NoResult,
+                  [ Loop(
+                        NoResult,
+                        [ Call tryReadLine; S 0
+                          L 0; I32Const 1; I32Eq; If(NoResult, [ GlobalGet lineOut; Return ], [])
+                          L 0; I32Const 2; I32Eq; If(NoResult, [ RefNull(Idx T.Str); Return ], [])
+                          I32Const 1; GlobalSet inBlocking; Call waitHost; I32Const 0; GlobalSet inBlocking
+                          Br 0 ]
+                    ) ]
+              )
+              RefNull(Idx T.Str) ]
+        )
+
 
         def builtinStep [ refNull T.Partial; refNull T.Env ] (
             [ L 0; I32Const 0; ArrayGet T.Env; RefCast(Idx T.Partial); S 2
@@ -862,43 +1283,6 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
                   [ L 3; RefAsNonNull; L 2; StructGet(T.Partial, 0); CallRef T.Impl ],
                   [ b.RefFunc builtinStep; L 2; StructGet(T.Partial, 0); L 2; StructGet(T.Partial, 1); L 3; RefAsNonNull; StructNew T.Partial; Call env1; StructNew T.Closure ]
               ) ]
-        )
-
-        def readByte [] (
-            [ GlobalGet inPos; GlobalGet inLen; I32GeS
-              If(
-                  NoResult,
-                  [ I32Const 16; I32Const InBuf; I32Store 0; I32Const 20; I32Const BufSize; I32Store 0
-                    I32Const 0; I32Const 16; I32Const 1; I32Const 24; Call fdRead
-                    If(NoResult, [ I32Const -1; Return ], [])
-                    I32Const 24; I32Load 0; I32Eqz; If(NoResult, [ I32Const -1; Return ], [])
-                    I32Const 24; I32Load 0; GlobalSet inLen; I32Const 0; GlobalSet inPos ],
-                  []
-              )
-              GlobalGet inPos; I32Const InBuf; I32Add; I32Load8U 0
-              GlobalGet inPos; I32Const 1; I32Add; GlobalSet inPos ]
-        )
-
-        def readLine [ I32; refNull T.Str; I32; refNull T.Str ] (
-            [ Call readByte; S 0
-              L 0; I32Const -1; I32Eq; If(NoResult, [ RefNull(Idx T.Str); Return ], [])
-              I32Const 64; ArrayNewDefault T.Str; S 1; I32Const 0; S 2
-              whileLoop [ L 0; I32Const -1; I32Ne; L 0; I32Const 10; I32Ne; I32And ] [
-                  L 0; I32Const 13; I32Ne
-                  If(
-                      NoResult,
-                      [ L 2; L 1; ArrayLen; I32Eq
-                        If(
-                            NoResult,
-                            [ L 1; ArrayLen; I32Const 2; I32Mul; ArrayNewDefault T.Str; S 3
-                              L 3; I32Const 0; L 1; I32Const 0; L 2; ArrayCopy(T.Str, T.Str); L 3; S 1 ],
-                            []
-                        )
-                        L 1; L 2; L 0; ArraySet T.Str; L 2; I32Const 1; I32Add; S 2 ],
-                      []
-                  )
-                  Call readByte; S 0 ]
-              L 1; I32Const 0; L 2; Call substr ]
         )
 
         def copyToMem [ I32 ] (
@@ -1232,20 +1616,29 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
 
     member private this.DefineBuiltins() =
         let def name locals body = b.Define(impls[name], locals, body)
-        let worldArg i = arg i @ [ forceI; Drop ]
-        let continueWith k result = arg k @ result @ [ Call apply ] @ world @ [ Call apply ]
+        let action name locals body =
+            let f = b.DeclareWithType("action:" + name, T.Impl)
+            b.Define(f, locals, body)
+            f
 
-        def "Console.print" [] (worldArg 1 @ [ I32Const 1 ; Seq(arg 0); Call strOf; Call writeStr; I32Const 1 ; Seq(b.Str "\n"); Call writeStr ] @ world)
+        let call name locals body =
+            [ I32Const K.Call; b.RefFunc(action name locals body); I32Const 0; L 0; StructNew T.Partial; Call env1 ]
 
-        def "Console.readLine" [ refNull T.Str ] (
-            worldArg 1 @ [ Call readLine; S 1; L 1; RefIsNull; If(NoResult, [ Seq(b.Str ""); S 1 ], []) ] @ continueWith 0 [ L 1 ]
-        )
+        let refOfArg = arg 0 @ [ forceI; RefCast(Idx T.Ref) ]
+        let doCall w name locals body = arg w @ call name locals body @ [ Call doEffect ]
+        let withCall w k name locals body = arg w @ call name locals body @ arg k @ [ Call withResult ]
+        let none = [ RefNull Any ]
+        let printTo fd = [ I32Const fd ] @ arg 0 @ [ Call strOf; Call writeStr; I32Const fd; Seq(b.Str "\n"); Call writeStr ] @ none
 
-        def "Console.printError" [] (worldArg 1 @ [ I32Const 2 ; Seq(arg 0); Call strOf; Call writeStr; I32Const 2 ; Seq(b.Str "\n"); Call writeStr ] @ world)
-        def "File.writeBytes" [] (worldArg 2 @ arg 0 @ [ Seq(arg 1); Call writeBytes ] @ world)
-        def "File.list" [] (worldArg 2 @ continueWith 1 [ Seq(arg 0); Call listFiles ])
-        def "Process.args" [] (worldArg 1 @ continueWith 0 [ Call argsList ])
-        def "Process.exit" [] (worldArg 1 @ [ Seq(arg 0); Call intOf; I32WrapI64; Call procExit ] @ world)
+        def "Console.print" [] (doCall 1 "print" [] (printTo 1))
+
+        def "Console.readLine" [] (arg 1 @ [ I32Const K.ReadLine; RefNull(Idx T.Env) ] @ arg 0 @ [ Call withResult ])
+
+        def "Console.printError" [] (doCall 1 "printError" [] (printTo 2))
+        def "File.writeBytes" [] (doCall 2 "writeBytes" [] (arg 0 @ arg 1 @ [ Call writeBytes ] @ none))
+        def "File.list" [] (withCall 2 1 "list" [] (arg 0 @ [ Call listFiles ]))
+        def "Process.args" [] (withCall 1 0 "args" [] [ Call argsList ])
+        def "Process.exit" [] (doCall 1 "exit" [] (arg 0 @ [ Call intOf; I32WrapI64; Call procExit ] @ none))
 
         def "Float.toBytes" [ I64; anyref; I32 ] (
             [ Seq(arg 0); Call floatOf; I64ReinterpretF64; S 1; Call nil; S 2; I32Const 7; S 3
@@ -1255,26 +1648,10 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
               L 2 ]
         )
 
-        def "File.readText" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); Call readFile ]))
-        def "File.writeText" [] (worldArg 2 @ arg 0 @ [ Seq(arg 1); Call writeFile ] @ world)
+        def "File.readText" [] (withCall 2 1 "readText" [] (arg 0 @ [ Call readFile ]))
+        def "File.writeText" [] (doCall 2 "writeText" [] (arg 0 @ arg 1 @ [ Call writeFile ] @ none))
 
-        let blockingSleep =
-            worldArg 1
-            @ [ I32Const 256; I64Const 0L; I64Store 0
-                I32Const 264; I32Const 0; I32Store 0
-                I32Const 272; I32Const 1; I32Store 0 ]
-            @ [ I32Const 280; Seq(arg 0); Call intOf; I64Const 1000000L; I64Mul; I64Store 0
-                I32Const 288; I64Const 0L; I64Store 0
-                I32Const 296; I32Const 0; I32Store 0
-                I32Const 256; I32Const 320; I32Const 1; I32Const 400; Call pollOneoff; Drop ]
-            @ world
-
-        let sleepOnHost =
-            worldArg 1
-            @ [ GlobalGet currentStack; S 1; Seq(arg 0); Call intOf; F64ConvertI64S; Call jsSleep; L 1; GlobalSet currentStack ]
-            @ world
-
-        def "Time.sleep" [ I32 ] (if jsMode then sleepOnHost else blockingSleep)
+        def "Time.sleep" [] (arg 1 @ [ I32Const K.Sleep ] @ arg 0 @ [ Call env1; Call doEffect ])
 
         def "show" [] ([ Seq(arg 0); Call show ])
 
@@ -1437,17 +1814,16 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
 
         def "List.cons" [] (arg 0 @ [ Seq(arg 1); Call cons ])
 
-        def "Ref.new" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); StructNew T.Ref ]))
-        def "Ref.read" [] (worldArg 2 @ continueWith 1 ([ Seq(arg 0); forceI; RefCast(Idx T.Ref); StructGet(T.Ref, 0) ]))
-        def "Ref.write" [] (worldArg 2 @ [ Seq(arg 0); forceI; RefCast(Idx T.Ref) ; Seq(arg 1); StructSet(T.Ref, 0) ] @ world)
+        def "Ref.new" [] (withCall 2 1 "refNew" [] (arg 0 @ [ StructNew T.Ref ]))
+        def "Ref.read" [] (withCall 2 1 "refRead" [] (refOfArg @ [ StructGet(T.Ref, 0) ]))
+        def "Ref.write" [] (doCall 2 "refWrite" [] (refOfArg @ arg 1 @ [ StructSet(T.Ref, 0) ] @ none))
 
-        def "Ref.modify" [ refNull T.Ref; anyref ] (
-            worldArg 3
-            @ [ Seq(arg 0); forceI; RefCast(Idx T.Ref); S 1 ; Seq(arg 1); L 1; StructGet(T.Ref, 0); Call apply; forceI; S 2; L 1; L 2; StructSet(T.Ref, 0) ]
-            @ continueWith 2 [ L 2 ]
+        def "Ref.modify" [] (
+            withCall 3 2 "refModify" [ refNull T.Ref; anyref ]
+                (refOfArg @ [ S 1 ] @ arg 1 @ [ L 1; StructGet(T.Ref, 0); Call apply; forceI; S 2; L 1; L 2; StructSet(T.Ref, 0); L 2 ])
         )
 
-        def "Console.lines" [] (worldArg 1 @ continueWith 0 (thunk linesT [ RefNull(Idx T.Env) ]))
+        def "Console.lines" [] (withCall 1 0 "lines" [] (thunk linesT [ RefNull(Idx T.Env) ]))
 
         let revList = [ Call env1; Call(impls["List.reverse"]) ]
 

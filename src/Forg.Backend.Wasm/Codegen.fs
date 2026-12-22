@@ -208,13 +208,17 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool, wit:
         let save = [ GlobalGet rt.CurrentStack; LocalSet 1 ]
         let restore = [ LocalGet 1; GlobalSet rt.CurrentStack ]
         let callJs = save @ args @ [ Call jsImportFns[js.Spec] ] @ restore
-        let forceWorld i = arg i @ [ Call rt.Force; Drop ]
+
+        let action () =
+            let f = b.DeclareWithType("jsAction:" + string jsImportFns[js.Spec], T.Impl)
+            b.Define(f, [ I32 ], callJs @ (if js.Form = 'v' then [ RefNull Any ] else []))
+            [ I32Const K.JsCall; b.RefFunc f; I32Const 0; LocalGet 0; StructNew T.Partial; ArrayNewFixed(T.Env, 1) ]
 
         let body =
             match js.Form with
             | 'p' -> callJs
-            | 'v' -> forceWorld js.JsParams @ callJs @ [ GlobalGet rt.WorldGlobal ]
-            | _ -> forceWorld (js.JsParams + 1) @ arg js.JsParams @ callJs @ [ Call rt.Apply; GlobalGet rt.WorldGlobal; Call rt.Apply ]
+            | 'v' -> arg js.JsParams @ action () @ [ Call rt.DoEffect ]
+            | _ -> arg (js.JsParams + 1) @ action () @ arg js.JsParams @ [ Call rt.WithResult ]
 
         b.Define(impl, [ I32 ], body)
         impl
@@ -262,24 +266,24 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool, wit:
                 let x = g.Local((Canon.flat r).Head)
                 [ Call witImportFns[(imp.Interface.FullName, f.Name)]; LocalSet x ] @ g.LiftFlat(r, Queue [ x ]) @ [ LocalSet result ]
 
-        let forceWorld i = arg i @ [ Call rt.Force; Drop ]
-
-        let finish =
-            match imp.Pure, f.Result with
-            | true, _ -> [ LocalGet result ]
-            | false, None -> [ GlobalGet rt.WorldGlobal ]
-            | false, Some _ -> arg n @ [ LocalGet result; Call rt.Apply; GlobalGet rt.WorldGlobal; Call rt.Apply ]
-
-        let body =
-            (if imp.Pure then [] else forceWorld (arity - 1))
-            @ loadArgs
+        let callWit =
+            loadArgs
             @ [ Call h.Mark; LocalSet mark ]
             @ passArgs
             @ callAndLift
             @ [ LocalGet mark; Call h.Release ]
-            @ finish
 
-        pending.Enqueue(fun () -> b.Define(impl, g.Locals, body))
+        let action () =
+            let fn = b.DeclareWithType("witAction:" + f.Name, T.Impl)
+            let produce = if f.Result.IsSome then [ LocalGet result ] else [ RefNull Any ]
+            pending.Enqueue(fun () -> b.Define(fn, g.Locals, callWit @ produce))
+            [ I32Const K.Call; b.RefFunc fn; I32Const 0; LocalGet 0; StructNew T.Partial; ArrayNewFixed(T.Env, 1) ]
+
+        match imp.Pure, f.Result with
+        | true, _ -> pending.Enqueue(fun () -> b.Define(impl, g.Locals, callWit @ [ LocalGet result ]))
+        | false, None -> b.Define(impl, [], arg (arity - 1) @ action () @ [ Call rt.DoEffect ])
+        | false, Some _ -> b.Define(impl, [], arg (n + 1) @ action () @ arg n @ [ Call rt.WithResult ])
+
         impl, arity
 
     let builtinGlobal (n: string) =
@@ -713,7 +717,7 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool, wit:
         let initAll = rt.Init @ builtinInit @ List.concat constantInits @ globalInit
 
         let runMain =
-            if hasMain then [ GlobalGet globals["main"]; GlobalGet rt.WorldGlobal; Call rt.Apply; Call rt.Force; Drop ] else []
+            if hasMain then [ GlobalGet globals["main"]; Call rt.FreshWorld; Call rt.Apply; Call rt.RunWorld ] else []
 
         match wit with
         | None ->
@@ -764,7 +768,7 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool, wit:
         let call = [ GlobalGet globals[e.ForgName] ] @ (args |> List.collect (fun a -> [ LocalGet a; Call rt.Apply ]))
         let result = g.Local anyref
 
-        let runEffect = [ GlobalGet rt.WorldGlobal; Call rt.Apply; Call rt.Force; Drop ]
+        let runEffect = [ Call rt.FreshWorld; Call rt.Apply; Call rt.RunWorld ]
 
         let call =
             match e.Effect, f.Result with
@@ -795,16 +799,108 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool, wit:
         pending.Enqueue(fun () -> b.Define(index, g.Locals, body))
         index
 
-let private nodeRunner (wasmFile: string) =
-    $"""import {{ readFile }} from 'node:fs/promises';
-import {{ WASI }} from 'node:wasi';
+let private asyncHost =
+    """const input = { chunks: [], eof: false, started: false };
+const wakers = new Set();
+const wakeAll = () => { const ws = [...wakers]; wakers.clear(); for (const w of ws) w(); };
+const inputReady = () => input.chunks.length > 0 || input.eof;
+const startInput = () => {
+  if (input.started) return;
+  input.started = true;
+  process.stdin.on('data', c => { input.chunks.push(c); wakeAll(); });
+  process.stdin.on('end', () => { input.eof = true; wakeAll(); });
+  process.stdin.on('error', () => { input.eof = true; wakeAll(); });
+};
+
+const asyncHost = (p1, memory) => {
+  const fdRead = p1.fd_read;
+  const readStdin = (iovs, iovsLen, nread) => {
+    startInput();
+    const view = new DataView(memory().buffer);
+    let n = 0;
+    for (let i = 0; i < iovsLen && input.chunks.length > 0; i++) {
+      const ptr = view.getUint32(iovs + 8 * i, true), len = view.getUint32(iovs + 8 * i + 4, true);
+      let off = 0;
+      while (off < len && input.chunks.length > 0) {
+        const c = input.chunks[0], k = Math.min(len - off, c.length);
+        new Uint8Array(memory().buffer, ptr + off, k).set(c.subarray(0, k));
+        off += k;
+        n += k;
+        if (k === c.length) input.chunks.shift(); else input.chunks[0] = c.subarray(k);
+      }
+    }
+    if (n === 0 && !input.eof) return 6;
+    view.setUint32(nread, n, true);
+    return 0;
+  };
+  const poll = async (subs, events, count, neventsPtr) => {
+    let view = new DataView(memory().buffer);
+    const start = process.hrtime.bigint();
+    const parsed = [];
+    for (let i = 0; i < count; i++) {
+      const at = subs + 48 * i;
+      const userdata = view.getBigUint64(at, true), tag = view.getUint8(at + 8);
+      if (tag === 0) {
+        const timeout = view.getBigUint64(at + 24, true), abs = (view.getUint16(at + 40, true) & 1) !== 0;
+        parsed.push({ userdata, tag, deadline: abs ? timeout : start + timeout });
+      } else {
+        const fd = view.getUint32(at + 16, true);
+        if (fd === 0) startInput();
+        parsed.push({ userdata, tag, fd });
+      }
+    }
+    const ready = s => s.tag === 0 ? process.hrtime.bigint() >= s.deadline : s.fd !== 0 || inputReady();
+    if (!parsed.some(ready)) {
+      await new Promise(resolve => {
+        let timer;
+        const done = () => { clearTimeout(timer); wakers.delete(done); resolve(); };
+        const clocks = parsed.filter(s => s.tag === 0).map(s => s.deadline);
+        if (clocks.length > 0) {
+          const ms = Number(clocks.reduce((a, b) => a < b ? a : b) - process.hrtime.bigint()) / 1e6;
+          timer = setTimeout(done, Math.max(0, Math.ceil(ms)));
+        }
+        wakers.add(done);
+      });
+    }
+    view = new DataView(memory().buffer);
+    let n = 0;
+    for (const s of parsed) {
+      if (!ready(s)) continue;
+      const at = events + 32 * n++;
+      for (let j = 0; j < 32; j += 4) view.setUint32(at + j, 0, true);
+      view.setBigUint64(at, s.userdata, true);
+      view.setUint8(at + 10, s.tag);
+      if (s.tag !== 0) view.setBigUint64(at + 16, BigInt(input.chunks.reduce((a, c) => a + c.length, 0)), true);
+    }
+    view.setUint32(neventsPtr, n, true);
+    return 0;
+  };
+  return {
+    ...p1,
+    fd_read: (fd, iovs, iovsLen, nread) => fd === 0 ? readStdin(iovs, iovsLen, nread) : fdRead(fd, iovs, iovsLen, nread),
+    poll_oneoff: new WebAssembly.Suspending(poll)
+  };
+};
+"""
+
+let private nodeRunnerTemplate =
+    """import { readFile } from 'node:fs/promises';
+import { WASI } from 'node:wasi';
 import process from 'node:process';
 
-const wasi = new WASI({{ version: 'preview1', args: process.argv.slice(1), env: process.env, preopens: {{ '.': '.' }}, returnOnExit: true }});
-const module = await WebAssembly.compile(await readFile(new URL('./{wasmFile}', import.meta.url)));
-const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
-process.exitCode = wasi.start(instance);
+const wasi = new WASI({ version: 'preview1', args: process.argv.slice(1), env: process.env, preopens: { '.': '.' }, returnOnExit: false });
+let memory;
+__ASYNC_HOST__
+const module = await WebAssembly.compile(await readFile(new URL('./__WASM__', import.meta.url)));
+const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: asyncHost(wasi.getImportObject().wasi_snapshot_preview1, () => memory) });
+memory = instance.exports.memory;
+wasi.finalizeBindings(instance);
+await WebAssembly.promising(instance.exports._start)();
+process.exit(0);
 """
+
+let private nodeRunner (wasmFile: string) =
+    nodeRunnerTemplate.Replace("__ASYNC_HOST__", asyncHost).Replace("__WASM__", wasmFile)
 
 let private jsRunnerTemplate =
     """import { readFile } from 'node:fs/promises';
@@ -922,12 +1018,17 @@ const wrap = s => {
   });
 };
 
+__ASYNC_HOST__
+const awaited = new Map();
 const imports = {
-  wasi_snapshot_preview1: wasi.wasiImport,
+  wasi_snapshot_preview1: asyncHost(wasi.wasiImport, () => ex.memory),
   forg: {
     panic: n => { throw new ForgPanic(fromScratch(n)); },
     yield: new WebAssembly.Suspending(() => new Promise(resolve => setImmediate(resolve))),
-    sleep: new WebAssembly.Suspending(ms => new Promise(resolve => setTimeout(resolve, ms)))
+    spawn: node => queueMicrotask(() => runNode(node).catch(e => ex.forg_fail(node, toForgString(message(e)))).finally(wakeAll)),
+    wake: () => wakeAll(),
+    await_node: new WebAssembly.Suspending(node => new Promise(resolve => awaited.set(node, resolve))),
+    notify: node => { const resolve = awaited.get(node); awaited.delete(node); resolve?.(); }
   },
   js: Object.fromEntries(specs.map((s, i) => [String(i), wrap(s)]))
 };
@@ -938,6 +1039,7 @@ ex = instance.exports;
 wasi.initialize({ exports: { memory: ex.memory } });
 const runEffect = WebAssembly.promising(ex.forg_run);
 const runEff = WebAssembly.promising(ex.forg_run_eff);
+const runNode = WebAssembly.promising(ex.forg_run_node);
 
 try {
   await WebAssembly.promising(ex._start)();
@@ -957,6 +1059,7 @@ let private jsRunner (wasmFile: string) (jsImports: JsImport list) =
         .Replace("__SPECS__", (if jsImports.IsEmpty then "" else "\n  " + specs + "\n"))
         .Replace("__SCRATCH__", string (MemoryPages * 65536))
         .Replace("__WASM__", wasmFile)
+        .Replace("__ASYNC_HOST__", asyncHost)
 
 let compileFor (host: string option) (p: Program) (outDir: string) : string =
     Directory.CreateDirectory(outDir) |> ignore

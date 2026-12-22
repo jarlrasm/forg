@@ -98,11 +98,41 @@ let defineShims (b: Builder) (h: HostImports) (shims: int list) =
     def 2 [] [ I32Const 76 ]
     def 3 [] [ I32Const 0 ]
 
-    def 4 [ I32 ] (
-        [ L 0; I64Load 24; Call h.Wasi["subscribe-duration"]; S 4
-          L 4; Call h.Wasi["[method]pollable.block"]
-          L 4; Call h.DropPollable
-          L 3; I32Const 1; I32Store 0
+    let subscribe =
+        [ L 7; I32Load8U 8
+          If(
+              Result I32,
+              stdin @ [ Call h.Wasi["[method]input-stream.subscribe"] ],
+              [ L 7; I64Load 24; Call h.Wasi["subscribe-duration"] ]
+          ) ]
+
+    let report =
+        [ I32Const RetPtr; I32Load 0; L 6; I32Const 4; I32Mul; I32Add; I32Load 0; I32Const 48; I32Mul; L 0; I32Add; S 7
+          L 1; L 9; I32Const 32; I32Mul; I32Add; S 8
+          L 8; L 7; I64Load 0; I64Store 0
+          L 8; I32Const 0; I32Store16 8
+          L 8; L 7; I32Load8U 8; I32Store8 10
+          L 8; I64Const 1L; I64Store 16
+          L 9; I32Const 1; I32Add; S 9 ]
+
+    def 4 [ I32; I32; I32; I32; I32; I32 ] (
+        [ L 3; I32Const 0; I32Store 0
+          L 2; I32Eqz; If(NoResult, [ I32Const 0; Return ], [])
+          Call h.Mark; S 4
+          I32Const 0; I32Const 0; I32Const 4; L 2; I32Const 4; I32Mul; Call h.Realloc; S 5
+          I32Const 0; S 6
+          whileLoop
+              [ L 6; L 2; I32LtU ]
+              ([ L 0; L 6; I32Const 48; I32Mul; I32Add; S 7; L 5; L 6; I32Const 4; I32Mul; I32Add ]
+               @ subscribe
+               @ [ I32Store 0; L 6; I32Const 1; I32Add; S 6 ])
+          L 5; L 2; I32Const RetPtr; Call h.Wasi["poll"]
+          I32Const 0; S 6; I32Const 0; S 9
+          whileLoop [ L 6; I32Const RetPtr; I32Load 4; I32LtU ] (report @ [ L 6; I32Const 1; I32Add; S 6 ])
+          L 3; L 9; I32Store 0
+          I32Const 0; S 6
+          whileLoop [ L 6; L 2; I32LtU ] [ L 5; L 6; I32Const 4; I32Mul; I32Add; I32Load 0; Call h.DropPollable; L 6; I32Const 1; I32Add; S 6 ]
+          L 4; Call h.Release
           I32Const 0 ]
     )
 
@@ -110,6 +140,7 @@ let defineShims (b: Builder) (h: HostImports) (shims: int list) =
     def 6 [] [ L 0; I32Const 0; I32Store 0; L 1; I32Const 0; I32Store 0; I32Const 0 ]
     def 7 [] [ I32Const 8 ]
     def 8 [] [ I32Const 0 ]
+    def 9 [] [ L 2; Call h.Wasi["now"]; I64Store 0; I32Const 0 ]
 
 let memModule () : byte[] =
     let b = Builder()

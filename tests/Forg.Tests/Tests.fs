@@ -208,6 +208,37 @@ type WasmOnWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
     [<MemberData("Names")>]
     member _.``program output on wasmtime matches golden file``(name: string) = wasmMatchesGolden output "wasmtime" name
 
+type WasmOverlap(output: Xunit.Abstractions.ITestOutputHelper) =
+    [<Theory>]
+    [<InlineData("node")>]
+    [<InlineData("wasmtime")>]
+    member _.``independent sleeps overlap on wasm``(host: string) =
+        let compile name source =
+            match Driver.buildWasm (name + ".forg") source (Path.Combine(workDir (name + "-" + host), "bin")) with
+            | Ok(wasm, _) -> wasm
+            | Error ds -> failwithf "%s did not compile:\n%s" name (Driver.renderDiagnostics false (name + ".forg") source ds)
+
+        let program body =
+            sprintf "Sleeps = module where [\n  main world::World =\n    %s\n      |> Console.print \"done\"\n]\n" body
+
+        let timed wasm =
+            let sw = Stopwatch.StartNew()
+            let result = runWasm host wasm None
+            sw.Stop()
+            result |> Option.map (fun (out, err, code) -> out, err, code, sw.Elapsed.TotalMilliseconds)
+
+        let sleeps = compile "sleeps" (program "(Time.sleep 200 world & Time.sleep 200 world)!")
+        let baseline = compile "baseline" (program "world")
+
+        match timed baseline with
+        | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+        | Some _ ->
+            let _, _, _, startup = (timed baseline).Value
+            let out, err, code, elapsed = (timed sleeps).Value
+            Assert.True((code = 0), err)
+            Assert.Equal("done", out.Trim())
+            Assert.True(elapsed - startup < 350.0, sprintf "took %.0f ms (%.0f ms without the sleeps), so the sleeps did not overlap" elapsed startup)
+
 type WasmOnNode(output: Xunit.Abstractions.ITestOutputHelper) =
     static member Names = sources "programs"
 
