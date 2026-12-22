@@ -1,0 +1,234 @@
+Query = module where [
+  import Ast;
+  import Util;
+  import Prelude;
+  import Check;
+  import Parse;
+  import Diagnostics exposing [ Span ];
+
+  Location = type atFile::String, atLine::Int, atColumn::Int;
+
+  location file::String line::Int column::Int = ({ atFile = file, atLine = line, atColumn = column } :: Location);
+
+  parseLocation text::String =
+    let parts = String.split ":" text in
+    let count = List.length parts in
+    if count < 3 then Nothing
+    else match Util.drop (count - 2) parts [
+      [l, c] -> match String.toInt l [
+        Just line -> match String.toInt c [
+          Just column -> Just (location (String.join ":" (List.take (count - 2) parts)) line column);
+          Nothing -> Nothing
+        ];
+        Nothing -> Nothing
+      ];
+      _ -> Nothing
+    ];
+
+  covers loc::Location sp::Span =
+    sp.file == loc.atFile
+      && (sp.start.line < loc.atLine || (sp.start.line == loc.atLine && sp.start.col <= loc.atColumn))
+      && (loc.atLine < sp.end.line || (loc.atLine == sp.end.line && loc.atColumn < sp.end.col));
+
+  private size sp::Span = (sp.end.line - sp.start.line) * 1000000 + (sp.end.col - sp.start.col);
+
+  typeAt loc::Location ts::List<Check.Typing> =
+    List.foldl (t::Check.Typing best ->
+        match best [
+          Just b -> if size t.typedSpan < size b.typedSpan then Just t else best;
+          Nothing -> Just t
+        ])
+      Nothing (List.filter (t::Check.Typing -> covers loc t.typedSpan) ts);
+
+  Definition = type defName::String, defKind::String, defSpan::Span;
+
+  Found = type | Defined Definition | Builtin String | Unknown String;
+
+  private definition name::String kind::String sp::Span = ({ defName = name, defKind = kind, defSpan = sp } :: Definition);
+
+  Scope = type values::Map<String, Definition>, types::Map<String, Definition>;
+
+  private globalsOf ds::List<Ast.Decl> =
+    List.foldl (d acc::Scope ->
+        match d [
+          Ast.DValue v -> { acc | values = Map.insert v.valueName.text (definition v.valueName.text "value" v.valueName.span) acc.values };
+          Ast.DType t ->
+            let withType = { acc | types = Map.insert t.typeName.text (definition t.typeName.text "type" t.typeName.span) acc.types } in
+            match t.typeBody [
+              Ast.Sum cs -> { withType | values = List.foldl (c::Ast.Ctor vs -> Map.insert c.ctorName.text (definition c.ctorName.text "constructor" c.ctorName.span) vs) withType.values cs };
+              _ -> withType
+            ];
+          Ast.DSigDecl sd -> { acc | types = Map.insert sd.sigName.text (definition sd.sigName.text "signature" sd.sigName.span) acc.types };
+          _ -> acc
+        ])
+      ({ values = Map.empty, types = Map.empty } :: Scope) ds;
+
+  definitionAt loc::Location program::Ast.Module =
+    let globals = globalsOf program.decls in
+    firstOf (searchDecl loc globals) (List.filter (d -> covers loc (Ast.declSpan d)) program.decls);
+
+  private firstOf search xs =
+    match xs [
+      [] -> Nothing;
+      [x, ...rest] -> match search x [
+        Just found -> Just found;
+        Nothing -> firstOf search rest
+      ]
+    ];
+
+  private bind scope::Scope n::Ast.Name kind::String = { scope | values = Map.insert n.text (definition n.text kind n.span) scope.values };
+
+  private bindAll scope::Scope names::List<Ast.Name> kind::String = List.foldl (n acc -> bind acc n kind) scope names;
+
+  private itself n::Ast.Name kind::String = Just (Defined (definition n.text kind n.span));
+
+  private value scope::Scope n::Ast.Name =
+    match Map.get n.text scope.values [
+      Just d -> Just (Defined d);
+      Nothing -> if Util.any (b::Prelude.Builtin -> b.name == n.text) Prelude.builtins then Just (Builtin n.text) else Just (Unknown n.text)
+    ];
+
+  private typeNamed scope::Scope n::Ast.Name =
+    match Map.get n.text scope.types [
+      Just d -> Just (Defined d);
+      Nothing -> Just (Builtin n.text)
+    ];
+
+  private localNames ds::List<Ast.Decl> = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName]; _ -> [] ]) ds;
+
+  private paramNames ps::List<Ast.Param> = List.map (p::Ast.Param -> p.paramName) ps;
+
+  private searchDecl loc::Location scope::Scope d::Ast.Decl =
+    match d [
+      Ast.DValue v -> searchValue loc scope v;
+      Ast.DTest _ _ body _ -> searchExpr loc scope body;
+      Ast.DSig n t _ -> if covers loc n.span then value scope n else searchType loc scope t;
+      Ast.DType t -> if covers loc t.typeName.span then itself t.typeName "type" else searchTypeBody loc scope t.typeBody;
+      Ast.DSigDecl sd ->
+        if covers loc sd.sigName.span then itself sd.sigName "signature"
+        else firstOf (m::Ast.Member -> if covers loc m.memberName.span then itself m.memberName "member" else searchType loc scope m.memberType) sd.members;
+      _ -> Nothing
+    ];
+
+  private searchTypeBody loc::Location scope::Scope b::Ast.TypeBody =
+    match b [
+      Ast.Record fs -> firstOf (f::Ast.RecordField -> if covers loc f.recordFieldName.span then itself f.recordFieldName "field" else searchType loc scope f.recordFieldType) fs;
+      Ast.Sum cs -> firstOf (c::Ast.Ctor ->
+        if covers loc c.ctorName.span then itself c.ctorName "constructor"
+        else firstOf (f::Ast.CtorField -> searchType loc scope f.ctorFieldType) c.ctorFields) cs;
+      Ast.Alias t -> searchType loc scope t
+    ];
+
+  private searchType loc::Location scope::Scope t::Ast.TypeExpr =
+    if covers loc (Ast.typeSpan t) == False then Nothing
+    else match t [
+      Ast.TName n args _ -> if covers loc n.span then typeNamed scope n else firstOf (searchType loc scope) args;
+      Ast.TVar n -> itself n "type variable";
+      Ast.TFun a b _ -> firstOf (searchType loc scope) [a, b]
+    ];
+
+  private searchValue loc::Location scope::Scope v::Ast.Value =
+    if covers loc v.valueName.span then itself v.valueName "value"
+    else
+      let inner = bindAll (bindAll scope (paramNames v.params) "parameter") (localNames v.locals) "value" in
+      match Util.find (p::Ast.Param -> covers loc p.paramName.span) v.params [
+        Just p -> itself p.paramName "parameter";
+        Nothing -> firstOf (x -> x) [
+          firstOf (p::Ast.Param -> match p.paramType [ Just t -> searchType loc scope t; Nothing -> Nothing ]) v.params,
+          searchExpr loc inner v.body,
+          firstOf (searchDecl loc inner) (List.filter (d -> covers loc (Ast.declSpan d)) v.locals)
+        ]
+      ];
+
+  private patternNames p::Ast.Pattern =
+    match p [
+      Ast.PVar n -> [n];
+      Ast.PCon _ args _ -> Util.concatMap patternNames args;
+      Ast.PList items rest _ -> Util.concatMap patternNames items ++ Util.concatMap patternNames (Util.maybeToList rest);
+      _ -> []
+    ];
+
+  private searchPattern loc::Location scope::Scope p::Ast.Pattern =
+    if covers loc (Ast.patternSpan p) == False then Nothing
+    else match p [
+      Ast.PVar n -> itself n "pattern variable";
+      Ast.PCon n args _ -> if covers loc n.span then value scope n else firstOf (searchPattern loc scope) args;
+      Ast.PList items rest _ -> firstOf (searchPattern loc scope) (items ++ Util.maybeToList rest);
+      _ -> Nothing
+    ];
+
+  private searchExpr loc::Location scope::Scope e::Ast.Expr =
+    if covers loc (Ast.exprSpan e) == False then Nothing
+    else match e [
+      Ast.EVar n -> value scope n;
+      Ast.ECon n -> value scope n;
+      Ast.ELam ps body _ ->
+        match Util.find (p::Ast.Param -> covers loc p.paramName.span) ps [
+          Just p -> itself p.paramName "parameter";
+          Nothing -> searchExpr loc (bindAll scope (paramNames ps) "parameter") body
+        ];
+      Ast.EMatch subject arms _ ->
+        firstOf (x -> x) [
+          searchExpr loc scope subject,
+          firstOf (a::Ast.Arm ->
+            firstOf (x -> x) [
+              searchPattern loc scope a.armPattern,
+              searchExpr loc (bindAll scope (patternNames a.armPattern) "pattern variable") a.armBody
+            ]) arms
+        ];
+      Ast.ELet v body _ ->
+        let inner = bind scope v.valueName "value" in
+        firstOf (x -> x) [searchValue loc inner v, searchExpr loc inner body];
+      Ast.EModule ds _ ->
+        let inner = bindAll scope (localNames ds) "value" in
+        firstOf (searchDecl loc inner) ds;
+      Ast.EAnnot x t _ -> firstOf (x -> x) [searchExpr loc scope x, searchType loc scope t];
+      _ -> firstOf (searchExpr loc scope) (children e)
+    ];
+
+  private children e::Ast.Expr =
+    match e [
+      Ast.EString parts _ -> Util.concatMap (p -> match p [ Ast.Interp x -> [x]; Ast.Lit _ -> [] ]) parts;
+      Ast.EApp f a _ -> [f, a];
+      Ast.EIf c t f _ -> [c, t, f];
+      Ast.EBinOp _ a b _ -> [a, b];
+      Ast.EBarrier x _ -> [x];
+      Ast.EForce x _ -> [x];
+      Ast.ENeg x _ -> [x];
+      Ast.EField x _ _ -> [x];
+      Ast.ERecord fs _ -> List.map (f::Ast.Field -> f.fieldValue) fs;
+      Ast.EUpdate x fs _ -> List.cons x (List.map (f::Ast.Field -> f.fieldValue) fs);
+      Ast.EList xs _ -> xs;
+      Ast.ETry x handler _ -> [x, handler];
+      Ast.EQuestion x _ -> [x];
+      Ast.EImplicitArg x _ -> [x];
+      Ast.EQuote x _ -> [x];
+      Ast.ESplice x _ -> [x];
+      _ -> []
+    ];
+
+  private sample = "M = module where [\n  twice f x = f (f x);\n\n  four = twice (n -> n + 1) 2\n]\n";
+
+  private foundAt line::Int column::Int =
+    match Parse.parseModule "m.forg" sample [
+      Ok m -> match definitionAt (location "m.forg" line column) m [
+        Just (Defined d) -> "{d.defKind} {d.defName} {d.defSpan.start.line}:{d.defSpan.start.col}";
+        Just (Builtin name) -> "builtin {name}";
+        Just (Unknown name) -> "unknown {name}";
+        Nothing -> "nothing"
+      ];
+      Err _ -> "parse error"
+    ];
+
+  test "a parameter is found from its use" = foundAt 2 18 == "parameter f 2:9";
+
+  test "a top-level value is found from its use" = foundAt 4 10 == "value twice 2:3";
+
+  test "a lambda parameter is found from its use" = foundAt 4 22 == "parameter n 4:17";
+
+  test "a location is a file, a line and a column" =
+    match parseLocation "src/a:b.forg:12:8" [
+      Just l -> l.atFile == "src/a:b.forg" && l.atLine == 12 && l.atColumn == 8;
+      Nothing -> False
+    ]
+]

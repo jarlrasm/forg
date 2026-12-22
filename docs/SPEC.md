@@ -1210,7 +1210,11 @@ The error messages have their own golden tests (`tests/errors/`) and only change
 
 ## 12. Tooling
 Prioritized early:
-- **LSP:** types on hover and error messages in the editor.
+- **LSP:** types on hover and error messages in the editor. The queries behind it are shell commands first:
+  `forgc type <file>:<line>:<column>` prints the type of the innermost expression, parameter or pattern variable at
+  that place, like `area :: Shape -> Float`, and `forgc def <file>:<line>:<column>` prints where the name there is
+  defined, like `tests/query/shapes.forg:8:3: value area`, or that it is built in. Both take `--json`. Lines and
+  columns start at 1.
 - **Visualization of the effect graph:** both static and at run time, with parallelism and barriers.
 - **REPL:** with a simulated World.
 - **Formatter:** `forgc fmt` (below).
@@ -2310,3 +2314,17 @@ The milestones:
 - **For tools:** `Parse.parsePartial` gives the definitions that did parse together with the errors, for the LSP.
 - **Tests:** `tests/recovery/` (only for `forgc`: the F# compiler still stops at the first parse error), and unit
   tests in `compiler/Parse.forg`. The messages for a single error are the same as before.
+
+### `forgc type` and `forgc def` (milestone 6)
+- **Types:** `Check.typesOf` runs the checker with `recording` on. Every inferred expression, every parameter, every
+  pattern variable and every top-level value notes its span and its type in the checker's state. At the end the
+  types at the asked place are written out with the final substitution, so a type variable that was solved later
+  is shown as the solved type. The table is also there when the program has type errors.
+- **Definitions:** `Query.definitionAt` needs no types. It walks the definition at the place with the names in
+  scope (parameters, `where` and `let` definitions, pattern variables) and falls back to the top-level values,
+  types, constructors and signatures of the whole loaded program, where imported names already have their
+  qualified names (`Geometry.square`). Built-in functions are named as such.
+- **Deviations:** Record fields, names in `import … exposing` and names inside custom syntax are not found yet.
+  Normal `check` pays for one look at the `recording` flag per expression.
+- **Tests:** `tests/query/*.queries` with one command per line and the answers in `.out`, and unit tests in
+  `compiler/Query.forg`.

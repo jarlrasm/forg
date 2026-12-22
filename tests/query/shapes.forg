@@ -1,0 +1,21 @@
+Shapes = module where [
+  import Geometry;
+
+  Shape = type
+    | Circle Float
+    | Square Float;
+
+  area s::Shape =
+    match s [
+      Circle r -> Geometry.square r * 3.14;
+      Square side -> side * side
+    ];
+
+  areas shapes = List.map area shapes;
+
+  total shapes = List.foldl (a b -> a + b) 0.0 (areas shapes);
+
+  label = Geometry.named "circle" (area (Circle 1.0));
+
+  main world::World = Console.print "{total [Circle 1.0, Square 2.0]}" world
+]

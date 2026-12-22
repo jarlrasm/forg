@@ -1,0 +1,34 @@
+$ forgc type tests/query/shapes.forg:14:3
+areas :: List<Shape> -> List<Float>
+$ forgc type tests/query/shapes.forg:14:27
+area :: Shape -> Float
+$ forgc type tests/query/shapes.forg:10:19
+Geometry.square :: Float -> Float
+$ forgc type tests/query/shapes.forg:16:30
+a :: Float
+$ forgc type tests/query/shapes.forg:9:5
+match s [ … :: Float
+$ forgc def tests/query/shapes.forg:14:27
+tests/query/shapes.forg:8:3: value area
+$ forgc def tests/query/shapes.forg:10:28
+tests/query/Geometry.forg:2:3: value Geometry.square
+$ forgc def tests/query/shapes.forg:11:29
+tests/query/shapes.forg:11:14: pattern variable side
+$ forgc def tests/query/shapes.forg:16:41
+tests/query/shapes.forg:16:32: parameter b
+$ forgc def tests/query/shapes.forg:18:11
+tests/query/Geometry.forg:4:3: value Geometry.named
+$ forgc def tests/query/shapes.forg:20:23
+Console.print is built into forg.
+$ forgc def tests/query/shapes.forg:8:13
+tests/query/shapes.forg:4:3: type Shape
+$ forgc def tests/query/shapes.forg:20:47
+tests/query/shapes.forg:5:7: constructor Circle
+$ forgc type tests/query/shapes.forg:16:30 --json
+{"file": "tests/query/shapes.forg", "start": {"line": 16, "column": 30}, "end": {"line": 16, "column": 31}, "code": "a", "type": "Float"}
+$ forgc def tests/query/shapes.forg:18:11 --json
+{"name": "Geometry.named", "kind": "value", "file": "tests/query/Geometry.forg", "line": 4, "column": 3}
+$ forgc def tests/query/shapes.forg:20:23 --json
+{"name": "Console.print", "kind": "builtin"}
+$ forgc def tests/query/shapes.forg:3:1
+forgc: There is no name at tests/query/shapes.forg:3:1.

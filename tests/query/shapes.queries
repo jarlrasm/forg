@@ -1,0 +1,17 @@
+type tests/query/shapes.forg:14:3
+type tests/query/shapes.forg:14:27
+type tests/query/shapes.forg:10:19
+type tests/query/shapes.forg:16:30
+type tests/query/shapes.forg:9:5
+def tests/query/shapes.forg:14:27
+def tests/query/shapes.forg:10:28
+def tests/query/shapes.forg:11:29
+def tests/query/shapes.forg:16:41
+def tests/query/shapes.forg:18:11
+def tests/query/shapes.forg:20:23
+def tests/query/shapes.forg:8:13
+def tests/query/shapes.forg:20:47
+type tests/query/shapes.forg:16:30 --json
+def tests/query/shapes.forg:18:11 --json
+def tests/query/shapes.forg:20:23 --json
+def tests/query/shapes.forg:3:1

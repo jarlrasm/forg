@@ -18,15 +18,16 @@ Forgc = module where [
   import Packages;
   import Source;
   import Format;
+  import Query;
   import Diagnostics exposing [ Diagnostic ];
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [] } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -46,11 +47,21 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
-  private projectCommands = ["check", "build", "expand", "types", "core", "resolve"];
+  private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def"];
+
+  private queries = ["type", "def"];
 
   private start o::Options world::World =
+    if Util.contains o.command queries then
+      match Query.parseLocation o.file [
+        Just loc -> startAt { o | file = loc.atFile, queryAt = Just loc } world;
+        Nothing -> stop "Give a place in a file, like `forgc {o.command} src/Main.forg:12:8` for line 12, column 8." world
+      ]
+    else startAt o world;
+
+  private startAt o::Options world::World =
     if o.command == "new" && o.file != "" then newProject o.file world
     else if o.command == "parse" && o.file != "" then
       readFirst [o.file] (found ->
@@ -170,11 +181,13 @@ Forgc = module where [
         Err _ -> cannotFind o.file
       ]) world
     else if o.command == "resolve" then loadProgram o (loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)))) world
+    else if o.command == "def" then loadProgram o (loaded -> definitionOf o loaded) world
     else loadProgram o (loaded -> withUniverse o loaded (u ->
       match o.command [
         "core" -> coreOf o u loaded;
         "build" -> buildOf o u loaded;
         "check" -> checkOf o u loaded;
+        "type" -> typeAtPlace o u loaded;
         _ -> typesOf o u loaded
       ])) world;
 
@@ -373,6 +386,52 @@ Forgc = module where [
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
             (Just "Build it for .NET instead (without `--target wasm`).")]
         ];
+
+  private placeOf o::Options = Util.withDefault (Query.location o.file 1 1) o.queryAt;
+
+  private describePlace loc::Query.Location = "{loc.atFile}:{loc.atLine}:{loc.atColumn}";
+
+  private asJson o::Options = Util.contains "--json" o.flags;
+
+  private typeAtPlace o::Options u::DotNet.Universe loaded::Modules.Loaded =
+    let loc = placeOf o in
+    let found = Check.typesOf (if o.target == "" then "dotnet" else o.target) u (Query.covers loc) loaded.program in
+    match Query.typeAt loc found.typings [
+      Just t ->
+        let code = codeOf loaded.sources t.typedSpan in
+        if asJson o then Console.print (jsonObject [field "file" (Sexp.quote t.typedSpan.file), field "start" (jsonPos t.typedSpan.start), field "end" (jsonPos t.typedSpan.end), field "code" (Sexp.quote code), field "type" (Sexp.quote t.typeText)])
+        else Console.print "{code} :: {t.typeText}";
+      Nothing -> match found.typingProblems [
+        [] -> stop "There is no expression at {describePlace loc}.";
+        ds -> report o loaded.sources ds
+      ]
+    ];
+
+  private jsonPos p::Diagnostics.Pos = jsonObject [field "line" (show p.line), field "column" (show p.col)];
+
+  private field key::String json::String = Util.pair key json;
+
+  private jsonObject fields::List<Util.Pair<String, String>> =
+    "\{" ++ String.join ", " (List.map (f::Util.Pair<String, String> -> Sexp.quote f.first ++ ": " ++ f.second) fields) ++ "}";
+
+  private codeOf sources::Map<String, String> sp::Diagnostics.Span =
+    let lines = Util.lines (Util.withDefault "" (Map.get sp.file sources)) in
+    let first = Util.withDefault "" (List.head (Util.drop (sp.start.line - 1) lines)) in
+    if sp.start.line == sp.end.line then String.slice (sp.start.col - 1) (sp.end.col - 1) first
+    else String.slice (sp.start.col - 1) 1000000 first ++ " …";
+
+  private definitionOf o::Options loaded::Modules.Loaded =
+    let loc = placeOf o in
+    match Query.definitionAt loc loaded.program [
+      Just (Query.Defined d) ->
+        if asJson o then Console.print (jsonObject [field "name" (Sexp.quote d.defName), field "kind" (Sexp.quote d.defKind), field "file" (Sexp.quote d.defSpan.file), field "line" (show d.defSpan.start.line), field "column" (show d.defSpan.start.col)])
+        else Console.print "{d.defSpan.file}:{d.defSpan.start.line}:{d.defSpan.start.col}: {d.defKind} {d.defName}";
+      Just (Query.Builtin name) ->
+        if asJson o then Console.print (jsonObject [field "name" (Sexp.quote name), field "kind" (Sexp.quote "builtin")])
+        else Console.print "{name} is built into forg.";
+      Just (Query.Unknown name) -> stop "I cannot find where `{name}` is defined.";
+      Nothing -> stop "There is no name at {describePlace loc}."
+    ];
 
   private typesOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check "dotnet" u loaded.program [

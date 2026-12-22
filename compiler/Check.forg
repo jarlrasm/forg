@@ -69,7 +69,9 @@ Check = module where [
     forced::List<Util.Pair<Span, Type>>,
     stored::List<Util.Pair<Span, Type>>,
     target::String,
-    topLevelNames::List<String>;
+    topLevelNames::List<String>,
+    recording::Bool,
+    seen::List<Util.Pair<Span, Type>>;
 
   Checked = type
     program::Ast.Module,
@@ -806,7 +808,7 @@ Check = module where [
         if Map.member n.text bindings.types then
           fail (error "DUPLICATE PATTERN VARIABLE" n.span "The name {code n.text} is used more than once in this pattern:" []
             (Just "Each variable in a pattern must have its own name. Use `_` for parts you do not need."))
-        else ret { bindings | order = bindings.order ++ [n.text], types = Map.insert n.text expected bindings.types };
+        else note n.span expected |> Types.next (ret { bindings | order = bindings.order ++ [n.text], types = Map.insert n.text expected bindings.types });
       Ast.PInt _ sp -> unify (PatternReason sp) expected Types.tInt |> Types.next (ret bindings);
       Ast.PString _ sp -> unify (PatternReason sp) expected Types.tString |> Types.next (ret bindings);
       Ast.PCon n args sp -> lookupCtor n |> Types.andThen (c::CtorInfo ->
@@ -832,7 +834,12 @@ Check = module where [
 
   private isHiddenCtor s::St name::String = match Map.get name s.ctors [ Just c -> c.hidden; Nothing -> True ];
 
-  infer env::Env e::Ast.Expr =
+  infer env::Env e::Ast.Expr = inferNode env e |> Types.andThen (t -> note (Ast.exprSpan e) t |> Types.next (ret t));
+
+  private note sp::Span t::Type =
+    state |> Types.andThen (s::St -> if s.recording then modify (x::St -> { x | seen = List.cons (Util.pair sp t) x.seen }) else ret True);
+
+  private inferNode env::Env e::Ast.Expr =
     match e [
       Ast.EVar n -> state |> Types.andThen (s::St ->
         if Map.member n.text s.ctors && isHiddenCtor s n.text == False then
@@ -849,7 +856,7 @@ Check = module where [
       Ast.EApp _ _ _ -> inferApp env e;
       Ast.ELam ps body _ ->
         paramTypes env.typeVars ps |> Types.andThen (pts::Util.Pair<List<Util.Pair<String, Type>>, Map<String, Type>> ->
-          bindAll pts.first env.locals |> Types.andThen (locals ->
+          noteParams ps pts.first |> Types.next (bindAll pts.first env.locals) |> Types.andThen (locals ->
             infer { env | locals = locals } body |> Types.map (tb -> Types.fnOf (List.map (p::Util.Pair<String, Type> -> p.second) pts.first) tb)));
       Ast.EIf c t f _ ->
         infer env c |> Types.andThen (tc -> unify (IfCondition (Ast.exprSpan c)) Types.tBool tc)
@@ -908,6 +915,9 @@ Check = module where [
       Ast.ESplice _ sp -> spliceOutside sp;
       Ast.EForm word _ sp -> fail (error "SYNTAX NOT EXPANDED" sp "The syntax {code word.text} was not expanded:" [] Nothing)
     ];
+
+  private noteParams ps::List<Ast.Param> types::List<Util.Pair<String, Type>> =
+    Types.each (pt::Util.Pair<Ast.Param, Util.Pair<String, Type>> -> note pt.first.paramName.span pt.second.second) (Util.zip ps types);
 
   private mapMaybe f m = match m [ Just x -> Just (f x); Nothing -> Nothing ];
 
@@ -1361,7 +1371,7 @@ Check = module where [
             Util.pair (acc.first ++ [Util.pair p.paramName.text c.converted]) withSlots))))
       (Util.pair [] vars) d.params
       |> Types.andThen (r::Util.Pair<List<Util.Pair<String, Type>>, Map<String, Type>> ->
-        bindAll r.first env.locals |> Types.andThen (locals ->
+        noteParams d.params r.first |> Types.next (bindAll r.first env.locals) |> Types.andThen (locals ->
           let implicitParams = List.map (pp::Util.Pair<Ast.Param, Util.Pair<String, Type>> -> pp.second) (List.filter (pp::Util.Pair<Ast.Param, Util.Pair<String, Type>> -> pp.first.isImplicit) (Util.zip d.params r.first)) in
           let env2 = { env |
             locals = locals,
@@ -1526,6 +1536,7 @@ Check = module where [
        Just st -> Types.generalize st.flex;
        Nothing -> Types.generalize (Util.withDefault Types.Unknown (Map.get name placeholders))
      ]) |> Types.andThen (scheme -> seal name scheme)
+     |> Types.andThen (scheme -> note d.valueName.span scheme.schemeType |> Types.next (ret scheme))
      |> Types.andThen (scheme ->
        bindLocal name scheme env.locals |> Types.andThen (locals ->
          let env2 = { env | locals = locals, implicitCounts = Map.insert name (implicitCountOf d) env.implicitCounts } in
@@ -1913,7 +1924,7 @@ Check = module where [
     skolemId = 0, tries = [], signatures = Map.empty, preludeRecords = Set.empty, recordHint = Nothing, sigAbstract = Map.empty,
     aliases = Map.empty, opaqueTypes = Map.empty, dotnetTypes = Map.empty, imports = Map.empty, memberAccess = Map.empty, moduleOf = Map.empty, pendingRev = [],
     implicitSlots = Map.empty, operatorSlots = Map.empty, deferredRev = [], deferredCount = 0, implicitModules = [], serial = 0, forced = [], stored = [],
-    target = target,
+    target = target, recording = False, seen = [],
     topLevelNames = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) program.decls
   } :: St);
 
@@ -1941,6 +1952,21 @@ Check = module where [
             unifier = u
           } :: Checked)
         ]
+    ];
+
+  Typing = type typedSpan::Span, typeText::String;
+
+  Typings = type typings::List<Typing>, typingProblems::List<Diagnostic>;
+
+  typesOf target::String u::DotNet.Universe wanted m::Ast.Module =
+    let program = { m | decls = Number.decls (Parse.parseDecls "<prelude>" Prelude.source ++ m.decls) } in
+    let start = { initialState target program | recording = True } in
+    let finished = u2::Unifier<St> problems::List<Diagnostic> ->
+      ({ typings = List.map (p::Util.Pair<Span, Type> -> ({ typedSpan = p.first, typeText = Types.showIn u2 p.second } :: Typing)) (List.filter (p::Util.Pair<Span, Type> -> wanted p.first) (List.reverse u2.checker.seen)),
+         typingProblems = problems } :: Typings) in
+    match Types.runStep (checkAll u program) (Types.emptyUnifier start) [
+      Types.Failed _ u2 -> finished u2 u2.checker.diagnostics;
+      Types.Done _ u2 -> finished u2 u2.checker.diagnostics
     ];
 
   private forcedWorlds u::Unifier<St> forced::List<Util.Pair<Span, Type>> =

@@ -1239,6 +1239,27 @@ type ParserRecovery() =
         Assert.Equal(1, code)
         golden (Path.GetFullPath(Path.ChangeExtension(file, ".txt"))) err
 
+type Queries() =
+    static member Files =
+        Directory.GetFiles("tests/query", "*.queries") |> Array.sort |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc type and def answer the golden queries``(file: string) =
+        // arrange
+        let queries = File.ReadAllLines file |> Array.filter (fun l -> l.Trim() <> "")
+
+        // act
+        let answers =
+            queries
+            |> Array.map (fun q ->
+                let output, err, _, _ = (runForgcWith "dotnet" (List.ofArray (q.Split ' '))).Value
+                "$ forgc " + q + "\n" + output + err)
+            |> String.concat ""
+
+        // assert
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) answers
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"

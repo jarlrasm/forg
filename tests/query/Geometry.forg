@@ -1,0 +1,5 @@
+Geometry = module where [
+  square x::Float = x * x;
+
+  named label::String value::Float = "{label}: {value}"
+]
