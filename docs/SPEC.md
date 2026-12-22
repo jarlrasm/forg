@@ -2451,8 +2451,8 @@ The milestones:
 - **Input:** `--input <line>` (repeated) gives the lines `Console.readLine` reads in the simulation.
 - **`Eff<a>`:** A value of type `(a -> World -> World) -> World -> World` runs with `simulateValue`, and eval prints the
   value it gives, its type and the events.
-- **Deviations:** An error in the expression points at a line of the module the expression was put in (`eval.forg`
-  without `--load`). Calls to .NET cannot run, and `Syntax.expand` is not available.
+- **Errors** in the expression point at the expression itself (`<expression>`, line 1), also with `--load`.
+- **Deviations:** Calls to .NET cannot run, and `Syntax.expand` is not available.
 - **Tests:** `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
   sets options for the lines after it.
 

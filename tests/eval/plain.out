@@ -18,11 +18,11 @@ $ forgc eval 'Console.print "a" also Console.print "b"'
 Print "a"
 Print "b"
 $ forgc eval '1 + "a"' 
--- TYPE MISMATCH ------------------------------------------------------ eval.forg
+-- TYPE MISMATCH --------------------------------------------------- <expression>
 
 The right side of (+) is not what I expect:
 
-3│ 1 + "a"
+1│ 1 + "a"
        ^^^
 
 It is:

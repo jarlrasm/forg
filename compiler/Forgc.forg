@@ -153,15 +153,38 @@ Forgc = module where [
       ]) world;
 
   private checking o::Options file::String text::String k world::World =
+    let shown = sources::Map<String, String> ds::List<Diagnostic> -> inExpression file text sources ds in
     loadText o file text (result ->
       match result [
-        Err p -> k (Err (rendered p.second p.first));
+        Err p -> k (Err (shown p.second p.first));
         Ok loaded -> withUniverse o loaded (u ->
           match Check.check o.target u loaded.program [
             Ok c -> k (Ok c);
-            Err ds -> k (Err (rendered loaded.sources (Modules.blamingSyntax loaded.forms ds)))
+            Err ds -> k (Err (shown loaded.sources (Modules.blamingSyntax loaded.forms ds)))
           ])
       ]) world;
+
+  private expressionFile = "<expression>";
+
+  private inExpression file::String text::String sources::Map<String, String> ds::List<Diagnostic> =
+    let lines = Util.lines text in
+    match firstLineOf ("  " ++ evalName ++ " = (") lines 1 [
+      Nothing -> rendered sources ds;
+      Just at ->
+        let expression = String.join "\n" (Util.drop at (List.take (List.length lines - 2) lines)) in
+        let inside = line::Int -> line > at && line <= at + List.length (Util.lines expression) in
+        let moved = d::Diagnostic ->
+          if d.span.file == file && inside d.span.start.line then
+            { d | span = { d.span | file = expressionFile, start = { d.span.start | line = d.span.start.line - at }, end = { d.span.end | line = Util.max 1 (d.span.end.line - at) } } }
+          else d in
+        rendered (Map.insert expressionFile expression sources) (List.map moved ds)
+    ];
+
+  private firstLineOf wanted::String lines::List<String> at::Int =
+    match lines [
+      [] -> Nothing;
+      [l, ...rest] -> if l == wanted then Just at else firstLineOf wanted rest (at + 1)
+    ];
 
   private rendered sources::Map<String, String> ds::List<Diagnostic> = dropNewline (Diagnostics.render False (linesOf sources) ds);
 
