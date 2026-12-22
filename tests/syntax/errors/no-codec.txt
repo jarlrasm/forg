@@ -9,6 +9,9 @@ one:
 There is no module marked `implicit` with this signature in scope, and no
 implicit parameter for it.
 
+The code here was made by the syntax `json` on line 5. If what is written there
+looks right, the mistake may be in the syntax.
+
 Hint: Define one like `implicit MyJson.ToJson = module where [ ... ] ::
 Json.ToJson<Secret>`, or pass a module explicitly like `Json.toValue {MyModule}
 ...`.
@@ -23,6 +26,9 @@ find one:
 
 There is no module marked `implicit` with this signature in scope, and no
 implicit parameter for it.
+
+The code here was made by the syntax `json` on line 5. If what is written there
+looks right, the mistake may be in the syntax.
 
 Hint: Define one like `implicit MyJson.FromJson = module where [ ... ] ::
 Json.FromJson<Secret>`, or pass a module explicitly like `Json.fromValue

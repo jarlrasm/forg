@@ -128,7 +128,7 @@ Forgc = module where [
         Ok loaded -> withUniverse o loaded (u ->
           match Check.check o.target u loaded.program [
             Ok _ -> k [];
-            Err ds -> k ds
+            Err ds -> k (Modules.blamingSyntax loaded.forms ds)
           ])
       ]),
     hover = loc text k -> loadText o loc.atFile text (result ->
@@ -401,7 +401,7 @@ Forgc = module where [
           [] -> Compiled (Strictness.annotate optimized.program) optimized.warnings (frameworksFor u c.imports);
           errors -> Failed (errors ++ optimized.warnings)
         ];
-      Err ds -> Failed ds
+      Err ds -> Failed (Modules.blamingSyntax loaded.forms ds)
     ];
 
   private printWarnings sources::Map<String, String> ds::List<Diagnostic> world::World =

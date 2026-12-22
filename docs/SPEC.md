@@ -810,7 +810,6 @@ generated code can use them. The `grammar` of a module is called with the result
 - A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
   another quote in the same grammar. The result is type-checked like all other code.
-- An error in generated code points at the use of the form, but does not say that the syntax may be at fault.
 - Each module with a `grammar` computes it again. There is no cache.
 
 **Languages.** `Syntax.language` makes a syntax that reads the text of the module itself. It gives the same definitions as a
@@ -2363,3 +2362,11 @@ The milestones:
   tests do not run.
 - **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
   fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.
+
+### Errors in generated code (milestone 6)
+- Code that a form makes has the span of the whole form, and the pieces the user wrote keep their own spans, so hover
+  and go to definition work on them. `Modules` notes where each form was used before it is expanded
+  (`Loaded.forms`). A type error whose span is exactly that of a form gets one more paragraph: the code there was made
+  by the syntax, on that line, and if what is written there looks right, the mistake may be in the syntax. An error in
+  a piece the user wrote does not get it (`tests/syntax/errors/step-type`, `user-type`); errors in generated code do
+  (`no-codec`, `partial-pattern`). `forgc check`, `build` and the language server add it.

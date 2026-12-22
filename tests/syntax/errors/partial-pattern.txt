@@ -9,6 +9,9 @@ Missing possibilities include:
 
     Nothing
 
+The code here was made by the syntax `do` on line 5. If what is written there
+looks right, the mistake may be in the syntax.
+
 Hint: Forg functions never crash, so every possibility needs a branch. Add
 branches for these, or use `_` to cover the rest.
 
