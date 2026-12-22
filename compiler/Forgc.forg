@@ -30,11 +30,11 @@ Forgc = module where [
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [] } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -45,6 +45,7 @@ Forgc = module where [
       ["--target", t, ...rest] -> optionsFrom rest { o | target = if t == "wasm" then "wasi" else t };
       ["--grammar", file, ...rest] -> optionsFrom rest { o | grammar = Just file };
       ["--load", file, ...rest] -> optionsFrom rest { o | loadFile = Just file };
+      ["--input", line, ...rest] -> optionsFrom rest { o | inputs = o.inputs ++ [line] };
       ["--host", h, ...rest] -> optionsFrom rest { o | host = Just h };
       [a, ...rest] ->
         if String.startsWith "--" a then optionsFrom rest { o | flags = o.flags ++ [a] }
@@ -55,7 +56,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--input <line>]... [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
   private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def", "fmt"];
 
@@ -170,7 +171,20 @@ Forgc = module where [
 
   private resultDefinition expr::String = "{evalName} = (\n{expr}\n)";
 
-  private eventsDefinition = "{eventsName} = String.join \"\\n\" (List.map show (simulate [] {evalName}))";
+  private eventsDefinition o::Options effect::String = "{eventsName} = String.join \"\\n\" (List.map show (simulate {inputList o} ({effect})))";
+
+  private valueDefinition o::Options = "{valueName} = match (simulateValue {inputList o} {evalName}) [ Just v -> show v; Nothing -> \"\" ]";
+
+  private valueName = "forgEvalValue";
+
+  private inputList o::Options = "[" ++ String.join ", " (List.map forgString o.inputs) ++ "]";
+
+  forgString text::String =
+    "\"" ++ String.replace "\n" "\\n" (String.replace "\{" "\\\{" (String.replace "\"" "\\\"" (String.replace "\\" "\\\\" text))) ++ "\"";
+
+  test "a string for a definition keeps quotes, braces and backslashes" = forgString "a\"\{b}\\" == "\"a\\\"\\\{b}\\\\\"";
+
+  private isEff typeText::String = String.startsWith "(" typeText && String.endsWith " -> World -> World) -> World -> World" typeText;
 
   private answer o::Options path::Maybe<String> definitions::List<String> expr::String k world::World =
     let withResult = definitions ++ [resultDefinition expr] in
@@ -180,8 +194,11 @@ Forgc = module where [
         Ok c ->
           let typeText = globalType c evalName in
           if typeText == "World -> World" then
-            checkingIn o path (withResult ++ [eventsDefinition]) (r2 ->
-              k (flatOk (c2 -> mapOk (events -> answerText o "" typeText (if events == "" then [] else String.split "\n" events)) (textOf c2 eventsName)) r2))
+            checkingIn o path (withResult ++ [eventsDefinition o evalName]) (r2 ->
+              k (flatOk (c2 -> mapOk (events -> answerText o "" typeText (linesOfEvents events)) (textOf c2 eventsName)) r2))
+          else if isEff typeText then
+            checkingIn o path (withResult ++ [eventsDefinition o "{evalName} (_ w -> w)", valueDefinition o]) (r2 ->
+              k (flatOk (c2 -> flatOk (events -> mapOk (shown -> answerText o shown typeText (linesOfEvents events)) (textOf c2 valueName)) (textOf c2 eventsName)) r2))
           else k (mapOk (shown -> answerText o shown typeText []) (valueOf c evalName))
       ]) world;
 
@@ -210,10 +227,13 @@ Forgc = module where [
       PartialEval.Crashed message -> Err "Computing the value fails: {message}"
     ];
 
+  private linesOfEvents events::String = if events == "" then [] else String.split "\n" events;
+
   private answerText o::Options shown::String typeText::String events::List<String> =
+    let effectful = typeText == "World -> World" || isEff typeText in
     if asJson o then jsonObject ([field "type" (Sexp.quote typeText)] ++ (if shown == "" then [] else [field "value" (Sexp.quote shown)])
-      ++ (if typeText == "World -> World" then [field "events" ("[" ++ String.join ", " (List.map Sexp.quote events) ++ "]")] else []))
-    else if typeText == "World -> World" then String.join "\n" (List.cons ":: World -> World" events)
+      ++ (if effectful then [field "events" ("[" ++ String.join ", " (List.map Sexp.quote events) ++ "]")] else []))
+    else if effectful then String.join "\n" (List.cons (if shown == "" then ":: {typeText}" else "{shown} :: {typeText}") events)
     else "{shown} :: {typeText}";
 
   private readEvalLoop o::Options world::World =

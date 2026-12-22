@@ -1,0 +1,5 @@
+k -> Console.print "hi" wait k 5
+k -> k [1, 2]
+--input Ada
+Console.readLine (name -> Console.print "Hello, {name}")
+Console.readLine

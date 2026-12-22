@@ -1,0 +1,13 @@
+$ forgc eval 'k -> Console.print "hi" wait k 5' 
+5 :: (Int -> World -> World) -> World -> World
+Print "hi"
+Barrier
+$ forgc eval 'k -> k [1, 2]' 
+<function> :: (List<Int> -> a) -> a
+$ forgc eval 'Console.readLine (name -> Console.print "Hello, {name}")' --input Ada
+:: World -> World
+ReadLine
+Print "Hello, Ada"
+$ forgc eval 'Console.readLine' --input Ada
+"Ada" :: (String -> World -> World) -> World -> World
+ReadLine
