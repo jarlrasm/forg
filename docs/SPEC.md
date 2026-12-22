@@ -1458,7 +1458,11 @@ forg why <package>                why the package is included, and whether it is
   `module where` blocks (§15, "Parser error recovery"). Recovery inside the blocks of custom syntax (forms like
   `do`) is still open.
 - **Libraries:** versioning follows the packages (§13.6).
-- **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
+- **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md). With
+  `wasmtime serve` the component exports `wasi:http/handler.handle`, and wasmtime makes a new instance for each request,
+  so a `Ref` made in `main` (a visit counter) is not shared between requests. `Http.serve` would then be an `export`
+  with state that lives only as long as one call, or the program keeps its state in the host. That has to be decided
+  before `lib/Http/wasi.wasmtime.forg` is written. It also needs `export module` in `forgc`.
 - **Sugar for continuations:** `do Eff [ … ]` in `lib/Do.forg` (§8.3) is the library version.
   `tests/syntax/server/http.forg` is `tests/servers/http.forg` written with it and answers the same requests. It
   removes the parentheses of nested `wait`s and the `(x -> …)` of each continuation, but a handler of one line gets
