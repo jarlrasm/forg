@@ -1,0 +1,10 @@
+-- NOT A LIBRARY --------------------------------------------------- Project.forg
+
+The package `test/shop` is an app, so nothing can be imported from it:
+
+4│   deps = [path "../../shop"]
+                  ^^^^^^^^^^^^
+
+Hint: Move the shared modules to a project with `kind = Library`.
+
+Found 1 error.

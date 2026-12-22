@@ -1,0 +1,24 @@
+Geometry = export module where [
+  Point = type x::Float, y::Float;
+  Shape = type | Circle center::Point | Square side::Float;
+  Size = type | Small | Large;
+
+  GeometryApi = sig where [
+    area :: Shape -> Float;
+    describe :: String -> Int -> String;
+    sizes :: List<Float> -> List<Size>;
+    parse :: String -> Result<Int, String>;
+    find :: List<String> -> String -> Maybe<Int>;
+    report :: String -> World -> World;
+    measure :: Float -> (Float -> World -> World) -> World -> World
+  ];
+
+  area s = match s [ Circle p -> 3.0 * p.x * p.y; Square side -> side * side ];
+  describe name count = "{name} has {count} sides";
+  sizes xs = List.map (x -> if x > 10.0 then Large else Small) xs;
+  parse text = match String.toInt text [ Just n -> Ok n; Nothing -> Err "not a number: {text}" ];
+  find xs wanted = findFrom 0 xs wanted;
+  findFrom i xs wanted = match xs [ [] -> Nothing; [x, ...rest] -> if x == wanted then Just i else findFrom (i + 1) rest wanted ];
+  report text world = Console.print "report: {text}" world;
+  measure x k world = Console.print "measuring {x}" world wait k (x * 2.0)
+] :: GeometryApi

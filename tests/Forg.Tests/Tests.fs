@@ -90,11 +90,14 @@ let private execute (psi: ProcessStartInfo) (stdin: string option) =
     let out = p.StandardOutput.ReadToEndAsync()
     let err = p.StandardError.ReadToEndAsync()
 
-    match stdin with
-    | Some text -> p.StandardInput.Write text
-    | None -> ()
+    try
+        match stdin with
+        | Some text -> p.StandardInput.Write text
+        | None -> ()
 
-    p.StandardInput.Close()
+        p.StandardInput.Close()
+    with :? IOException ->
+        ()
 
     if not (p.WaitForExit Limits.timeout) then
         p.Kill true
@@ -233,6 +236,121 @@ type WasmOnNode(output: Xunit.Abstractions.ITestOutputHelper) =
             // assert
             Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
             golden (Path.Combine(dir "node", name + ".out")) out
+
+type WasmParity(output: Xunit.Abstractions.ITestOutputHelper) =
+    let check (name: string) (definitions: string) (lines: string seq) =
+        let input = String.Join("\n", lines) + "\n"
+        let work = workDir (name + "-parity")
+        let file = name + ".forg"
+
+        let source =
+            "Parity = module where [\n" + definitions + """;
+  main world::World = Console.lines printAll world;
+  printAll lines::List<String> = match lines [ [] -> (w -> w); [line, ...rest] -> Console.print (f line) wait printAll rest ]
+]
+"""
+
+        let dll =
+            match Driver.build file source (Path.Combine(work, "bin")) with
+            | Ok(dll, _) -> dll
+            | Error ds -> failwithf "%s did not compile:\n%s" name (Driver.renderDiagnostics false file source ds)
+
+        let expected, err, code, _ = run dll work (Some input) false
+        Assert.True((code = 0), sprintf "%s on .NET exited with %d:\n%s" name code err)
+
+        let wasm =
+            match Driver.buildWasm file source (Path.Combine(work, "wasm")) with
+            | Ok(wasm, _) -> wasm
+            | Error ds -> failwithf "%s did not compile for wasm:\n%s" name (Driver.renderDiagnostics false file source ds)
+
+        for host in [ "wasmtime"; "node" ] do
+            match runWasm host wasm (Some input) with
+            | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+            | Some(actual, err, code) ->
+                Assert.True((code = 0), sprintf "%s on %s exited with %d:\n%s" name host code err)
+                let e = expected.Split('\n')
+                let a = actual.Split('\n')
+
+                match Seq.zip e a |> Seq.tryFindIndex (fun (x, y) -> x <> y) with
+                | Some i -> failwithf "%s on %s differs from .NET at line %d:\n.NET: %s\nwasm: %s" name host (i + 1) e[i] a[i]
+                | None -> Assert.Equal(e.Length, a.Length)
+
+    [<Fact>]
+    member _.``show of a Float on wasm matches .NET for random doubles``() =
+        // arrange
+        let definitions =
+            """  f line::String = show (value line);
+  value line::String = match String.split " " line [ [m, e] -> Int.toFloat (int m) * pow2 (int e); _ -> 0.0 ];
+  int s::String = match String.toInt s [ Just n -> n; Nothing -> 0 ];
+  half n::Int = match n / 2 [ Ok q -> q; Err _ -> 0 ];
+  pow2 e::Int = if e < 0 then power 0.5 (0 - e) else power 2.0 e;
+  power x::Float n::Int = if n == 0 then 1.0 else if half n * 2 == n then square (power x (half n)) else x * power x (n - 1);
+  square y::Float = y * y"""
+
+        let rnd = Random(20261221)
+
+        let randomLine _ =
+            let bits = rnd.Next(1, 54)
+            let m = rnd.NextInt64(1L <<< (bits - 1), 1L <<< bits)
+            sprintf "%d %d" (if rnd.Next 2 = 0 then m else -m) (rnd.Next(-1130, 1000))
+
+        let special =
+            [ "1 0"; "1 -1"; "3 -1"; "1 1023"; "1 1024"; "1 -1074"; "1 -1075"; "4503599627370496 -1074"; "4503599627370496 -1075"
+              "9007199254740991 971"; "9007199254740991 -1126"; "1 -1022"; "1 -1023"; "0 0"; "-1 1100" ]
+
+        // act, assert
+        check "floats" definitions (Seq.append special (Seq.init 10000 randomLine))
+
+    [<Fact>]
+    member _.``Int arithmetic on wasm matches .NET for random big numbers``() =
+        // arrange
+        let definitions =
+            """  f line::String = match String.split " " line [ [x, y] -> calc (int x) (int y); _ -> "?" ];
+  int s::String = match String.toInt s [ Just n -> n; Nothing -> 0 ];
+  calc a::Int b::Int = "{a + b} {a - b} {a * b} {a / b} {a % b} {a < b} {a == b} {a >= b} {-a} {Int.toFloat a} {String.fromInt b}""" + "\""
+
+        let rnd = Random(4242)
+        let pow2 (n: int) = Numerics.BigInteger.Pow(2I, n)
+
+        let randomInt () =
+            let bits = max 0 ([| 0; 1; 31; 32; 33; 62; 63; 64; 65; 96; 128; 200; 300 |][rnd.Next 13] + rnd.Next(-2, 3))
+            let bytes = Array.zeroCreate<byte> (bits / 8 + 2)
+            rnd.NextBytes bytes
+            bytes[bytes.Length - 1] <- 0uy
+            let n = Numerics.BigInteger(bytes) % pow2 bits
+            if rnd.Next 2 = 0 then n else -n
+
+        let divisorWithTopLimbsSet () =
+            let k = rnd.Next(2, 6) * 32
+            let b = pow2 k - 1I - (if rnd.Next 2 = 0 then 0I else pow2 (k - 33))
+            randomInt () * b + abs (randomInt ()) % b, b
+
+        let pairs =
+            Seq.init 3000 (fun i ->
+                let a, b = if i % 3 = 0 then divisorWithTopLimbsSet () else randomInt (), randomInt ()
+                sprintf "%O %O" a b)
+
+        let edges =
+            [ "9223372036854775807 1"; "-9223372036854775808 -1"; "-9223372036854775808 1"; "9223372036854775808 -1"
+              "18446744073709551616 18446744073709551615"; "0 5"; "5 0"; "-9223372036854775808 9223372036854775808" ]
+
+        // act, assert
+        check "bigints" definitions (Seq.append edges pairs)
+
+    [<Fact>]
+    member _.``String functions on wasm match .NET on every code point``() =
+        // arrange
+        let definitions =
+            """  f line::String = "{String.toUpper line}|{String.toLower line}|{String.trim line}|{String.length line}""" + "\""
+
+        let scalars = [| 0..0x10FFFF |] |> Array.filter (fun c -> (c < 0xD800 || c > 0xDFFF) && c <> 10 && c <> 13)
+        let chunks = scalars |> Array.chunkBySize 128 |> Array.map (Array.map Char.ConvertFromUtf32 >> String.concat "")
+        let spaces = [| 0..0xFFFF |] |> Array.filter (fun c -> Char.IsWhiteSpace(char c) && c <> 10 && c <> 13) |> Array.map (fun c -> string (char c))
+        let rnd = Random(7)
+        let padded = Array.init 500 (fun i -> spaces[rnd.Next spaces.Length] + chunks[i * 17 % chunks.Length] + spaces[rnd.Next spaces.Length])
+
+        // act, assert
+        check "unicode" definitions (Array.append chunks padded)
 
 type WasmErrors() =
     static member ErrorNames = sources "errors-wasm"
@@ -995,6 +1113,115 @@ type CustomSyntax() =
         Assert.NotEqual(0, code)
         golden (Path.GetFullPath(Path.ChangeExtension(file, ".txt"))) err
 
+type Projects() =
+    static let folder = Path.GetFullPath "tests/projects"
+
+    static let forgcIn (host: string) (cwd: string) (args: string list) =
+        match host with
+        | "dotnet" -> Some(runIn cwd "dotnet" (forgcDll.Force() :: args) "")
+        | _ -> findExe host |> Option.map (fun exe -> runIn cwd exe (snd (Driver.wasmCommand host (forgcWasm.Force())) @ args) "")
+
+    static let onDotnet (cwd: string) (args: string list) = (forgcIn "dotnet" cwd args).Value
+
+    static let succeeds (cwd: string) (args: string list) =
+        let output, err, code, _ = onDotnet cwd args
+        Assert.True((code = 0), err)
+        output
+
+    static member Errors =
+        Directory.GetDirectories(Path.Combine(folder, "errors")) |> Array.sort |> Array.map (fun d -> [| box (Path.GetFileName d) |])
+
+    [<Fact>]
+    member _.``check without a file checks every target of the project``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "shop")) [ "check" ]
+
+        // assert
+        Assert.Equal("No errors in src/Main.forg for dotnet. 2 tests passed.\nNo errors in src/Main.forg for wasi. 2 tests passed.\n", normalize output)
+
+    [<Fact>]
+    member _.``a file in the project is read with the project file``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "shop")) [ "check"; "src/Main.forg"; "--target"; "wasm" ]
+
+        // assert
+        Assert.Contains("No errors in src/Main.forg. 2 tests passed.", output)
+
+    [<Fact>]
+    member _.``check of a library checks its modules``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "shapes")) [ "check"; "--target"; "dotnet" ]
+
+        // assert
+        Assert.Contains("No errors in test/shapes. 1 test passed.", output)
+
+    [<Fact>]
+    member _.``each package is read with its own grammar on every target``() =
+        // arrange
+        let out = workDir "project-shop"
+        succeeds (Path.Combine(folder, "shop")) [ "build"; "-o"; out; "--runtime"; runtimeDll ] |> ignore
+
+        // act
+        let onDotnet, err, code, _ = runIn out "dotnet" [ Path.Combine(out, "dotnet", "Main.dll") ] ""
+        let onWasm = runWasm "wasmtime" (Path.Combine(out, "wasi", "Main.wasm")) None
+
+        // assert
+        Assert.True((code = 0), err)
+        golden (Path.Combine(folder, "shop", "shop.out")) onDotnet
+
+        match onWasm with
+        | Some(output, _, _) -> golden (Path.Combine(folder, "shop", "shop.out")) output
+        | None -> ()
+
+    [<Theory>]
+    [<InlineData("dotnet")>]
+    [<InlineData("wasmtime")>]
+    member _.``a new project checks without errors``(host: string) =
+        // arrange
+        let out = workDir ("project-new-" + host)
+
+        match forgcIn host out [ "new"; "me/hello" ] with
+        | None -> ()
+        | Some(_, newErr, newCode, _) ->
+            Assert.True((newCode = 0), newErr)
+
+            // act
+            let output, err, code, _ = (forgcIn host (Path.Combine(out, "hello")) [ "check" ]).Value
+
+            // assert
+            Assert.True((code = 0), err)
+            Assert.Contains("No errors in src/Main.forg. 1 test passed.", output)
+
+    [<Theory>]
+    [<InlineData("me/hello")>]
+    [<InlineData("../hello")>]
+    [<InlineData("a b")>]
+    member _.``new refuses a folder that has a project and a name that is not one``(name: string) =
+        // arrange
+        let out = workDir ("project-refused-" + string (name.Length) + string name.[0])
+        Directory.CreateDirectory(Path.Combine(out, "hello")) |> ignore
+        File.WriteAllText(Path.Combine(out, "hello", "Project.forg"), "mine")
+
+        // act
+        let _, _, code, _ = onDotnet out [ "new"; name ]
+
+        // assert
+        Assert.Equal(1, code)
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(out, "hello", "Project.forg")))
+
+    [<Theory>]
+    [<MemberData("Errors")>]
+    member _.``a problem with a project gives the golden message``(name: string) =
+        // arrange
+        let project = Path.Combine(folder, "errors", name)
+
+        // act
+        let _, err, code, _ = onDotnet project [ "check" ]
+
+        // assert
+        Assert.NotEqual(0, code)
+        golden (Path.Combine(project, "expected.txt")) err
+
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end
 
@@ -1146,3 +1373,147 @@ type GeneratedForg() =
         // assert
         if updateGolden || not (File.Exists path) then File.WriteAllText(path, expected)
         Assert.Equal(expected, File.ReadAllText path)
+
+    [<Fact>]
+    member _.``compiler/UnicodeTables.forg matches the tables from .NET``() =
+        // arrange
+        let path = "compiler/UnicodeTables.forg"
+
+        // act
+        let expected = Forg.Backend.Wasm.Unicode.forgModule ()
+
+        // assert
+        if updateGolden || not (File.Exists path) then File.WriteAllText(path, expected)
+        Assert.Equal(expected, File.ReadAllText path)
+
+let private witFile name = Path.Combine("tests", "wit", name)
+
+let private buildComponent (name: string) (outDir: string) (providers: string list) =
+    let file = witFile (name + ".forg")
+    let source = File.ReadAllText file
+
+    match Driver.buildComponent file source outDir providers with
+    | Ok(wasm, _) -> wasm
+    | Error ds -> failwithf "%s did not build as a component:\n%s" name (Driver.renderDiagnostics false file source ds)
+
+let private wasmtimeInvoke (wasm: string) (call: string) =
+    findExe "wasmtime"
+    |> Option.map (fun exe ->
+        let psi = ProcessStartInfo(exe)
+
+        for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--invoke"; call; wasm ] do
+            psi.ArgumentList.Add a
+
+        let out, err, code, _ = execute psi None
+        Assert.True((code = 0), sprintf "wasmtime --invoke %s exited with %d:\n%s" call code err)
+        out.Trim())
+
+let private validate (output: Xunit.Abstractions.ITestOutputHelper) (wasm: string) =
+    match findExe "wasm-tools" with
+    | None -> output.WriteLine "wasm-tools is not installed; validation skipped."
+    | Some exe ->
+        let psi = ProcessStartInfo(exe)
+
+        for a in [ "validate"; "--features"; "all"; wasm ] do
+            psi.ArgumentList.Add a
+
+        let _, err, code, _ = execute psi None
+        Assert.True((code = 0), sprintf "wasm-tools validate %s failed:\n%s" wasm err)
+
+type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
+    [<Fact>]
+    member _.``an exported module becomes a component with a WIT file``() =
+        // arrange
+        let out = workDir "wit-geometry"
+
+        // act
+        let wasm = buildComponent "Geometry" out []
+
+        // assert
+        golden (witFile "Geometry.wit") (File.ReadAllText(Path.Combine(out, "Geometry.wit")))
+        validate output wasm
+
+        match wasmtimeInvoke wasm "describe(\"a square\", 4)" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some result ->
+            Assert.Equal("\"a square has 4 sides\"", result)
+            Assert.Equal(Some "9", wasmtimeInvoke wasm "area(circle({x: 2.0, y: 1.5}))")
+            Assert.Equal(Some "[small, large]", wasmtimeInvoke wasm "sizes([1.0, 20.0])")
+            Assert.Equal(Some "err(\"not a number: x\")", wasmtimeInvoke wasm "parse(\"x\")")
+            Assert.Equal(Some "some(1)", wasmtimeInvoke wasm "find([\"a\", \"b\"], \"b\")")
+            Assert.Equal(Some "measuring 2.5\n5", wasmtimeInvoke wasm "measure(2.5)")
+
+    [<Fact>]
+    member _.``a component imports another one through WIT``() =
+        // arrange
+        let out = workDir "wit-app"
+        let geometry = buildComponent "Geometry" (Path.Combine(out, "geometry")) []
+
+        // act
+        let app = buildComponent "App" out [ geometry ]
+
+        // assert
+        validate output app
+
+        match runWasm "wasmtime" app None with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code) ->
+            Assert.True((code = 0), sprintf "App exited with %d:\n%s" code err)
+            golden (witFile "App.out") stdout
+
+    [<Fact>]
+    member _.``a component imports a WASI interface from the host through WIT``() =
+        // arrange
+        let out = workDir "wit-arguments"
+
+        // act
+        let wasm = buildComponent "Arguments" out []
+
+        // assert
+        validate output wasm
+
+        match runWasm "wasmtime" wasm None with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code) ->
+            Assert.True((code = 0), sprintf "Arguments exited with %d:\n%s" code err)
+            Assert.Equal("1 argument: [\"Arguments.wasm\"]\n", normalize stdout)
+
+    [<Fact>]
+    member _.``an exported module is a static class for .NET code``() =
+        // arrange
+        let file = witFile "Geometry.forg"
+        let out = workDir "wit-dotnet"
+
+        let dll =
+            match Driver.build file (File.ReadAllText file) out with
+            | Ok(dll, _) -> dll
+            | Error ds -> failwithf "Geometry did not build for .NET:\n%s" (Driver.renderDiagnostics false file (File.ReadAllText file) ds)
+
+        // act
+        let geometry = Reflection.Assembly.LoadFrom(dll).GetType("Forg.Exports.Geometry")
+        let call name (args: obj[]) = geometry.GetMethod(name: string).Invoke(null, args)
+
+        // assert
+        Assert.Equal(box "a square has 4 sides", call "Describe" [| "a square"; Numerics.BigInteger 4 |])
+        Assert.Equal(box 5.0, call "Measure" [| 2.5 |])
+        Assert.Equal("Ok 42", Forg.Runtime.Prims.Show(call "Parse" [| "42" |]))
+
+    static member Errors =
+        Directory.GetFiles(Path.Combine("tests", "wit", "errors"), "*.forg")
+        |> Array.sort
+        |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+    [<Theory>]
+    [<MemberData("Errors")>]
+    member _.``a WIT error matches its golden file``(file: string) =
+        // arrange
+        let source = File.ReadAllText file
+        let target = if file.Contains "dotnet" then Prelude.DotNet else Prelude.Wasi
+
+        // act
+        let result = Driver.compileFor target file source
+
+        // assert
+        match result with
+        | Ok _ -> failwithf "%s was expected to fail" file
+        | Error ds -> golden (Path.ChangeExtension(file, ".txt")) (Driver.renderDiagnostics false file source ds)

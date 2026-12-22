@@ -205,6 +205,9 @@ public static class Builtins
         ["File.writeBytes"] = Fn.Of((path, bytes, w) => Effects.Do(w, "File.writeBytes",
             () => File.WriteAllBytes(Str(path), ByteArray(bytes)),
             sim => Simulation.WriteBytes(Str(path), ByteArray(bytes).Length))),
+        ["File.createFolder"] = Fn.Of((path, w) => Effects.Do(w, "File.createFolder",
+            () => Directory.CreateDirectory(Str(path)),
+            sim => Simulation.CreateFolder(Str(path)))),
 
         ["File.list"] = Fn.Of((path, k, w) => Effects.WithResult(w, "File.list",
             () =>

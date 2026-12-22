@@ -117,7 +117,7 @@ type Builder() =
 
         [ I32Const 0; I32Const bytes.Length; ArrayNewData(T.Str, index) ]
 
-    member _.Build(exports: (string * int) list, memoryPages: int) : Module =
+    member _.Build(exports: (string * int) list, memoryPages: int, ?importMemory: bool) : Module =
         let functions =
             funcs
             |> Seq.mapi (fun i (name, typ) ->
@@ -140,6 +140,7 @@ type Builder() =
           Functions = functions
           Globals = List.ofSeq globals
           MemoryPages = memoryPages
+          ImportMemory = defaultArg importMemory false
           Data = List.ofSeq data
           Exports = exports
           Declared = List.ofSeq declared }

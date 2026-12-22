@@ -1,0 +1,15 @@
+-- UNEXPORTABLE TYPE ----------------------- tests/wit/errors/generic-member.forg
+
+I cannot export `size`, because its type cannot cross the boundary:
+
+5│ ] :: Api
+        ^^^
+
+    Tree<Int> -> Int
+
+The problem is `Tree<Int>`: it has type parameters, and WIT types cannot be
+generic.
+
+Hint: Exported members can use Int, Float, String, Bool, List, Maybe, Result,
+and records and sum types made of those. A member can also be an effect, ending
+in `World -> World`, or give its result to a continuation.

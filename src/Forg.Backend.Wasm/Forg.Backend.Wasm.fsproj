@@ -9,7 +9,11 @@
     <Compile Include="Wasm.fs" />
     <Compile Include="Builder.fs" />
     <Compile Include="Bignum.fs" />
+    <Compile Include="Unicode.fs" />
     <Compile Include="Runtime.fs" />
+    <Compile Include="Canon.fs" />
+    <Compile Include="Component.fs" />
+    <Compile Include="ComponentBuild.fs" />
     <Compile Include="Codegen.fs" />
   </ItemGroup>
 

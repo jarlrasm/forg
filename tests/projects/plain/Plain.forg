@@ -1,0 +1,3 @@
+Plain = module where [
+  same n::Int = "plain {n}"
+]

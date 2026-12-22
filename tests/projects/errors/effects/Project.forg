@@ -1,0 +1,4 @@
+Project = module where [
+  name = "test/bad";
+  main = File.readText "main.txt" (r w -> w)
+]

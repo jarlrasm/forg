@@ -73,6 +73,14 @@ type Instr =
     | I64Store of offset: int
     | MemorySize
     | MemoryGrow
+    | I32Load8S of offset: int
+    | I32Load16S of offset: int
+    | I32Load16U of offset: int
+    | F32Load of offset: int
+    | F64Load of offset: int
+    | I32Store16 of offset: int
+    | F32Store of offset: int
+    | F64Store of offset: int
     | I32Const of int
     | I64Const of int64
     | F64Const of float
@@ -147,6 +155,12 @@ type Instr =
     | F64ConvertI64U
     | I64ReinterpretF64
     | F64ReinterpretI64
+    | F32DemoteF64
+    | F64PromoteF32
+    | I32ReinterpretF32
+    | F32ReinterpretI32
+    | I32Extend8S
+    | I32Extend16S
     | RefNull of HeapType
     | RefIsNull
     | RefFunc of int
@@ -195,6 +209,7 @@ type Module =
       Functions: Function list
       Globals: Global list
       MemoryPages: int
+      ImportMemory: bool
       Data: byte[] list
       Exports: (string * int) list
       Declared: int list }
@@ -366,6 +381,30 @@ let rec private instr (w: Writer) (i: Instr) =
     | I32Store8 o ->
         op 0x3A
         mem 0u o
+    | I32Load8S o ->
+        op 0x2C
+        mem 0u o
+    | I32Load16S o ->
+        op 0x2E
+        mem 1u o
+    | I32Load16U o ->
+        op 0x2F
+        mem 1u o
+    | F32Load o ->
+        op 0x2A
+        mem 2u o
+    | F64Load o ->
+        op 0x2B
+        mem 3u o
+    | I32Store16 o ->
+        op 0x3B
+        mem 1u o
+    | F32Store o ->
+        op 0x38
+        mem 2u o
+    | F64Store o ->
+        op 0x39
+        mem 3u o
     | MemorySize ->
         op 0x3F
         op 0x00
@@ -452,6 +491,12 @@ let rec private instr (w: Writer) (i: Instr) =
     | F64ConvertI64U -> op 0xBA
     | I64ReinterpretF64 -> op 0xBD
     | F64ReinterpretI64 -> op 0xBF
+    | F32DemoteF64 -> op 0xB6
+    | F64PromoteF32 -> op 0xBB
+    | I32ReinterpretF32 -> op 0xBC
+    | F32ReinterpretI32 -> op 0xBE
+    | I32Extend8S -> op 0xC0
+    | I32Extend16S -> op 0xC1
     | RefNull h ->
         op 0xD0
         heapType w h
@@ -553,7 +598,14 @@ let encode (m: Module) : byte[] =
         List.iter compType rest)
 
     section out 2uy (fun w ->
-        w.Len m.Imports.Length
+        w.Len(m.Imports.Length + (if m.ImportMemory then 1 else 0))
+
+        if m.ImportMemory then
+            w.Name "env"
+            w.Name "memory"
+            w.Byte 0x02uy
+            w.Byte 0x00uy
+            w.U32(uint32 m.MemoryPages)
 
         for i in m.Imports do
             w.Name i.Module
@@ -567,10 +619,11 @@ let encode (m: Module) : byte[] =
         for f in m.Functions do
             w.U32(uint32 f.Type))
 
-    section out 5uy (fun w ->
-        w.Len 1
-        w.Byte 0x00uy
-        w.U32(uint32 m.MemoryPages))
+    if not m.ImportMemory then
+        section out 5uy (fun w ->
+            w.Len 1
+            w.Byte 0x00uy
+            w.U32(uint32 m.MemoryPages))
 
     section out 6uy (fun w ->
         w.Len m.Globals.Length

@@ -1,0 +1,9 @@
+-- EXPORT WITHOUT SIGNATURE ------------------ tests/wit/errors/no-signature.forg
+
+An exported module needs a signature that says what it exports:
+
+1│ NoSignature = export module where [
+                 ^^^^^^
+
+Hint: Write the signature after the module, like `NoSignature = export module
+where [ ... ] :: NoSignatureApi`.

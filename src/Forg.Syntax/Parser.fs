@@ -520,16 +520,21 @@ let private sigDecl: P<Decl> =
 let private importDecl: P<Decl> =
     getPosition
     >>= fun start ->
+        let quoted label = lexeme (pchar '"' >>. stringChars .>> pchar '"') <?> label
+
         let entry =
             getPosition
             >>= fun entryStart ->
-                opt (keyword "pure") .>>. withSpan (lexeme (upperRaw .>>. (pchar '.' >>. (upperRaw <|> lowerRaw))))
+                let qualified = withSpan (lexeme (upperRaw .>>. (pchar '.' >>. (upperRaw <|> lowerRaw)))) |>> fun ((t, m), sp) -> t + "." + m, sp
+                let plain = attempt (withSpan (lexeme (lowerRaw >>= notKeyword)))
+
+                opt (keyword "pure") .>>. (qualified <|> plain)
                 .>>. opt (colons >>. typeExpr)
-                >>= fun ((isPure, ((t, m), sp)), ty) ->
+                >>= fun ((isPure, (text, sp)), ty) ->
                     spanFrom entryStart
                     |>> fun esp ->
                         { Pure = isPure.IsSome
-                          Name = { Text = t + "." + m; Span = sp }
+                          Name = { Text = text; Span = sp }
                           Type = ty
                           Span = esp }
             <?> "an imported member like `Math.Sqrt` or `pure Math.Sqrt :: Float -> Float`"
@@ -545,6 +550,7 @@ let private importDecl: P<Decl> =
                             { Kind = "dotnet"
                               Namespace = ns
                               Alias = None
+                              From = None
                               Entries = entries
                               Span = sp }
 
@@ -560,8 +566,25 @@ let private importDecl: P<Decl> =
                                 { Kind = "js"
                                   Namespace = spec
                                   Alias = Some alias
+                                  From = None
                                   Entries = entries
                                   Span = sp }
+
+        let witImport =
+            attempt (lexeme (pstring "wit") .>> notFollowedBy (pchar '.'))
+            >>. quoted "a WIT interface in quotes, like \"wasi:cli/environment\""
+            .>>. (keyword "from" >>. quoted "the path of a .wit file or folder in quotes" <?> "`from \"file.wit\"`")
+            >>= fun (ns, path) ->
+                (keyword "where" >>. bracketBlock entry <??> sprintf "the import of \"%s\"" ns) >>= fun entries ->
+                    spanFrom start
+                    |>> fun sp ->
+                        DImport
+                            { Kind = "wit"
+                              Namespace = ns
+                              Alias = None
+                              From = Some path
+                              Entries = entries
+                              Span = sp }
 
         let exposed = (lowerIdent <|> upperIdent) <?> "a name to expose"
 
@@ -575,7 +598,7 @@ let private importDecl: P<Decl> =
                           Exposing = defaultArg exposing []
                           Span = sp }
 
-        keyword "import" >>. (dotnetImport <|> jsImport <|> moduleImport <?> "a module name like `Shapes`, `dotnet` or `js`")
+        keyword "import" >>. (dotnetImport <|> jsImport <|> witImport <|> moduleImport <?> "a module name like `Shapes`, `dotnet`, `js` or `wit`")
 
 do
     declRef.Value <-
@@ -593,8 +616,13 @@ do
         <?> "a definition"
 
 let private moduleParser: P<Module> =
-    ws >>. upperIdent .>> equals .>> keyword "module" .>> keyword "where" .>>. bracketBlock decl .>> eof
-    |>> fun (n, ds) -> { Name = n; Decls = ds }
+    let signature = opt (colons >>. (upperIdent <?> "the name of the signature to export")) <?> "`:: Signature`"
+
+    ws >>. upperIdent .>> equals .>>. opt (withSpan (keyword "export")) .>> keyword "module" .>> keyword "where" .>>. bracketBlock decl
+    >>= fun ((n, export), ds) ->
+        match export with
+        | None -> eof >>% { Name = n; Decls = ds }
+        | Some((), sp) -> signature .>> eof |>> fun s -> { Name = n; Decls = ds @ [ DExport(s, sp) ] }
 
 type private Expectation =
     { Expected: string list

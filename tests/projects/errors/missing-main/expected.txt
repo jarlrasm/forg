@@ -1,0 +1,11 @@
+-- MISSING SETTING ------------------------------------------------- Project.forg
+
+This project file has no `main`:
+
+1│ Project = module where [
+   ^^^^^^^
+
+Hint: An app needs the file that has `main`, for example `main =
+"src/Main.forg";`.
+
+Found 1 error.

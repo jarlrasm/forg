@@ -1,0 +1,12 @@
+-- PACKAGE NOT FOUND ----------------------------------------------- Project.forg
+
+I cannot find the folder of this package:
+
+4│   deps = [path "../../words", path "../nowhere"]
+                                      ^^^^^^^^^^^^
+
+    ../nowhere
+
+Hint: The path is relative to the folder of Project.forg.
+
+Found 1 error.

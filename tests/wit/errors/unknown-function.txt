@@ -1,0 +1,19 @@
+-- UNKNOWN WIT FUNCTION ------------------ tests/wit/errors/unknown-function.forg
+
+The WIT interface `forg:geometry/geometry-api` has no function `aera`:
+
+2│   import wit "forg:geometry/geometry-api" from "../Geometry.wit" where [ pure aera ];
+                                                                                 ^^^^
+
+It has these:
+
+    GeometryApi.area
+    GeometryApi.describe
+    GeometryApi.sizes
+    GeometryApi.parse
+    GeometryApi.find
+    GeometryApi.report
+    GeometryApi.measure
+
+Hint: WIT names like `greet-all` are written `greetAll` in forg, and resource
+functions like `Counter.new` or `Counter.get`.

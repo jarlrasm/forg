@@ -1,0 +1,5 @@
+Words = module where [
+  shout n::Int = "{same n}!";
+
+  private same n::Int = "words {n}"
+]

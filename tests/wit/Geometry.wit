@@ -1,0 +1,18 @@
+package forg:geometry;
+
+interface geometry-api {
+  record point { x: f64, y: f64 }
+  variant shape { circle(point), square(f64) }
+  enum size { small, large }
+  area: func(s: shape) -> f64;
+  describe: func(name: string, count: s64) -> string;
+  sizes: func(xs: list<f64>) -> list<size>;
+  parse: func(text: string) -> result<s64, string>;
+  find: func(xs: list<string>, wanted: string) -> option<s64>;
+  report: func(text: string);
+  measure: func(x: f64) -> f64;
+}
+
+world geometry-api-component {
+  export geometry-api;
+}

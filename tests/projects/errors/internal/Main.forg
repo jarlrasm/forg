@@ -1,0 +1,5 @@
+Main = module where [
+  import Area;
+
+  main world::World = Console.print "{Area.square 2}" world
+]

@@ -322,7 +322,105 @@ let private isWorldLike (t: Type) =
     | TVar v -> List.contains WorldLike v.Constraints
     | _ -> false
 
-type Checker(m: Module, target: Prelude.Target) =
+type private WitEntry = { Entry: ImportEntry; Imported: Wit.Imported }
+
+let rec private witTypeExpr (span: Span) (t: Wit.WType) : TypeExpr =
+    let named n args = TypeExpr.TName({ Text = n; Span = span }, args, span)
+    let rec ofType (t: Type) =
+        match t with
+        | TCon(n, args) -> named n (List.map ofType args)
+        | _ -> named "Int" []
+
+    ofType (Wit.toForg t)
+
+let private readWitImports (sourceFile: string) (m: Module) : Decl list * WitEntry list * Diagnostic list =
+    let decls = List<Decl>()
+    let entries = List<WitEntry>()
+    let errors = List<Diagnostic>()
+    let declared = HashSet<string>()
+
+    for d in m.Decls do
+        match d with
+        | DImport imp when imp.Kind = "wit" ->
+            let path =
+                let p = defaultArg imp.From ""
+                if System.IO.Path.IsPathRooted p then p
+                else System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath sourceFile), p)
+
+            match Wit.load path imp.Namespace with
+            | Result.Error message ->
+                errors.Add(
+                    error "BAD WIT IMPORT" imp.Span (sprintf "I cannot import the WIT interface %s:" (code imp.Namespace)) [ Text(message.Replace(path, defaultArg imp.From "")) ]
+                        (Some "The interface is written like \"package:namespace/interface\", and `from` gives the .wit file or folder, relative to this file.")
+                )
+            | Result.Ok iface ->
+                for entry in imp.Entries do
+                    let wanted = entry.Name.Text
+                    let names = iface.Funcs |> List.map (fun f -> Wit.forgName iface f, f)
+                    let short (n: string) = n.Substring(n.IndexOf '.' + 1)
+
+                    let found =
+                        names
+                        |> List.tryFind (fun (n, f) -> n = wanted || (not (wanted.Contains '.') && n = Wit.pascal iface.Name + "." + wanted))
+
+                    match found with
+                    | None ->
+                        let close = suggestions wanted (names |> List.collect (fun (n, _) -> [ n; short n ]) |> List.distinct)
+
+                        errors.Add(
+                            error "UNKNOWN WIT FUNCTION" entry.Name.Span
+                                (sprintf "The WIT interface %s has no function %s:" (code iface.FullName) (code wanted))
+                                (match close with
+                                 | [] -> [ Text "It has these:"; Block(names |> List.map fst |> String.concat "\n") ]
+                                 | xs -> [ Text "These names seem close though:"; Block(String.concat "\n" xs) ])
+                                (Some "WIT names like `greet-all` are written `greetAll` in forg, and resource functions like `Counter.new` or `Counter.get`.")
+                        )
+                    | Some(forgName, f) ->
+                        let types = (f.Params |> List.map snd) @ Option.toList f.Result
+
+                        match types |> List.tryPick Wit.unsupported with
+                        | Some what ->
+                            errors.Add(
+                                error "WIT TYPE NOT SUPPORTED" entry.Name.Span
+                                    (sprintf "I cannot import %s yet, because its type uses %s:" (code forgName) what)
+                                    [ Text "Forg has no type for that yet. These WIT types work: bool, the integer and float types, string, list, option, result<t, e>, record, variant, enum and resource." ]
+                                    None
+                            )
+                        | None ->
+                            for t in types |> List.collect Wit.namedTypes do
+                                let name = Wit.pascal (Wit.typeName t)
+
+                                if declared.Add name then
+                                    let body =
+                                        match t with
+                                        | Wit.WRecord(_, fs) -> Record(fs |> List.map (fun (f, ft) -> { Text = Wit.camel f; Span = imp.Span }, witTypeExpr imp.Span ft))
+                                        | Wit.WVariant(_, cs) ->
+                                            Sum(
+                                                cs
+                                                |> List.map (fun (c, ct) ->
+                                                    { Name = { Text = Wit.pascal c; Span = imp.Span }
+                                                      Fields = ct |> Option.map (fun ct -> { Label = None; Type = witTypeExpr imp.Span ct }) |> Option.toList })
+                                            )
+                                        | Wit.WEnum(_, cs) -> Sum(cs |> List.map (fun c -> { Name = { Text = Wit.pascal c; Span = imp.Span }; Fields = [] }))
+                                        | _ ->
+                                            Sum
+                                                [ { Name = { Text = name + "$"; Span = imp.Span }
+                                                    Fields = [ { Label = None; Type = TypeExpr.TName({ Text = "Int"; Span = imp.Span }, [], imp.Span) } ] } ]
+
+                                    decls.Add(DType { Name = { Text = name; Span = imp.Span }; TParams = []; Body = body; Span = imp.Span })
+
+                            entries.Add
+                                { Entry = entry
+                                  Imported =
+                                    { ForgName = forgName
+                                      Interface = iface
+                                      Func = f
+                                      Pure = entry.Pure } }
+        | _ -> ()
+
+    List.ofSeq decls, List.ofSeq entries, List.ofSeq errors
+
+type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry list) =
     let diagnostics = List<Diagnostic>()
     let ctors = Dictionary<string, CtorInfo>()
     let records = Dictionary<string, RecordInfo>()
@@ -431,7 +529,7 @@ type Checker(m: Module, target: Prelude.Target) =
         addCtor "Maybe" 1 [ "Just", 1; "Nothing", 0 ] false [ idOf a ] [] (tMaybe a)
         addCtor "Result" 0 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ a ] (tResult a e)
         addCtor "Result" 1 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ e ] (tResult a e)
-        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1; "ListFiles", 1 ]
+        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1; "ListFiles", 1; "CreateFolder", 1 ]
         let tEvent = TCon("Event", [])
         addCtor "Event" 0 events false [] [ tString ] tEvent
         addCtor "Event" 1 events false [] [] tEvent
@@ -444,6 +542,7 @@ type Checker(m: Module, target: Prelude.Target) =
         addCtor "Event" 8 events false [] [ tString; tInt ] tEvent
         addCtor "Event" 9 events false [] [ tInt ] tEvent
         addCtor "Event" 10 events false [] [ tString ] tEvent
+        addCtor "Event" 11 events false [] [ tString ] tEvent
         addCtor "List" 0 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [] (tList a)
         addCtor "List" 1 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [ a; tList a ] (tList a)
 
@@ -1718,6 +1817,50 @@ type Checker(m: Module, target: Prelude.Target) =
         for d in m.Decls do
             match d with
             | DImport imp when imp.Kind = "js" -> this.DeclareJsImport imp
+            | DImport imp when imp.Kind = "wit" ->
+                if target = Prelude.DotNet then
+                    diagnostics.Add(
+                        error "NOT ON THIS TARGET" imp.Span
+                            (sprintf "WIT interfaces like %s cannot be imported on the %s target:" (code imp.Namespace) (code target.Name))
+                            [ Text "WIT describes WebAssembly components, so `import wit` only works when compiling for wasm." ]
+                            (Some "Build with `--target wasm`, or use `import dotnet` for .NET libraries.")
+                    )
+
+                for w in witEntries |> List.filter (fun w -> imp.Entries |> List.exists (fun e -> obj.ReferenceEquals(e, w.Entry))) do
+                    let f = w.Imported.Func
+                    let ps = f.Params |> List.map (snd >> Wit.toForg)
+                    let curried result = List.foldBack (fun a acc -> TFn(a, acc)) ps result
+
+                    try
+                        if target = Prelude.DotNet then fail (error "" w.Entry.Span "" [] None)
+
+                        let t =
+                            match w.Entry.Pure, f.Result with
+                            | true, None ->
+                                fail (
+                                    error "PURE WITHOUT RESULT" w.Entry.Span (sprintf "%s does not return anything, so it cannot be `pure`:" (code w.Imported.ForgName))
+                                        [ Text "A pure function is only useful for its result. Something that returns nothing is only useful for its effect." ]
+                                        (Some "Remove `pure`, so that it becomes an effect that runs when the World does.")
+                                )
+                            | true, Some r -> curried (Wit.toForg r)
+                            | false, None -> curried tEffect
+                            | false, Some r -> curried (TFn(TFn(Wit.toForg r, tEffect), tEffect))
+
+                        match w.Entry.Type with
+                        | Some te when resolve (flexible (Dictionary()) te) <> resolve t ->
+                            let p = Printer()
+                            fail (
+                                error "WIT TYPE MISMATCH" te.Span (sprintf "The WIT function %s does not have this type:" (code w.Imported.ForgName))
+                                    [ Text "In forg, its type is:"; Block(p.Print t) ]
+                                    (Some "Leave out the type, or write the one above.")
+                            )
+                        | _ -> ()
+
+                        builtins[w.Imported.ForgName] <- mono t
+                        imports[w.Imported.ForgName] <- sprintf "wit:%d" (witEntries |> List.findIndex (fun x -> obj.ReferenceEquals(x, w)))
+                    with TypeErr d ->
+                        if d.Title <> "" then diagnostics.Add d
+                        builtins[w.Imported.ForgName] <- mono TError
             | DImport imp ->
                 for entry in imp.Entries do
                     try
@@ -1831,6 +1974,148 @@ type Checker(m: Module, target: Prelude.Target) =
     member private _.ReportForcedWorlds() =
         for sp, t in forced do
             if isWorldLike t then diagnostics.Add(forcedWorld sp t)
+
+    member _.CheckExports() : Wit.Exported list =
+        let p = Printer()
+
+        let rec toWit (visiting: string list) (t: Type) : Result<Wit.WType, string * Type> =
+            let all (xs: Result<'a, string * Type> list) =
+                match xs |> List.tryPick (function Result.Error e -> Some e | _ -> None) with
+                | Some e -> Result.Error e
+                | None -> Result.Ok(xs |> List.map (function Result.Ok x -> x | _ -> failwith "unreachable"))
+
+            match resolve t with
+            | TCon("Int", []) -> Result.Ok Wit.WS64
+            | TCon("Float", []) -> Result.Ok Wit.WF64
+            | TCon("String", []) -> Result.Ok Wit.WString
+            | TCon("Bool", []) -> Result.Ok Wit.WBool
+            | TCon("List", [ a ]) -> toWit visiting a |> Result.map Wit.WList
+            | TCon("Maybe", [ a ]) -> toWit visiting a |> Result.map Wit.WOption
+            | TCon("Result", [ a; e ]) ->
+                match toWit visiting a, toWit visiting e with
+                | Result.Ok a, Result.Ok e -> Result.Ok(Wit.WResult(Some a, Some e))
+                | Result.Error x, _
+                | _, Result.Error x -> Result.Error x
+            | TCon(n, _) as t when List.contains n visiting ->
+                Result.Error("it is recursive, and WIT types cannot refer to themselves", t)
+            | TCon(n, []) as t when records.ContainsKey n ->
+                records[n].Fields
+                |> List.map (fun (f, ft) -> toWit (n :: visiting) ft |> Result.map (fun w -> Wit.kebab f, w))
+                |> all
+                |> Result.map (fun fs -> Wit.WRecord(Wit.kebab n, fs))
+            | TCon(n, []) as t when ctors.Values |> Seq.exists (fun c -> c.TypeName = n) ->
+                let cs = ctors.Values |> Seq.filter (fun c -> c.TypeName = n) |> Seq.sortBy (fun c -> c.Tag) |> List.ofSeq
+
+                if cs |> List.exists (fun c -> c.Name.EndsWith "$") then
+                    Result.Error("it is a WIT resource, and exporting resources is not supported yet", t)
+                elif cs |> List.forall (fun c -> c.Arity = 0) then
+                    Result.Ok(Wit.WEnum(Wit.kebab n, cs |> List.map (fun c -> Wit.kebab c.Name)))
+                else
+                    match cs |> List.tryFind (fun c -> c.Arity > 1) with
+                    | Some c -> Result.Error(sprintf "its constructor `%s` has %d fields, but a WIT variant case has at most one (use a record for the fields)" c.Name c.Arity, t)
+                    | None ->
+                        cs
+                        |> List.map (fun c ->
+                            if c.Arity = 0 then
+                                Result.Ok(Wit.kebab c.Name, None)
+                            else
+                                let field, _ = arrows c.Scheme.Type
+                                toWit (n :: visiting) field.Head |> Result.map (fun w -> Wit.kebab c.Name, Some w))
+                        |> all
+                        |> Result.map (fun cs -> Wit.WVariant(Wit.kebab n, cs))
+            | TCon(n, _ :: _) as t when records.ContainsKey n || ctors.Values |> Seq.exists (fun c -> c.TypeName = n) ->
+                Result.Error("it has type parameters, and WIT types cannot be generic", t)
+            | TFn _ as t -> Result.Error("it is a function, and functions cannot be passed between components", t)
+            | TCon("World", []) as t -> Result.Error("only a whole effect (`World -> World`) can be exported, not a `World` on its own", t)
+            | TVar _ as t -> Result.Error("it is a type variable, and WIT types cannot be generic", t)
+            | t -> Result.Error("WIT has no type like it", t)
+
+        let exportMember (sigName: Name) (memberName: string) (memberType: Type) : Wit.Exported option =
+            let t = instantiate globals[memberName]
+
+            let typeOk =
+                try
+                    unify (ModuleMember(memberName, sigName.Text, sigName.Span)) memberType t
+                    true
+                with TypeErr d ->
+                    diagnostics.Add d
+                    false
+
+            let ps, result = arrows memberType
+
+            let ps, result, isEffect =
+                match List.rev ps, resolve result with
+                | TCon("World", []) :: TFn(r, TFn(TCon("World", []), TCon("World", []))) :: rest, TCon("World", []) -> List.rev rest, Some r, true
+                | TCon("World", []) :: rest, TCon("World", []) -> List.rev rest, None, true
+                | _ -> ps, Some result, false
+
+            let names =
+                m.Decls
+                |> List.tryPick (function
+                    | DValue v when v.Name.Text = memberName -> Some(v.Params |> List.map (fun p -> p.Name.Text))
+                    | _ -> None)
+                |> Option.defaultValue []
+
+            let paramName i = if i < names.Length then Wit.kebab names[i] else sprintf "arg%d" (i + 1)
+
+            let mapped =
+                (ps |> List.mapi (fun i pt -> toWit [] pt |> Result.map (fun w -> paramName i, w)))
+                @ (result |> Option.map (fun r -> toWit [] r |> Result.map (fun w -> "", w)) |> Option.toList)
+
+            match mapped |> List.tryPick (function Result.Error e -> Some e | _ -> None) with
+            | _ when not typeOk -> None
+            | Some(why, part) ->
+                diagnostics.Add(
+                    error "UNEXPORTABLE TYPE" sigName.Span (sprintf "I cannot export %s, because its type cannot cross the boundary:" (code memberName))
+                        [ Block(p.Print memberType)
+                          Text(sprintf "The problem is %s: %s." (code (p.Print part)) why) ]
+                        (Some "Exported members can use Int, Float, String, Bool, List, Maybe, Result, and records and sum types made of those. A member can also be an effect, ending in `World -> World`, or give its result to a continuation.")
+                )
+
+                None
+            | None ->
+                let ws = mapped |> List.map (function Result.Ok x -> x | _ -> failwith "unreachable")
+
+                Some
+                    { Wit.Exported.ForgName = memberName
+                      Wit.Exported.Func =
+                        { Name = Wit.kebab memberName
+                          Params = List.take ps.Length ws
+                          Result = if result.IsSome then Some(snd (List.last ws)) else None }
+                      Wit.Exported.Effect = isEffect }
+
+        [ for d in m.Decls do
+              match d with
+              | DExport(None, span) ->
+                  diagnostics.Add(
+                      error "EXPORT WITHOUT SIGNATURE" span "An exported module needs a signature that says what it exports:" []
+                          (Some(sprintf "Write the signature after the module, like `%s = export module where [ ... ] :: %sApi`." m.Name.Text m.Name.Text))
+                  )
+              | DExport(Some sigName, _) ->
+                  match signatures.TryGetValue sigName.Text with
+                  | false, _ -> diagnostics.Add(unknownName "signature" sigName signatures.Keys)
+                  | true, info when not info.Params.IsEmpty ->
+                      diagnostics.Add(
+                          error "UNEXPORTABLE TYPE" sigName.Span (sprintf "The signature %s has type parameters, so it cannot be exported:" (code sigName.Text))
+                              [ Text "Every exported member needs a concrete type." ]
+                              (Some "Write a signature without type parameters for the exports.")
+                      )
+                  | true, info ->
+                      let missing = info.FieldNames |> List.filter (globals.ContainsKey >> not)
+
+                      if not missing.IsEmpty then
+                          diagnostics.Add(
+                              error "MISSING MEMBERS" sigName.Span (sprintf "This module does not define everything %s says it exports:" (code sigName.Text))
+                                  [ Text "These are missing:"; Block(String.concat "\n" missing) ]
+                                  None
+                          )
+
+                      for memberName, memberType in info.Fields do
+                          if globals.ContainsKey memberName then
+                              match exportMember sigName memberName memberType with
+                              | Some e -> yield e
+                              | None -> ()
+              | _ -> () ]
 
     member this.Run() : Result<Checked, Diagnostic list> =
         TypeState.Level <- 0
@@ -1999,6 +2284,7 @@ type Checker(m: Module, target: Prelude.Target) =
         | _ -> ()
 
         this.ReportForcedWorlds()
+        let exports = this.CheckExports()
 
         if diagnostics.Count > 0 then
             Result.Error(List.ofSeq diagnostics)
@@ -2014,7 +2300,24 @@ type Checker(m: Module, target: Prelude.Target) =
                   ModuleOf = moduleOf
                   ImplicitArgs = implicitArgs
                   OperatorImplicits = operatorImplicits
-                  Imports = imports }
+                  Imports = imports
+                  Wit =
+                    { Imports = witEntries |> List.map (fun w -> w.Imported)
+                      ExportInterface =
+                        let sigName =
+                            m.Decls
+                            |> List.tryPick (function
+                                | DExport(Some n, _) -> Some n.Text
+                                | _ -> None)
+                            |> Option.defaultValue m.Name.Text
+
+                        sprintf "forg:%s/%s" (Wit.kebab m.Name.Text) (Wit.kebab sigName)
+                      Exports = exports } }
 
 let check (target: Prelude.Target) (m: Module) =
-    Checker({ m with Decls = Parser.parseDecls "<prelude>" Prelude.source @ m.Decls }, target).Run()
+    let witDecls, witEntries, witErrors = readWitImports m.Name.Span.File m
+
+    if not witErrors.IsEmpty then
+        Result.Error witErrors
+    else
+        Checker({ m with Decls = Parser.parseDecls "<prelude>" Prelude.source @ witDecls @ m.Decls }, target, witEntries).Run()

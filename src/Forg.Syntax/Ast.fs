@@ -144,6 +144,7 @@ and ImportDecl =
     { Kind: string
       Namespace: string
       Alias: Name option
+      From: string option
       Entries: ImportEntry list
       Span: Span }
 
@@ -155,5 +156,6 @@ and Decl =
     | DImport of ImportDecl
     | DModuleImport of ModuleImport
     | DTest of name: string * nameSpan: Span * body: Expr * span: Span
+    | DExport of signature: Name option * span: Span
 
 type Module = { Name: Name; Decls: Decl list }

@@ -1,0 +1,10 @@
+-- NOT ON THIS TARGET ---------------------------------------------- Project.forg
+
+The package `test/shapes` is not for browser:
+
+5│   deps = [path "../../words", path "../../shapes"]
+                                      ^^^^^^^^^^^^^^
+
+It supports: dotnet, wasi.
+
+Found 1 error.

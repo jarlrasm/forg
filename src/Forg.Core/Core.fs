@@ -56,7 +56,8 @@ type Program =
     { Name: string
       Globals: (string * CExpr) list
       Spans: Map<string, Forg.Diagnostics.Span>
-      Tests: (string * Forg.Diagnostics.Span * CExpr) list }
+      Tests: (string * Forg.Diagnostics.Span * CExpr) list
+      Wit: Forg.Wit.Usage }
 
 let private unqualified (name: string) =
     match name.LastIndexOf '.' with
@@ -228,6 +229,7 @@ type private Lowerer(c: Checked) =
         match scope.TryFind n with
         | Some v -> CLocal v
         | None when globalNames.Contains n -> CGlobal n
+        | None when c.Imports.ContainsKey n && c.Imports[n].StartsWith "wit:" -> CBuiltin c.Imports[n]
         | None when c.Imports.ContainsKey n -> CBuiltin("interop:" + c.Imports[n])
         | None -> CBuiltin n
 
@@ -346,7 +348,8 @@ type private Lowerer(c: Checked) =
         { Name = c.Module.Name.Text
           Globals = globals
           Spans = spans
-          Tests = tests }
+          Tests = tests
+          Wit = c.Wit }
 
 let lower (c: Checked) : Program = Lowerer(c).Lower()
 

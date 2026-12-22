@@ -12,6 +12,9 @@ Usage:
                                           type check a file for a target (default: dotnet)
   forg build <file.forg> [-o <dir>] [--target dotnet|wasm] [--host wasmtime|node]
                                           compile to <dir>/<Module>.dll or .wasm (default: ./out)
+  forg build <file.forg> --target wasm --component [--with <Other.wasm>]...
+                                          compile to a wasm component, with <Module>.wit for its exports;
+                                          --with composes it with components that export what it imports
   forg parse <file.forg>                  print the syntax tree of a file and the files it imports
   forg resolve <file.forg> [--target dotnet|wasm|browser] [--host wasmtime|node]
                                           print the whole program after imports are resolved
@@ -173,7 +176,18 @@ let main argv =
         | Ok target, Some source ->
             let wasm = target = Prelude.Wasi
 
-            match (if wasm then Driver.buildWasmOn (hostOption rest) else Driver.build) file source outDir with
+            let rec providers =
+                function
+                | "--with" :: v :: tl -> v :: providers tl
+                | _ :: tl -> providers tl
+                | [] -> []
+
+            let builder =
+                if wasm && List.contains "--component" rest then fun f s o -> Driver.buildComponent f s o (providers rest)
+                elif wasm then Driver.buildWasmOn (hostOption rest)
+                else Driver.build
+
+            match builder file source outDir with
             | Ok(output, warnings) ->
                 printDiagnostics file source warnings
                 printfn "Built %s" output

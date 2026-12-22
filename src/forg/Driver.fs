@@ -49,7 +49,7 @@ let build (file: string) (source: string) (outDir: string) : Result<string * Dia
     match compile file source with
     | Result.Error ds -> Result.Error ds
     | Result.Ok compiled ->
-        if not (compiled.Program.Globals |> List.exists (fun (n, _) -> n = "main")) then
+        if compiled.Program.Wit.Exports.IsEmpty && not (compiled.Program.Globals |> List.exists (fun (n, _) -> n = "main")) then
             Result.Error(
                 error "NO MAIN" { File = file; Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 2 } }
                     "This module has no `main` definition, so there is nothing to run."
@@ -134,6 +134,27 @@ let buildWasmOn (host: string option) (file: string) (source: string) (outDir: s
             )
 
 let buildWasm (file: string) (source: string) (outDir: string) = buildWasmOn None file source outDir
+
+let buildComponent (file: string) (source: string) (outDir: string) (providers: string list) : Result<string * Diagnostic list, Diagnostic list> =
+    let whole = { File = file; Start = { Line = 1; Col = 1 }; End = { Line = 1; Col = 2 } }
+
+    match compileOn Prelude.Wasi None file source with
+    | Result.Error ds -> Result.Error ds
+    | Result.Ok compiled ->
+        try
+            match Backend.Wasm.Codegen.compileComponent compiled.Program outDir providers with
+            | Result.Ok wasm -> Result.Ok(wasm, compiled.Warnings)
+            | Result.Error message ->
+                Result.Error(
+                    error "CANNOT COMPOSE" whole "I cannot put the components together:" [ Text message ]
+                        (Some "Build the component that exports the interface first, and pass its .wasm file with `--with`.")
+                    :: compiled.Warnings
+                )
+        with Backend.Wasm.Codegen.NotOnWasm(message, _) ->
+            Result.Error(
+                error "NOT AVAILABLE IN A COMPONENT" whole "This program uses something a wasm component does not support yet:" [ Text message ] None
+                :: compiled.Warnings
+            )
 
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with

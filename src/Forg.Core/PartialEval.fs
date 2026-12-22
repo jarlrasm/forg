@@ -49,7 +49,7 @@ let rec private eval (ctx: Ctx) (env: Map<VarId, obj>) (e: CExpr) : obj =
         match e with
         | CLocal v -> env[v]
         | CGlobal n -> ctx.Globals[n]
-        | CBuiltin n when n.StartsWith "interop:js:" -> raise (OutOfBudget NeedsHost)
+        | CBuiltin n when n.StartsWith "interop:js:" || n.StartsWith "wit:" -> raise (OutOfBudget NeedsHost)
         | CBuiltin n -> Builtins.Get n
         | CInt i -> Prims.Int i
         | CFloat f -> box f

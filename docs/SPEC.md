@@ -554,7 +554,7 @@ test "greets by name" =
 - A failing test is a compile error. If the test is a comparison (`a == b`), the error message shows both sides.
 - `simulate :: List<String> -> (World -> World) -> List<Event>` runs an effect against a fake World and returns
   the effects as `Event` values: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
-  `PrintError`, `WriteBytes` (path and number of bytes), `Exit` and `ListFiles`. In a simulation, `Process.args` is
+  `PrintError`, `WriteBytes` (path and number of bytes), `Exit`, `ListFiles` and `CreateFolder`. In a simulation, `Process.args` is
   an empty list.
   - The list is input to `Console.readLine`. The file system is empty and simulated in memory.
   - The effects run one at a time, in the order they are put on World, so the result is deterministic.
@@ -582,7 +582,7 @@ syntax as a value of type `Syntax`, and only the compiler uses it:
 Code that uses a custom syntax has no marking of its own. The `grammar` declaration says what applies.
 
 **For a project or for a module.** A developer can set the syntax for the whole project, for single modules, or both.
-The project file names a grammar module (§13.1). Until there are project files, `--grammar <file>` does:
+The project file names a grammar module (§13.1), and `--grammar <file>` does without a project file:
 
 ```
 Grammar = module where [
@@ -749,7 +749,7 @@ The grammar of a project is loaded and computed once, before the program. Its mo
 generated code can use them. The `grammar` of a module is called with the result of the one for the project.
 
 **Not implemented yet:**
-- `grammar` in the project file, and signing.
+- Signing of packages with syntax.
 - `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
 - A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
@@ -826,7 +826,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | Built-in | dotnet | wasi | browser |
 |---|---|---|---|
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
-| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
+| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
 
@@ -1058,8 +1058,8 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 ```
 
 - Without JSPI the effects run synchronously, and the promise completes at once.
-- Later the same signature becomes a WIT world (`forg build --wit`). Then the module can be used from wasmtime, Rust
-  or via `jco` without its own `.mjs` glue.
+- The same signature also becomes a WIT interface: `forg build --target wasm --component` gives a component that
+  wasmtime, Rust or `jco` can use without `.mjs` glue (see "WIT import, `export` and components").
 
 ---
 
@@ -1129,7 +1129,8 @@ Prioritized early:
 
 ## 13. Projects and packages
 
-> Design. Nothing in this chapter is implemented yet.
+> Partly implemented, only in `forgc`: the project file, `path` dependencies, `grammar` and `forgc new`. Everything else is
+> design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
 A project is described in `Project.forg`. It is an ordinary forg module that the compiler evaluates at compile time:
@@ -1141,6 +1142,7 @@ Project = module where [
   kind    = App;                      # App, Library or Wrapper
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
+  grammar = "src/Grammar.forg";
   deps = [
     git  "github.com/jarl/forg-json" "v1.2.0",
     path "../forg-util",
@@ -1151,10 +1153,26 @@ Project = module where [
 
 - The project file gets no World, so it cannot do I/O. It is type-checked, and errors in it give ordinary
   error messages.
+- It cannot import anything, because it is read before the packages are known. A definition that is not a setting has to
+  be `private`.
+- `name` is required. `kind` is `App` and `targets` is `[DotNet]` if they are left out.
+- An app needs `main`. A library needs `modules = ["Json"]` instead, the names of the modules that others can import. The rest
+  of its modules are internal, and importing one from outside is the error `INTERNAL MODULE`.
 - `targets` uses the same targets as the compiler.
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
+
+**How `forgc` uses it:**
+- It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
+- `forgc check` and `forgc build` need no file. They go through all of `targets`, and `--target` picks one of them. `build` puts
+  each target in a folder of its own, like `out/dotnet`. For a library, `check` checks everything in `modules`.
+- `forgc check src/Other.forg` in the folder also uses the project file, so a file is always read with the same grammar and
+  packages. A file outside the folder does not.
+- `-I` and `--grammar` still work, and `--grammar` replaces the grammar in the project file.
+- `kind = Wrapper`, `native` and `git` are the error `NOT SUPPORTED YET`.
+- `compiler/Packages.forg` reads the project file. `Check.projectTarget` is the target it is checked for, where `main` can be a
+  string and no effect that needs a host exists.
 
 ### 13.2 Importing packages
 Each dependency becomes a library directory (§15, "Library directories"), like `-I`. Its modules are imported like
@@ -1168,7 +1186,15 @@ import Npgsql;                        # the forg API from the wrapper jarl/forg-
 - Where the package comes from, and which version, is only in the project file. The source code does not change on
   upgrade.
 - If the same module name exists in two dependencies, it is an error (`AMBIGUOUS MODULE`). The error message names
-  both packages.
+  both files.
+- A module can only import from the packages in its own project's `deps`. The dependencies of a dependency are not visible.
+- Each package is read with its own `grammar`, and never with that of the project that uses it.
+- A folder without a `Project.forg` also works in `path`. It is then like a folder given with `-I`, so
+  `path "../forg/lib"` gives the libraries that come with forg.
+- Packages cannot depend on each other in a circle (`DEPENDENCY CYCLE`).
+- Module names have to be different within one program, also for internal modules. The grammar module of a package is an
+  exception, because nobody imports it.
+- `forgc` on wasm only sees the folders it is given, so a package outside the project folder needs a `--dir` of its own.
 - Targets are decided as for libraries with target files (§9.6): a package supports the intersection of its own
   targets and the targets of the packages it uses.
 
@@ -1241,7 +1267,7 @@ publisher signs the whole list every time it changes.
 
 ### 13.9 Commands
 ```
-forg new <name> [--wrapper]       create a new project
+forg new <name> [--wrapper]       create a new project (`forgc new <name>` works)
 forg add <source>@<version>       add a dependency and update forg.lock
 forg fetch | update | vendor
 forg build | run | check          without a file argument: the whole project
@@ -1391,7 +1417,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 ### Deviations in milestone 4
 - **Only listed members:** Only the members listed in `where [ … ]` are imported, not whole namespaces.
 - **Interfaces:** They become opaque types, not signatures.
-- **Not implemented yet:** WIT import and `export`. They come with the wasm backend.
+- **`export` and WIT import** came with the wasm backend; see "WIT import, `export` and components".
 - **Error type:** Errors from .NET are `String`, not a separate `DotNetError` type.
 - **Exceptions in pure calls:** An exception in a `pure` call without a `Result` annotation is a runtime error.
 - **Performance:** Each imported member gets a compiled delegate (expression trees) and preselected conversions,
@@ -1419,22 +1445,82 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   large literals, a bignum library in wasm takes over. Each result is made as small as possible, so equal numbers
   always have the same representation.
   - Division truncates towards zero, and the remainder has the same sign as the dividend, as in .NET.
+  - `List.range` counts with the same arithmetic, so a range may start or end past 64 bits.
 - **Exact formatting of floating-point numbers:** the shortest form that reads back to the same value (Burger &
   Dybvig), with .NET's rules for scientific notation.
   - Fixed notation is used when the exponent is between −4 and 16, otherwise the form `1E+17` or `2.5E-05`.
-  - The special values are written `Infinity`, `-Infinity`, `NaN` and `-0.0`.
+  - The special values are written `Infinity`, `-Infinity`, `NaN` and `-0.0`. As an argument of a constructor, a
+    float gets parentheses when it is below zero, so `Just -0.0` but `Just (-1.0)`, as on .NET.
+  - When two shortest forms are equally close, the last digit is even, as in .NET's Dragon4
+    (`5.960464477539062E-07`, not `…063`).
 - **`Int.toFloat` is correctly rounded on both targets.** .NET's own conversion from `BigInteger` to `double`
   truncates, so the .NET runtime now rounds by itself.
 - The program `tests/programs/numbers.forg` compares the edge cases on all three hosts.
+- **Unicode strings:** `String.toUpper` and `String.toLower` map every code point with .NET's culture-invariant
+  simple case mapping, and `String.trim` removes everything `Char.IsWhiteSpace` calls white space. The tables come
+  from .NET: `src/Forg.Backend.Wasm/Unicode.fs` builds them, and `compiler/UnicodeTables.forg` is the same tables
+  for forgc (a test checks that the file matches .NET). A mapping is stored as runs of
+  (first, last, offset, step), searched by binary search; the runtime decodes UTF-8, maps each code point and encodes
+  it again.
+- **Parity tests** (`WasmParity`) run generated input through .NET, wasmtime and Node and compare the output: 10 000
+  random doubles through `show`, 3 000 pairs of random big integers through the arithmetic, and every Unicode code
+  point through the string functions. The golden programs `bigint.forg`, `floats.forg` and `unicode.forg` also run
+  through forgc.
 
 ### Deviations on wasm
-- **Strings:** `String.toUpper` and `String.toLower` only change ASCII, and `String.trim` only removes ASCII
-  whitespace.
 - **No overlap on wasmtime:** Effects do not overlap there, not even asynchronous I/O. On Node, see "JS import, JSPI
   and Http on Node".
 - **Not available on wasm:** `import dotnet`, `simulate` and `simulateValue` when the program runs. Compile-time
   tests with `simulate` work, because the compiler runs them. The compiler points to the place in the code.
-- **Not implemented yet:** WIT import, `export` and DOM.
+- **Not implemented yet:** DOM.
+
+### WIT import, `export` and components
+- **Exporting:** `Geometry = export module where [ … ] :: GeometryApi` exports the members of the signature, as in
+  §9.7. The signature is declared in the module itself. The checker gives `EXPORT WITHOUT SIGNATURE`,
+  `MISSING MEMBERS` and `UNEXPORTABLE TYPE` (functions as values, type variables, generic or recursive types,
+  `World` on its own).
+- **Types at the boundary (WIT):** `Int` is `s64`, `Float` is `f64`, `String`, `Bool`, `List`, `Maybe` (`option`) and
+  `Result` map directly, records become `record`, sum types become `enum` when no constructor has fields and
+  `variant` otherwise (each constructor has at most one field). An effect `… -> World -> World` becomes a function
+  without a result, and an effect that gives its result to a continuation, `… -> (a -> World -> World) -> World ->
+  World`, becomes a function that returns `a`.
+- **Components:** `forg build file.forg --target wasm --component` gives a wasm component, `Module.wasm`, and the WIT
+  file for its exports, `Module.wit` (package `forg:<module>`, interface `<signature>`). The compiler writes the
+  component binary format itself: a small allocator module (memory and `cabi_realloc`), the program as a core module,
+  the Canonical ABI conversions (`Canon.fs`) and the component around them (`Component.fs`, `ComponentBuild.fs`).
+  A component with `main` exports `wasi:cli/run` and runs with `wasmtime run`. Its exports can be called with
+  `wasmtime run --invoke 'describe("a square", 4)' Geometry.wasm`.
+- **WASI 0.2 inside components:** The runtime still calls WASI preview 1 functions. In a component they are small
+  functions that call WASI 0.2 instead (`wasi:cli/stdout`, `stderr`, `stdin`, `exit`, `wasi:io/streams`,
+  `wasi:clocks/monotonic-clock`, `wasi:io/poll`).
+- **Importing:** `import wit "forg:geometry/geometry-api" from "Geometry.wit" where [ pure area; report ]`. `from`
+  gives a .wit file or a folder of them, relative to the source file. The records, variants and enums the imported
+  functions use become forg types, so `Square 3.0` builds a WIT `shape`. A function is called as `<Interface>.<name>`
+  (`GeometryApi.area`), and resource functions as `Counter.new` and `Counter.get`. Without `pure` a function is an
+  effect, and its result goes to a continuation, as for .NET imports. Integers are checked when they cross the
+  boundary. A WIT import is never run at compile time.
+- **Composing:** `forg build App.forg --target wasm --component --with Geometry.wasm` puts the components together:
+  the result instantiates `Geometry.wasm` and gives its exports to the imports of `App`. Interfaces the host has,
+  like `wasi:cli/environment`, need no `--with`.
+- **.NET:** On `dotnet` an exported module also becomes the static class `Forg.Exports.<Module>`, with one method per
+  member (`Geometry.Describe(string, BigInteger)`). A module with exports and no `main` builds as a library.
+  `import wit` is `NOT ON THIS TARGET` on `dotnet`.
+- **Tests:** `tests/wit` has the exporting module (`Geometry.forg`), its golden `Geometry.wit`, a program that imports
+  it (`App.forg`), a program that imports a WASI interface from the host (`Arguments.forg`) and the error messages
+  (`tests/wit/errors`). The components are checked with `wasm-tools validate` when it is installed.
+
+Still different from §9.7 and §9.2:
+- **The typed layers:** The C# layer has only methods with `BigInteger`, `double`, `bool` and `string`; records, sum
+  types, `Maybe`, `Result` and `List` are forg values (`object`), effects run synchronously and return `void` or the
+  result instead of a `Task`. The JavaScript layer (`.mjs` and `.d.ts`) and `forg build --lib` do not exist yet.
+- **Lists are eager at the WIT boundary,** so an infinite list cannot be exported to a component.
+- **Not yet in WIT:** `char`, `tuple`, `flags`, `result` without both types, and exporting resources. Resource
+  handles from imports are never dropped.
+- **Files in components:** `File.*` and `Process.args` do not work in a component yet (the WASI 0.2 functions for
+  them are not wired up).
+- **Wrapper projects (§13.3)** do not exist yet, so `import wit` is allowed in any program, like `import dotnet` and
+  `import js`.
+- **Only in the F# compiler:** forgc does not parse `export module` or `import wit` yet.
 
 ### Preparing for self-hosting: multi-file programs
 - **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.
@@ -1956,6 +2042,7 @@ The milestones:
 4. .NET import from metadata, `export`, `Ref` and event lists, callbacks (§9.2), libraries with target files (§9.6),
    `lib/Json` and `lib/Http` for `dotnet`.
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
-   floating-point numbers, JS import, overlap between branches with JSPI on Node and `lib/Http` on Node. Remaining:
-   overlap within a branch and on wasmtime (WASI 0.3), WIT import, `export` and DOM.
+   floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
+   `lib/Http` on Node, WIT import, `export` and wasm components. Remaining: overlap within a branch and on wasmtime
+   (WASI 0.3) and DOM.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting.

@@ -1,0 +1,6 @@
+Project = module where [
+  name = "test/bad";
+  main = "Main.forg";
+  targets = [Browser];
+  deps = [path "../../words", path "../../shapes"]
+]

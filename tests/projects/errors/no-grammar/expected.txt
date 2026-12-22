@@ -1,0 +1,10 @@
+-- FILE NOT FOUND -------------------------------------------------- Project.forg
+
+I cannot find the grammar of this project:
+
+4│   grammar = "Grammar.forg"
+               ^^^^^^^^^^^^^^
+
+    Grammar.forg
+
+Found 1 error.

@@ -1,0 +1,11 @@
+-- BAD WIT IMPORT ---------------------------- tests/wit/errors/missing-file.forg
+
+I cannot import the WIT interface `forg:geometry/geometry-api`:
+
+2│   import wit "forg:geometry/geometry-api" from "../Missing.wit" where [ pure area ];
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+I cannot find the WIT file or folder "../Missing.wit".
+
+Hint: The interface is written like "package:namespace/interface", and `from`
+gives the .wit file or folder, relative to this file.

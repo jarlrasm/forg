@@ -1,0 +1,12 @@
+-- DEPENDENCY CYCLE ------------------------------------------ right/Project.forg
+
+These packages depend on each other in a circle:
+
+5│   deps = [path "../left"]
+                  ^^^^^^^^^
+
+    left
+      -> right
+      -> left
+
+Found 1 error.

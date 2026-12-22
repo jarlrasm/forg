@@ -1,0 +1,4 @@
+ImportOnDotnet = module where [
+  import wit "forg:geometry/geometry-api" from "../Geometry.wit" where [ pure area ];
+  main world = Console.print "{GeometryApi.area (Square 2.0)}" world
+]

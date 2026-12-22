@@ -1,0 +1,6 @@
+Project = module where [
+  name    = "test/words";
+  kind    = Library;
+  targets = [DotNet, Wasi, Browser];
+  modules = ["Words"]
+]

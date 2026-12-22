@@ -405,7 +405,9 @@ type Bignum(b: Builder, mkInt: int, concat2: int, showInt: int) =
                                 [ L 15; L 16; I32And
                                   If(
                                       NoResult,
-                                      [ L 8; I32Const 1; Call shl; L 9; Call cmp; I32Const 0; I32GeS; If(NoResult, [ L 14; I32Const 1; I32Add; S 14 ], []) ],
+                                      [ L 8; I32Const 1; Call shl; L 9; Call cmp; S 17
+                                        L 17; I32Const 0; I32GtS; L 17; I32Eqz; L 14; I32Const 1; I32And; I32And; I32Or
+                                        If(NoResult, [ L 14; I32Const 1; I32Add; S 14 ], []) ],
                                       [ L 16; If(NoResult, [ L 14; I32Const 1; I32Add; S 14 ], []) ]
                                   )
                                   I32Const 1; ArrayNewDefault T.Str; S 20; L 20; I32Const 0; L 14; I32Const 48; I32Add; ArraySet T.Str

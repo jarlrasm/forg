@@ -37,8 +37,6 @@ Modules = module where [
 
   locationKey l::Location = match l [ SingleFile f -> f; Folder d -> d ++ "/module.forg" ];
 
-  private locationBase l::Location = match l [ SingleFile f -> String.slice 0 (String.length f - 5) f; Folder d -> d ];
-
   targetFiles folder::String k world::World =
     File.list folder (r ->
       k (match r [
@@ -71,18 +69,41 @@ Modules = module where [
     let folder = folderOf from in
     List.cons (if folder == "" then relative else folder ++ "/" ++ relative) (List.map (d -> d ++ "/" ++ relative) libraries);
 
-  private locateOnDisk bases::List<String> k world::World =
-    match bases [
+  Package = type folder::String, uses::List<String>, packageGrammar::Maybe<ProjectGrammar>, exposed::Maybe<List<String>>, packageName::String;
+
+  Workspace = type packages::List<Package>, shared::List<String>;
+
+  rootFolder = "";
+
+  Place = type base::String, owner::String;
+
+  private packageUses w::Workspace owner::String =
+    match packageAt w owner [ Just p -> p.uses; Nothing -> [] ];
+
+  private inFolders imp::Ast.ModuleImport folders::List<String> =
+    let relative = String.join "/" (List.map (n::Ast.Name -> n.text) imp.path) in
+    List.map (d -> ({ base = d ++ "/" ++ relative, owner = d } :: Place)) folders;
+
+  private places w::Workspace owner::String from::String imp::Ast.ModuleImport =
+    let near = List.map (b -> ({ base = b, owner = owner } :: Place)) (candidateBases [] from imp) in
+    near ++ inFolders imp (Util.distinct (packageUses w owner ++ w.shared));
+
+  Located = type foundAt::Location, locatedIn::String;
+
+  private locateOnDisk candidates::List<Place> k world::World =
+    match candidates [
       [] -> k Nothing world;
-      [base, ...rest] -> File.readText (base ++ ".forg") (r ->
-        match r [
-          Ok _ -> k (Just (SingleFile (base ++ ".forg")));
-          Err _ -> File.readText (base ++ "/module.forg") (m ->
-            match m [
-              Ok _ -> k (Just (Folder base));
-              Err _ -> locateOnDisk rest k
-            ])
-        ]) world
+      [p, ...rest] ->
+        let found = l -> k (Just ({ foundAt = l, locatedIn = p.owner } :: Located)) in
+        File.readText (p.base ++ ".forg") (r ->
+          match r [
+            Ok _ -> found (SingleFile (p.base ++ ".forg"));
+            Err _ -> File.readText (p.base ++ "/module.forg") (m ->
+              match m [
+                Ok _ -> found (Folder p.base);
+                Err _ -> locateOnDisk rest k
+              ])
+          ]) world
     ];
 
   Import = type importFrom::String, importDecl::Ast.ModuleImport;
@@ -133,14 +154,14 @@ Modules = module where [
   private knownKey l::Location p::Platform = locationKey l ++ " for " ++ describePlatform p;
 
   # A location that is being checked counts as working, so import cycles end.
-  works libraries::List<String> l::Location p::Platform s::Support k world::World =
+  works w::Workspace owner::String l::Location p::Platform s::Support k world::World =
     let key = knownKey l p in
     match Map.get key s.known [
       Just ok -> k ok s world;
       Nothing ->
         let s1 = { s | known = Map.insert key True s.known } in
         let done = ok s2::Support -> k ok { s2 | known = Map.insert key ok s2.known } in
-        let check = files -> importsOfFiles files [] s1 (imports s2::Support -> allWork libraries imports p s2 done) in
+        let check = files -> importsOfFiles files [] s1 (imports s2::Support -> allWork w owner imports p s2 done) in
         match l [
           SingleFile f -> check [f] world;
           Folder d -> chooseTargetFile d p (choice ->
@@ -152,23 +173,23 @@ Modules = module where [
         ]
     ];
 
-  private allWork libraries::List<String> imports::List<Import> p::Platform s::Support k world::World =
+  private allWork w::Workspace owner::String imports::List<Import> p::Platform s::Support k world::World =
     match imports [
       [] -> k True s world;
       [i, ...rest] ->
-        locateOnDisk (candidateBases libraries i.importFrom i.importDecl) (found ->
+        locateOnDisk (places w owner i.importFrom i.importDecl) (found ->
           match found [
-            Nothing -> allWork libraries rest p s k;
-            Just l -> works libraries l p s (ok s2::Support -> if ok then allWork libraries rest p s2 k else k False s2)
+            Nothing -> allWork w owner rest p s k;
+            Just l -> works w l.locatedIn l.foundAt p s (ok s2::Support -> if ok then allWork w owner rest p s2 k else k False s2)
           ]) world
     ];
 
-  supported libraries::List<String> l::Location s::Support k world::World = supportedFrom libraries l concretePlatforms [] s k world;
+  supported w::Workspace owner::String l::Location s::Support k world::World = supportedFrom w owner l concretePlatforms [] s k world;
 
-  private supportedFrom libraries::List<String> l::Location ps::List<Platform> found::List<Platform> s::Support k world::World =
+  private supportedFrom w::Workspace owner::String l::Location ps::List<Platform> found::List<Platform> s::Support k world::World =
     match ps [
       [] -> k found s world;
-      [p, ...rest] -> works libraries l p s (ok s2::Support -> supportedFrom libraries l rest (if ok then found ++ [p] else found) s2 k) world
+      [p, ...rest] -> works w owner l p s (ok s2::Support -> supportedFrom w owner l rest (if ok then found ++ [p] else found) s2 k) world
     ];
 
   typeText t::Ast.TypeExpr =
@@ -523,21 +544,28 @@ Modules = module where [
     problems::List<Diagnostic>,
     sources::Map<String, String>,
     support::Support,
-    projectFiles::Set<String>;
+    owners::Map<String, String>;
 
   private problem st::LoadState d::Diagnostic = { st | problems = st.problems ++ [d] };
 
   ModuleText = type textName::String, textSource::String;
 
-  load extend::Extend prelude::List<ModuleText> libraries::List<String> platform::Platform grammar::Maybe<ProjectGrammar> rootFile::String rootSource::String k world::World =
-    readRoot (env prelude extend (virtualFilesOf prelude) libraries platform) grammar rootFile rootSource (result ->
+  load extend::Extend prelude::List<ModuleText> workspace::Workspace platform::Platform rootFile::String rootSource::String k world::World =
+    readRoot (env prelude extend workspace platform) rootFile rootSource (result ->
       match result [
         Err failed -> k (Err failed);
         Ok root -> loadRoot root.rootEnv rootFile root.rootModule [] root.rootState k
       ]) world;
 
-  expanded extend::Extend prelude::List<ModuleText> libraries::List<String> platform::Platform grammar::Maybe<ProjectGrammar> file::String source::String k world::World =
-    readRoot (env prelude extend (virtualFilesOf prelude) libraries platform) grammar file source (result ->
+  loadParsed extend::Extend prelude::List<ModuleText> workspace::Workspace platform::Platform file::String source::String m::Ast.Module k world::World =
+    withGrammars (env prelude extend workspace platform) workspace.packages (result ->
+      match result [
+        Err failed -> k (Err failed);
+        Ok e -> loadRoot e file m [] (ownedBy rootFolder file (withSource file source (startState e))) k
+      ]) world;
+
+  expanded extend::Extend prelude::List<ModuleText> workspace::Workspace platform::Platform file::String source::String k world::World =
+    readRoot (env prelude extend workspace platform) file source (result ->
       k (match result [
         Err failed -> Err failed;
         Ok root -> Ok root.rootModule
@@ -545,27 +573,40 @@ Modules = module where [
 
   Root = type rootEnv::Env, rootModule::Ast.Module, rootState::LoadState;
 
-  private readRoot plain::Env grammar::Maybe<ProjectGrammar> file::String source::String k world::World =
-    withProject plain grammar (result ->
+  private readRoot plain::Env file::String source::String k world::World =
+    withGrammars plain plain.workspace.packages (result ->
       match result [
         Err failed -> k (Err failed);
-        Ok e -> readModule e file source [] (inProject file (withSource file source (startState e))) (read st::LoadState ->
+        Ok e -> readModule e file source [] (ownedBy rootFolder file (withSource file source (startState e))) (read st::LoadState ->
           k (match read [
             Nothing -> Err (Util.pair st.problems st.sources);
             Just root -> Ok ({ rootEnv = e, rootModule = root, rootState = st } :: Root)
           ]))
       ]) world;
 
-  private withProject e::Env grammar::Maybe<ProjectGrammar> k world::World =
-    match grammar [
+  private withGrammars e::Env packages::List<Package> k world::World =
+    match packages [
+      [] -> k (Ok e) world;
+      [p, ...rest] -> withGrammar e p (result ->
+        match result [
+          Err failed -> k (Err failed);
+          Ok more -> withGrammars more rest k
+        ]) world
+    ];
+
+  private withGrammar e::Env p::Package k world::World =
+    match p.packageGrammar [
       Nothing -> k (Ok e) world;
       Just g ->
-        let st = withSource g.grammarFile g.grammarSource (startState e) in
+        let st = ownedBy p.folder g.grammarFile (withSource g.grammarFile g.grammarSource (startState e)) in
         match Parse.parseModule g.grammarFile g.grammarSource [
           Err d -> k (Err (Util.pair [d] st.sources)) world;
           Ok m ->
-            if Util.any isGrammar m.decls then loadProject e g.grammarFile m st k world
-            else k (Err (Util.pair [noGrammar m] st.sources)) world
+            if Util.any isGrammar m.decls == False then k (Err (Util.pair [noGrammar m] st.sources)) world
+            else if p.folder == rootFolder then loadGrammar e p.folder g.grammarFile m st k world
+            else
+              let hidden = g.grammarFile ++ "^" in
+              loadGrammar e p.folder hidden { m | moduleName = { m.moduleName | text = "{m.moduleName.text}^{List.length (Map.keys e.projects)}" } } (ownedBy p.folder hidden st) k world
         ]
     ];
 
@@ -573,7 +614,7 @@ Modules = module where [
     Diagnostics.error "NO GRAMMAR" m.moduleName.span "The module {code m.moduleName.text} is used as the grammar of the project, but it has no {code "grammar"}:" []
       (Just "Add a definition like `grammar syntax = syntax |> Control.unless;`.");
 
-  private loadProject e::Env file::String m::Ast.Module st::LoadState k world::World =
+  private loadGrammar e::Env folder::String file::String m::Ast.Module st::LoadState k world::World =
     let named = { st | byName = Map.insert m.moduleName.text file st.byName } in
     let empty = { m | moduleName = { m.moduleName | text = "<project>" }, decls = [] } in
     visit e file (typedGrammar [] m) [file] named (visited::LoadState ->
@@ -584,7 +625,9 @@ Modules = module where [
           Ok loaded -> extendWith e [m.moduleName.text ++ ".grammar"] loaded (extended ->
             match extended [
               Err failed -> k (Err failed);
-              Ok extension -> k (Ok { e | project = Just ({ grammarName = m.moduleName.text ++ ".grammar", projectState = state, projectExtension = extension } :: Project) })
+              Ok extension -> k (Ok { e |
+                base = Just state,
+                projects = Map.insert folder ({ grammarName = m.moduleName.text ++ ".grammar", projectExtension = extension } :: Project) e.projects })
             ])
         ])) world;
 
@@ -597,9 +640,11 @@ Modules = module where [
         ])) world
     ];
 
-  private projectOf e::Env file::String st::LoadState = if Set.member file st.projectFiles then e.project else Nothing;
+  private ownerOf file::String st::LoadState = Util.withDefault rootFolder (Map.get file st.owners);
 
-  private inProject file::String st::LoadState = { st | projectFiles = Set.insert file st.projectFiles };
+  private projectOf e::Env file::String st::LoadState = Map.get (ownerOf file st) e.projects;
+
+  private ownedBy owner::String file::String st::LoadState = { st | owners = Map.insert file owner st.owners };
 
   private withSource file::String text::String st::LoadState = { st | sources = Map.insert file text st.sources };
 
@@ -607,14 +652,14 @@ Modules = module where [
     List.foldl (p::ModuleText acc -> Map.insert (preludePrefix ++ p.textName ++ ".forg") p.textSource acc) Map.empty prelude;
 
   private startState e::Env =
-    match e.project [
-      Just p -> p.projectState;
+    match e.base [
+      Just state -> state;
       Nothing -> preludeState e.prelude
     ];
 
   private preludeState prelude::List<ModuleText> =
     List.foldl loadPrelude
-      ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFilesOf prelude, support = emptySupport, projectFiles = Set.empty } :: LoadState)
+      ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFilesOf prelude, support = emptySupport, owners = Map.empty } :: LoadState)
       prelude;
 
   private loadRoot e::Env file::String root::Ast.Module stack::List<String> st::LoadState k world::World =
@@ -629,7 +674,7 @@ Modules = module where [
           Ok m -> k (Just m) st world
         ]
       ];
-      Just head -> extensionOf e file text head stack (projectOf e file st) (result ->
+      Just head -> extensionOf e file text head stack st (result ->
         match result [
           Err failed -> k Nothing { st |
             problems = st.problems ++ failed.first,
@@ -676,8 +721,9 @@ Modules = module where [
 
   private isGrammar d::Ast.Decl = match d [ Ast.DValue v -> v.valueName.text == "grammar"; _ -> False ];
 
-  private extensionOf e::Env file::String text::String head::Ast.Module stack::List<String> project::Maybe<Project> k world::World =
-    loadRoot e file (typedGrammar (match project [ Just p -> [p.grammarName]; Nothing -> [] ]) head) stack ((if Util.isJust project then inProject file else (st -> st)) (withSource file text (startState e))) (result ->
+  private extensionOf e::Env file::String text::String head::Ast.Module stack::List<String> st::LoadState k world::World =
+    let project = projectOf e file st in
+    loadRoot e file (typedGrammar (match project [ Just p -> [p.grammarName]; Nothing -> [] ]) head) stack (ownedBy (ownerOf file st) file (withSource file text (startState e))) (result ->
       let outer = match project [ Just p -> [p.grammarName]; Nothing -> [] ] in
       match result [
         Err failed -> k (Err failed);
@@ -725,31 +771,31 @@ Modules = module where [
 
   ProjectGrammar = type grammarFile::String, grammarSource::String;
 
-  Project = type grammarName::String, projectState::LoadState, projectExtension::Extension;
+  Project = type grammarName::String, projectExtension::Extension;
 
-  Env = type prelude::List<ModuleText>, extend::Extend, project::Maybe<Project>, virtualFiles::Map<String, String>, libraries::List<String>, platform::Platform;
+  Env = type prelude::List<ModuleText>, extend::Extend, base::Maybe<LoadState>, projects::Map<String, Project>, virtualFiles::Map<String, String>, workspace::Workspace, platform::Platform;
 
-  private env prelude::List<ModuleText> extend::Extend virtualFiles::Map<String, String> libraries::List<String> platform::Platform =
-    ({ prelude = prelude, extend = extend, project = Nothing, virtualFiles = virtualFiles, libraries = libraries, platform = platform } :: Env);
+  private env prelude::List<ModuleText> extend::Extend workspace::Workspace platform::Platform =
+    ({ prelude = prelude, extend = extend, base = Nothing, projects = Map.empty, virtualFiles = virtualFilesOf prelude, workspace = workspace, platform = platform } :: Env);
 
   private visit e::Env file::String m::Ast.Module stack::List<String> st::LoadState k world::World =
     visitImports e file (Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls) stack
       { st | modules = Map.insert file m st.modules } k world;
 
-  Found = type location::Location, foundText::String;
+  Found = type location::Location, foundText::String, foundIn::String;
 
   private visitImports e::Env file::String imports::List<Ast.ModuleImport> stack::List<String> st::LoadState k world::World =
     match imports [
       [] -> k st world;
       [imp, ...rest] ->
         let continue = st2 -> visitImports e file rest stack st2 k in
-        let bases = candidateBases e.libraries file imp in
-        let candidates = List.map (b -> b ++ ".forg") bases in
-        locate e st bases (found ->
+        let owner = ownerOf file st in
+        let options = places e.workspace owner file imp in
+        let candidates = List.map (p::Place -> p.base ++ ".forg") options in
+        locate e st options (found ->
           let path = match found [ Just f -> locationKey f.location; Nothing -> Util.withDefault "" (List.head candidates) ] in
           let known = match found [ Just f -> { st | sources = Map.insert path f.foundText st.sources }; Nothing -> st ] in
-          let isRelative = match found [ Just f -> Just (locationBase f.location) == List.head bases; Nothing -> False ] in
-          let st1 = if isRelative && Set.member file st.projectFiles then inProject path known else known in
+          let st1 = match found [ Just f -> if Map.member path known.owners then known else ownedBy f.foundIn path known; Nothing -> known ] in
           if Util.contains path stack then
             let cycle = dropUntil path (List.reverse stack) ++ [path] in
             continue (problem st1 (Diagnostics.error "IMPORT CYCLE" imp.moduleImportSpan "These modules import each other in a circle:"
@@ -758,15 +804,52 @@ Modules = module where [
           else if Map.member path st1.modules then continue st1
           else match found [
             Nothing -> notFound imp candidates path st1 continue;
-            Just f -> works e.libraries f.location e.platform st1.support (ok s2::Support ->
-              let st2 = { st1 | support = s2 } in
-              if ok then imported e imp f.location path f.foundText stack st2 continue
-              else notOnTarget e imp f.location st2 continue)
+            Just f -> if isInternal e.workspace owner f imp then continue (problem st1 (internal e.workspace f imp)) else rivals e owner f imp (others ->
+              match others [
+                [_, ..._] -> continue (problem st1 (ambiguous imp (List.cons f.location others)));
+                [] -> works e.workspace f.foundIn f.location e.platform st1.support (ok s2::Support ->
+                  let st2 = { st1 | support = s2 } in
+                  if ok then imported e imp f.location path f.foundText stack st2 continue
+                  else notOnTarget e imp f st2 continue)
+              ])
           ]) world
     ];
 
-  private notOnTarget e::Env imp::Ast.ModuleImport l::Location st::LoadState k world::World =
-    supported e.libraries l st.support (ps s2::Support ->
+  private packageAt w::Workspace folder::String = Util.find (p::Package -> p.folder == folder) w.packages;
+
+  private isInternal w::Workspace owner::String f::Found imp::Ast.ModuleImport =
+    f.foundIn != owner && (match packageAt w f.foundIn [
+      Just p -> match p.exposed [
+        Just names -> Util.contains (String.join "." (List.map (n::Ast.Name -> n.text) imp.path)) names == False;
+        Nothing -> False
+      ];
+      Nothing -> False
+    ]);
+
+  private internal w::Workspace f::Found imp::Ast.ModuleImport =
+    let name = match packageAt w f.foundIn [ Just p -> p.packageName; Nothing -> f.foundIn ] in
+    Diagnostics.error "INTERNAL MODULE" imp.moduleImportSpan "The module {code (Ast.moduleName imp)} is internal to the package {code name}:" []
+      (Just "The package has to list it in {code "modules"} in its project file before others can import it.");
+
+  private rivals e::Env owner::String f::Found imp::Ast.ModuleImport k world::World =
+    let uses = List.filter (d -> d != owner) (packageUses e.workspace owner) in
+    if Util.contains f.foundIn uses then locateAll (List.map (p::Place -> [p]) (inFolders imp (List.filter (d -> d != f.foundIn) uses))) [] k world
+    else k [] world;
+
+  private locateAll pending::List<List<Place>> found::List<Location> k world::World =
+    match pending [
+      [] -> k (List.reverse found) world;
+      [options, ...rest] -> locateOnDisk options (l ->
+        locateAll rest (match l [ Just x -> List.cons (x :: Located).foundAt found; Nothing -> found ]) k) world
+    ];
+
+  private ambiguous imp::Ast.ModuleImport found::List<Location> =
+    Diagnostics.error "AMBIGUOUS MODULE" imp.moduleImportSpan "More than one of the packages in {code "deps"} has a module called {code (Ast.moduleName imp)}:"
+      [Diagnostics.Block (String.join "\n" (List.map locationKey found))]
+      (Just "Modules are used by their name, so only one of these packages can be in the project.");
+
+  private notOnTarget e::Env imp::Ast.ModuleImport f::Found st::LoadState k world::World =
+    supported e.workspace f.foundIn f.location st.support (ps s2::Support ->
       let hostless = e.platform.host == Nothing && Util.any (p::Platform -> p.target == e.platform.target) ps in
       k (problem { st | support = s2 } (Diagnostics.error "NOT ON THIS TARGET" imp.moduleImportSpan
         "The library {code (Ast.moduleName imp)} has no implementation for {describePlatform e.platform}:"
@@ -780,14 +863,15 @@ Modules = module where [
       [y, ...rest] -> if y == x then xs else dropUntil x rest
     ];
 
-  private locate e::Env st::LoadState bases::List<String> k world::World =
-    match bases [
+  private locate e::Env st::LoadState options::List<Place> k world::World =
+    match options [
       [] -> k Nothing world;
-      [base, ...rest] ->
+      [place, ...rest] ->
+        let base = place.base in
         let c = base ++ ".forg" in
         let folderKey = base ++ "/module.forg" in
-        let single = text -> k (Just ({ location = SingleFile c, foundText = text } :: Found)) in
-        let folder = text -> k (Just ({ location = Folder base, foundText = text } :: Found)) in
+        let single = text -> k (Just ({ location = SingleFile c, foundText = text, foundIn = place.owner } :: Found)) in
+        let folder = text -> k (Just ({ location = Folder base, foundText = text, foundIn = place.owner } :: Found)) in
         match Map.get c e.virtualFiles [
           Just text -> single text world;
           Nothing -> match Map.get c st.modules [
@@ -854,7 +938,7 @@ Modules = module where [
                   Err _ -> k st1;
                   Ok targetText ->
                     let withTarget = { st1 | sources = Map.insert targetFile targetText st1.sources } in
-                    let st2 = if Set.member path st1.projectFiles then inProject targetFile withTarget else withTarget in
+                    let st2 = ownedBy (ownerOf path st1) targetFile withTarget in
                     parseNamed e name targetFile targetText stack st2 (st3::LoadState specificModule ->
                       match specificModule [
                         Nothing -> k st3;

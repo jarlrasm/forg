@@ -1,0 +1,13 @@
+Main = module where [
+  import Plain;
+  import Shapes;
+  import Words;
+
+  test "the project has its own syntax" = (same 1) == "shop 1";
+
+  main world::World =
+    Console.print (same 1) world
+      wait Console.print (Shapes.described 2)
+      wait Console.print (Words.shout 3)
+      wait Console.print (Plain.same 4)
+]

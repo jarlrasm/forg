@@ -75,16 +75,32 @@ let builtinArity =
       "Char.isLower", 1 ]
     |> Map.ofList
 
-type Runtime(b: Builder, jsMode: bool) =
-    let fdWrite = b.Import("wasi_snapshot_preview1", "fd_write", [ I32; I32; I32; I32 ], [ I32 ])
-    let fdRead = b.Import("wasi_snapshot_preview1", "fd_read", [ I32; I32; I32; I32 ], [ I32 ])
-    let pathOpen = b.Import("wasi_snapshot_preview1", "path_open", [ I32; I32; I32; I32; I32; I64; I64; I32; I32 ], [ I32 ])
-    let fdClose = b.Import("wasi_snapshot_preview1", "fd_close", [ I32 ], [ I32 ])
-    let pollOneoff = b.Import("wasi_snapshot_preview1", "poll_oneoff", [ I32; I32; I32; I32 ], [ I32 ])
-    let procExit = b.Import("wasi_snapshot_preview1", "proc_exit", [ I32 ], [])
-    let argsSizesGet = b.Import("wasi_snapshot_preview1", "args_sizes_get", [ I32; I32 ], [ I32 ])
-    let fdReaddir = b.Import("wasi_snapshot_preview1", "fd_readdir", [ I32; I32; I32; I64; I32 ], [ I32 ])
-    let argsGet = b.Import("wasi_snapshot_preview1", "args_get", [ I32; I32 ], [ I32 ])
+let wasiPreview1 =
+    [ "fd_write", [ I32; I32; I32; I32 ], [ I32 ]
+      "fd_read", [ I32; I32; I32; I32 ], [ I32 ]
+      "path_open", [ I32; I32; I32; I32; I32; I64; I64; I32; I32 ], [ I32 ]
+      "fd_close", [ I32 ], [ I32 ]
+      "poll_oneoff", [ I32; I32; I32; I32 ], [ I32 ]
+      "proc_exit", [ I32 ], []
+      "args_sizes_get", [ I32; I32 ], [ I32 ]
+      "fd_readdir", [ I32; I32; I32; I64; I32 ], [ I32 ]
+      "args_get", [ I32; I32 ], [ I32 ] ]
+
+type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
+    let wasiFns =
+        match wasi with
+        | Some fs -> fs
+        | None -> wasiPreview1 |> List.map (fun (n, ps, rs) -> b.Import("wasi_snapshot_preview1", n, ps, rs))
+
+    let fdWrite = wasiFns[0]
+    let fdRead = wasiFns[1]
+    let pathOpen = wasiFns[2]
+    let fdClose = wasiFns[3]
+    let pollOneoff = wasiFns[4]
+    let procExit = wasiFns[5]
+    let argsSizesGet = wasiFns[6]
+    let fdReaddir = wasiFns[7]
+    let argsGet = wasiFns[8]
     let jsPanic = if jsMode then b.Import("forg", "panic", [ I32 ], []) else -1
     let jsYield = if jsMode then b.Import("forg", "yield", [], []) else -1
     let jsSleep = if jsMode then b.Import("forg", "sleep", [ F64 ], []) else -1
@@ -184,6 +200,9 @@ type Runtime(b: Builder, jsMode: bool) =
     let treeKind = fn "tree.kind" [ anyref ] [ I32 ]
     let treeWalk = fn "tree.walk" [ anyref; I32; anyref ] [ anyref ]
     let treeItems = fn "tree.items" [ anyref ] [ anyref ]
+    let caseMap = fn "str.caseMap" [ refNull T.Limbs; I32 ] [ I32 ]
+    let mapCase = fn "str.mapCase" [ str; refNull T.Limbs ] [ refOf T.Str ]
+    let isWhite = fn "str.isWhite" [ I32 ] [ I32 ]
 
     let strToMem = fn "js.strToMem" [ str ] [ I32 ]
     let jsScratch = fn "forg_scratch" [ I32 ] [ I32 ]
@@ -271,6 +290,20 @@ type Runtime(b: Builder, jsMode: bool) =
               "forg_apply", apply
               "forg_run", jsRun
               "forg_run_eff", jsRunEff ]
+
+    member _.IntOf = intOf
+    member _.MkInt = mkInt
+    member _.FloatOf = floatOf
+    member _.MkFloat = mkFloat
+    member _.StrOf = strOf
+    member _.Nil = nil
+    member _.Cons = cons
+    member _.Just = just
+    member _.Nothing = nothing
+    member _.Ok = ok
+    member _.Err = err
+    member _.MkData = mkData
+    member _.Env1 = env1
 
     member _.Prim(name: string) =
         match name with
@@ -773,8 +806,10 @@ type Runtime(b: Builder, jsMode: bool) =
                     If(NoResult, [ Seq(b.Str "("); L 1; Call concat2; Seq(b.Str ")"); Call concat2; Return ], []) ],
                   []
               )
+              L 0; RefTest(Idx T.Float)
+              If(NoResult, [ L 0; RefCast(Idx T.Float); StructGet(T.Float, 0); F64Const 0.0; F64Lt; If(NoResult, [ Seq(b.Str "("); L 1; Call concat2; Seq(b.Str ")"); Call concat2; Return ], []) ], [])
               L 1; I32Const 0; ArrayGetU T.Str; I32Const 45; I32Eq
-              L 0; RefTest(Idx T.Int); L 0; RefTest(Idx T.Float); I32Or; L 0; RefTest(Idx T.Big); I32Or; I32And
+              L 0; RefTest(Idx T.Int); L 0; RefTest(Idx T.Big); I32Or; I32And
               If(NoResult, [ Seq(b.Str "("); L 1; Call concat2 ; Seq(b.Str ")"); Call concat2; Return ], [])
               L 1; RefAsNonNull ]
         )
@@ -1088,6 +1123,38 @@ type Runtime(b: Builder, jsMode: bool) =
               ) ]
         )
 
+        let limb i = [ L 0; L 5; I32Const i; I32Add; ArrayGet T.Limbs ]
+
+        def caseMap [ I32; I32; I32; I32 ] (
+            [ I32Const 0; S 2; L 0; ArrayLen; I32Const 2; I32ShrU; I32Const 1; I32Sub; S 3; I32Const -1; S 5
+              whileLoop [ L 2; L 3; I32LeS ] [
+                  L 2; L 3; I32Add; I32Const 1; I32ShrU; S 4
+                  L 0; L 4; I32Const 2; I32Shl; ArrayGet T.Limbs; L 1; I32LeU
+                  If(NoResult, [ L 4; S 5; L 4; I32Const 1; I32Add; S 2 ], [ L 4; I32Const 1; I32Sub; S 3 ]) ]
+              L 5; I32Const 0; I32LtS; If(NoResult, [ L 1; Return ], [])
+              L 5; I32Const 2; I32Shl; S 5
+              L 1 ; Seq(limb 1); I32GtU; If(NoResult, [ L 1; Return ], [])
+              L 1 ; Seq(limb 0); I32Sub ; Seq(limb 3); I32RemU; If(NoResult, [ L 1; Return ], [])
+              L 1 ; Seq(limb 2); I32Add ]
+        )
+
+        def mapCase [ refNull T.Str; I32; I32 ] (
+            [ L 0; ArrayLen; I32Const 2; I32Mul; ArrayNewDefault T.Str; S 2
+              whileLoop [ L 3; L 0; ArrayLen; I32LtS ] [
+                  L 2; L 4; L 1; L 0; L 3; Call utf8Decode; Call caseMap; Call utf8Encode; S 4
+                  L 3; L 0; L 3; ArrayGetU T.Str; Call utf8Len; I32Add; S 3 ]
+              L 2; I32Const 0; L 4; Call substr ]
+        )
+
+        let whiteRanges = Unicode.whiteSpace.Value |> List.chunkBySize 2
+
+        def isWhite [] (
+            whiteRanges
+            |> List.mapi (fun i range ->
+                [ L 0; I32Const range[0]; I32Sub; I32Const(range[1] - range[0] + 1); I32LtU ] @ (if i > 0 then [ I32Or ] else []))
+            |> List.concat
+        )
+
         def applyT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call apply ]
 
         def mapList [ anyref ] (
@@ -1129,11 +1196,11 @@ type Runtime(b: Builder, jsMode: bool) =
         def filterT [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call filterList ]
 
         def rangeList [] (
-            [ L 0; Call intOf; L 1; Call intOf; I64GtS
+            [ L 0; L 1; Call compare; I32Const 0; I32GtS
               If(
                   Result anyref,
                   [ Call nil ],
-                  [ L 0 ] @ thunk rangeT [ L 0; Call intOf; I64Const 1L; I64Add; Call mkInt; L 1; Call env2 ] @ [ Call cons ]
+                  [ L 0 ] @ thunk rangeT [ L 0; I64Const 1L; Call mkInt; Call add; L 1; Call env2 ] @ [ Call cons ]
               ) ]
         )
 
@@ -1220,25 +1287,27 @@ type Runtime(b: Builder, jsMode: bool) =
               L 3; I64ExtendI32S; Call mkInt ]
         )
 
-        let isSpace (c: Instr list) = c @ [ I32Const 32; I32Eq ] @ c @ [ I32Const 9; I32Sub; I32Const 5; I32LtU; I32Or ]
-
-        def "String.trim" [ refNull T.Str; I32; I32 ] (
+        def "String.trim" [ refNull T.Str; I32; I32; I32 ] (
             [ Seq(arg 0); Call strOf; S 1; I32Const 0; S 2; L 1; ArrayLen; S 3
-              whileLoop (Bignum.andThen [ L 2; L 3; I32LtS ] (isSpace [ L 1; L 2; ArrayGetU T.Str ])) [ L 2; I32Const 1; I32Add; S 2 ]
-              whileLoop (Bignum.andThen [ L 3; L 2; I32GtS ] (isSpace [ L 1; L 3; I32Const 1; I32Sub; ArrayGetU T.Str ])) [ L 3; I32Const 1; I32Sub; S 3 ]
+              whileLoop (Bignum.andThen [ L 2; L 3; I32LtS ] [ L 1; L 2; Call utf8Decode; Call isWhite ]) [ L 2; L 1; L 2; ArrayGetU T.Str; Call utf8Len; I32Add; S 2 ]
+              Block(
+                  NoResult,
+                  [ Loop(
+                        NoResult,
+                        [ L 3; L 2; I32LeS; BrIf 1
+                          L 3; I32Const 1; I32Sub; S 4
+                          whileLoop (Bignum.andThen [ L 4; L 2; I32GtS ] [ L 1; L 4; ArrayGetU T.Str; I32Const 0xC0; I32And; I32Const 0x80; I32Eq ]) [ L 4; I32Const 1; I32Sub; S 4 ]
+                          L 1; L 4; Call utf8Decode; Call isWhite; I32Eqz; BrIf 1
+                          L 4; S 3; Br 0 ]
+                    ) ]
+              )
               L 1; L 2; L 3; L 2; I32Sub; Call substr ]
         )
 
-        let mapAscii lo hi delta =
-            [ Seq(arg 0); Call strOf; S 1; L 1; ArrayLen; ArrayNewDefault T.Str; S 2; I32Const 0; S 3
-              whileLoop [ L 3; L 1; ArrayLen; I32LtS ] [
-                  L 1; L 3; ArrayGetU T.Str; S 4
-                  L 4; I32Const lo; I32Sub; I32Const(hi - lo + 1); I32LtU; If(NoResult, [ L 4; I32Const delta; I32Add; S 4 ], [])
-                  L 2; L 3; L 4; ArraySet T.Str; L 3; I32Const 1; I32Add; S 3 ]
-              L 2 ]
+        let caseTable (runs: int list) = (runs |> List.map I32Const) @ [ ArrayNewFixed(T.Limbs, runs.Length) ]
 
-        def "String.toUpper" [ refNull T.Str; refNull T.Str; I32; I32 ] (mapAscii 97 122 -32)
-        def "String.toLower" [ refNull T.Str; refNull T.Str; I32; I32 ] (mapAscii 65 90 32)
+        def "String.toUpper" [] ([ Seq(arg 0); Call strOf ] @ caseTable Unicode.upper.Value @ [ Call mapCase ])
+        def "String.toLower" [] ([ Seq(arg 0); Call strOf ] @ caseTable Unicode.lower.Value @ [ Call mapCase ])
 
         def "String.join" [ refNull T.Str; anyref; I32; I32; refNull T.Str; I32; refNull T.Str ] (
             [ Seq(arg 1); S 2; I32Const 0; S 3; I32Const 0; S 4

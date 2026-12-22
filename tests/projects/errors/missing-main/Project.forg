@@ -1,0 +1,3 @@
+Project = module where [
+  name = "test/bad"
+]

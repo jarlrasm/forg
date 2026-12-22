@@ -1,0 +1,11 @@
+-- INTERNAL MODULE ---------------------------------------------------- Main.forg
+
+The module `Area` is internal to the package `test/shapes`:
+
+2│   import Area;
+     ^^^^^^^^^^^
+
+Hint: The package has to list it in `modules` in its project file before others
+can import it.
+
+Found 1 error.

@@ -34,7 +34,7 @@ Hello = module where [
 2. [A tour in code](#a-tour-in-code)
 3. [Targets](#targets)
 4. [Libraries with target files](#libraries-with-target-files)
-5. [Projects and packages (planned)](#projects-and-packages-planned)
+5. [Projects and packages (partly planned)](#projects-and-packages-partly-planned)
 6. [Calling forg from C# and JavaScript (planned)](#calling-forg-from-c-and-javascript-planned)
 7. [Repository layout](#repository-layout)
 
@@ -72,6 +72,34 @@ dotnet out/HelloWorld.dll
 
 ```bash
 node out/HelloWorld.mjs
+```
+
+### Installing `forgc`
+
+`forgc`, the compiler written in forg, is needed for [projects](#projects-and-packages-partly-planned) and custom
+syntax. Build it with the F# compiler, and again whenever `compiler/` or `src/Forg.Runtime` changes:
+
+```bash
+dotnet run --project src/forg -- build compiler/Forgc.forg -I lib -o out/forgc
+```
+
+To run it as `forgc` from any folder, save this as `~/.local/bin/forgc`, with the path to your copy of this
+repository, and make it executable with `chmod +x ~/.local/bin/forgc`:
+
+```sh
+#!/bin/sh
+forgc="$HOME/Development/forg/out/forgc"
+exec dotnet "$forgc/Forgc.dll" --runtime "$forgc/Forg.Runtime.dll" "$@"
+```
+
+Then make a project, and check, build and run it:
+
+```bash
+forgc new me/hello
+cd hello
+forgc check
+forgc build
+dotnet out/dotnet/Main.dll
 ```
 
 ```bash
@@ -407,10 +435,11 @@ code, and users only see the forg signature. More in [lib/README.md](lib/README.
 
 ---
 
-## Projects and packages (planned)
+## Projects and packages (partly planned)
 
-> **Not implemented yet.** This is the design in SPEC [§13](docs/SPEC.md#13-projects-and-packages). The
-> files and commands below do not work today.
+> `forgc` can use a `Project.forg` with packages from other folders: `forgc new`, `forgc check` and `forgc build`. Packages
+> from git, wrappers, signing and versions are **not implemented yet**. This is the design in SPEC
+> [§13](docs/SPEC.md#13-projects-and-packages), which says what works today.
 
 ### A project: `Project.forg`
 
@@ -432,7 +461,9 @@ Project = module where [
 ]
 ```
 
-`kind` is `App`, `Library` or `Wrapper`. Without a project file, `forg build file.forg` works as before.
+`kind` is `App`, `Library` or `Wrapper`. A library has `modules = ["Json"]` instead of `main`, the modules that others can
+import. `grammar = "src/Grammar.forg"` gives the whole project a custom syntax. Without a project file,
+`forg build file.forg` works as before.
 
 ### Using packages
 

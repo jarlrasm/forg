@@ -127,6 +127,7 @@ let rec private collect (pick: CExpr -> string option) (e: CExpr) : string list 
     (pick e |> Option.toList) @ (children e |> List.collect (collect pick))
 
 let private reachableGlobals (p: Program) =
+    let roots = "main" :: (p.Wit.Exports |> List.map (fun e -> e.ForgName))
     let bodies = dict p.Globals
     let seen = HashSet<string>()
 
@@ -138,7 +139,7 @@ let private reachableGlobals (p: Program) =
                 | _ -> None)
             |> List.iter visit
 
-    visit "main"
+    roots |> List.iter visit
     p.Globals |> List.filter (fun (n, _) -> seen.Contains n)
 
 let private jsImportsOf (globals: (string * CExpr) list) =
@@ -152,8 +153,20 @@ let private jsImportsOf (globals: (string * CExpr) list) =
     |> List.distinct
     |> List.map parseJsImport
 
-type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
+type private Compiler(name: string, jsImports: JsImport list, jsMode: bool, wit: Forg.Wit.Usage option) =
     let b = Builder()
+    let host = wit |> Option.map (fun _ -> ComponentBuild.importHost b)
+
+    let witImportFns =
+        match wit with
+        | None -> dict []
+        | Some u ->
+            u.Imports
+            |> List.distinctBy (fun i -> i.Interface.FullName, i.Func.Name)
+            |> List.map (fun i ->
+                let ps, rs = Canon.loweredType i.Func
+                (i.Interface.FullName, i.Func.Name), b.Import(i.Interface.FullName, i.Func.Name, ps, rs))
+            |> dict
 
     let jsImportFns =
         jsImports
@@ -162,7 +175,12 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
             js.Spec, b.Import("js", string i, List.replicate js.JsParams anyref, results))
         |> dict
 
-    let rt = Runtime(b, jsMode)
+    let shims = host |> Option.map (fun _ -> ComponentBuild.declareShims b)
+
+    let rt =
+        match shims with
+        | Some fs -> Runtime(b, jsMode, fs)
+        | None -> Runtime(b, jsMode)
     let globals = Dictionary<string, int>()
     let directs = Dictionary<string, int * int>()
     let constants = Dictionary<string, int>()
@@ -181,6 +199,7 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
     let builtins = Dictionary<string, int>()
     let jsBuiltins = Dictionary<string, int * int>()
     let pending = Queue<unit -> unit>()
+    let mutable exportResult = -1
 
     let defineJsImpl (js: JsImport) =
         let impl = b.DeclareWithType("js:" + string jsImportFns[js.Spec], (if js.Arity = 0 then T.ThunkCode else T.Impl))
@@ -200,9 +219,81 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
         b.Define(impl, [ I32 ], body)
         impl
 
+    let defineWitImpl (imp: Forg.Wit.Imported) =
+        let f = imp.Func
+        let h = host.Value
+        let n = f.Params.Length
+        let arity = if imp.Pure then n elif f.Result.IsSome then n + 2 else n + 1
+        let impl = b.DeclareWithType("wit:" + f.Name, (if arity = 0 then T.ThunkCode else T.Impl))
+        let g = Canon.Gen(b, rt, h.Realloc, 1, imp.ForgName)
+        let arg i = [ LocalGet 0; I32Const i; ArrayGet T.Env ]
+        let mark = g.Local I32
+        let args = List.init n (fun _ -> g.Local anyref)
+        let loadArgs = args |> List.mapi (fun i a -> arg i @ [ LocalSet a ]) |> List.concat
+        let flatCount = f.Params |> List.sumBy (snd >> Canon.flat >> List.length)
+
+        let passArgs =
+            if flatCount <= Canon.MaxFlatParams then
+                List.zip f.Params args
+                |> List.collect (fun ((_, t), a) ->
+                    let code, ls = g.LowerFlat(t, a)
+                    code @ (ls |> List.map LocalGet))
+            else
+                let record = Canon.paramsRecord f.Params
+                let ptr = g.Local I32
+
+                [ I32Const 0; I32Const 0; I32Const(Canon.alignment record); I32Const(Canon.size record); Call h.Realloc; LocalSet ptr ]
+                @ (List.zip3 f.Params args (Canon.fieldOffsets (List.map snd f.Params))
+                   |> List.collect (fun ((_, t), a, (o, _)) -> g.Store(t, a, ptr, o)))
+                @ [ LocalGet ptr ]
+
+        let result = g.Local anyref
+
+        let callAndLift =
+            match f.Result with
+            | None -> [ Call witImportFns[(imp.Interface.FullName, f.Name)] ]
+            | Some r when (Canon.flat r).Length > Canon.MaxFlatResults ->
+                let ret = g.Local I32
+
+                [ I32Const 0; I32Const 0; I32Const(Canon.alignment r); I32Const(Canon.size r); Call h.Realloc; LocalSet ret ]
+                |> fun alloc -> (alloc, [ LocalGet ret; Call witImportFns[(imp.Interface.FullName, f.Name)] ] @ g.Load(r, ret, 0) @ [ LocalSet result ])
+                |> fun (alloc, rest) -> alloc @ rest
+            | Some r ->
+                let x = g.Local((Canon.flat r).Head)
+                [ Call witImportFns[(imp.Interface.FullName, f.Name)]; LocalSet x ] @ g.LiftFlat(r, Queue [ x ]) @ [ LocalSet result ]
+
+        let forceWorld i = arg i @ [ Call rt.Force; Drop ]
+
+        let finish =
+            match imp.Pure, f.Result with
+            | true, _ -> [ LocalGet result ]
+            | false, None -> [ GlobalGet rt.WorldGlobal ]
+            | false, Some _ -> arg n @ [ LocalGet result; Call rt.Apply; GlobalGet rt.WorldGlobal; Call rt.Apply ]
+
+        let body =
+            (if imp.Pure then [] else forceWorld (arity - 1))
+            @ loadArgs
+            @ [ Call h.Mark; LocalSet mark ]
+            @ passArgs
+            @ callAndLift
+            @ [ LocalGet mark; Call h.Release ]
+            @ finish
+
+        pending.Enqueue(fun () -> b.Define(impl, g.Locals, body))
+        impl, arity
+
     let builtinGlobal (n: string) =
         match builtins.TryGetValue n with
         | true, g -> g
+        | _ when n.StartsWith "wit:" ->
+            match wit with
+            | None -> raise (NotOnWasm("WIT imports (`import wit`) need a component: build with `--component`.", Some "import"))
+            | Some u ->
+                let imp = u.Imports[int (n.Substring 4)]
+                let g = b.Global(anyref, [ RefNull Any ])
+                builtins[n] <- g
+                jsBuiltins[n] <- defineWitImpl imp
+                g
         | _ when n.StartsWith jsPrefix ->
             if not jsMode then
                 raise (NotOnWasm("JavaScript imports (`import js`) need a JavaScript host: build with `--host node`.", Some "import"))
@@ -575,6 +666,15 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
                     n, ClosureInit(this.Curried(n, index, arity))
                 | _ -> n, ThunkInit(this.ThunkFn([], e)))
         let start = b.Declare("_start", [], [])
+        let init = if wit.IsSome then b.Declare("init", [], []) else -1
+        let hasMain = globals.ContainsKey "main"
+
+        let exportFns =
+            match wit with
+            | Some u -> u.Exports |> List.map (fun e -> e, this.ExportFn(e, init))
+            | None -> []
+
+        let run = if wit.IsSome && hasMain then Some(b.Declare("run", [], [ I32 ])) else None
 
         while pending.Count > 0 do
             pending.Dequeue () ()
@@ -610,17 +710,90 @@ type private Compiler(name: string, jsImports: JsImport list, jsMode: bool) =
                 | ThunkInit index -> [ I32Const 0; b.RefFunc index; RefNull(Idx T.Env); RefNull Any; StructNew T.Thunk; GlobalSet globals[n] ]
                 | ClosureInit index -> [ b.RefFunc index; RefNull(Idx T.Env); StructNew T.Closure; GlobalSet globals[n] ])
 
-        b.Define(
-            start,
-            [],
-            rt.Init
-            @ builtinInit
-            @ List.concat constantInits
-            @ globalInit
-            @ [ GlobalGet globals["main"]; GlobalGet rt.WorldGlobal; Call rt.Apply; Call rt.Force; Drop ]
-        )
+        let initAll = rt.Init @ builtinInit @ List.concat constantInits @ globalInit
 
-        encode (b.Build(("_start", start) :: rt.Exports, MemoryPages))
+        let runMain =
+            if hasMain then [ GlobalGet globals["main"]; GlobalGet rt.WorldGlobal; Call rt.Apply; Call rt.Force; Drop ] else []
+
+        match wit with
+        | None ->
+            b.Define(start, [], initAll @ runMain)
+            encode (b.Build(("_start", start) :: rt.Exports, MemoryPages))
+        | Some _ ->
+            let initialized = b.Global(I32, [ I32Const 0 ])
+            b.Define(init, [], [ GlobalGet initialized; If(NoResult, [ Return ], []); I32Const 1; GlobalSet initialized ] @ initAll)
+            b.Define(start, [], [ Call init ] @ runMain)
+            run |> Option.iter (fun r -> b.Define(r, [], [ Call start; I32Const 0 ]))
+
+            ComponentBuild.defineShims b host.Value shims.Value
+
+            let exports =
+                (exportFns |> List.map (fun (e, f) -> "export:" + e.ForgName, f))
+                @ (run |> Option.map (fun r -> "run", r) |> Option.toList)
+
+            encode (b.Build(exports, MemoryPages, true))
+
+    member _.ExportResult =
+        if exportResult < 0 then exportResult <- b.Global(anyref, [ RefNull Any ])
+        exportResult
+
+    member this.Continuation(result: int) : Instr list =
+        let identity = b.DeclareWithType("export:done", T.Code)
+        b.Define(identity, [], [ LocalGet 1 ])
+        let store = b.DeclareWithType("export:result", T.Code)
+        b.Define(store, [], [ LocalGet 1; GlobalSet result; b.RefFunc identity; RefNull(Idx T.Env); StructNew T.Closure ])
+        [ b.RefFunc store; RefNull(Idx T.Env); StructNew T.Closure ]
+
+    member this.ExportFn(e: Forg.Wit.Exported, init: int) : int =
+        let f = e.Func
+        let h = host.Value
+        let ps, rs = Canon.liftedType f
+        let index = b.Declare("export:" + e.ForgName, ps, rs)
+        let g = Canon.Gen(b, rt, h.Realloc, ps.Length, e.ForgName)
+        let args = f.Params |> List.map (fun _ -> g.Local anyref)
+        let flatCount = f.Params |> List.sumBy (snd >> Canon.flat >> List.length)
+
+        let liftArgs =
+            if flatCount <= Canon.MaxFlatParams then
+                let q = Queue(List.init ps.Length id)
+                List.zip f.Params args |> List.collect (fun ((_, t), a) -> g.LiftFlat(t, q) @ [ LocalSet a ])
+            else
+                List.zip3 f.Params args (Canon.fieldOffsets (List.map snd f.Params))
+                |> List.collect (fun ((_, t), a, (o, _)) -> g.Load(t, 0, o) @ [ LocalSet a ])
+
+        let call = [ GlobalGet globals[e.ForgName] ] @ (args |> List.collect (fun a -> [ LocalGet a; Call rt.Apply ]))
+        let result = g.Local anyref
+
+        let runEffect = [ GlobalGet rt.WorldGlobal; Call rt.Apply; Call rt.Force; Drop ]
+
+        let call =
+            match e.Effect, f.Result with
+            | true, Some _ ->
+                let result = this.ExportResult
+                call @ this.Continuation result @ [ Call rt.Apply ] @ runEffect @ [ GlobalGet result ]
+            | _ -> call
+
+        let finish =
+            match e.Effect, f.Result with
+            | true, None -> call @ runEffect
+            | false, None -> call @ [ Drop ]
+            | _, Some r when (Canon.flat r).Length > Canon.MaxFlatResults ->
+                let ptr = g.Local I32
+
+                call
+                @ [ Call rt.Force; LocalSet result
+                    I32Const 0; I32Const 0; I32Const(Canon.alignment r); I32Const(Canon.size r); Call h.Realloc; LocalSet ptr ]
+                @ g.Store(r, result, ptr, 0)
+                @ [ LocalGet ptr ]
+            | _, Some r ->
+                let code, ls = g.LowerFlat(r, result)
+                call @ [ Call rt.Force; LocalSet result ] @ code @ (ls |> List.map LocalGet)
+
+        let body =
+            [ Call init ] @ liftArgs @ [ I32Const ComponentBuild.HeapBase; Call h.Release ] @ finish
+
+        pending.Enqueue(fun () -> b.Define(index, g.Locals, body))
+        index
 
 let private nodeRunner (wasmFile: string) =
     $"""import {{ readFile }} from 'node:fs/promises';
@@ -789,7 +962,7 @@ let compileFor (host: string option) (p: Program) (outDir: string) : string =
     Directory.CreateDirectory(outDir) |> ignore
     let jsMode = host = Some "node"
     let jsImports = jsImportsOf (reachableGlobals p)
-    let bytes = Compiler(p.Name, jsImports, jsMode).Compile p
+    let bytes = Compiler(p.Name, jsImports, jsMode, None).Compile p
     let wasm = Path.Combine(outDir, p.Name + ".wasm")
     File.WriteAllBytes(wasm, bytes)
     let runner = if jsMode then jsRunner (p.Name + ".wasm") jsImports else nodeRunner (p.Name + ".wasm")
@@ -797,3 +970,29 @@ let compileFor (host: string option) (p: Program) (outDir: string) : string =
     wasm
 
 let compile (p: Program) (outDir: string) : string = compileFor None p outDir
+
+let compileComponent (p: Program) (outDir: string) (providers: string list) : Result<string, string> =
+    Directory.CreateDirectory(outDir) |> ignore
+    let core = Compiler(p.Name, [], false, Some p.Wit).Compile p
+    let hasRun = p.Globals |> List.exists (fun (n, _) -> n = "main")
+
+    let exports =
+        p.Wit.Exports |> List.map (fun e -> ({ Func = e.Func; CoreName = "export:" + e.ForgName }: ComponentBuild.CoreExport))
+
+    let assembled = ComponentBuild.assemble core p.Wit.Imports p.Wit.ExportInterface exports hasRun
+    let wasm = Path.Combine(outDir, p.Name + ".wasm")
+
+    if not p.Wit.Exports.IsEmpty then
+        File.WriteAllText(Path.Combine(outDir, p.Name + ".wit"), Forg.Wit.printExports p.Wit.ExportInterface (p.Wit.Exports |> List.map (fun e -> e.Func)))
+
+    let imported = p.Wit.Imports |> List.map (fun i -> i.Interface.FullName) |> List.distinct
+
+    if providers.IsEmpty then
+        File.WriteAllBytes(wasm, assembled)
+        Ok wasm
+    else
+        match ComponentBuild.compose (providers |> List.map File.ReadAllBytes) assembled imported with
+        | Ok bytes ->
+            File.WriteAllBytes(wasm, bytes)
+            Ok wasm
+        | Error missing -> Error(sprintf "None of the components given with `--with` exports the WIT interface \"%s\" that this program imports." missing)

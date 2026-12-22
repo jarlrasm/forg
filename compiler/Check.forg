@@ -495,11 +495,11 @@ Check = module where [
 
   private eventCtors = [
     sibling "Print" 1, sibling "ReadLine" 0, sibling "ReadFile" 1, sibling "WriteFile" 2, sibling "Sleep" 1, sibling "Barrier" 0,
-    sibling "DotNet" 1, sibling "PrintError" 1, sibling "WriteBytes" 2, sibling "Exit" 1, sibling "ListFiles" 1
+    sibling "DotNet" 1, sibling "PrintError" 1, sibling "WriteBytes" 2, sibling "Exit" 1, sibling "ListFiles" 1, sibling "CreateFolder" 1
   ];
 
   private eventFields = [
-    [Types.tString], [], [Types.tString], [Types.tString, Types.tString], [Types.tInt], [], [Types.tString], [Types.tString], [Types.tString, Types.tInt], [Types.tInt], [Types.tString]
+    [Types.tString], [], [Types.tString], [Types.tString, Types.tString], [Types.tInt], [], [Types.tString], [Types.tString], [Types.tString, Types.tInt], [Types.tInt], [Types.tString], [Types.tString]
   ];
 
   private isPreludeFile s::Span = String.startsWith Modules.preludePrefix s.file;
@@ -524,7 +524,8 @@ Check = module where [
       |> Types.next (addCtor "Maybe" 1 maybes False [idOf a] [] (Types.tMaybe a))
       |> Types.next (addCtor "Result" 0 results False [idOf a, idOf e] [a] (Types.tResult a e))
       |> Types.next (addCtor "Result" 1 results False [idOf a, idOf e] [e] (Types.tResult a e))
-      |> Types.next (Types.each (p::Util.Pair<Int, List<Type>> -> addCtor "Event" p.first eventCtors False [] p.second (Types.Con "Event" [])) (Util.indexed eventFields))
+      |> Types.next (state |> Types.andThen (s::St -> Types.each (p::Util.Pair<Int, List<Type>> -> addCtor "Event" p.first eventCtors False [] p.second (Types.Con "Event" []))
+        (if s.target == projectTarget then [] else Util.indexed eventFields)))
       |> Types.next (addCtor "List" 0 lists True [idOf a] [] (Types.tList a))
       |> Types.next (addCtor "List" 1 lists True [idOf a] [a, Types.tList a] (Types.tList a));
 
@@ -665,7 +666,9 @@ Check = module where [
       ]);
 
   private notOnTarget n::Ast.Name target::String targets::List<String> =
-    fail (error "NOT ON THIS TARGET" n.span "{code n.text} does not exist on the {code target} target:"
+    if target == projectTarget then fail (error "EFFECT IN A PROJECT FILE" n.span "{code n.text} cannot be used in a project file:"
+      [text "A project file only describes the project. It gets no World."] Nothing)
+    else fail (error "NOT ON THIS TARGET" n.span "{code n.text} does not exist on the {code target} target:"
       [text "It only exists on: {String.join ", " targets}.", text "Everything in the core library works on every target, but this one needs something that not every platform has."]
       (Just "Use only core builtins in code meant for every target, or pass the effect in from target-specific code."));
 
@@ -1864,9 +1867,11 @@ Check = module where [
         (Util.pair Map.empty Types.newPrinter) (List.reverse s.pendingRev)
         |> Types.map (r::Util.Pair<Map<Int, ImplicitArg>, Printer> -> r.first));
 
+  projectTarget = "a project file";
+
   private checkMain decls::List<Ast.Decl> =
     state |> Types.andThen (s::St ->
-      match Map.get "main" s.globals [
+      match (if s.target == projectTarget then Nothing else Map.get "main" s.globals) [
         Just sc -> match Util.find (d -> match d [ Ast.DValue v -> v.valueName.text == "main"; _ -> False ]) decls [
           Just (Ast.DValue v) -> Types.instantiate sc |> Types.andThen (t -> unify (MainType v.valueName.span) Types.tEffect t) |> catching report;
           _ -> ret True

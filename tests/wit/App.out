@@ -1,0 +1,8 @@
+area: 9.0
+a square has 4 sides
+sizes: [Small, Large, Small]
+parse: Ok 42 Err "not a number: x"
+find: Just 2 Nothing
+report: from the app
+measuring 1.5
+measured 3.0

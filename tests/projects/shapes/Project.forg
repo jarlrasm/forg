@@ -1,0 +1,8 @@
+Project = module where [
+  name    = "test/shapes";
+  kind    = Library;
+  targets = [DotNet, Wasi];
+  modules = ["Shapes"];
+  grammar = "Grammar.forg";
+  deps    = [path "../words", path "../../../lib"]
+]

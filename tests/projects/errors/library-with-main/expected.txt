@@ -1,0 +1,10 @@
+-- SETTING NOT USED ------------------------------------------------ Project.forg
+
+Only an app can have `main`:
+
+3│   main = "Main.forg";
+            ^^^^^^^^^^^
+
+Hint: Remove it, or change `kind`.
+
+Found 1 error.

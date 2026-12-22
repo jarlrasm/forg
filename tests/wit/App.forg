@@ -1,0 +1,20 @@
+App = module where [
+  import wit "forg:geometry/geometry-api" from "Geometry.wit" where [
+    pure area;
+    pure describe;
+    pure sizes;
+    pure parse;
+    pure find;
+    report;
+    measure
+  ];
+
+  main world =
+    Console.print "area: {GeometryApi.area (Square 3.0)}" world
+      wait Console.print (GeometryApi.describe "a square" 4)
+      wait Console.print "sizes: {GeometryApi.sizes [1.0, 20.0, 5.5]}"
+      wait Console.print "parse: {GeometryApi.parse "42"} {GeometryApi.parse "x"}"
+      wait Console.print "find: {GeometryApi.find ["a", "b", "c"] "c"} {GeometryApi.find [] "z"}"
+      wait GeometryApi.report "from the app"
+      wait GeometryApi.measure 1.5 (x -> Console.print "measured {x}")
+]
