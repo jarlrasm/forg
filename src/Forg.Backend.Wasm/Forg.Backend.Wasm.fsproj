@@ -14,6 +14,7 @@
     <Compile Include="Canon.fs" />
     <Compile Include="Component.fs" />
     <Compile Include="ComponentBuild.fs" />
+    <Compile Include="Dom.fs" />
     <Compile Include="Codegen.fs" />
   </ItemGroup>
 

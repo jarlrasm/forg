@@ -1,0 +1,7 @@
+Scan = module where [
+  running = List.scan (x acc -> x + acc) 0 [1, 2, 3, 4];
+  naturals = List.scan (x acc -> acc + 1) 0 (List.repeat 1000000 0);
+  test "scan" = running == [0, 1, 3, 6, 10];
+  test "lazy" = List.take 3 naturals == [0, 1, 2];
+  main world::World = Console.print "{running} {List.take 4 naturals}" world
+]

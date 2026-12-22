@@ -36,6 +36,8 @@ public static class Simulation
     public static object Exit(System.Numerics.BigInteger code) => Data.Of(9, "Exit", [Prims.Int(code)]);
     public static object ListFiles(string path) => Data.Of(10, "ListFiles", [path]);
     public static object CreateFolder(string path) => Data.Of(11, "CreateFolder", [path]);
+    public static object Render(string html) => Data.Of(12, "Render", [html]);
+    public static object Dom(string what) => Data.Of(13, "Dom", [what]);
 
     public static object Run(object input, object effect)
     {

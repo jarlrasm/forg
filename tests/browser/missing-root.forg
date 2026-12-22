@@ -1,0 +1,4 @@
+MissingRoot = module where [
+  main world::World =
+    Console.print "before" world before Dom.app "#app" (msgs -> Dom.render [Html.text "never shown"])
+]

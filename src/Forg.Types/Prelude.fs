@@ -71,12 +71,18 @@ let core =
       "List.reverse", "List<a> -> List<a>"
       "List.take", "Int -> List<a> -> List<a>"
       "List.sum", "List<Int> -> Int"
-      "List.cons", "a -> List<a> -> List<a>" ]
+      "List.cons", "a -> List<a> -> List<a>"
+      "List.scan", "(a -> b -> b) -> b -> List<a> -> List<b>" ]
+
+let htmlElements =
+    [ "div"; "span"; "p"; "h1"; "h2"; "h3"; "button"; "input"; "label"; "ul"; "ol"; "li"; "a"; "section"
+      "header"; "footer"; "form"; "strong"; "em" ]
 
 let targetOnly =
     let stdin = [ DotNet; Wasi ]
     let files = [ DotNet; Wasi ]
     let processes = [ DotNet; Wasi ]
+    let dom = [ Browser ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
@@ -88,7 +94,19 @@ let targetOnly =
       "File.createFolder", "String -> World -> World", files
       "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
-      "Process.exit", "Int -> World -> World", processes ]
+      "Process.exit", "Int -> World -> World", processes
+      "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
+      "Dom.render", "List<Html<msg>> -> App<msg>", dom
+      "Dom.query", "String -> (Maybe<Node> -> World -> World) -> World -> World", dom
+      "Node.setAttribute", "Node -> String -> String -> World -> World", dom
+      "Html.text", "String -> Html<msg>", dom
+      "Html.node", "String -> List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", dom
+      "Html.attr", "String -> String -> Attr<msg>", dom
+      "Html.id", "String -> Attr<msg>", dom
+      "Html.class", "String -> Attr<msg>", dom
+      "Html.onClick", "msg -> Attr<msg>", dom
+      "Html.onInput", "(String -> msg) -> Attr<msg>", dom ]
+    @ [ for e in htmlElements -> "Html." + e, "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", dom ]
 
 let builtinTypes =
     [ "Int", 0
@@ -101,7 +119,11 @@ let builtinTypes =
       "Result", 2
       "Event", 0
       "Ref", 1
-      "Bytes", 0 ]
+      "Bytes", 0
+      "Html", 1
+      "Attr", 1
+      "App", 1
+      "Node", 0 ]
 
 let source =
     """

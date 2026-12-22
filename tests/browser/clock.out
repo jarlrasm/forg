@@ -1,0 +1,4 @@
+start
+after 50 ms
+after 100 ms
+<body><div id="root"><p>ready</p></div></body> (2 new nodes)

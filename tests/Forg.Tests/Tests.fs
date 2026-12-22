@@ -523,6 +523,63 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
 
 let private httpServerSource = Path.Combine(dir "servers", "http.forg")
 
+type Browser(output: Xunit.Abstractions.ITestOutputHelper) =
+    let runPage (wasm: string) (pageArg: string) =
+        match findExe "node" with
+        | None -> None
+        | Some node ->
+            let psi = ProcessStartInfo(node)
+
+            for a in [ "--no-warnings"; Path.Combine(dir "browser", "harness.mjs"); Path.ChangeExtension(wasm, ".mjs"); pageArg ] do
+                psi.ArgumentList.Add a
+
+            psi.UseShellExecute <- false
+            psi.RedirectStandardOutput <- true
+            psi.RedirectStandardError <- true
+            use p = Process.Start psi
+            let out = p.StandardOutput.ReadToEndAsync()
+            let err = p.StandardError.ReadToEndAsync()
+            p.WaitForExit()
+            Some(out.Result, err.Result, p.ExitCode)
+
+    static member Names = sources "browser"
+    static member ProgramNames = sources "programs"
+
+    [<Theory>]
+    [<MemberData("Names")>]
+    member _.``page matches golden file``(name: string) =
+        let file = Path.Combine(dir "browser", name + ".forg")
+        let source = File.ReadAllText file
+
+        match Driver.buildBrowser (relative file) source (Path.Combine(workDir (name + "-browser"), "bin")) with
+        | Error ds -> failwithf "%s did not compile for the browser:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
+        | Ok(wasm, _) ->
+            let events = Path.Combine(dir "browser", name + ".events")
+
+            match runPage wasm (if File.Exists events then events else "") with
+            | None -> output.WriteLine "node is not installed; skipped."
+            | Some(out, err, code) ->
+                Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
+                let err = if err = "" then "" else "-- stderr --\n" + err
+                golden (Path.Combine(dir "browser", name + ".out")) (out + err)
+
+    [<Theory>]
+    [<MemberData("ProgramNames")>]
+    member _.``program output in a page matches golden file``(name: string) =
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let source = File.ReadAllText file
+
+        match Driver.buildBrowser (relative file) source (Path.Combine(workDir (name + "-page"), "bin")) with
+        | Error ds when ds |> List.exists (fun d -> d.Title = "NOT AVAILABLE ON WASM" || d.Title = "NOT ON THIS TARGET") ->
+            output.WriteLine(sprintf "%s uses things a page does not have; skipped." name)
+        | Error ds -> failwithf "%s did not compile for the browser:\n%s" name (Driver.renderDiagnostics false (relative file) source ds)
+        | Ok(wasm, _) ->
+            match runPage wasm "--no-page" with
+            | None -> output.WriteLine "node is not installed; skipped."
+            | Some(out, err, code) ->
+                Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
+                Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
+
 type Servers() =
     [<Fact>]
     member _.``lib/Http serves real requests on ASP.NET Core``() =
@@ -908,11 +965,14 @@ type Bootstrap() =
         let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.dll"))
         Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
+let private simulatesAPage (source: string) = source.Contains "simulate" && source.Contains "Dom.app"
+
 type ForgcErrors() =
     static member Files =
         Directory.GetFiles("tests/errors", "*.forg")
         |> Array.sort
         |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import js"))
+        |> Array.filter (fun f -> not (simulatesAPage (File.ReadAllText f)))
         |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
 
     [<Theory>]

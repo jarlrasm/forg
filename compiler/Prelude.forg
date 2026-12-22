@@ -62,6 +62,7 @@ Prelude = module where [
     ({ name = "List.take", signature = "Int -> List<a> -> List<a>", targets = [] } :: Builtin),
     ({ name = "List.sum", signature = "List<Int> -> Int", targets = [] } :: Builtin),
     ({ name = "List.cons", signature = "a -> List<a> -> List<a>", targets = [] } :: Builtin),
+    ({ name = "List.scan", signature = "(a -> b -> b) -> b -> List<a> -> List<b>", targets = [] } :: Builtin),
     ({ name = "Console.readLine", signature = "(String -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Console.lines", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.readText", signature = "String -> (Result<String, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
@@ -72,7 +73,37 @@ Prelude = module where [
     ({ name = "File.createFolder", signature = "String -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.list", signature = "String -> (Result<List<String>, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Process.args", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
-    ({ name = "Process.exit", signature = "Int -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin)
+    ({ name = "Process.exit", signature = "Int -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
+    ({ name = "Dom.app", signature = "String -> (List<msg> -> App<msg>) -> World -> World", targets = ["browser"] } :: Builtin),
+    ({ name = "Dom.render", signature = "List<Html<msg>> -> App<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Dom.query", signature = "String -> (Maybe<Node> -> World -> World) -> World -> World", targets = ["browser"] } :: Builtin),
+    ({ name = "Node.setAttribute", signature = "Node -> String -> String -> World -> World", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.text", signature = "String -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.node", signature = "String -> List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.attr", signature = "String -> String -> Attr<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.id", signature = "String -> Attr<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.class", signature = "String -> Attr<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.onClick", signature = "msg -> Attr<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.onInput", signature = "(String -> msg) -> Attr<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.div", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.span", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.p", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.h1", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.h2", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.h3", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.button", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.input", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.label", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.ul", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.ol", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.li", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.a", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.section", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.header", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.footer", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.form", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.strong", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.em", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin)
   ];
 
   builtinTypes = [
@@ -86,7 +117,11 @@ Prelude = module where [
     ({ typeName = "Result", arity = 2 } :: BuiltinType),
     ({ typeName = "Event", arity = 0 } :: BuiltinType),
     ({ typeName = "Ref", arity = 1 } :: BuiltinType),
-    ({ typeName = "Bytes", arity = 0 } :: BuiltinType)
+    ({ typeName = "Bytes", arity = 0 } :: BuiltinType),
+    ({ typeName = "Html", arity = 1 } :: BuiltinType),
+    ({ typeName = "Attr", arity = 1 } :: BuiltinType),
+    ({ typeName = "App", arity = 1 } :: BuiltinType),
+    ({ typeName = "Node", arity = 0 } :: BuiltinType)
   ];
 
   operatorMembers = [

@@ -51,6 +51,7 @@ let builtinArity =
       "List.take", 2
       "List.sum", 1
       "List.cons", 2
+      "List.scan", 3
       "Ref.new", 3
       "Ref.read", 3
       "Ref.write", 3
@@ -96,7 +97,9 @@ module K =
     let Sleep = 5
     let ReadLine = 6
 
-type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
+type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
+    let trackEval = defaultArg trackEval false
+
     let wasiFns =
         match wasi with
         | Some fs -> fs
@@ -230,6 +233,11 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
     let rangeT = b.DeclareWithType("rangeT", T.ThunkCode)
     let takeList = fn "takeList" [ a; a ] [ a ]
     let takeT = b.DeclareWithType("takeT", T.ThunkCode)
+    let scanList = fn "scanList" [ a; a; a ] [ a ]
+    let scanT = b.DeclareWithType("scanT", T.ThunkCode)
+    let apply2T = b.DeclareWithType("apply2T", T.ThunkCode)
+    let evalPush = if trackEval then fn "evalPush" [ a ] [] else -1
+    let evalReset = if trackEval then fn "evalReset" [ I32 ] [] else -1
     let linesT = b.DeclareWithType("linesT", T.ThunkCode)
 
     let utf8Len = fn "utf8.len" [ I32 ] [ I32 ]
@@ -272,6 +280,8 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
     let inLen = b.Global(I32, [ I32Const 0 ])
     let emptyEnv = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
     let currentStack = b.Global(I32, [ I32Const 0 ])
+    let evalStack = if trackEval then b.Global(refNull T.Env, [ RefNull(Idx T.Env) ]) else -1
+    let evalDepth = if trackEval then b.Global(I32, [ I32Const 0 ]) else -1
     let nextStack = b.Global(I32, [ I32Const 0 ])
     let inEof = b.Global(I32, [ I32Const 0 ])
     let acc = b.Global(str, [ RefNull(Idx T.Str) ])
@@ -323,6 +333,10 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
     member _.Equal = equal
     member _.Compare = compare
     member _.CurrentStack = currentStack
+    member _.Concat2 = concat2
+    member _.CopyToMem = copyToMem
+    member _.EvalReset = evalReset
+    member _.EvalDepth = evalDepth
 
     member _.Exports: (string * int) list =
         if not jsMode then
@@ -414,13 +428,41 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
               If(NoResult, waitForOtherStack, [])
               L 1; I32Const 1; StructSet(T.Thunk, 0)
               Seq(if jsMode then [ L 1; GlobalGet currentStack; RefI31; StructSet(T.Thunk, 3) ] else [])
+              Seq(if trackEval then [ L 1; Call evalPush ] else [])
               L 1; StructGet(T.Thunk, 2); L 1; StructGet(T.Thunk, 1); CallRef T.ThunkCode; Call force; S 2
               L 1; L 2; StructSet(T.Thunk, 3)
               L 1; I32Const 2; StructSet(T.Thunk, 0)
+              Seq(if trackEval then [ GlobalGet evalDepth; I32Const 1; I32Sub; GlobalSet evalDepth ] else [])
               L 1; RefNull(Idx T.ThunkCode); StructSet(T.Thunk, 1)
               L 1; RefNull(Idx T.Env); StructSet(T.Thunk, 2)
               L 2 ]
         )
+
+        if trackEval then
+            def evalPush [ refNull T.Env ] (
+                [ GlobalGet evalStack; RefIsNull
+                  If(NoResult, [ I32Const 64; ArrayNewDefault T.Env; GlobalSet evalStack ], [])
+                  GlobalGet evalDepth; GlobalGet evalStack; ArrayLen; I32Eq
+                  If(
+                      NoResult,
+                      [ GlobalGet evalStack; ArrayLen; I32Const 2; I32Mul; ArrayNewDefault T.Env; S 1
+                        L 1; I32Const 0; GlobalGet evalStack; I32Const 0; GlobalGet evalDepth; ArrayCopy(T.Env, T.Env)
+                        L 1; GlobalSet evalStack ],
+                      []
+                  )
+                  GlobalGet evalStack; GlobalGet evalDepth; L 0; ArraySet T.Env
+                  GlobalGet evalDepth; I32Const 1; I32Add; GlobalSet evalDepth ]
+            )
+
+            def evalReset [ I32; refNull T.Thunk ] (
+                [ L 0; S 1
+                  whileLoop [ L 1; GlobalGet evalDepth; I32LtS ] [
+                      GlobalGet evalStack; L 1; ArrayGet T.Env; RefCast(Idx T.Thunk); S 2
+                      L 2; StructGet(T.Thunk, 0); I32Const 1; I32Eq; If(NoResult, [ L 2; I32Const 0; StructSet(T.Thunk, 0) ], [])
+                      GlobalGet evalStack; L 1; RefNull Any; ArraySet T.Env
+                      L 1; I32Const 1; I32Add; S 1 ]
+                  L 0; GlobalSet evalDepth ]
+            )
 
         def apply [ refNull T.Closure ] (
             [ L 0; Call force; RefCast(Idx T.Closure); S 2
@@ -808,6 +850,7 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
               L 0; RefTest(Idx T.Closure); If(NoResult, [ Seq(b.Str "<function>"); Return ], [])
               L 0; RefTest(Idx T.World); If(NoResult, [ Seq(b.Str "<world>"); Return ], [])
               L 0; RefTest(Idx T.Ref); If(NoResult, [ Seq(b.Str "<ref>"); Return ], [])
+              Seq(if trackEval then [ L 0; RefTest(Idx T.Data); I32Eqz; If(NoResult, [ Seq(b.Str "<node>"); Return ], []) ] else [])
               L 0; RefCast(Idx T.Data); S 1
               L 0; Call treeKind; S 3
               L 3
@@ -1612,6 +1655,23 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
         )
 
         big.Define()
+
+        def scanList [] ([ L 1 ] @ thunk scanT [ L 0; L 1; L 2; ArrayNewFixed(T.Env, 3) ] @ [ Call cons ])
+
+        def scanT [ anyref ] (
+            [ L 0; I32Const 2; ArrayGet T.Env; forceI; S 1
+              L 1; tagOf.[0]; tagOf.[1]; I32Eqz
+              If(
+                  Result anyref,
+                  [ Call nil ],
+                  [ L 0; I32Const 0; ArrayGet T.Env ]
+                  @ thunk apply2T [ L 0; I32Const 0; ArrayGet T.Env; L 1; fieldsOf.[0]; fieldsOf.[1]; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; ArrayNewFixed(T.Env, 3) ]
+                  @ [ L 1; fieldsOf.[0]; fieldsOf.[1]; I32Const 1; ArrayGet T.Env; Call scanList ]
+              ) ]
+        )
+
+        def apply2T [] [ L 0; I32Const 0; ArrayGet T.Env; L 0; I32Const 1; ArrayGet T.Env; Call apply; L 0; I32Const 2; ArrayGet T.Env; Call apply ]
+
         this.DefineBuiltins()
 
     member private this.DefineBuiltins() =
@@ -1813,6 +1873,7 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list) =
         )
 
         def "List.cons" [] (arg 0 @ [ Seq(arg 1); Call cons ])
+        def "List.scan" [] (arg 0 @ arg 1 @ [ Seq(arg 2); Call scanList ])
 
         def "Ref.new" [] (withCall 2 1 "refNew" [] (arg 0 @ [ StructNew T.Ref ]))
         def "Ref.read" [] (withCall 2 1 "refRead" [] (refOfArg @ [ StructGet(T.Ref, 0) ]))

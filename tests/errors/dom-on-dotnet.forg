@@ -1,0 +1,4 @@
+DomOnDotNet = module where [
+  view n::Int = Html.p [] [Html.text "{n}"];
+  main world::World = Dom.app "#root" (msgs -> Dom.render (List.map view msgs)) world
+]

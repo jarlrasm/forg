@@ -1,0 +1,8 @@
+Clock = module where [
+  page msgs::List<String> = Dom.render [Html.p [] [Html.text "ready"]];
+
+  main world::World =
+    (Console.print "start" world before Dom.app "#root" page)
+      & (Time.sleep 100 world before Console.print "after 100 ms")
+      & (Time.sleep 50 world before Console.print "after 50 ms")
+]

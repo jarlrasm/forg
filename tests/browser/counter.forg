@@ -1,0 +1,39 @@
+Counter = module where [
+  Msg = type | Inc | Dec | Rename String;
+  State = type clicks::Int, name::String;
+
+  view state::State =
+    Html.div [Html.id "counter"] [
+      Html.h1 [] [Html.text "Hello, {state.name}!"],
+      clicksLabel state.clicks,
+      Html.button [Html.id "dec", Html.onClick Dec] [Html.text "-"],
+      Html.button [Html.id "inc", Html.onClick Inc] [Html.text "+"],
+      Html.input [Html.attr "value" state.name, Html.onInput Rename] [],
+      if state.clicks >= 3 then Html.p [] [Html.text "That is a lot of clicks."] else Html.span [] []
+    ];
+
+  clicksLabel n::Int = Html.p [Html.class "clicks"] [Html.text "Clicks: {n}"];
+
+  update msg::Msg state::State =
+    match msg [
+      Inc -> { state | clicks = state.clicks + 1 };
+      Dec -> { state | clicks = state.clicks - 1 };
+      Rename name -> { state | name = name }
+    ];
+
+  start = { clicks = 0, name = "world" };
+
+  app msgs::List<Msg> = Dom.render (List.scan update start msgs |> List.map view);
+
+  main world::World =
+    Console.print "starting" world before Dom.app "#root" app;
+
+  test "update" = update Inc start == { clicks = 1, name = "world" };
+  test "label" = clicksLabel 2 == Html.p [Html.class "clicks"] [Html.text "Clicks: 2"];
+  test "clicks" =
+    simulate ["click #inc", "click #inc", "input input Ada"] (Dom.app "#root" app)
+      == [Render "<div id=\"counter\"><h1>Hello, world!</h1><p class=\"clicks\">Clicks: 0</p><button id=\"dec\">-</button><button id=\"inc\">+</button><input value=\"world\"></input><span></span></div>",
+          Render "<div id=\"counter\"><h1>Hello, world!</h1><p class=\"clicks\">Clicks: 1</p><button id=\"dec\">-</button><button id=\"inc\">+</button><input value=\"world\"></input><span></span></div>",
+          Render "<div id=\"counter\"><h1>Hello, world!</h1><p class=\"clicks\">Clicks: 2</p><button id=\"dec\">-</button><button id=\"inc\">+</button><input value=\"world\"></input><span></span></div>",
+          Render "<div id=\"counter\"><h1>Hello, Ada!</h1><p class=\"clicks\">Clicks: 2</p><button id=\"dec\">-</button><button id=\"inc\">+</button><input value=\"Ada\"></input><span></span></div>"]
+]
