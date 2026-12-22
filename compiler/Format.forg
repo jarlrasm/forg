@@ -5,6 +5,7 @@ Format = module where [
   import Source;
   import Sexp;
   import Util;
+  import Walk;
   import Diagnostics exposing [ Diagnostic ];
 
   Comment = type commentLine::Int, commentColumn::Int, commentText::String;
@@ -142,14 +143,31 @@ Format = module where [
   format file::String text::String =
     match Parse.parseModule file text [
       Err d -> Err [d];
-      Ok m ->
+      Ok parsed ->
+        let m = asWritten text parsed in
         let found = scan text in
         let written = arranged file m found in
         match written [
           Err ds -> Err ds;
-          Ok result -> verified file m found result
+          Ok result -> verified file parsed found result
         ]
     ];
+
+  asWritten text::String m::Ast.Module =
+    let lines = Util.lines text in
+    let original = sp::Diagnostics.Span -> String.slice (sp.start.col - 1) (sp.end.col - 1) (Util.withDefault "" (List.head (Util.drop (sp.start.line - 1) lines))) in
+    let kept = e::Ast.Expr _ -> Walk.Walked (match e [
+      Ast.EInt _ sp -> asName original sp e;
+      Ast.EFloat _ sp -> asName original sp e;
+      Ast.EString parts sp -> if Util.all isLiteral parts then asName original sp e else e;
+      _ -> e
+    ]) True in
+    match Walk.decls (Walk.everywhere kept) m.decls True [ Walk.Walked ds _ -> { m | decls = ds } ];
+
+  private isLiteral p::Ast.Part = match p [ Ast.Lit _ -> True; _ -> False ];
+
+  private asName original sp::Diagnostics.Span e::Ast.Expr =
+    if sp.start.line == sp.end.line && sp.end.col > sp.start.col then Ast.EVar (Ast.name (original sp) sp) else e;
 
   private arranged file::String m::Ast.Module found::Scanned =
     let nameLine = m.moduleName.span.start.line in

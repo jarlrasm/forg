@@ -1,0 +1,6 @@
+Literals = module where [
+  accented = "caf\u{e9}";
+  big = 1.50e3;
+  tab = "a\tb";
+  mixed = "x{accented}é"
+]

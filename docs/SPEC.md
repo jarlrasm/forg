@@ -2373,8 +2373,10 @@ The milestones:
   nothing, `tests/format/errors/`, `--check` and rewriting in place, and every file of `compiler/` and `lib/`
   formats without errors. Unit tests in `compiler/Layout.forg` and `compiler/Format.forg`.
 - **Deviations:** Files with custom syntax (§8.3) cannot be formatted yet: `fmt` reads files with the standard
-  grammar only, so a grammar's words and operators are parse errors. Escapes like `\u{e9}` become the character itself,
-  and floating-point numbers are written the way `show` writes them. `compiler/` and `lib/` are not formatted yet.
+  grammar only, so a grammar's words and operators are parse errors. In a string with
+  `{…}`, escapes like `\u{e9}` become the character itself. `compiler/` and `lib/` are not formatted yet.
+- **Literals** keep the text they were written with: numbers like `1.50e3`, and strings without `{…}` with their
+  escapes.
 - **A whole project:** Without files, in a folder with a `Project.forg`, `forgc fmt` formats `Project.forg` and every
   module the project loads from its own folder.
 

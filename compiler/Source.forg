@@ -258,7 +258,13 @@ Source = module where [
       [x, ...earlier] -> if hugs x then index else if isName x then huggedIndex earlier (index - 1) else -1
     ];
 
-  private isName x::Ast.Expr = match x [ Ast.EVar _ -> True; _ -> False ];
+  private isName x::Ast.Expr = match x [ Ast.EVar n -> startsLikeName n.text; _ -> False ];
+
+  private startsLikeName text::String =
+    match String.codePoints text [
+      [c, ..._] -> (c < 48 || c > 57) && c != 34 && c != 45;
+      [] -> False
+    ];
 
   private argument hugging::Bool d::Doc = if hugging then Layout.Loose d else d;
 
