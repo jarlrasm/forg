@@ -131,7 +131,8 @@ WasmRuntime = module where [
     Util.pair "Html.onKeyDown" 1,
     Util.pair "Html.onFocus" 1,
     Util.pair "Html.onBlur" 1,
-    Util.pair "Html.onCheck" 1
+    Util.pair "Html.onCheck" 1,
+    Util.pair "Html.key" 1
   ] ++ List.map (e -> Util.pair ("Html." ++ e) 2) htmlElements;
 
   declarations = [
@@ -162,6 +163,7 @@ WasmRuntime = module where [
     pageDecl "pageMount" "mount" [externref, externref] [],
     pageDecl "pageStart" "start" [externref] [],
     pageDecl "pagePending" "pending" [] [],
+    pageDecl "pagePlace" "place" [externref, externref, externref] [],
     fnDecl "force" "force" [a] [a],
     fnDecl "thunkEval" "thunkEval" [a] [a],
     fnDecl "apply" "apply" [a, a] [a],
@@ -337,6 +339,8 @@ WasmRuntime = module where [
     fnDecl "domRemoveAttr" "dom.removeAttr" [a, a] [],
     fnDecl "domFindAttr" "dom.findAttr" [a, a] [a],
     fnDecl "domRender" "dom.render" [(refOf tEnv), a] [],
+    fnDecl "domKeyOf" "dom.keyOf" [a] [a],
+    fnDecl "domSameKey" "dom.sameKey" [a, a] [I32],
     typedDecl "domEventT" "dom.eventT" tThunkCode,
     fnDecl "domStep" "step" [externref] [],
     fnDecl "domDispatch" "dispatch" [externref, externref, I32] [],

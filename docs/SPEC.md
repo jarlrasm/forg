@@ -1024,8 +1024,9 @@ main world::World =
 | `Html.onSubmit` | `msg -> Attr<msg>`; the page does not submit the form itself |
 | `Html.onFocus`, `Html.onBlur` | `msg -> Attr<msg>` |
 | `Html.onCheck` | `(Bool -> msg) -> Attr<msg>`, given whether a checkbox is checked (`change`) |
+| `Html.key` | `String -> Attr<msg>`: the element keeps its DOM node when its place among its siblings changes |
 
-The handlers after `Html.onInput` only exist in `forgc` (see "The browser target in forgc" in §15).
+The handlers after `Html.onInput` and `Html.key` only exist in `forgc` (see "The browser target in forgc" in §15).
 
 `List.scan f start xs` (core) is `start` followed by each step of `List.foldl`, lazily, so it works on endless lists.
 
@@ -2277,7 +2278,8 @@ Still different from §9.7 and §9.2:
   nothing yet that would need a handler to wake the loop.
 - **Few events in the F# compiler:** `forg` only has `Html.onClick` and `Html.onInput`; the other handlers are in
   `forgc`.
-- **Children by position:** There are no keys, so inserting at the front of a list changes every item after it.
+- **Children by position in the F# compiler:** `forg` has no keys, so inserting at the front of a list changes every
+  item after it. `forgc` has `Html.key`.
 - **Messages are kept** in the log until the message list has read them.
 - `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
 
@@ -2305,6 +2307,13 @@ browser support described above.
   `input` and `change`, `"true"` or `"false"` for `check` and the key for `keydown`, and calls `preventDefault` for
   `submit`. `tests/pages/form.forg` uses all of them, and `tests/pages/errors` has the error for an action
   `simulate` does not know.
+- **Keys:** `Html.key k` is the attribute shape `Key k` (tag 4). It is not set on the DOM and not shown in `Render`.
+  When children are compared, a new child with a key takes the old child with the same key, wherever it is, and a
+  new child without a key takes the old child at the same place if that one has no key either. The old children
+  that were not taken are removed, and the others are patched. Then the children are put in order from the last
+  one to the first with the page function `place`, which only moves a node that is not already right before the
+  next one. Without keys this is the same as comparing by position. `tests/pages/keyed.forg` adds at the front,
+  reverses and drops, and `harness.mjs` prints how many nodes were moved.
 - **No JSPI:** In a page, `_start` only sets the loop up (`pageSetup`). The page then calls the export `forg_tick`:
   it wakes the sleeping nodes whose time has come (`wakeDue`), runs nodes until the loop is idle (`drive`), and
   returns the next deadline in nanoseconds, or -1 when `main` is done. The page calls it again with `setTimeout`.

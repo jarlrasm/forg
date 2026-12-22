@@ -116,7 +116,8 @@ let targetOnly =
       "Html.onKeyDown", "(String -> msg) -> Attr<msg>", dom
       "Html.onFocus", "msg -> Attr<msg>", dom
       "Html.onBlur", "msg -> Attr<msg>", dom
-      "Html.onCheck", "(Bool -> msg) -> Attr<msg>", dom ]
+      "Html.onCheck", "(Bool -> msg) -> Attr<msg>", dom
+      "Html.key", "String -> Attr<msg>", dom ]
     @ [ for e in htmlElements -> "Html." + e, "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", dom ]
 
 let builtinTypes =

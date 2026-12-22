@@ -25,6 +25,7 @@ WasmDom = module where [
   private mount = fnIndex "pageMount";
   private start = fnIndex "pageStart";
   private pending = fnIndex "pagePending";
+  private place = fnIndex "pagePlace";
 
   private stage = fnIndex "domStage";
   private memToStr = fnIndex "domMemToStr";
@@ -34,6 +35,8 @@ WasmDom = module where [
   private removeAttr = fnIndex "domRemoveAttr";
   private findAttr = fnIndex "domFindAttr";
   private render = fnIndex "domRender";
+  private keyOf = fnIndex "domKeyOf";
+  private sameKey = fnIndex "domSameKey";
   private eventT = fnIndex "domEventT";
   private step = fnIndex "domStep";
   private dispatch = fnIndex "domDispatch";
@@ -63,6 +66,10 @@ WasmDom = module where [
   private headOf cursor::Int = [L cursor] ++ forced ++ head;
 
   private hostNode n::Int = [L n, ExternConvertAny];
+
+  private keyTag = 4;
+
+  private oldChild i::Int = [L 9, L i, ArrayGet tEnv, RefCast (Idx tEnv)];
 
   definitions = [
     def evalPush [env] [
@@ -101,7 +108,7 @@ WasmDom = module where [
       L 2
     ],
 
-    def setAttr [a, I32] ([L 1, Call force, S 2] ++ local 2 tagOf ++ [I32Eqz,
+    def setAttr [a, I32] ([L 1, Call force, S 2] ++ local 2 tagOf ++ [I32Const keyTag, I32Eq, If NoResult [Return] []] ++ local 2 tagOf ++ [I32Eqz,
       If NoResult
         (staged (local 2 (fieldOf 0)) [I32Const strBuf] ++ [S 3]
           ++ hostNode 0 ++ [I32Const strBuf, L 3, I32Const strBuf, L 3, I32Add]
@@ -111,7 +118,19 @@ WasmDom = module where [
 
     def removeAttr [] (
       let args = hostNode 0 ++ [I32Const strBuf] ++ staged (local 1 (fieldOf 0)) [I32Const strBuf] in
-      [L 1, Call force, S 1] ++ local 1 tagOf ++ [I32Eqz, If NoResult (args ++ [Call removeAttrHost]) (args ++ [Call unlisten])]),
+      [L 1, Call force, S 1] ++ local 1 tagOf ++ [I32Const keyTag, I32Eq, If NoResult [Return] []]
+        ++ local 1 tagOf ++ [I32Eqz, If NoResult (args ++ [Call removeAttrHost]) (args ++ [Call unlisten])]),
+
+    def keyOf [a, a] ([L 0, Call force, S 0] ++ local 0 tagOf ++ [I32Const 0, I32Ne, If NoResult [RefNull Any, Return] []]
+      ++ local 0 (fieldOf 1) ++ [S 1]
+      ++ [eachItem 1 (headOf 1 ++ [Call force, S 2] ++ local 2 tagOf ++ [I32Const keyTag, I32Eq, If NoResult (local 2 (fieldOf 0) ++ [Call force, Return]) []])]
+      ++ [RefNull Any]),
+
+    def sameKey [] [
+      L 0, RefIsNull, L 1, RefIsNull, I32Or,
+      If NoResult [L 0, RefIsNull, L 1, RefIsNull, I32And, Return] [],
+      L 0, Call strOf, L 1, Call strOf, Call strEq
+    ],
 
     def findAttr [a, a] ([L 1, Call force, S 1, L 0, S 2,
       whileLoop ([L 2, Call force, Tee 2] ++ tagOf ++ [I32Const 1, I32Eq]) (
@@ -138,7 +157,7 @@ WasmDom = module where [
           L 5, L 6, L 7, ArraySet tEnv, L 6, I32Const 1, I32Add, S 6])]
       ++ [L 1, L 2, L 5, ArrayNewFixed tEnv 3]),
 
-    def vPatch [a, a, a, a, a, I32, env, env, I32, env] (
+    def vPatch [a, a, a, a, a, I32, env, env, I32, env, str, a, I32, I32] (
       [L 0] ++ slot 0 ++ [S 2, L 1, Call force, S 3, L 0] ++ slot 1 ++ [S 4]
       ++ local 2 tagOf ++ local 3 tagOf ++ [I32Ne, If NoResult replaceView []]
       ++ local 3 tagOf ++ [I32Const 1, I32Eq,
@@ -200,16 +219,31 @@ WasmDom = module where [
   private patchChildren =
     [L 0] ++ slot 2 ++ [RefCast (Idx tEnv), S 9, I32Const 0, S 7] ++ local 3 (fieldOf 2) ++ [S 5]
       ++ [eachItem 5 [L 7, I32Const 1, I32Add, S 7]]
-      ++ [L 7, ArrayNewDefault tEnv, S 8, I32Const 0, S 10] ++ local 3 (fieldOf 2) ++ [S 5]
-      ++ [eachItem 5 [
-          L 10, L 9, ArrayLen, I32LtS,
-          If NoResult
-            ([L 9, L 10, ArrayGet tEnv, RefCast (Idx tEnv)] ++ headOf 5 ++ [Call vPatch, S 11])
-            (headOf 5 ++ [Call vCreate, S 11] ++ hostNode 4 ++ local 11 (slot 1) ++ [ExternConvertAny, Call appendHost]),
+      ++ [L 7, ArrayNewDefault tEnv, S 8, L 9, ArrayLen, ArrayNewDefault tStr, S 12, I32Const 0, S 10] ++ local 3 (fieldOf 2) ++ [S 5]
+      ++ [eachItem 5 (headOf 5 ++ [Call keyOf, S 13, I32Const 0, S 15, L 13, RefIsNull,
+          If NoResult samePlace otherPlace,
+          L 15,
+          If NoResult ([L 12, L 15, I32Const 1, I32Sub, I32Const 1, ArraySet tStr, L 15, I32Const 1, I32Sub, S 14] ++ oldChild 14 ++ headOf 5 ++ [Call vPatch, S 11])
+            (headOf 5 ++ [Call vCreate, S 11]),
           L 8, L 10, L 11, ArraySet tEnv,
-          L 10, I32Const 1, I32Add, S 10]]
-      ++ [whileLoop [L 10, L 9, ArrayLen, I32LtS] ([L 9, L 10, ArrayGet tEnv, RefCast (Idx tEnv)] ++ slot 1 ++ [ExternConvertAny, Call removeHost,
-          L 10, I32Const 1, I32Add, S 10])];
+          L 10, I32Const 1, I32Add, S 10])]
+      ++ [I32Const 0, S 14, whileLoop [L 14, L 9, ArrayLen, I32LtS] ([L 12, L 14, ArrayGetU tStr, I32Eqz,
+          If NoResult (oldChild 14 ++ slot 1 ++ [ExternConvertAny, Call removeHost]) [],
+          L 14, I32Const 1, I32Add, S 14])]
+      ++ [L 7, S 14, RefNull Any, S 13, whileLoop [L 14, I32Const 0, I32GtS] ([L 14, I32Const 1, I32Sub, S 14]
+          ++ hostNode 4 ++ [L 8, L 14, ArrayGet tEnv, RefCast (Idx tEnv)] ++ slot 1 ++ [ExternConvertAny, L 13, ExternConvertAny, Call place,
+          L 8, L 14, ArrayGet tEnv, RefCast (Idx tEnv)] ++ slot 1 ++ [S 13])];
+
+  private samePlace =
+    [L 10, L 9, ArrayLen, I32LtS,
+      If NoResult ([L 12, L 10, ArrayGetU tStr, I32Eqz] ++ oldChild 10 ++ slot 0 ++ [Call keyOf, RefIsNull, I32And,
+        If NoResult [L 10, I32Const 1, I32Add, S 15] []]) []];
+
+  private otherPlace =
+    [I32Const 0, S 14,
+      whileLoop [L 14, L 9, ArrayLen, I32LtS, L 15, I32Eqz, I32And] ([L 12, L 14, ArrayGetU tStr, I32Eqz,
+        If NoResult ([L 13] ++ oldChild 14 ++ slot 0 ++ [Call keyOf, Call sameKey, If NoResult [L 14, I32Const 1, I32Add, S 15] []]) [],
+        L 14, I32Const 1, I32Add, S 14])];
 
   private mk tag::Int name::String fields::List<List<Instr>> =
     [I32Const tag] ++ nameI name ++ Util.concatMap (f -> f) fields ++ [ArrayNewFixed tEnv (List.length fields), Call mkData];
@@ -230,6 +264,7 @@ WasmDom = module where [
     builtin "Html.onFocus" [] (mk 1 "On" [strI "focus", arg 0]),
     builtin "Html.onBlur" [] (mk 1 "On" [strI "blur", arg 0]),
     builtin "Html.onCheck" [] (mk 3 "OnChecked" [strI "check", arg 0]),
+    builtin "Html.key" [] (mk keyTag "Key" [arg 0]),
     builtin "Dom.render" [] (mk 0 "App" [arg 0]),
     builtin "Dom.app" [] (doCall 2 "domApp"),
     def (WasmRuntime.action "domApp") [a, env, a] (
@@ -254,7 +289,7 @@ WasmDom = module where [
   ] ++ List.map (e -> builtin ("Html." ++ e) [] (mk 0 "Element" [strI e, arg 0, arg 1])) htmlElements;
 
   pageRunner wasmFile::String =
-    "const decoder = new TextDecoder();\nconst encoder = new TextEncoder();\nlet exports;\nconst PENDING = \{ pending: true };\nclass Exit extends Error \{ constructor(code) \{ super(`exit $\{code}`); this.code = code; } }\n\nconst bytes = (p, n) => new Uint8Array(exports.memory.buffer, p, n);\nconst str = (p, n) => decoder.decode(bytes(p, n));\n\nconst lines = \{ 1: '', 2: '' };\nfunction fdWrite(fd, iovs, count, written) \{\n  const view = new DataView(exports.memory.buffer);\n  let total = 0;\n  for (let i = 0; i < count; i++) \{\n    const p = view.getUint32(iovs + 8 * i, true), n = view.getUint32(iovs + 8 * i + 4, true);\n    lines[fd] = (lines[fd] ?? '') + str(p, n);\n    total += n;\n  }\n  let nl;\n  while ((nl = lines[fd].indexOf('\\n')) >= 0) \{\n    (fd === 2 ? console.error : console.log)(lines[fd].slice(0, nl));\n    lines[fd] = lines[fd].slice(nl + 1);\n  }\n  view.setUint32(written, total, true);\n  return 0;\n}\nconst nanos = () => BigInt(Math.round(performance.now() * 1e6));\nconst wasi = \{\n  fd_write: fdWrite,\n  fd_read: (fd, iovs, count, read) => \{ new DataView(exports.memory.buffer).setUint32(read, 0, true); return 0; },\n  path_open: () => 44,\n  fd_close: () => 0,\n  path_create_directory: () => 76,\n  fd_prestat_get: () => 8,\n  fd_prestat_dir_name: () => 8,\n  poll_oneoff: () => \{ throw new Error('A page cannot wait for input.'); },\n  clock_time_get: (id, precision, out) => \{ new DataView(exports.memory.buffer).setBigUint64(out, nanos(), true); return 0; },\n  proc_exit: (code) => \{ throw new Exit(code); },\n  args_sizes_get: (count, size) => \{\n    const view = new DataView(exports.memory.buffer);\n    view.setUint32(count, 0, true);\n    view.setUint32(size, 0, true);\n    return 0;\n  },\n  args_get: () => 0,\n  fd_readdir: () => 52,\n};\n\nconst domEvent = (ev) => ev === 'check' ? 'change' : ev;\nconst payload = (ev, e) =>\n  ev === 'input' || ev === 'change' ? String(e.target.value ?? '')\n  : ev === 'check' ? String(Boolean(e.target.checked))\n  : ev === 'keydown' ? String(e.key ?? '')\n  : '';\nlet current = null;\nconst dom = \{\n  query: (p, n) => document.querySelector(str(p, n)),\n  create: (p, n) => document.createElement(str(p, n)),\n  text: (p, n) => document.createTextNode(str(p, n)),\n  setAttr: (node, p, n, q, m) => \{\n    const name = str(p, n), v = str(q, m);\n    if (name === 'value' || name === 'checked') node[name] = name === 'checked' ? v !== 'false' : v;\n    node.setAttribute(name, v);\n  },\n  removeAttr: (node, p, n) => node.removeAttribute(str(p, n)),\n  setText: (node, p, n) => \{ node.data = str(p, n); },\n  append: (parent, child) => parent.appendChild(child),\n  replace: (old, node) => old.replaceWith(node),\n  remove: (node) => node.remove(),\n  listen: (node, p, n, handler) => \{\n    const ev = str(p, n);\n    node.__forg ??= \{};\n    if (!node.__forg[ev]) node.addEventListener(domEvent(ev), (e) => fire(node, ev, e));\n    node.__forg[ev] = \{ app: current, handler };\n  },\n  unlisten: (node, p, n) => \{ if (node.__forg) node.__forg[str(p, n)] = null; },\n  mount: (root, node) => root.replaceChildren(node),\n  start: (app) => queueMicrotask(() => step(app)),\n  pending: () => \{ throw PENDING; },\n};\n\nfunction report(e) \{\n  if (!(e instanceof Exit)) console.error(e);\n}\n\nfunction step(app) \{\n  current = app;\n  try \{ exports.step(app); }\n  catch (e) \{ if (e !== PENDING) report(e); }\n  finally \{ exports.unwind(); current = null; }\n}\n\nconst queue = [];\nlet busy = false;\nfunction fire(node, ev, e) \{\n  const h = node.__forg && node.__forg[ev];\n  if (!h) return;\n  if (ev === 'submit') e.preventDefault?.();\n  queue.push([h, payload(ev, e)]);\n  if (busy) return;\n  busy = true;\n  try \{\n    while (queue.length) \{\n      const [\{ app, handler }, text] = queue.shift();\n      const \{ written } = encoder.encodeInto(text, bytes(131072, 65536));\n      try \{ exports.dispatch(app, handler, written); } catch (err) \{ report(err); continue; }\n      step(app);\n    }\n  } finally \{ busy = false; }\n}\n\nconst url = new URL('./{wasmFile}', import.meta.url);\nconst code = url.protocol === 'file:'\n  ? await (await import('node:fs/promises')).readFile(url)\n  : await (await fetch(url)).arrayBuffer();\nconst \{ instance } = await WebAssembly.instantiate(code, \{ wasi_snapshot_preview1: wasi, dom });\nexports = instance.exports;\nawait new Promise((done) => \{\n  const tick = () => \{\n    let next;\n    try \{ next = exports.forg_tick(); } catch (e) \{ report(e); done(); return; }\n    if (next < 0n) done();\n    else setTimeout(tick, Math.max(0, Math.ceil(Number(next - nanos()) / 1e6)));\n  };\n  try \{ exports._start(); } catch (e) \{ report(e); done(); return; }\n  tick();\n});\n";
+    "const decoder = new TextDecoder();\nconst encoder = new TextEncoder();\nlet exports;\nconst PENDING = \{ pending: true };\nclass Exit extends Error \{ constructor(code) \{ super(`exit $\{code}`); this.code = code; } }\n\nconst bytes = (p, n) => new Uint8Array(exports.memory.buffer, p, n);\nconst str = (p, n) => decoder.decode(bytes(p, n));\n\nconst lines = \{ 1: '', 2: '' };\nfunction fdWrite(fd, iovs, count, written) \{\n  const view = new DataView(exports.memory.buffer);\n  let total = 0;\n  for (let i = 0; i < count; i++) \{\n    const p = view.getUint32(iovs + 8 * i, true), n = view.getUint32(iovs + 8 * i + 4, true);\n    lines[fd] = (lines[fd] ?? '') + str(p, n);\n    total += n;\n  }\n  let nl;\n  while ((nl = lines[fd].indexOf('\\n')) >= 0) \{\n    (fd === 2 ? console.error : console.log)(lines[fd].slice(0, nl));\n    lines[fd] = lines[fd].slice(nl + 1);\n  }\n  view.setUint32(written, total, true);\n  return 0;\n}\nconst nanos = () => BigInt(Math.round(performance.now() * 1e6));\nconst wasi = \{\n  fd_write: fdWrite,\n  fd_read: (fd, iovs, count, read) => \{ new DataView(exports.memory.buffer).setUint32(read, 0, true); return 0; },\n  path_open: () => 44,\n  fd_close: () => 0,\n  path_create_directory: () => 76,\n  fd_prestat_get: () => 8,\n  fd_prestat_dir_name: () => 8,\n  poll_oneoff: () => \{ throw new Error('A page cannot wait for input.'); },\n  clock_time_get: (id, precision, out) => \{ new DataView(exports.memory.buffer).setBigUint64(out, nanos(), true); return 0; },\n  proc_exit: (code) => \{ throw new Exit(code); },\n  args_sizes_get: (count, size) => \{\n    const view = new DataView(exports.memory.buffer);\n    view.setUint32(count, 0, true);\n    view.setUint32(size, 0, true);\n    return 0;\n  },\n  args_get: () => 0,\n  fd_readdir: () => 52,\n};\n\nconst domEvent = (ev) => ev === 'check' ? 'change' : ev;\nconst payload = (ev, e) =>\n  ev === 'input' || ev === 'change' ? String(e.target.value ?? '')\n  : ev === 'check' ? String(Boolean(e.target.checked))\n  : ev === 'keydown' ? String(e.key ?? '')\n  : '';\nlet current = null;\nconst dom = \{\n  query: (p, n) => document.querySelector(str(p, n)),\n  create: (p, n) => document.createElement(str(p, n)),\n  text: (p, n) => document.createTextNode(str(p, n)),\n  setAttr: (node, p, n, q, m) => \{\n    const name = str(p, n), v = str(q, m);\n    if (name === 'value' || name === 'checked') node[name] = name === 'checked' ? v !== 'false' : v;\n    node.setAttribute(name, v);\n  },\n  removeAttr: (node, p, n) => node.removeAttribute(str(p, n)),\n  setText: (node, p, n) => \{ node.data = str(p, n); },\n  append: (parent, child) => parent.appendChild(child),\n  replace: (old, node) => old.replaceWith(node),\n  remove: (node) => node.remove(),\n  place: (parent, node, before) => \{ if (node.parentNode !== parent || node.nextSibling !== before) parent.insertBefore(node, before); },\n  listen: (node, p, n, handler) => \{\n    const ev = str(p, n);\n    node.__forg ??= \{};\n    if (!node.__forg[ev]) node.addEventListener(domEvent(ev), (e) => fire(node, ev, e));\n    node.__forg[ev] = \{ app: current, handler };\n  },\n  unlisten: (node, p, n) => \{ if (node.__forg) node.__forg[str(p, n)] = null; },\n  mount: (root, node) => root.replaceChildren(node),\n  start: (app) => queueMicrotask(() => step(app)),\n  pending: () => \{ throw PENDING; },\n};\n\nfunction report(e) \{\n  if (!(e instanceof Exit)) console.error(e);\n}\n\nfunction step(app) \{\n  current = app;\n  try \{ exports.step(app); }\n  catch (e) \{ if (e !== PENDING) report(e); }\n  finally \{ exports.unwind(); current = null; }\n}\n\nconst queue = [];\nlet busy = false;\nfunction fire(node, ev, e) \{\n  const h = node.__forg && node.__forg[ev];\n  if (!h) return;\n  if (ev === 'submit') e.preventDefault?.();\n  queue.push([h, payload(ev, e)]);\n  if (busy) return;\n  busy = true;\n  try \{\n    while (queue.length) \{\n      const [\{ app, handler }, text] = queue.shift();\n      const \{ written } = encoder.encodeInto(text, bytes(131072, 65536));\n      try \{ exports.dispatch(app, handler, written); } catch (err) \{ report(err); continue; }\n      step(app);\n    }\n  } finally \{ busy = false; }\n}\n\nconst url = new URL('./{wasmFile}', import.meta.url);\nconst code = url.protocol === 'file:'\n  ? await (await import('node:fs/promises')).readFile(url)\n  : await (await fetch(url)).arrayBuffer();\nconst \{ instance } = await WebAssembly.instantiate(code, \{ wasi_snapshot_preview1: wasi, dom });\nexports = instance.exports;\nawait new Promise((done) => \{\n  const tick = () => \{\n    let next;\n    try \{ next = exports.forg_tick(); } catch (e) \{ report(e); done(); return; }\n    if (next < 0n) done();\n    else setTimeout(tick, Math.max(0, Math.ceil(Number(next - nanos()) / 1e6)));\n  };\n  try \{ exports._start(); } catch (e) \{ report(e); done(); return; }\n  tick();\n});\n";
 
   indexPage name::String script::String =
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{name}</title>\n</head>\n<body>\n<div id=\"root\"></div>\n<script type=\"module\" src=\"./{script}\"></script>\n</body>\n</html>\n";

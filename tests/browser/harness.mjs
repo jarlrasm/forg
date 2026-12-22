@@ -6,8 +6,16 @@ const escape = (s, attr) => {
   return attr ? e.replaceAll('"', '&quot;') : e;
 };
 
+let moved = 0;
+
 class Node {
   parent = null;
+  get parentNode() { return this.parent; }
+  get nextSibling() {
+    if (!this.parent) return null;
+    const siblings = this.parent.children;
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
   remove() {
     if (!this.parent) return;
     const siblings = this.parent.children;
@@ -35,6 +43,14 @@ class Element extends Node {
   removeAttribute(name) { this.attributes.delete(name); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   appendChild(child) { child.remove(); this.children.push(child); child.parent = this; return child; }
+  insertBefore(child, before) {
+    if (child.parent) moved++;
+    child.remove();
+    const at = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(at, 0, child);
+    child.parent = this;
+    return child;
+  }
   replaceChildren(...nodes) {
     for (const c of this.children) c.parent = null;
     this.children = [];
@@ -73,8 +89,9 @@ globalThis.document = {
   createTextNode: (data) => (created++, new Text(data)),
 };
 const show = () => {
-  console.log(`${body.outerHTML} (${created} new nodes)`);
+  console.log(`${body.outerHTML} (${created} new nodes${moved ? `, ${moved} moved` : ''})`);
   created = 0;
+  moved = 0;
 };
 
 const args = process.argv.slice(2);

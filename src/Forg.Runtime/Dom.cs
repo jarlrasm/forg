@@ -12,6 +12,7 @@ public static class Dom
     public static object On(string ev, object msg) => Data.Of(1, "On", [ev, msg]);
     public static object OnValue(string ev, object f) => Data.Of(2, "OnValue", [ev, f]);
     public static object OnChecked(object f) => Data.Of(3, "OnChecked", ["check", f]);
+    public static object Key(object k) => Data.Of(4, "Key", [k]);
     public static object App(object views) => Data.Of(0, "App", [views]);
 
     public static void Simulate(SimulationState sim, object selector, object app)

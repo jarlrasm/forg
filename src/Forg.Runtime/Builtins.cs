@@ -306,6 +306,7 @@ public static class Builtins
         ["Html.onFocus"] = Fn.Of(msg => Dom.On("focus", msg)),
         ["Html.onBlur"] = Fn.Of(msg => Dom.On("blur", msg)),
         ["Html.onCheck"] = Fn.Of(f => Dom.OnChecked(f)),
+        ["Html.key"] = Fn.Of(k => Dom.Key(k)),
     });
 
     private static string[] HtmlElements =>

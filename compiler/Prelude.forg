@@ -96,6 +96,7 @@ Prelude = module where [
     ({ name = "Html.onFocus", signature = "msg -> Attr<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.onBlur", signature = "msg -> Attr<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.onCheck", signature = "(Bool -> msg) -> Attr<msg>", targets = ["browser"] } :: Builtin),
+    ({ name = "Html.key", signature = "String -> Attr<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.div", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.span", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.p", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),

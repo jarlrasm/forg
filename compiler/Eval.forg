@@ -919,6 +919,7 @@ Eval = module where [
       "Html.onFocus" -> ret (VData 1 "On" [VStr "focus", a] Nothing);
       "Html.onBlur" -> ret (VData 1 "On" [VStr "blur", a] Nothing);
       "Html.onCheck" -> ret (VData 3 "OnChecked" [VStr "check", a] Nothing);
+      "Html.key" -> ret (VData 4 "Key" [a] Nothing);
       "Dom.render" -> ret (VData 0 "App" [a] Nothing);
       _ -> crash "Internal error: unknown builtin {name}."
     ];
