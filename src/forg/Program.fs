@@ -21,7 +21,7 @@ Usage:
                                           print the whole program after imports are resolved
   forg types <file.forg>                  print the type of every top-level definition
   forg core <file.forg> [--strict]        print the program in the core language, before optimisation
-  forg run <file.forg> [--dump-graph] [--target dotnet|wasm|browser] [--host wasmtime|node] [--port <n>]
+  forg run <file.forg> [--dump-graph[=<file.json>]] [--target dotnet|wasm|browser] [--host wasmtime|node] [--port <n>]
                                           compile and run; for the browser, serve the page on localhost
 
 Options for all commands:
@@ -208,6 +208,7 @@ let main argv =
             function
             | ("--target" | "--host" | "--port") :: _ :: tl -> others tl
             | "--dump-graph" :: tl -> others tl
+            | a :: tl when a.StartsWith "--dump-graph=" -> others tl
             | a :: tl -> a :: others tl
             | [] -> []
 
@@ -233,7 +234,9 @@ let main argv =
                 Driver.serve outDir (defaultArg port 8000)
             | Error ds -> report file source ds
         | Ok target, Some source ->
-            let dumpGraph = List.contains "--dump-graph" rest
+            let dumpGraph =
+                if List.contains "--dump-graph" rest then Some "1"
+                else rest |> List.tryFind (fun a -> a.StartsWith "--dump-graph=") |> Option.map (fun a -> Path.GetFullPath(a.Substring "--dump-graph=".Length))
             let wasm = target = Prelude.Wasi
             let outDir = Path.Combine(Path.GetTempPath(), "forg-run", Path.GetFileNameWithoutExtension(file) + "-" + string (abs (hash (Path.GetFullPath file))))
 

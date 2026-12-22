@@ -267,7 +267,7 @@ let renderDiagnostics (useColor: bool) (file: string) (source: string) (ds: Diag
         elif System.IO.File.Exists f then split (System.IO.File.ReadAllText f)
         else [||]) ds
 
-let runDll (dll: string) (dumpGraph: bool) (args: string list) =
+let runDll (dll: string) (dumpGraph: string option) (args: string list) =
     let psi = ProcessStartInfo("dotnet")
     psi.ArgumentList.Add dll
 
@@ -275,7 +275,9 @@ let runDll (dll: string) (dumpGraph: bool) (args: string list) =
         psi.ArgumentList.Add a
 
     psi.UseShellExecute <- false
-    if dumpGraph then psi.Environment["FORG_DUMP_GRAPH"] <- "1"
+    match dumpGraph with
+    | Some setting -> psi.Environment["FORG_DUMP_GRAPH"] <- setting
+    | None -> ()
     use p = Process.Start psi
     p.WaitForExit()
     p.ExitCode

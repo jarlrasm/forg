@@ -200,17 +200,77 @@ public sealed class World
 public static class Graph
 {
     public static bool Enabled;
-    private static readonly ConcurrentQueue<(Call Call, Node Node, string Line)> Lines = new();
+    public static string? JsonFile;
+    private static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+    private static readonly ConcurrentQueue<(Call Call, Node Node, string Line, int[] Deps)> Lines = new();
+    private static readonly ConcurrentDictionary<int, double> Starts = new();
+    private static readonly ConcurrentDictionary<int, double> Ends = new();
+    private static readonly ConcurrentBag<Task> Timers = [];
+
+    public static void Configure(string? setting)
+    {
+        JsonFile = setting is not null && setting.EndsWith(".json", StringComparison.Ordinal) ? setting : null;
+        Enabled = setting == "1" || JsonFile is not null;
+    }
 
     public static void Record(Node node, IEnumerable<Node> dependsOn, Call call)
     {
         if (!Enabled) return;
-        var deps = string.Join(", ", dependsOn.Where(d => d != Node.Start).Select(d => "#" + d.Id));
-        Lines.Enqueue((call, node, deps.Length == 0 ? $"#{node.Id} {node.Label}" : $"#{node.Id} {node.Label} <- {deps}"));
+        var all = dependsOn.ToArray();
+        var deps = all.Where(d => d != Node.Start).ToArray();
+        var text = string.Join(", ", deps.Select(d => "#" + d.Id));
+        Lines.Enqueue((call, node, text.Length == 0 ? $"#{node.Id} {node.Label}" : $"#{node.Id} {node.Label} <- {text}",
+            deps.Select(d => d.Id).ToArray()));
+        if (JsonFile is null) return;
+        Timers.Add(Task.WhenAll(all.Select(d => d.Task)).ContinueWith(_ => Starts[node.Id] = Now(), TaskScheduler.Default));
+        Timers.Add(node.Task.ContinueWith(_ => Ends[node.Id] = Now(), TaskScheduler.Default));
     }
+
+    private static double Now() => Math.Round(Clock.Elapsed.TotalMilliseconds, 3);
 
     public static IEnumerable<string> Dump() =>
         Lines.GroupBy(l => l.Call)
             .OrderBy(g => g.Key.Id)
             .SelectMany(g => g.OrderBy(l => l.Node.Id).Select(l => l.Line).Prepend($"-- call #{g.Key.Id} {g.Key.Label} --"));
+
+    public static void WriteJson()
+    {
+        if (JsonFile is null) return;
+        Task.WaitAll(Timers.ToArray(), TimeSpan.FromSeconds(2));
+        using var stream = File.Create(JsonFile);
+        using var json = new System.Text.Json.Utf8JsonWriter(stream, new System.Text.Json.JsonWriterOptions { Indented = true });
+        json.WriteStartObject();
+        json.WriteStartArray("calls");
+        foreach (var call in Lines.GroupBy(l => l.Call).OrderBy(g => g.Key.Id))
+        {
+            json.WriteStartObject();
+            json.WriteNumber("id", call.Key.Id);
+            json.WriteString("label", call.Key.Label);
+            json.WriteStartArray("nodes");
+            foreach (var (_, node, _, deps) in call.OrderBy(l => l.Node.Id))
+            {
+                json.WriteStartObject();
+                json.WriteNumber("id", node.Id);
+                json.WriteString("label", node.Label);
+                json.WriteStartArray("deps");
+                foreach (var d in deps) json.WriteNumberValue(d);
+                json.WriteEndArray();
+                var hasEnd = Ends.TryGetValue(node.Id, out var end);
+                var hasStart = Starts.TryGetValue(node.Id, out var start);
+                WriteTime(json, "start", hasStart ? hasEnd ? Math.Min(start, end) : start : null);
+                WriteTime(json, "end", hasEnd ? end : null);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        json.WriteEndArray();
+        json.WriteEndObject();
+    }
+
+    private static void WriteTime(System.Text.Json.Utf8JsonWriter json, string name, double? ms)
+    {
+        if (ms is { } value) json.WriteNumber(name, value);
+        else json.WriteNull(name);
+    }
 }

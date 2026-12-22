@@ -1225,7 +1225,11 @@ Prioritized early:
   `forgc symbols <file> [--json]` lists the definitions of a file: values, functions, types with their constructors
   or fields, signatures with their members, and tests, each with its line and column. It only parses the file, with
   error recovery, so it also works on a file with errors.
-- **Visualization of the effect graph:** both static and at run time, with parallelism and barriers.
+- **Visualization of the effect graph:** both static and at run time, with parallelism and barriers. On .NET,
+  `FORG_DUMP_GRAPH=1` prints the graph as text on stderr when the program ends, one block per call, and
+  `FORG_DUMP_GRAPH=<file>.json` writes it to that file as JSON: `{"calls": [{"id", "label", "nodes": [{"id", "label",
+  "deps", "start", "end"}]}]}`, with the times in milliseconds since the program started. A node starts when its
+  dependencies are done and ends when its effect is. `forg run --dump-graph[=<file>.json]` sets it.
 - **REPL:** with a simulated World. The shell command comes first: `forgc eval '<expression>' [--load <file>] [--json]`
   prints the value and the type, like `[2, 4, 6] :: List<Int>`. An expression of type `World -> World` runs in a
   simulated World, as with `simulate`, and prints its events one per line (`Print "hi"`, `Barrier`). With `--load`
@@ -2400,3 +2404,12 @@ The milestones:
   for an empty line and at the end of the input. So the REPL, like the language server, only runs on .NET for now.
 - `forgc eval` no longer prints `Found N errors.` after its messages.
 - **Tests:** `tests/repl/session.in` with the expected output in `session.out`.
+
+### The effect graph as JSON (milestone 6)
+- `Graph` in `src/Forg.Runtime/World.cs` notes, besides the text line, the ids of the dependencies of each node, and
+  with a `.json` file the time when the dependencies were done and when the node was done (`ContinueWith` on the
+  tasks). The times are written when the program ends; a start that a race puts after the end is cut to the end.
+  A node that never finished has `null` times.
+- **Not yet:** the dump on wasm (§14), and a viewer. Only `main` writes the dump; a library called from C# or
+  JavaScript does not.
+- **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.
