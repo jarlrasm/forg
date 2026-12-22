@@ -19,6 +19,8 @@ Forgc = module where [
   import Source;
   import Format;
   import Query;
+  import Lsp;
+  import Stdio;
   import Diagnostics exposing [ Diagnostic ];
 
   SourceFile = type | SourceFile String String;
@@ -47,7 +49,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
   private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def"];
 
@@ -70,6 +72,7 @@ Forgc = module where [
           Nothing -> cannotFind o.file
         ]) world
     else if o.command == "fmt" then formatFiles o world
+    else if o.command == "lsp" then languageServer { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing } world
     else if Util.contains o.command projectCommands == False then Console.print usage world wait Process.exit (if o.command == "" then 0 else 1)
     else if o.file != "" && Packages.isInside o.file == False then withoutProject o world
     else File.readText Packages.projectFile (r ->
@@ -77,6 +80,39 @@ Forgc = module where [
         Ok text -> openProject (if o.file == Packages.projectFile then { o | file = "" } else o) text;
         Err _ -> if o.file != "" then withoutProject o else stop "There is no {Packages.projectFile} in this folder. Pass a file, like `forgc {o.command} Main.forg`, or make a project with `forgc new <name>`."
       ]) world;
+
+  private languageServer o::Options world::World =
+    if Stdio.available then Lsp.serve (servicesFor o) world
+    else stop "`forgc lsp` only runs on .NET for now." world;
+
+  private servicesFor o::Options = ({
+    diagnose = file text k -> loadText o file text (result ->
+      match result [
+        Err p -> k p.first;
+        Ok loaded -> withUniverse o loaded (u ->
+          match Check.check o.target u loaded.program [
+            Ok _ -> k [];
+            Err ds -> k ds
+          ])
+      ]),
+    hover = loc text k -> loadText o loc.atFile text (result ->
+      match result [
+        Err _ -> k Nothing;
+        Ok loaded -> withUniverse o loaded (u ->
+          let found = Check.typesOf o.target u (Query.covers loc) loaded.program in
+          k (match Query.typeAt loc found.typings [
+            Just t -> Just "{codeOf loaded.sources t.typedSpan} :: {t.typeText}";
+            Nothing -> Nothing
+          ]))
+      ]),
+    define = loc text k -> loadText o loc.atFile text (result ->
+      match result [
+        Err _ -> k Nothing;
+        Ok loaded -> k (Query.definitionAt loc (programOf loaded))
+      ])
+  } :: Lsp.Services);
+
+  private loadText o::Options file::String text::String k = Modules.load (extend o) preludeModules o.workspace (platformOf o) file text k;
 
   private formatFiles o::Options world::World =
     match List.filter (f -> f != "") (List.cons o.file o.moreFiles) [

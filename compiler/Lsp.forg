@@ -1,0 +1,234 @@
+Lsp = module where [
+  import Util;
+  import Json;
+  import Stdio;
+  import Query;
+  import Format;
+  import Diagnostics exposing [ Diagnostic; Span ];
+
+  Services = type
+    diagnose::(String -> String -> (List<Diagnostic> -> World -> World) -> World -> World),
+    hover::(Query.Location -> String -> (Maybe<String> -> World -> World) -> World -> World),
+    define::(Query.Location -> String -> (Maybe<Query.Found> -> World -> World) -> World -> World);
+
+  serve services::Services world::World = loop services Map.empty world;
+
+  private loop services::Services documents::Map<String, String> world::World =
+    readMessage (message ->
+      match message [
+        Nothing -> w -> w;
+        Just text -> handle services documents text (next -> loop services next)
+      ]) world;
+
+  private readMessage k world::World = readHeaders 0 [] k world;
+
+  private readHeaders length::Int line::List<Int> k world::World =
+    Stdio.readBytes 1 (bytes ->
+      match bytes [
+        [] -> k Nothing;
+        [10] ->
+          let header = String.trim (String.fromCodePoints (List.reverse line)) in
+          if header == "" then readBody length k
+          else readHeaders (Util.withDefault length (contentLength header)) [] k;
+        [b] -> readHeaders length (List.cons b line) k;
+        _ -> k Nothing
+      ]) world;
+
+  private contentLength header::String =
+    if String.startsWith "content-length:" (String.toLower header) then String.toInt (String.trim (String.slice 15 1000000 header)) else Nothing;
+
+  private readBody length::Int k world::World =
+    Stdio.readBytes length (bytes -> if List.length bytes < length then k Nothing else k (Just (decodeUtf8 bytes []))) world;
+
+  decodeUtf8 bytes::List<Int> done::List<Int> =
+    match bytes [
+      [] -> String.fromCodePoints (List.reverse done);
+      [a, ...rest] ->
+        if a < 128 then decodeUtf8 rest (List.cons a done)
+        else if a < 224 then continued 1 (Util.floorMod a 32) rest done
+        else if a < 240 then continued 2 (Util.floorMod a 16) rest done
+        else continued 3 (Util.floorMod a 8) rest done
+    ];
+
+  private continued count::Int value::Int bytes::List<Int> done::List<Int> =
+    if count == 0 then decodeUtf8 bytes (List.cons value done)
+    else match bytes [
+      [b, ...rest] -> continued (count - 1) (value * 64 + Util.floorMod b 64) rest done;
+      [] -> decodeUtf8 [] (List.cons value done)
+    ];
+
+  utf8Length text::String =
+    List.foldl (c total -> total + (if c < 128 then 1 else if c < 2048 then 2 else if c < 65536 then 3 else 4)) 0 (String.codePoints text);
+
+  private send v::Json.Value = Stdio.write (frame (Json.render v));
+
+  frame body::String = "Content-Length: {utf8Length body}\r\n\r\n{body}";
+
+  private object fields::List<Util.Pair<String, Json.Value>> = Json.JObject (List.map (f::Util.Pair<String, Json.Value> -> Json.pair f.first f.second) fields);
+
+  private entry name::String v::Json.Value = Util.pair name v;
+
+  private number n::Int = Json.JNumber (Int.toFloat n);
+
+  private member name::String v::Json.Value =
+    match v [
+      Json.JObject fields -> Util.find (f::Json.Field -> f.name == name) fields |> mapMaybe (f::Json.Field -> f.value);
+      _ -> Nothing
+    ];
+
+  private mapMaybe f m = match m [ Just x -> Just (f x); Nothing -> Nothing ];
+
+  private path names::List<String> v::Json.Value =
+    match names [
+      [] -> Just v;
+      [n, ...rest] -> match member n v [
+        Just inner -> path rest inner;
+        Nothing -> Nothing
+      ]
+    ];
+
+  private textAt names::List<String> v::Json.Value =
+    match path names v [
+      Just (Json.JString s) -> s;
+      _ -> ""
+    ];
+
+  private intAt names::List<String> v::Json.Value =
+    match path names v [
+      Just (Json.JNumber n) -> Float.round n;
+      _ -> 0
+    ];
+
+  private respond id::Json.Value result::Json.Value = send (object [entry "jsonrpc" (Json.JString "2.0"), entry "id" id, entry "result" result]);
+
+  private failWith id::Json.Value code::Int message::String =
+    send (object [entry "jsonrpc" (Json.JString "2.0"), entry "id" id,
+      entry "error" (object [entry "code" (number code), entry "message" (Json.JString message)])]);
+
+  private notify method::String params::Json.Value = send (object [entry "jsonrpc" (Json.JString "2.0"), entry "method" (Json.JString method), entry "params" params]);
+
+  private handle services::Services documents::Map<String, String> text::String k world::World =
+    match Json.parse text [
+      Err _ -> failWith Json.JNull (-32700) "The message is not JSON." world wait k documents;
+      Ok message ->
+        let method = textAt ["method"] message in
+        let id = member "id" message in
+        let params = Util.withDefault Json.JNull (member "params" message) in
+        match id [
+          Just requestId -> request services documents method requestId params k world;
+          Nothing -> notification services documents method params k world
+        ]
+    ];
+
+  private capabilities =
+    object [
+      entry "capabilities" (object [
+        entry "textDocumentSync" (number 1),
+        entry "hoverProvider" (Json.JBool True),
+        entry "definitionProvider" (Json.JBool True),
+        entry "documentFormattingProvider" (Json.JBool True)
+      ]),
+      entry "serverInfo" (object [entry "name" (Json.JString "forgc")])
+    ];
+
+  private request services::Services documents::Map<String, String> method::String id::Json.Value params::Json.Value k world::World =
+    let uri = textAt ["textDocument", "uri"] params in
+    let file = pathOf uri in
+    let source = Util.withDefault "" (Map.get uri documents) in
+    let loc = Query.location file (intAt ["position", "line"] params + 1) (intAt ["position", "character"] params + 1) in
+    match method [
+      "initialize" -> respond id capabilities world wait k documents;
+      "shutdown" -> respond id Json.JNull world wait k documents;
+      "textDocument/hover" -> services.hover loc source (answer ->
+        respond id (match answer [
+          Just shown -> object [entry "contents" (object [entry "kind" (Json.JString "plaintext"), entry "value" (Json.JString shown)])];
+          Nothing -> Json.JNull
+        ]) wait k documents) world;
+      "textDocument/definition" -> services.define loc source (answer ->
+        respond id (match answer [
+          Just (Query.Defined d) -> object [entry "uri" (Json.JString (uriOf d.defSpan.file)), entry "range" (range d.defSpan)];
+          _ -> Json.JNull
+        ]) wait k documents) world;
+      "textDocument/formatting" -> respond id (Json.JArray (formatting file source)) world wait k documents;
+      _ -> failWith id (-32601) "forgc does not handle {method}." world wait k documents
+    ];
+
+  private notification services::Services documents::Map<String, String> method::String params::Json.Value k world::World =
+    let uri = textAt ["textDocument", "uri"] params in
+    match method [
+      "exit" -> world;
+      "textDocument/didOpen" -> changed services documents uri (textAt ["textDocument", "text"] params) k world;
+      "textDocument/didChange" ->
+        let changes = match member "contentChanges" params [ Just (Json.JArray cs) -> cs; _ -> [] ] in
+        match Util.last changes [
+          Just change -> changed services documents uri (textAt ["text"] change) k world;
+          Nothing -> k documents world
+        ];
+      "textDocument/didClose" -> publish uri [] world wait k (Map.remove uri documents);
+      _ -> k documents world
+    ];
+
+  private changed services::Services documents::Map<String, String> uri::String text::String k world::World =
+    let next = Map.insert uri text documents in
+    services.diagnose (pathOf uri) text (ds -> publish uri (List.filter (d::Diagnostic -> d.span.file == pathOf uri) ds) wait k next) world;
+
+  private publish uri::String ds::List<Diagnostic> =
+    notify "textDocument/publishDiagnostics" (object [entry "uri" (Json.JString uri), entry "diagnostics" (Json.JArray (List.map diagnostic ds))]);
+
+  private position line::Int column::Int = object [entry "line" (number (Util.max 0 (line - 1))), entry "character" (number (Util.max 0 (column - 1)))];
+
+  private range sp::Span = object [entry "start" (position sp.start.line sp.start.col), entry "end" (position sp.end.line sp.end.col)];
+
+  private diagnostic d::Diagnostic =
+    object [
+      entry "range" (range d.span),
+      entry "severity" (number (if Diagnostics.isError d then 1 else 2)),
+      entry "source" (Json.JString "forgc"),
+      entry "code" (Json.JString d.title),
+      entry "message" (Json.JString (messageOf d))
+    ];
+
+  private messageOf d::Diagnostic =
+    let paras = List.map (p -> match p [ Diagnostics.Text t -> t; Diagnostics.Block b -> b ]) d.details in
+    let hint = match d.hint [ Just h -> ["Hint: " ++ h]; Nothing -> [] ] in
+    String.join "\n\n" (List.filter (t -> t != "") (List.cons d.intro paras ++ hint));
+
+  private formatting file::String source::String =
+    match Format.format file source [
+      Ok result ->
+        if result == source then []
+        else [object [entry "range" (object [entry "start" (position 1 1), entry "end" (position (List.length (Util.lines source) + 1) 1)]), entry "newText" (Json.JString result)]];
+      Err _ -> []
+    ];
+
+  pathOf uri::String = if String.startsWith "file://" uri then unescape (String.slice 7 1000000 uri) else uri;
+
+  uriOf file::String = "file://" ++ String.replace " " "%20" file;
+
+  private unescape text::String = decodeUtf8 (unescaped (String.codePoints text) []) [];
+
+  private unescaped cs::List<Int> done::List<Int> =
+    match cs [
+      [37, a, b, ...rest] -> match hexValue a [
+        Just high -> match hexValue b [
+          Just low -> unescaped rest (List.cons (high * 16 + low) done);
+          Nothing -> unescaped (List.cons a (List.cons b rest)) (List.cons 37 done)
+        ];
+        Nothing -> unescaped (List.cons a (List.cons b rest)) (List.cons 37 done)
+      ];
+      [c, ...rest] -> unescaped rest (List.cons c done);
+      [] -> List.reverse done
+    ];
+
+  private hexValue c::Int =
+    if c >= 48 && c <= 57 then Just (c - 48)
+    else if c >= 97 && c <= 102 then Just (c - 87)
+    else if c >= 65 && c <= 70 then Just (c - 55)
+    else Nothing;
+
+  test "a message is framed with its length in bytes" = frame "\{\"a\":\"é\"}" == "Content-Length: 10\r\n\r\n\{\"a\":\"é\"}";
+
+  test "UTF-8 bytes are decoded" = decodeUtf8 [104, 195, 169, 226, 130, 172] [] == "hé€";
+
+  test "a file URI becomes a path" = pathOf "file:///home/a%20b/M.forg" == "/home/a b/M.forg"
+]

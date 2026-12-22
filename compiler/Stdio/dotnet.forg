@@ -1,0 +1,36 @@
+Stdio = module where [
+  import dotnet "System" where [
+    Console.OpenStandardInput :: Stream;
+    Console.get_Out :: TextWriter
+  ];
+  import dotnet "System.IO" where [
+    BinaryReader.new :: Stream -> BinaryReader;
+    BinaryReader.ReadBytes :: BinaryReader -> Int -> List<Int>;
+    TextWriter.Write :: TextWriter -> String -> World;
+    TextWriter.Flush :: TextWriter -> World
+  ];
+
+  available = True;
+
+  readBytes count::Int k world::World =
+    Console.OpenStandardInput (stream ->
+      match stream [
+        Err _ -> k [];
+        Ok s -> BinaryReader.new s (reader ->
+          match reader [
+            Err _ -> k [];
+            Ok r -> BinaryReader.ReadBytes r count (bytes ->
+              match bytes [
+                Ok bs -> k bs;
+                Err _ -> k []
+              ])
+          ])
+      ]) world;
+
+  write text::String world::World =
+    Console.get_Out (out ->
+      match out [
+        Ok writer -> TextWriter.Write writer text wait TextWriter.Flush writer;
+        Err e -> Console.printError e
+      ]) world
+]

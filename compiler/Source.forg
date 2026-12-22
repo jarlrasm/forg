@@ -354,6 +354,13 @@ Source = module where [
       Ast.Alias t -> typeExpr t
     ];
 
+  private typeBodySpans b::Ast.TypeBody =
+    match b [
+      Ast.Record fs -> List.map (f::Ast.RecordField -> f.recordFieldName.span) fs;
+      Ast.Sum cs -> List.map (c::Ast.Ctor -> c.ctorName.span) cs;
+      Ast.Alias t -> [Ast.typeSpan t]
+    ];
+
   private recordField f::Ast.RecordField =
     marked (reaching f.recordFieldName.span (Ast.typeSpan f.recordFieldType)) (join [label f.recordFieldName, text "::", typeExpr f.recordFieldType]);
 
@@ -375,7 +382,9 @@ Source = module where [
     match d [
       Ast.DValue v -> value v;
       Ast.DSig n t _ -> join [name n, text " :: ", typeExpr t];
-      Ast.DType t -> hanging (headed t.typeName t.typeParams "type") (typeBody t.typeBody);
+      Ast.DType t ->
+        let doc = join [headed t.typeName t.typeParams "type", Layout.Nest (join [Layout.Line, typeBody t.typeBody])] in
+        grouped (brokenAt t.typeName.span (typeBodySpans t.typeBody)) doc;
       Ast.DSigDecl s -> Layout.Group (join [headed s.sigName s.sigParams "sig where ", block (
         List.map (n -> join [name n, text " :: type"]) s.abstractTypes
           ++ List.map (m::Ast.Member -> join [name m.memberName, text " :: ", typeExpr m.memberType]) s.members)]);

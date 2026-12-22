@@ -1215,6 +1215,12 @@ Prioritized early:
   that place, like `area :: Shape -> Float`, and `forgc def <file>:<line>:<column>` prints where the name there is
   defined, like `tests/query/shapes.forg:8:3: value area`, or that it is built in. Both take `--json`. Lines and
   columns start at 1.
+
+  `forgc lsp [-I <folder>]` is the language server: JSON-RPC 2.0 on stdin and stdout with `Content-Length` headers.
+  It keeps the open documents in memory (full sync) and answers `initialize`, `shutdown` and `exit`; it publishes
+  diagnostics after `didOpen` and `didChange`, with the title of the error as `code` and the explanation and hint
+  as `message`; and it answers `textDocument/hover` with the type at the place, `textDocument/definition` and
+  `textDocument/formatting` (§12, formatter). Other requests get the error `-32601`.
 - **Visualization of the effect graph:** both static and at run time, with parallelism and barriers.
 - **REPL:** with a simulated World.
 - **Formatter:** `forgc fmt` (below).
@@ -1223,8 +1229,8 @@ Prioritized early:
 change and exits with 1 if there are any, and `--stdout` prints the formatted files. The layout:
 - Lines are at most 120 characters wide where the code allows it. A group (an application, a list, a record, a
   `match`, an `if`) is on one line if it fits, and is broken otherwise.
-- A `match`, list, record or `where` block whose first item is on a new line in the source stays broken, even if
-  it would fit on one line. One that is on one line is joined if it fits.
+- A `match`, list, record, `where` block or type definition whose first item is on a new line in the source stays
+  broken, even if it would fit on one line. One that is on one line is joined if it fits.
 - Lists of names, numbers and plain strings, and the names after `exposing`, are packed onto as few lines as fit.
   Other lists, records and blocks get one item per line when broken.
 - A call that does not fit on one line gets one argument per line. If the last argument is a lambda, a list or a
@@ -2328,3 +2334,17 @@ The milestones:
   Normal `check` pays for one look at the `recording` flag per expression.
 - **Tests:** `tests/query/*.queries` with one command per line and the answers in `.out`, and unit tests in
   `compiler/Query.forg`.
+
+### `forgc lsp` (milestone 6)
+- **`compiler/Lsp.forg`** speaks the protocol and nothing else. `Forgc` gives it three services as functions:
+  check a document, the type at a place (`Check.typesOf`) and the definition at a place (`Query.definitionAt`).
+  Each request loads the document from memory and its imports from disk, and type-checks again.
+- **`compiler/Stdio/`** reads a number of bytes from stdin and writes stdout without a newline. On .NET it uses
+  `import dotnet` (`Console.OpenStandardInput`, `BinaryReader.ReadBytes`, `Console.Out`), so no new builtin was
+  needed; `Console.readLine` cannot read a message, since a message does not end with a newline. On wasm
+  (`wasi.forg`) `forgc lsp` says that it only runs on .NET.
+- **Deviations:** Only the document's own diagnostics are published, not those of the files it imports. Columns are
+  code points, not UTF-16 units as the protocol says, so they differ after characters outside the BMP. There is no
+  project support yet: the server reads files with the libraries given by `-I`. Compile-time tests do not run.
+- **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
+  fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.

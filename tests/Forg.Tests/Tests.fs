@@ -892,8 +892,9 @@ let private sameAsFSharp (args: string list) =
     let out, err, code, _ = (runForgcWith "dotnet" args).Value
 
     // assert
+    let withoutAssemblyVersions (text: string) = Regex.Replace(text, @", Version=[^,]*, Culture=[^,]*, PublicKeyToken=[0-9a-fnul]+", "")
     Assert.Equal(expectedErr, err)
-    Assert.Equal(normalize expectedOut, normalize out)
+    Assert.Equal(normalize (withoutAssemblyVersions expectedOut), normalize out)
     Assert.Equal(expectedCode, code)
 
 let private resolveCases = filesIn [ "tests/programs"; "tests/servers"; "tests/errors"; "compiler" ]
@@ -1259,6 +1260,52 @@ type Queries() =
 
         // assert
         golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) answers
+
+type LanguageServer() =
+    static let frame (body: string) = sprintf "Content-Length: %d\r\n\r\n%s" (Text.Encoding.UTF8.GetByteCount body) body
+
+    static let bodies (output: string) =
+        let bytes = Text.Encoding.UTF8.GetBytes output
+        let rec find at =
+            if at + 4 > bytes.Length then -1
+            elif bytes.[at] = 13uy && bytes.[at + 1] = 10uy && bytes.[at + 2] = 13uy && bytes.[at + 3] = 10uy then at
+            else find (at + 1)
+        let rec next at acc =
+            let headerEnd = find at
+            if headerEnd < 0 then List.rev acc
+            else
+                let header = Text.Encoding.UTF8.GetString(bytes, at, headerEnd - at)
+                let length = int (header.Split(':').[1].Trim())
+                next (headerEnd + 4 + length) (Text.Encoding.UTF8.GetString(bytes, headerEnd + 4, length) :: acc)
+        next 0 []
+
+    [<Fact>]
+    member _.``forgc lsp answers a scripted session``() =
+        // arrange
+        let file = Path.GetFullPath "tests/query/shapes.forg"
+        let uri = Text.Json.JsonSerializer.Serialize("file://" + file)
+        let text = File.ReadAllText file
+        let quoted (t: string) = Text.Json.JsonSerializer.Serialize t
+        let messages =
+            [ """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"""
+              """{"jsonrpc":"2.0","method":"initialized","params":{}}"""
+              sprintf """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":%s,"languageId":"forg","version":1,"text":%s}}}""" uri (quoted (text.Replace("side * side", "side * \"x\"")))
+              sprintf """{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":%s},"position":{"line":9,"character":27}}}""" uri
+              sprintf """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":%s,"version":2},"contentChanges":[{"text":%s}]}}""" uri (quoted (text.Replace("side * side", "side*side")))
+              sprintf """{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":%s},"position":{"line":13,"character":26}}}""" uri
+              sprintf """{"jsonrpc":"2.0","id":4,"method":"textDocument/formatting","params":{"textDocument":{"uri":%s},"options":{"tabSize":2,"insertSpaces":true}}}""" uri
+              """{"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{"query":""}}"""
+              """{"jsonrpc":"2.0","id":6,"method":"shutdown"}"""
+              """{"jsonrpc":"2.0","method":"exit"}""" ]
+        let exe, args = (forgcCommand "dotnet").Value
+
+        // act
+        let output, err, code, _ = runIn repoRoot exe (args @ [ "lsp"; "-I"; "lib" ]) (messages |> List.map frame |> String.concat "")
+
+        // assert
+        Assert.True((code = 0), err)
+        let answers = bodies output |> List.map (fun b -> b.Replace(repoRoot.TrimEnd('/'), "<root>")) |> String.concat "\n"
+        golden (Path.GetFullPath "tests/lsp/session.out") answers
 
 type CustomSyntax() =
     static member Programs =

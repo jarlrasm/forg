@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1,"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true},"serverInfo":{"name":"forgc"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file://<root>/tests/query/shapes.forg","diagnostics":[{"range":{"start":{"line":10,"character":28},"end":{"line":10,"character":31}},"severity":1,"source":"forgc","code":"TYPE MISMATCH","message":"The right side of (*) is not what I expect:\n\nIt is:\n\nString\n\nBut (*) needs the right side to be:\n\nFloat"}]}}
+{"jsonrpc":"2.0","id":2,"result":{"uri":"file://<root>/tests/query/Geometry.forg","range":{"start":{"line":1,"character":2},"end":{"line":1,"character":8}}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file://<root>/tests/query/shapes.forg","diagnostics":[]}}
+{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"plaintext","value":"area :: Shape -> Float"}}}
+{"jsonrpc":"2.0","id":4,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":22,"character":0}},"newText":"Shapes = module where [\n  import Geometry;\n\n  Shape = type\n    | Circle Float\n    | Square Float;\n\n  area s::Shape =\n    match s [\n      Circle r -> Geometry.square r * 3.14;\n      Square side -> side * side\n    ];\n\n  areas shapes = List.map area shapes;\n\n  total shapes = List.foldl (a b -> a + b) 0.0 (areas shapes);\n\n  label = Geometry.named \"circle\" (area (Circle 1.0));\n\n  main world::World = Console.print \"{total [Circle 1.0, Square 2.0]}\" world\n]\n"}]}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32601,"message":"forgc does not handle workspace/symbol."}}
+{"jsonrpc":"2.0","id":6,"result":null}
