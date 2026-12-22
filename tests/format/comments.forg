@@ -1,0 +1,49 @@
+# A file with comments in each place where the formatter keeps them.
+# The header has two lines.
+
+Comments = module where [
+  import Util;  # at the end of an import
+
+  # Before a type.
+  Shape = type
+    # before the first constructor
+    | Circle Float  # at the end of a constructor
+    | Square Float;
+
+  Point = type x::Int,   # at the end of a field
+    y::Int;
+
+  # Before a value,
+  # in two lines.
+  area s::Shape =
+    match s [
+      # before an arm
+      Circle r -> r * r * 3.14;  # at the end of an arm
+
+
+      Square a -> a * a
+      # after the last arm
+    ];
+
+  numbers = [
+    1,  # one
+    # before two
+    2
+  ];
+
+  origin = {
+    x = 0,  # at the end of a record field
+    y = 0
+  };
+
+  twice x = double (double x) where [
+    # before a local definition
+    double y = y * 2
+  ];
+
+  greeting = "# is not a comment in a string, {"# nor in an interpolation"}";
+
+  last = 1  # at the end of the last declaration
+  # at the end of the module
+]
+# After the module.

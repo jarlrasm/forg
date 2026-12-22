@@ -1154,6 +1154,78 @@ type PrintedSource() =
         // assert
         Assert.Equal(treeOf file, actual)
 
+type Formatter() =
+    static member Files = syntaxFiles "tests/format" |> Array.map (fun f -> [| box f |])
+
+    static member Errors = syntaxFiles "tests/format/errors" |> Array.map (fun f -> [| box f |])
+
+    static member private Format(args: string list) = (runForgcWith "dotnet" ("fmt" :: args)).Value
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``forgc fmt prints the golden code``(file: string) =
+        // act
+        let output, err, code, _ = Formatter.Format [ "--stdout"; file ]
+
+        // assert
+        Assert.True((code = 0), err)
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".formatted"))) output
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``formatted code stays the same when it is formatted again``(file: string) =
+        // arrange
+        let formatted = Path.ChangeExtension(file, ".formatted")
+
+        // act
+        let output, err, code, _ = Formatter.Format [ "--stdout"; formatted ]
+
+        // assert
+        Assert.True((code = 0), err)
+        Assert.Equal(normalize (File.ReadAllText formatted), normalize output)
+
+    [<Theory>]
+    [<MemberData("Errors")>]
+    member _.``forgc fmt explains why it cannot format a file``(file: string) =
+        // act
+        let _, err, code, _ = Formatter.Format [ file ]
+
+        // assert
+        Assert.Equal(1, code)
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".txt"))) err
+
+    [<Fact>]
+    member _.``forgc fmt rewrites a file in place, and with --check only names it``() =
+        // arrange
+        let file = Path.Combine(workDir "format-in-place", "Messy.forg")
+        File.WriteAllText(file, "Messy = module where [\n  x =    1+2\n]\n")
+
+        // act
+        let checkOutput, _, checkCode, _ = Formatter.Format [ "--check"; file ]
+        let afterCheck = File.ReadAllText file
+        let _, err, code, _ = Formatter.Format [ file ]
+        let laterOutput, _, laterCode, _ = Formatter.Format [ "--check"; file ]
+
+        // assert
+        Assert.Equal(1, checkCode)
+        Assert.Equal(file, checkOutput.Trim())
+        Assert.Equal("Messy = module where [\n  x =    1+2\n]\n", afterCheck)
+        Assert.True((code = 0), err)
+        Assert.Equal("Messy = module where [\n  x = 1 + 2\n]\n", File.ReadAllText file)
+        Assert.Equal(0, laterCode)
+        Assert.Equal("", laterOutput.Trim())
+
+    [<Fact>]
+    member _.``forgc fmt can format every file of the compiler and the libraries``() =
+        // arrange
+        let files = filesIn [ "compiler"; "lib" ]
+
+        // act
+        let _, err, _, _ = Formatter.Format("--check" :: files)
+
+        // assert
+        Assert.Equal("", err)
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"

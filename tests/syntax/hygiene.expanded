@@ -4,7 +4,10 @@ Hygiene = module where [
   describe n::Int = "mine {n}";
 
   shadowed show'::Int n::Int =
-    match Just (show' + n) [ Just n' -> show n' ++ " " ++ Control.describe n'; Nothing -> "" ];
+    match Just (show' + n) [
+      Just n' -> show n' ++ " " ++ Control.describe n';
+      Nothing -> ""
+    ];
 
   nested x::Int = let x' = let x' = x + 1 in x' + x' in x' + x';
 

@@ -1,0 +1,5 @@
+Inside = module where [
+  total = List.foldl
+    # this comment is inside an application
+    (x acc -> x + acc) 0 [1, 2, 3]
+]

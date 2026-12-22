@@ -8,8 +8,7 @@ Blocks = module where [
 
   private ifOk next r = match r [ Ok x -> next x; Err e -> Err e ];
 
-  private number text::String =
-    match String.toInt text [ Just n -> Ok n; Nothing -> Err "not a number: {text}" ];
+  private number text::String = match String.toInt text [ Just n -> Ok n; Nothing -> Err "not a number: {text}" ];
 
   total a::String b::String =
     ifOk
@@ -17,7 +16,13 @@ Blocks = module where [
         match x' [
           x ->
             ifOk
-              (x' -> match x' [ y -> match x + y [ sum -> ifOk (_ -> Ok (sum * 2)) (number "1") ] ])
+              (x' ->
+                match x' [
+                  y ->
+                    match x + y [
+                      sum -> ifOk (_ -> Ok (sum * 2)) (number "1")
+                    ]
+                ])
               (number b)
         ])
       (number a);
@@ -37,7 +42,15 @@ Blocks = module where [
     Console.print "{total "2" "3"} {adults 20} {names}" world
       wait after
         (x' ->
-          match x' [ a -> after (x' -> match x' [ b -> Console.print "read {b}" ]) (Ref.read a) ])
+          match x' [
+            a ->
+              after
+                (x' ->
+                  match x' [
+                    b -> Console.print "read {b}"
+                  ])
+                (Ref.read a)
+          ])
         (Ref.new 1);
 
   private after k effect = effect k

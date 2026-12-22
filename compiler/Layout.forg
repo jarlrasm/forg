@@ -1,0 +1,157 @@
+Layout = module where [
+  import Util;
+
+  Doc = type
+    | Text String
+    | Name String
+    | Line
+    | Edge
+    | Blank
+    | Nest Doc
+    | Join List<Doc>
+    | Group Doc
+    | Broken Doc
+    | Loose Doc
+    | OneLine Doc
+    | Hard
+    | Trailing String
+    | Comment String
+    | Head Int
+    | Mark Int Int Doc
+    | Tail Int;
+
+  empty = Join [];
+
+  commas items::List<Doc> = separated (Join [Text ",", Line]) items;
+
+  separated separator::Doc items::List<Doc> =
+    match items [
+      [] -> empty;
+      [first, ...rest] -> Join (List.cons first (Util.concatMap (d -> [separator, d]) rest))
+    ];
+
+  names doc::Doc = List.reverse (namesFrom [doc] []);
+
+  private namesFrom pending::List<Doc> found::List<String> =
+    match pending [
+      [] -> found;
+      [d, ...rest] -> match d [
+        Name n -> namesFrom rest (List.cons n found)!;
+        Nest inner -> namesFrom (List.cons inner rest) found;
+        Group inner -> namesFrom (List.cons inner rest) found;
+        Broken inner -> namesFrom (List.cons inner rest) found;
+        Loose inner -> namesFrom (List.cons inner rest) found;
+        OneLine inner -> namesFrom (List.cons inner rest) found;
+        Mark _ _ inner -> namesFrom (List.cons inner rest) found;
+        Join parts -> namesFrom (parts ++ rest) found;
+        _ -> namesFrom rest found
+      ]
+    ];
+
+  Pending = type indent::Int, isFlat::Bool, isForced::Bool, doc::Doc;
+
+  private under p::Pending isFlat::Bool doc::Doc = ({ indent = p.indent, isFlat = isFlat, isForced = p.isForced, doc = doc } :: Pending);
+
+  private forced p::Pending doc::Doc = { under p True doc | isForced = True };
+
+  private nested p::Pending doc::Doc = { under p p.isFlat doc | indent = p.indent + 2 };
+
+  render width::Int shown::(String -> String) doc::Doc =
+    let start = ({ indent = 0, isFlat = False, isForced = False, doc = doc } :: Pending) in
+    String.join "" (List.reverse (layout width shown 0 [start] [] []));
+
+  oneLine shown::(String -> String) doc::Doc = render 0 shown (OneLine doc);
+
+  private newLine indent::Int = "\n" ++ String.repeat indent " ";
+
+  private layout width::Int shown::(String -> String) column::Int work::List<Pending> done::List<String> held::List<String> =
+    match work [
+      [] -> flushed held done;
+      [p, ...rest] ->
+        let put = text::String -> layout width shown (column + String.length text)! rest (List.cons text done)! held in
+        let break = text::String -> layout width shown p.indent rest (List.cons text (flushed held done))! [] in
+        let go = more::List<Pending> -> layout width shown column more done held in
+        let inner = List.map (under p p.isFlat) in
+        match p.doc [
+          Text text -> put text;
+          Name name -> put (shown name);
+          Line -> if p.isFlat then put " " else break (newLine p.indent);
+          Edge -> if p.isFlat then put "" else break (newLine p.indent);
+          Blank -> if p.isFlat then put " " else break ("\n" ++ newLine p.indent);
+          Hard -> break (newLine p.indent);
+          Trailing comment -> layout width shown column rest done (List.cons comment held);
+          Comment comment ->
+            let own = if column > p.indent then [Hard, Text comment, Hard] else [Text comment, Hard] in
+            go (List.cons (under p p.isFlat (Join own)) rest);
+          Head _ -> go rest;
+          Broken d -> go (List.cons (under p p.isFlat d) rest);
+          Loose d ->
+            let hugged = p.isFlat && p.isForced == False in
+            go (List.cons { under p p.isForced d | indent = if hugged then p.indent - 2 else p.indent } rest);
+          Mark _ _ d -> go (List.cons (under p p.isFlat d) rest);
+          Tail _ -> go rest;
+          Nest d -> go (List.cons (nested p d) rest);
+          Join parts -> go (inner parts ++ rest);
+          OneLine d -> go (List.cons (forced p d) rest);
+          Group d ->
+            let isFlat = p.isFlat || (held == [] && fits shown (width - column) (List.cons (under p True d) rest)) in
+            go (List.cons (under p isFlat d) rest)
+        ]
+    ];
+
+  private flushed held::List<String> done::List<String> = List.foldl (comment acc -> List.cons ("  " ++ comment) acc) done (List.reverse held);
+
+  private fits shown::(String -> String) room::Int work::List<Pending> =
+    if room < 0 then False
+    else match work [
+      [] -> True;
+      [p, ...rest] ->
+        match p.doc [
+          Text text -> fits shown (room - String.length text)! rest;
+          Name name -> fits shown (room - String.length (shown name))! rest;
+          Line -> if p.isFlat then fits shown (room - 1)! rest else True;
+          Edge -> if p.isFlat then fits shown room rest else True;
+          Blank -> if p.isFlat then fits shown (room - 1)! rest else True;
+          Join parts -> fits shown room (List.map (under p p.isFlat) parts ++ rest);
+          Nest d -> fits shown room (List.cons (under p p.isFlat d) rest);
+          Group d -> fits shown room (List.cons (if p.isFlat then forced p d else under p False d) rest);
+          OneLine d -> fits shown room (List.cons (forced p d) rest);
+          Hard -> p.isFlat == False;
+          Trailing _ -> if p.isFlat then False else fits shown room rest;
+          Comment _ -> p.isFlat == False;
+          Head _ -> fits shown room rest;
+          Broken d -> if p.isFlat then False else fits shown room (List.cons (under p False d) rest);
+          Mark _ _ d -> fits shown room (List.cons (under p p.isFlat d) rest);
+          Loose d -> fits shown room (List.cons (under p p.isForced d) rest);
+          Tail _ -> fits shown room rest
+        ]
+    ];
+
+  private sample = Group (Join [Text "[", Nest (Join [Edge, commas [Name "a", Name "b"]]), Edge, Text "]"]);
+
+  private same name::String = name;
+
+  test "a group that fits is on one line" = render 6 same sample == "[a, b]";
+  test "a group that does not fit is broken" = render 5 same sample == "[\n  a,\n  b\n]";
+  test "one line ignores the width" = oneLine (String.repeat 3) sample == "[aaa, bbb]";
+
+  private commented = Group (Join [Text "[", Nest (Join [Edge, Name "a", Trailing "# x", Text ",", Line, Name "b"]), Edge, Text "]"]);
+
+  private kept = Broken (Join [Text "[", Nest (Join [Line, Name "a"]), Line, Text "]"]);
+
+  test "a broken block is broken even when it fits" = render 80 same kept == "[\n  a\n]";
+
+  test "a broken block is on one line when everything is" = oneLine same kept == "[ a ]";
+
+  private call = Group (Join [Name "f", Nest (Join [Line, Name "a", Line, Loose (Group (Join [Text "(x ->", Nest (Join [Line, Name "body"]), Text ")"]))])]);
+
+  test "a loose last part stays on the line and breaks inside" = render 12 same call == "f a (x ->\n  body)";
+
+  private outer = Group (Join [Name "g", Nest (Join [Line, Name "b", Line, Group (Join [Text "(", call, Text ")"])])]);
+
+  test "a loose part only loosens its own group" = render 14 same outer == "g\n  b\n  (f a (x ->\n    body))";
+
+  test "a loose last part is flat on one line" = oneLine same call == "f a (x -> body)";
+
+  test "a trailing comment breaks its group and ends the line" = render 80 same commented == "[\n  a,  # x\n  b\n]"
+]

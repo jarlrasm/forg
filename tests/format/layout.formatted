@@ -1,0 +1,51 @@
+Layout = module where [
+  sign x = if x > 0 then "positive" else if x < 0 then "negative" else "zero";
+
+  size x =
+    if x > 1000000000 then "a rather large positive number"
+    else if x < -1000000000 then "a rather large negative number"
+    else "a number of moderate size";
+
+  broken m =
+    match m [
+      Just x -> x;
+      Nothing -> 0
+    ];
+
+  joined m = match m [ Just x -> x; Nothing -> 0 ];
+
+  numbers = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+  ];
+
+  words = ["alpha", "beta", "gamma"];
+
+  total =
+    List.foldl (x acc -> x + acc) 0 (List.map (y -> y * 2) [100000, 200000, 300000, 400000, 500000, 600000, 700000]);
+
+  settings = { name = "a name that is long enough", value = 12345678, other = "another value that is long" };
+
+  request =
+    send "https://example.com/a/rather/long/path/to/an/endpoint" (encode settings) [
+      header "Content-Type" "application/json"
+    ];
+
+  shouted =
+    List.map (word ->
+      String.toUpper word ++ "!" ++ String.repeat 3 "!" ++ " said the formatter, quite loudly and clearly") words;
+
+  counted =
+    List.foldl
+      (word count -> count + String.length word + String.length (String.toUpper word) + String.length "padding")
+      0
+      words;
+
+  echo world =
+    Console.readLine (line ->
+      if line == "" then Console.print "nothing was written on this line" else Console.print line) world;
+
+  spaced x = x + 1;
+  next x = x + 1;
+
+  test "signs" = sign 1 == "positive" && sign (0 - 1) == "negative"
+]

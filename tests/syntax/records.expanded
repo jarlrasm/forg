@@ -82,6 +82,5 @@ Records = module where [
 
   main world::World =
     Console.print (Json.encode team) world
-      wait Console.print
-        (match read "\{\"title\": \"x\"}" [ Ok _ -> "ok"; Err e -> Json.describe e ])
+      wait Console.print (match read "\{\"title\": \"x\"}" [ Ok _ -> "ok"; Err e -> Json.describe e ])
 ]

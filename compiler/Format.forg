@@ -1,0 +1,237 @@
+Format = module where [
+  import Ast;
+  import Parse;
+  import Layout exposing [ Doc ];
+  import Source;
+  import Sexp;
+  import Util;
+  import Diagnostics exposing [ Diagnostic ];
+
+  Comment = type commentLine::Int, commentColumn::Int, commentText::String;
+
+  Mode = type | Code Int | Quoted;
+
+  Scanner = type atLine::Int, atColumn::Int, modes::List<Mode>, found::List<Comment>, lastCode::Int;
+
+  Scanned = type comments::List<Comment>, blanks::Set<Int>, lastCodeLine::Int;
+
+  scan text::String =
+    let start = ({ atLine = 1, atColumn = 1, modes = [Code 0], found = [], lastCode = 0 } :: Scanner) in
+    let done = scanFrom (String.codePoints text) start in
+    ({ comments = List.reverse done.found, blanks = blankLines text, lastCodeLine = done.lastCode } :: Scanned);
+
+  private blankLines text::String =
+    Set.fromList (Util.concatMap (p::Util.Pair<Int, String> -> if String.trim p.second == "" then [p.first + 1] else []) (Util.indexed (Util.lines text)));
+
+  private isSpace c::Int = c == 32 || c == 9 || c == 10 || c == 13;
+
+  private step c::Int s::Scanner =
+    let seen = if isSpace c then s.lastCode else s.atLine in
+    if c == 10 then { s | atLine = s.atLine + 1, atColumn = 1, lastCode = seen }
+    else { s | atColumn = s.atColumn + 1, lastCode = seen };
+
+  private scanFrom codes::List<Int> s::Scanner =
+    match codes [
+      [] -> s;
+      [c, ...rest] -> match s.modes [
+        [Quoted, ...outer] -> inString c rest s outer;
+        [Code depth, ...outer] -> inCode c rest s depth outer;
+        [] -> s
+      ]
+    ];
+
+  private inString c::Int rest::List<Int> s::Scanner outer::List<Mode> =
+    if c == 92 then
+      match rest [
+        [d, ...more] -> scanFrom more (step d (step c s));
+        [] -> s
+      ]
+    else if c == 34 then scanFrom rest (step c { s | modes = outer })
+    else if c == 123 then scanFrom rest (step c { s | modes = List.cons (Code 0) (List.cons Quoted outer) })
+    else scanFrom rest (step c s);
+
+  private inCode c::Int rest::List<Int> s::Scanner depth::Int outer::List<Mode> =
+    if c == 35 then
+      let body = untilLineEnd (List.cons c rest) [] in
+      let comment = ({ commentLine = s.atLine, commentColumn = s.atColumn, commentText = Util.trimEnd (String.fromCodePoints body.first) } :: Comment) in
+      scanFrom body.second { s | found = List.cons comment s.found }
+    else if c == 34 then scanFrom rest (step c { s | modes = List.cons Quoted (List.cons (Code depth) outer) })
+    else if c == 123 then scanFrom rest (step c { s | modes = List.cons (Code (depth + 1)) outer })
+    else if c == 125 && depth > 0 then scanFrom rest (step c { s | modes = List.cons (Code (depth - 1)) outer })
+    else if c == 125 && outer != [] then scanFrom rest (step c { s | modes = outer })
+    else scanFrom rest (step c s);
+
+  private untilLineEnd codes::List<Int> taken::List<Int> =
+    match codes [
+      [c, ...rest] -> if c == 10 then Util.pair (List.reverse taken) codes else untilLineEnd rest (List.cons c taken);
+      [] -> Util.pair (List.reverse taken) []
+    ];
+
+  Walk = type pending::List<Comment>, lastLine::Int, opening::Bool, blanks::Set<Int>, stuck::List<Comment>;
+
+  private hasBlank blanks::Set<Int> from::Int until::Int =
+    if from >= until then False else Set.member from blanks || hasBlank blanks (from + 1) until;
+
+  private gapBefore line::Int st::Walk =
+    if st.opening == False && hasBlank st.blanks (st.lastLine + 1) line then [Layout.Hard] else [];
+
+  private split until::Int cs::List<Comment> = Util.pair (List.filter (c::Comment -> c.commentLine < until) cs) (List.filter (c::Comment -> c.commentLine >= until) cs);
+
+  private walk doc::Doc st::Walk =
+    match doc [
+      Layout.Mark from to inner -> mark from to inner st;
+      Layout.Tail until -> tail until st;
+      Layout.Head line -> head line st;
+      Layout.Blank -> Util.pair Layout.Line st;
+      Layout.Join parts -> walkAll parts st [];
+      Layout.Nest d -> inside Layout.Nest d st;
+      Layout.Group d -> inside Layout.Group d st;
+      Layout.OneLine d -> inside Layout.OneLine d st;
+      Layout.Broken d -> inside Layout.Broken d st;
+      Layout.Loose d -> inside Layout.Loose d st;
+      _ -> Util.pair doc st
+    ];
+
+  private inside wrap d::Doc st::Walk =
+    let r = walk d st in
+    Util.pair (wrap r.first) r.second;
+
+  private walkAll parts::List<Doc> st::Walk done::List<Doc> =
+    match parts [
+      [] -> Util.pair (Layout.Join (List.reverse done)) st;
+      [p, ...rest] -> let r = walk p st in walkAll rest r.second (List.cons r.first done)
+    ];
+
+  private leading cs::List<Comment> st::Walk done::List<Doc> =
+    match cs [
+      [] -> Util.pair done st;
+      [c, ...rest] ->
+        let docs = gapBefore c.commentLine st ++ [Layout.Comment c.commentText] in
+        leading rest { st | lastLine = c.commentLine, opening = False } (done ++ docs)
+    ];
+
+  private mark from::Int to::Int inner::Doc st::Walk =
+    let before = split from st.pending in
+    let led = leading before.first { st | pending = before.second } [] in
+    let gap = gapBefore from led.second in
+    let r = walk inner { led.second | lastLine = from, opening = True } in
+    let within = split to r.second.pending in
+    let onLast = split (to + 1) within.second in
+    let trailing = List.map (c::Comment -> Layout.Trailing c.commentText) onLast.first in
+    let after = { r.second | pending = onLast.second, stuck = r.second.stuck ++ within.first, lastLine = to, opening = False } in
+    Util.pair (Layout.Join (led.first ++ gap ++ [r.first] ++ trailing)) after;
+
+  private head line::Int st::Walk =
+    let before = split line st.pending in
+    let onLine = split (line + 1) before.second in
+    let trailing = List.map (c::Comment -> Layout.Trailing c.commentText) onLine.first in
+    Util.pair (Layout.Join trailing) { st | pending = onLine.second, stuck = st.stuck ++ before.first, lastLine = line };
+
+  private tail until::Int st::Walk =
+    let before = split until st.pending in
+    closing before.first { st | pending = before.second } [];
+
+  private closing cs::List<Comment> st::Walk done::List<Doc> =
+    match cs [
+      [] -> Util.pair (Layout.Join done) st;
+      [c, ...rest] ->
+        let docs = [Layout.Hard] ++ gapBefore c.commentLine st ++ [Layout.Text c.commentText] in
+        closing rest { st | lastLine = c.commentLine, opening = False } (done ++ docs)
+    ];
+
+  format file::String text::String =
+    match Parse.parseModule file text [
+      Err d -> Err [d];
+      Ok m ->
+        let found = scan text in
+        let written = arranged file m found in
+        match written [
+          Err ds -> Err ds;
+          Ok result -> verified file m found result
+        ]
+    ];
+
+  private arranged file::String m::Ast.Module found::Scanned =
+    let nameLine = m.moduleName.span.start.line in
+    let header = List.filter (c::Comment -> c.commentLine < nameLine) found.comments in
+    let footer = List.filter (c::Comment -> c.commentLine > found.lastCodeLine) found.comments in
+    let body = List.filter (c::Comment -> c.commentLine >= nameLine && c.commentLine <= found.lastCodeLine) found.comments in
+    let start = ({ pending = body, lastLine = nameLine, opening = True, blanks = found.blanks, stuck = [] } :: Walk) in
+    let r = walk (Source.moduleDoc m) start in
+    match r.second.stuck [
+      [] ->
+        let printed = Layout.render Source.lineWidth (n -> n) r.first in
+        Ok (commentBlock found.blanks header nameLine ++ trimLines printed ++ "\n" ++ commentBlock found.blanks footer 0);
+      stuck -> Err (List.map (cannotPlace file) stuck)
+    ];
+
+  private commentBlock blanks::Set<Int> cs::List<Comment> next::Int =
+    match cs [
+      [] -> "";
+      [c, ...rest] ->
+        let following = Util.withDefault next (List.head (List.map (d::Comment -> d.commentLine) rest)) in
+        let gap = if following > 0 && hasBlank blanks (c.commentLine + 1) following then "\n" else "" in
+        c.commentText ++ "\n" ++ gap ++ commentBlock blanks rest next
+    ];
+
+  private trimLines text::String = String.join "\n" (List.map Util.trimEnd (Util.lines text));
+
+  private cannotPlace file::String c::Comment =
+    let at = Diagnostics.pos c.commentLine c.commentColumn in
+    Diagnostics.error "COMMENT I CANNOT KEEP" (Diagnostics.point file at)
+      "This comment is inside an expression, so I cannot keep it in place when I format the file:"
+      [Diagnostics.Text "I keep comments between declarations, match arms, list items, record fields and constructors, and at the end of their lines."]
+      (Just "Move the comment to its own line before the declaration or arm it is about.");
+
+  private verified file::String m::Ast.Module found::Scanned result::String =
+    match Parse.parseModule file result [
+      Err d -> Err [broken file "the formatted file does not parse: {d.intro}"];
+      Ok again ->
+        if withoutSpans (Sexp.moduleText file again) != withoutSpans (Sexp.moduleText file m) then Err [broken file "the formatted file means something else"]
+        else if commentTexts (scan result) != commentTexts found then Err [broken file "the formatted file has other comments"]
+        else Ok result
+    ];
+
+  private commentTexts s::Scanned = List.map (c::Comment -> c.commentText) s.comments;
+
+  private broken file::String reason::String =
+    Diagnostics.error "FORMATTER BUG" (Diagnostics.point file (Diagnostics.pos 1 1))
+      "I could not format this file safely, so I left it as it is:"
+      [Diagnostics.Text "I found that {reason}."]
+      (Just "This is a bug in `forgc fmt`. Please report it with the file.");
+
+  withoutSpans text::String = String.fromCodePoints (dropSpans (String.codePoints text) []);
+
+  private dropSpans codes::List<Int> kept::List<Int> =
+    match codes [
+      [] -> List.reverse kept;
+      [64, d, ...rest] -> if Char.isDigit d then dropSpans (skipSpan rest) kept else dropSpans (List.cons d rest) (List.cons 64 kept);
+      [c, ...rest] -> dropSpans rest (List.cons c kept)
+    ];
+
+  private skipSpan codes::List<Int> =
+    match codes [
+      [c, ...rest] -> if Char.isDigit c || c == 58 || c == 45 then skipSpan rest else codes;
+      [] -> []
+    ];
+
+  private formatted text::String = match format "test.forg" text [ Ok t -> t; Err _ -> "error" ];
+
+  test "a comment before a declaration stays before it" =
+    formatted "A = module where [\n  # about x\n  x = 1\n]\n" == "A = module where [\n  # about x\n  x = 1\n]\n";
+
+  test "a comment at the end of a line stays there" =
+    formatted "A = module where [\n  x = 1;   # one\n  y = 2\n]\n" == "A = module where [\n  x = 1;  # one\n  y = 2\n]\n";
+
+  test "header and footer comments are kept" =
+    formatted "# head\n\nA = module where [\n  x = 1\n]\n# foot\n" == "# head\n\nA = module where [\n  x = 1\n]\n# foot\n";
+
+  test "a comment inside an expression is an error" =
+    formatted "A = module where [\n  x = f\n    # no\n    1\n]\n" == "error";
+
+  test "blank lines between declarations are kept, and only one" =
+    formatted "A = module where [\n  x = 1;\n\n\n  y = 2;\n  z = 3\n]\n" == "A = module where [\n  x = 1;\n\n  y = 2;\n  z = 3\n]\n";
+
+  test "a comment in a string is not a comment" =
+    formatted "A = module where [\n  x = \"#\{\"#\"}\"\n]\n" == "A = module where [\n  x = \"#\{\"#\"}\"\n]\n"
+]

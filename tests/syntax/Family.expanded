@@ -2,161 +2,132 @@ Family = module where [
   import Logic;
 
   parent =
-    Logic.closure
-      (rows' ->
-        match rows' [
-          known' ->
-            List.cons (List.cons "Ada" (List.cons "Bo" [])) []
-              ++ List.cons (List.cons "Bo" (List.cons "Cato" [])) []
-              ++ List.cons (List.cons "Cato" (List.cons "Dina" [])) []
-              ++ []
-        ]);
+    Logic.closure (rows' ->
+      match rows' [
+        known' ->
+          List.cons (List.cons "Ada" (List.cons "Bo" [])) []
+            ++ List.cons (List.cons "Bo" (List.cons "Cato" [])) []
+            ++ List.cons (List.cons "Cato" (List.cons "Dina" [])) []
+            ++ []
+      ]);
 
   age =
-    Logic.closure
-      (rows' ->
-        match rows' [
-          known' -> List.cons (List.cons 80 []) [] ++ List.cons (List.cons 55 []) [] ++ []
-        ]);
+    Logic.closure (rows' ->
+      match rows' [ known' -> List.cons (List.cons 80 []) [] ++ List.cons (List.cons 55 []) [] ++ [] ]);
 
   grandparent =
-    Logic.closure
-      (rows' ->
-        match rows' [
-          known' ->
-            Logic.each
-              (cells' ->
-                match cells' [
-                  [] -> [];
-                  [vX', ...others'] ->
-                    (cells' ->
-                      match cells' [
-                        [] -> [];
-                        [vY', ...others'] ->
-                          (_ ->
-                            Logic.each
-                              (cells' ->
-                                match cells' [
-                                  [] -> [];
-                                  [cell', ...others'] ->
-                                    if cell' == vY'
-                                    then (cells' ->
-                                        match cells' [
-                                          [] -> [];
-                                          [vZ', ...others'] ->
-                                            (_ -> List.cons (List.cons vX' (List.cons vZ' [])) [])
-                                              others'
-                                        ])
-                                        others'
-                                    else []
-                                ])
-                              parent)
-                            others'
-                      ])
-                      others'
-                ])
-              parent
-              ++ []
-        ]);
-
-  ancestor =
-    Logic.closure
-      (rows' ->
-        match rows' [
-          known' ->
-            Logic.each
-              (cells' ->
-                match cells' [
-                  [] -> [];
-                  [vX', ...others'] ->
-                    (cells' ->
-                      match cells' [
-                        [] -> [];
-                        [vY', ...others'] ->
-                          (_ -> List.cons (List.cons vX' (List.cons vY' [])) []) others'
-                      ])
-                      others'
-                ])
-              parent
-              ++ Logic.each
+    Logic.closure (rows' ->
+      match rows' [
+        known' ->
+          Logic.each (cells' ->
+            match cells' [
+              [] -> [];
+              [vX', ...others'] ->
                 (cells' ->
                   match cells' [
                     [] -> [];
-                    [vX', ...others'] ->
-                      (cells' ->
-                        match cells' [
-                          [] -> [];
-                          [vY', ...others'] ->
-                            (_ ->
-                              Logic.each
+                    [vY', ...others'] ->
+                      (_ ->
+                        Logic.each (cells' ->
+                          match cells' [
+                            [] -> [];
+                            [cell', ...others'] ->
+                              if cell' == vY' then
                                 (cells' ->
                                   match cells' [
                                     [] -> [];
-                                    [cell', ...others'] ->
-                                      if cell' == vY'
-                                      then (cells' ->
-                                          match cells' [
-                                            [] -> [];
-                                            [vZ', ...others'] ->
-                                              (_ -> List.cons (List.cons vX' (List.cons vZ' [])) [])
-                                                others'
-                                          ])
-                                          others'
-                                      else []
+                                    [vZ', ...others'] -> (_ -> List.cons (List.cons vX' (List.cons vZ' [])) []) others'
                                   ])
-                                parent)
-                              others'
-                        ])
+                                  others'
+                              else []
+                          ]) parent)
                         others'
                   ])
-                known'
-              ++ []
-        ]);
+                  others'
+            ]) parent
+            ++ []
+      ]);
+
+  ancestor =
+    Logic.closure (rows' ->
+      match rows' [
+        known' ->
+          Logic.each (cells' ->
+            match cells' [
+              [] -> [];
+              [vX', ...others'] ->
+                (cells' ->
+                  match cells' [
+                    [] -> [];
+                    [vY', ...others'] -> (_ -> List.cons (List.cons vX' (List.cons vY' [])) []) others'
+                  ])
+                  others'
+            ]) parent
+            ++ Logic.each (cells' ->
+              match cells' [
+                [] -> [];
+                [vX', ...others'] ->
+                  (cells' ->
+                    match cells' [
+                      [] -> [];
+                      [vY', ...others'] ->
+                        (_ ->
+                          Logic.each (cells' ->
+                            match cells' [
+                              [] -> [];
+                              [cell', ...others'] ->
+                                if cell' == vY' then
+                                  (cells' ->
+                                    match cells' [
+                                      [] -> [];
+                                      [vZ', ...others'] ->
+                                        (_ -> List.cons (List.cons vX' (List.cons vZ' [])) []) others'
+                                    ])
+                                    others'
+                                else []
+                            ]) parent)
+                          others'
+                    ])
+                    others'
+              ]) known'
+            ++ []
+      ]);
 
   selfish =
-    Logic.closure
-      (rows' ->
-        match rows' [
-          known' ->
-            Logic.each
-              (cells' ->
-                match cells' [
-                  [] -> [];
-                  [vX', ...others'] ->
-                    (cells' ->
-                      match cells' [
-                        [] -> [];
-                        [cell', ...others'] ->
-                          if cell' == vX'
-                          then (_ -> List.cons (List.cons vX' []) []) others'
-                          else []
-                      ])
-                      others'
-                ])
-              parent
-              ++ []
-        ]);
+    Logic.closure (rows' ->
+      match rows' [
+        known' ->
+          Logic.each (cells' ->
+            match cells' [
+              [] -> [];
+              [vX', ...others'] ->
+                (cells' ->
+                  match cells' [
+                    [] -> [];
+                    [cell', ...others'] -> if cell' == vX' then (_ -> List.cons (List.cons vX' []) []) others' else []
+                  ])
+                  others'
+            ]) parent
+            ++ []
+      ]);
 
   child_of_bo =
-    Logic.closure
-      (rows' ->
-        match rows' [
-          known' ->
-            Logic.each
-              (cells' ->
-                match cells' [
-                  [] -> [];
-                  [cell', ...others'] ->
-                    if cell' == "Bo"
-                    then (cells' ->
-                        match cells' [
-                          [] -> [];
-                          [vX', ...others'] -> (_ -> List.cons (List.cons vX' []) []) others'
-                        ])
-                        others'
-                    else []
-                ])
-              parent
-              ++ []
-        ])
+    Logic.closure (rows' ->
+      match rows' [
+        known' ->
+          Logic.each (cells' ->
+            match cells' [
+              [] -> [];
+              [cell', ...others'] ->
+                if cell' == "Bo" then
+                  (cells' ->
+                    match cells' [
+                      [] -> [];
+                      [vX', ...others'] -> (_ -> List.cons (List.cons vX' []) []) others'
+                    ])
+                    others'
+                else []
+            ]) parent
+            ++ []
+      ])
 ]

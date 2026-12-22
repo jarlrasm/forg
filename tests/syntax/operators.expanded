@@ -5,11 +5,7 @@ Operators = module where [
 
   test "left associative" = Symbols.raise (Symbols.raise 2 3) 2 == 64;
 
-  first =
-    match Nothing [
-      Just x' -> Just x';
-      Nothing -> match Just 2 [ Just x' -> Just x'; Nothing -> Just 3 ]
-    ];
+  first = match Nothing [ Just x' -> Just x'; Nothing -> match Just 2 [ Just x' -> Just x'; Nothing -> Just 3 ] ];
 
   forced n::Int = Just (Symbols.raise n 2)!;
 

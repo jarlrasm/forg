@@ -1213,7 +1213,31 @@ Prioritized early:
 - **LSP:** types on hover and error messages in the editor.
 - **Visualization of the effect graph:** both static and at run time, with parallelism and barriers.
 - **REPL:** with a simulated World.
-- **Formatter.**
+- **Formatter:** `forgc fmt` (below).
+
+**Formatter.** `forgc fmt <file.forg>...` rewrites files in place, `--check` only lists the files that would
+change and exits with 1 if there are any, and `--stdout` prints the formatted files. The layout:
+- Lines are at most 120 characters wide where the code allows it. A group (an application, a list, a record, a
+  `match`, an `if`) is on one line if it fits, and is broken otherwise.
+- A `match`, list, record or `where` block whose first item is on a new line in the source stays broken, even if
+  it would fit on one line. One that is on one line is joined if it fits.
+- Lists of names, numbers and plain strings, and the names after `exposing`, are packed onto as few lines as fit.
+  Other lists, records and blocks get one item per line when broken.
+- A call that does not fit on one line gets one argument per line. If the last argument is a lambda, a list or a
+  record, or one followed only by names (like a continuation followed by `world`), and the call fits up to it, the call
+  stays on its line and that argument breaks inside, indented from the start of the line: `List.map (x ->`,
+  `send url body [` or `File.readText path (r ->` … `]) world`.
+- `else if` chains are flat: each `else if … then …` starts a line at the same indentation as the `if`.
+- Blank lines are kept where the source has them, at most one in a row. Blank lines at the start of a block are
+  dropped. No blank lines are added.
+
+Comments are kept: a comment on its own line before a declaration, a match arm, a list item, a record field or
+a constructor, at the end of the line of one of those, after the `[` or `{` that opens them, or after the last
+item before the closing bracket. Comments before and after the module are kept as well. A comment anywhere else
+(inside an expression, like between a function and its arguments) is the error `COMMENT I CANNOT KEEP`, and the file is
+left as it is. Before writing, `fmt` parses its result again and checks that it gives the same syntax tree,
+without the positions, and the same comments in the same order. If not, it reports `FORMATTER BUG` and leaves the
+file as it is.
 
 ---
 
@@ -2258,3 +2282,20 @@ The milestones:
 - **Tests:** `tests/programs/timeouts` (all targets and `forgc`), the graph and kept-World tests in `Programs`, and
   `tests/servers/http.forg` with a timed out request, an aborted request and a shutdown while a request is running,
   on ASP.NET Core and on Node.
+
+### Formatter (milestone 6)
+- **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that
+  `forgc expand` also uses, so the formatter and `expand` share their layout.
+- **Comments:** The parser still drops comments. `Format.scan` finds them, and the blank lines, in the text on its
+  own: it skips strings and the interpolations in them. `Source` wraps each declaration, arm, list item, record field and
+  constructor in `Layout.Mark` with the lines it spans, and marks where blocks open (`Layout.Head`) and close
+  (`Layout.Tail`). `Format` walks the document once and puts each comment at the first mark it comes before
+  (`Layout.Comment`, on a line of its own) or at the end of the mark whose last line it is on (`Layout.Trailing`,
+  written when the line ends). `forgc expand` ignores the marks.
+- **Tests:** `tests/format/*.forg` with the `.formatted` golden files, formatting a golden file again changes
+  nothing, `tests/format/errors/`, `--check` and rewriting in place, and every file of `compiler/` and `lib/`
+  formats without errors. Unit tests in `compiler/Layout.forg` and `compiler/Format.forg`.
+- **Deviations:** Files with custom syntax (§8.3) cannot be formatted yet: `fmt` reads files with the standard
+  grammar only, so a grammar's words and operators are parse errors. Escapes like `\u{e9}` become the character itself,
+  and floating-point numbers are written the way `show` writes them. Without files, `forgc fmt` does not yet
+  format all modules of a project. `compiler/` and `lib/` are not formatted yet.

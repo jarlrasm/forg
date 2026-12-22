@@ -1,0 +1,15 @@
+-- COMMENT I CANNOT KEEP ------------- tests/format/errors/inside-expression.forg
+
+This comment is inside an expression, so I cannot keep it in place when I format
+the file:
+
+3│     # this comment is inside an application
+       ^
+
+I keep comments between declarations, match arms, list items, record fields and
+constructors, and at the end of their lines.
+
+Hint: Move the comment to its own line before the declaration or arm it is
+about.
+
+Found 1 error.
