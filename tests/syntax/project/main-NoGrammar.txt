@@ -1,0 +1,11 @@
+-- NO GRAMMAR ------------------------------- tests/syntax/project/NoGrammar.forg
+
+The module `NoGrammar` is used as the grammar of the project, but it has no
+`grammar`:
+
+1│ NoGrammar = module where [
+   ^^^^^^^^^
+
+Hint: Add a definition like `grammar syntax = syntax |> Control.unless;`.
+
+Found 1 error.

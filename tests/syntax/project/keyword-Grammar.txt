@@ -1,0 +1,13 @@
+-- PARSE ERROR -------------------------------- tests/syntax/project/keyword.forg
+
+I got stuck while parsing an interpolation `{...}` in a string:
+
+2│   main world::World = Console.print "{twice}" world
+                                              ^
+
+I was expecting to see the syntax `twice` here.
+
+Hint: In a string, `{` starts an interpolation like "{name}". Write `\{` for a
+`{` that is just text.
+
+Found 1 error.

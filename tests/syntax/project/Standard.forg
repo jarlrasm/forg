@@ -1,0 +1,9 @@
+Standard = module where [
+  import Syntax;
+
+  grammar _ = Syntax.standard;
+
+  private twice n::Int = "standard {n}";
+
+  text n::Int = twice n
+]

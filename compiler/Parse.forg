@@ -22,6 +22,12 @@ Parse = module where [
       Err _ -> Nothing
     ];
 
+  parseImports file::String text::String =
+    match Parsec.parseNamed file (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module))) text [
+      Ok m -> Just m;
+      Err _ -> Nothing
+    ];
+
   isName word::String =
     match String.codePoints word [
       [c, ...rest] -> isLower c && List.length (List.filter isIdent rest) == List.length rest;
@@ -566,10 +572,12 @@ Parse = module where [
     attempt (Parsec.lookahead (keyword "grammar")) |> next valueDecl |> skip (semi |> orElse (sym "]"));
 
   private headParser =
-    succeed (n imports grammar -> ({ moduleName = n, decls = imports ++ [grammar] } :: Ast.Module))
+    moduleStart (n imports grammar -> ({ moduleName = n, decls = imports ++ [grammar] } :: Ast.Module)) |> keep grammarDecl;
+
+  private moduleStart build =
+    succeed build
       |> keep (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
-      |> keep (sepEndBy importDecl semi)
-      |> keep grammarDecl;
+      |> keep (sepEndBy importDecl semi);
 
   private structural = ["`;`", "`]`", "`)`", "`}`", "`then`", "`else`", "`in`", "`->`", "`=`", "`,`", "`>`", "`where`"];
 

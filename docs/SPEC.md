@@ -557,7 +557,7 @@ test "greets by name" =
 
 ### 8.3 Custom syntax
 
-> Partly implemented, only in `forgc`: a `grammar` in a module, forms and quotes. What is missing is listed at the end of
+> Partly implemented, only in `forgc`: a `grammar` for a module or a project, forms and quotes. What is missing is listed at the end of
 > this section.
 
 New syntax, from small sugar to a whole language, is treated like effects. A program describes a change to the
@@ -573,7 +573,7 @@ syntax as a value of type `Syntax`, and only the compiler uses it:
 Code that uses a custom syntax has no marking of its own. The `grammar` declaration says what applies.
 
 **For a project or for a module.** A developer can set the syntax for the whole project, for single modules, or both.
-The project file names a grammar module (§13.1):
+The project file names a grammar module (§13.1). Until there are project files, `--grammar <file>` does:
 
 ```
 Grammar = module where [
@@ -596,7 +596,8 @@ project has none:
   finds the imports and the grammar without running any custom syntax. Another language replaces the rest of the body.
 - **The grammar module of a project,** and everything it imports, is read with standard forg.
 - **The reach is limited.** An import never changes the syntax of the module that imports it. The grammar of a project
-  does not apply to its dependencies, and theirs does not apply to the project.
+  does not apply to its dependencies, and theirs does not apply to the project. A module belongs to the project if it is
+  found relative to another module of the project, and not if it is found through a library folder (`-I`).
 - **Collisions are compile errors.** A new form has a fixed first word, or is an operator with a precedence. Two forms
   that start the same way are an error. Changing an existing form requires `Syntax.replace`.
 - **New first words are keywords** wherever the grammar applies. The compiler lists the names already in use that
@@ -646,8 +647,11 @@ of a form, and only the function that makes the new code runs in the evaluator. 
 keeps, and the `Code` value only says which template to use and what to put in it. `compiler/Template.forg` fills it in.
 `tests/syntax/` has the tests.
 
+The grammar of a project is loaded and computed once, before the program. Its modules become part of the program, since
+generated code can use them. The `grammar` of a module is called with the result of the one for the project.
+
 **Not implemented yet:**
-- `grammar` for a project, `--grammar`, signing, `expand` and `forg expand`.
+- `grammar` in the project file, signing, `expand` and `forg expand`.
 - Operators, declarations, patterns, names, repetition in forms, `Syntax.replace` and other languages.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
   another quote in the same grammar. The result is type-checked like all other code.

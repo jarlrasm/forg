@@ -14,14 +14,14 @@ Extend = module where [
 
   Ready = type templates::Map<Int, Ast.Expr>, syntax::Value, state::St, order::List<String>;
 
-  extension target::String u::DotNet.Universe loaded::Modules.Loaded =
+  extension target::String u::DotNet.Universe grammars::List<String> loaded::Modules.Loaded =
     match Check.check target u loaded.program [
       Err ds -> Err ds;
-      Ok checked -> evaluated (grammarSpan checked.program) (templatesIn checked.program) (PartialEval.startState (Core.lower checked))
+      Ok checked -> evaluated grammars (grammarSpan (Util.withDefault "" (Util.last grammars)) checked.program) (templatesIn checked.program) (PartialEval.startState (Core.lower checked))
     ];
 
-  private grammarSpan program::Ast.Module =
-    match Util.concatMap (d -> match d [ Ast.DValue v -> if v.valueName.text == "grammar" then [v.valueName.span] else []; _ -> [] ]) program.decls [
+  private grammarSpan name::String program::Ast.Module =
+    match Util.concatMap (d -> match d [ Ast.DValue v -> if v.valueName.text == name then [v.valueName.span] else []; _ -> [] ]) program.decls [
       [s, ..._] -> s;
       [] -> Diagnostics.noSpan
     ];
@@ -42,14 +42,13 @@ Extend = module where [
       [a, ...rest] -> Eval.call f a |> Eval.andThen (g -> applied g rest)
     ];
 
-  private readGrammar =
-    global "Syntax.standard" |> Eval.andThen (standard ->
-      call "grammar" [standard] |> Eval.andThen (syntax ->
-        call "Syntax.shapes" [syntax] |> Eval.andThen Eval.toList |> Eval.andThen (Eval.mapE Eval.strings)
-          |> Eval.map (shapes -> Util.pair syntax shapes)));
+  private readGrammar grammars::List<String> =
+    List.foldl (name syntax -> syntax |> Eval.andThen (s -> call name [s])) (global "Syntax.standard") grammars |> Eval.andThen (syntax ->
+      call "Syntax.shapes" [syntax] |> Eval.andThen Eval.toList |> Eval.andThen (Eval.mapE Eval.strings)
+        |> Eval.map (shapes -> Util.pair syntax shapes));
 
-  private evaluated at::Span templates::Map<Int, Ast.Expr> start::St =
-    let result = PartialEval.attempt PartialEval.globalBudget readGrammar start in
+  private evaluated grammars::List<String> at::Span templates::Map<Int, Ast.Expr> start::St =
+    let result = PartialEval.attempt PartialEval.globalBudget (readGrammar grammars) start in
     match result.first [
       PartialEval.Done read ->
         match problems at read.second [

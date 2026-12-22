@@ -1,0 +1,4 @@
+Keyword = module where [
+  main world::World = Console.print "{twice}" world
+    where [ twice = 1 ]
+]

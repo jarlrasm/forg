@@ -854,6 +854,41 @@ type CustomSyntax() =
             Assert.True((runCode = 0), runErr)
             golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) output
 
+    static member private Project = "tests/syntax/project"
+
+    static member private WithGrammar (grammar: string) =
+        [ "--grammar"; CustomSyntax.Project + "/" + grammar; "-I"; "lib"; "-I"; "tests/syntax"; "-I"; CustomSyntax.Project + "/library" ]
+
+    [<Fact>]
+    member _.``a project grammar reaches the modules of the project but not its libraries``() =
+        // arrange
+        let out = workDir "syntax-project"
+        let main = CustomSyntax.Project + "/main.forg"
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; main; "-o"; out; "--runtime"; runtimeDll ] @ CustomSyntax.WithGrammar "Grammar.forg")).Value
+        Assert.True((code = 0), err)
+
+        // act
+        let output, runErr, runCode, _ = runIn out "dotnet" [ Path.Combine(out, "Main.dll") ] ""
+
+        // assert
+        Assert.True((runCode = 0), runErr)
+        golden (Path.GetFullPath(Path.ChangeExtension(main, ".out"))) output
+
+    [<Theory>]
+    [<InlineData("main", "NoGrammar")>]
+    [<InlineData("repeated", "Grammar")>]
+    [<InlineData("keyword", "Grammar")>]
+    member _.``a problem with a project grammar gives the golden message``(file: string, grammar: string) =
+        // arrange
+        let source = CustomSyntax.Project + "/" + file + ".forg"
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "check"; source ] @ CustomSyntax.WithGrammar(grammar + ".forg"))).Value
+
+        // assert
+        Assert.NotEqual(0, code)
+        golden (Path.GetFullPath(CustomSyntax.Project + "/" + file + "-" + grammar + ".txt")) err
+
     [<Theory>]
     [<MemberData("Errors")>]
     member _.``a problem with a grammar gives the golden message``(file: string) =
