@@ -70,8 +70,72 @@ WasiP3 = module where [
     exportFunc "wait-for" 1
   ];
 
+  private fileErrors = [
+    "access", "already", "bad-descriptor", "busy", "deadlock", "quota", "exist", "file-too-large", "illegal-byte-sequence",
+    "in-progress", "interrupted", "invalid", "io", "is-directory", "loop", "too-many-links", "message-size", "name-too-long",
+    "no-device", "no-entry", "no-lock", "insufficient-memory", "insufficient-space", "not-directory", "not-empty",
+    "not-recoverable", "unsupported", "no-tty", "no-such-device", "overflow", "not-permitted", "pipe", "read-only",
+    "invalid-seek", "text-file-busy", "cross-device"
+  ];
+
+  private descriptorTypes = ["block-device", "character-device", "directory", "fifo", "symbolic-link", "regular-file", "socket"];
+
+  private variantOf plain::List<String> other::Int =
+    all [byte 113, Component.vec (List.map (c::String -> all [Component.name c, byte 0, byte 0]) plain ++ [all [Component.name "other", byte 1, ref other, byte 0]])];
+
+  private flagsOf names::List<String> = all [byte 110, Component.vec (List.map Component.name names)];
+
+  private method n::String = "[method]descriptor." ++ n;
+
+  private fileTypesInstance = instanceType [
+    all [byte 4, extern "descriptor", byte 3, byte 1],
+    defined (raw [107, 115]),
+    defined (variantOf fileErrors 1),
+    exportType "error-code" 2,
+    defined (variantOf descriptorTypes 1),
+    exportType "descriptor-type" 4,
+    defined (all [byte 114, Component.vec [param "type" (ref 5), param "name" (byte 115)]]),
+    exportType "directory-entry" 6,
+    defined (flagsOf ["symlink-follow"]),
+    exportType "path-flags" 8,
+    defined (flagsOf ["create", "directory", "exclusive", "truncate"]),
+    exportType "open-flags" 10,
+    defined (flagsOf ["read", "write", "file-integrity-sync", "data-integrity-sync", "requested-write-sync", "mutate-directory"]),
+    exportType "descriptor-flags" 12,
+    defined streamOfBytes,
+    defined (all [byte 106, byte 0, byte 1, ref 3]),
+    defined (all [byte 101, byte 1, ref 15]),
+    defined (all [byte 111, Component.vec [ref 14, ref 16]]),
+    defined (join (byte 105) (u32 0)),
+    defined (join (byte 104) (u32 0)),
+    defined (funcType False [param "self" (ref 19), param "offset" u64T] (Just (ref 17))),
+    exportFunc (method "read-via-stream") 20,
+    defined (funcType False [param "self" (ref 19), param "data" (ref 14), param "offset" u64T] (Just (ref 16))),
+    exportFunc (method "write-via-stream") 21,
+    defined (all [byte 102, byte 1, ref 7]),
+    defined (all [byte 111, Component.vec [ref 22, ref 16]]),
+    defined (funcType False [param "self" (ref 19)] (Just (ref 23))),
+    exportFunc (method "read-directory") 24,
+    defined (funcType True [param "self" (ref 19), param "path" (byte 115)] (Just (ref 15))),
+    exportFunc (method "create-directory-at") 25,
+    defined (all [byte 106, byte 1, ref 18, byte 1, ref 3]),
+    defined (funcType True [param "self" (ref 19), param "path-flags" (ref 9), param "path" (byte 115), param "open-flags" (ref 11), param "flags" (ref 13)] (Just (ref 26))),
+    exportFunc (method "open-at") 27
+  ];
+
+  private preopensInstance descriptor::Int = instanceType [
+    aliasOuter descriptor,
+    exportType "descriptor" 0,
+    defined (join (byte 105) (u32 1)),
+    defined (all [byte 111, Component.vec [ref 2, byte 115]]),
+    defined (join (byte 112) (ref 3)),
+    defined (funcType False [] (Just (ref 4))),
+    exportFunc "get-directories" 5
+  ];
+
   Imported = type
-    stdoutI::Int, stderrI::Int, stdinI::Int, exitI::Int, clockI::Int, streamT::Int, runT::Int, runResultT::Int;
+    stdoutI::Int, stderrI::Int, stdinI::Int, exitI::Int, clockI::Int, streamT::Int, runT::Int, runResultT::Int,
+    filesI::Int, preopensI::Int, descriptorT::Int, fileFutureT::Int, entryStreamT::Int;
 
   With = type | With Writer Imported;
 
@@ -86,8 +150,19 @@ WasiP3 = module where [
     match (Component.typeDef streamOfBytes w7) [ Made w8 streamT ->
     match (Component.typeDef (raw [106, 0, 0]) w8) [ Made w9 runResultT ->
     match (Component.typeDef (funcType True [] (Just (ref runResultT))) w9) [ Made w10 runT ->
-      With w10 { stdoutI = stdoutI, stderrI = stderrI, stdinI = stdinI, exitI = exitI, clockI = clockI, streamT = streamT, runT = runT, runResultT = runResultT }
-    ]]]]]]]]]];
+    match (Component.importInstanceType (interfaceName "filesystem/types") fileTypesInstance w10) [ Made w11 filesI ->
+    match (Component.aliasExport filesI "descriptor" Component.TypeSort w11) [ Made w12 descriptorT ->
+    match (Component.aliasExport filesI "error-code" Component.TypeSort w12) [ Made w13 fileError ->
+    match (Component.aliasExport filesI "directory-entry" Component.TypeSort w13) [ Made w14 entryT ->
+    match (Component.importInstanceType (interfaceName "filesystem/preopens") (preopensInstance descriptorT) w14) [ Made w15 preopensI ->
+    match (Component.typeDef (all [byte 106, byte 0, byte 1, ref fileError]) w15) [ Made w16 fileResultT ->
+    match (Component.typeDef (all [byte 101, byte 1, ref fileResultT]) w16) [ Made w17 fileFutureT ->
+    match (Component.typeDef (all [byte 102, byte 1, ref entryT]) w17) [ Made w18 entryStreamT ->
+      With w18 {
+        stdoutI = stdoutI, stderrI = stderrI, stdinI = stdinI, exitI = exitI, clockI = clockI, streamT = streamT, runT = runT, runResultT = runResultT,
+        filesI = filesI, preopensI = preopensI, descriptorT = descriptorT, fileFutureT = fileFutureT, entryStreamT = entryStreamT
+      }
+    ]]]]]]]]]]]]]]]]]];
 
   private memoryOption memory::Int = all [byte 3, u32 memory];
 
@@ -99,7 +174,8 @@ WasiP3 = module where [
   Lowerings = type
     writeStdout::Int, writeStderr::Int, readStdin::Int, exitF::Int, nowF::Int, waitForF::Int,
     streamNew::Int, streamWrite::Int, streamRead::Int, dropWritable::Int, taskReturn::Int,
-    setNew::Int, setWait::Int, joinF::Int, subtaskDrop::Int, subtaskCancel::Int, reallocF::Int;
+    setNew::Int, setWait::Int, joinF::Int, subtaskDrop::Int, subtaskCancel::Int, reallocF::Int,
+    files::List<Util.Pair<String, Int>>;
 
   WithLowerings = type | WithLowerings Writer Lowerings;
 
@@ -121,12 +197,40 @@ WasiP3 = module where [
     match (Component.canon (byte 35) w13) [ Made w14 joinF ->
     match (Component.canon (byte 13) w14) [ Made w15 subtaskDrop ->
     match (Component.canon (raw [6, 0]) w15) [ Made w16 subtaskCancel ->
-      WithLowerings w16 {
+    match (lowerFiles i memory realloc w16) [ LoweredFiles w17 files ->
+      WithLowerings w17 {
         writeStdout = writeStdout, writeStderr = writeStderr, readStdin = readStdin, exitF = exitF, nowF = nowF, waitForF = waitForF,
         streamNew = streamNew, streamWrite = streamWrite, streamRead = streamRead, dropWritable = dropWritable, taskReturn = taskReturn,
-        setNew = setNew, setWait = setWait, joinF = joinF, subtaskDrop = subtaskDrop, subtaskCancel = subtaskCancel, reallocF = realloc
+        setNew = setNew, setWait = setWait, joinF = joinF, subtaskDrop = subtaskDrop, subtaskCancel = subtaskCancel, reallocF = realloc,
+        files = files
       }
-    ]]]]]]]]]]]]]]]];
+    ]]]]]]]]]]]]]]]]];
+
+  LoweredFiles = type | LoweredFiles Writer List<Util.Pair<String, Int>>;
+
+  private lowerFiles i::Imported memory::Int realloc::Int w0::Writer =
+    let opts = [memoryOption memory, all [byte 4, u32 realloc]] in
+    match (lowered i.preopensI "get-directories" opts w0) [ Made w1 directories ->
+    match (lowered i.filesI (method "read-via-stream") opts w1) [ Made w2 readVia ->
+    match (lowered i.filesI (method "write-via-stream") opts w2) [ Made w3 writeVia ->
+    match (lowered i.filesI (method "read-directory") opts w3) [ Made w4 readDirectory ->
+    match (lowered i.filesI (method "create-directory-at") opts w4) [ Made w5 createDirectory ->
+    match (lowered i.filesI (method "open-at") opts w5) [ Made w6 openAt ->
+    match (Component.canon (all [byte 3, u32 i.descriptorT]) w6) [ Made w7 dropDescriptor ->
+    match (Component.canon (all [byte 22, u32 i.fileFutureT, Component.vec [memoryOption memory, all [byte 4, u32 realloc]]]) w7) [ Made w8 futureRead ->
+    match (Component.canon (all [byte 26, u32 i.fileFutureT]) w8) [ Made w9 dropFuture ->
+    match (Component.canon (all [byte 15, u32 i.streamT, Component.vec [memoryOption memory]]) w9) [ Made w10 readSync ->
+    match (Component.canon (all [byte 19, u32 i.streamT]) w10) [ Made w11 dropReadable ->
+    match (Component.canon (all [byte 15, u32 i.entryStreamT, Component.vec [memoryOption memory, all [byte 4, u32 realloc]]]) w11) [ Made w12 readEntries ->
+    match (Component.canon (all [byte 19, u32 i.entryStreamT]) w12) [ Made w13 dropEntries ->
+      LoweredFiles w13 [
+        Util.pair "get-directories" directories, Util.pair "read-via-stream" readVia, Util.pair "write-via-stream" writeVia,
+        Util.pair "read-directory" readDirectory, Util.pair "create-directory-at" createDirectory, Util.pair "open-at" openAt,
+        Util.pair "drop-descriptor" dropDescriptor, Util.pair "future-read" futureRead, Util.pair "drop-future" dropFuture,
+        Util.pair "stream-read-sync" readSync, Util.pair "drop-readable" dropReadable, Util.pair "read-entries" readEntries,
+        Util.pair "drop-entries" dropEntries
+      ]
+    ]]]]]]]]]]]]];
 
   AdapterImport = type importName::String, importParams::List<ValType>, importResults::List<ValType>;
 
@@ -148,7 +252,20 @@ WasiP3 = module where [
     imp "join" [I32, I32] [],
     imp "subtask-drop" [I32] [],
     imp "subtask-cancel" [I32] [I32],
-    imp "realloc" [I32, I32, I32, I32] [I32]
+    imp "realloc" [I32, I32, I32, I32] [I32],
+    imp "get-directories" [I32] [],
+    imp "read-via-stream" [I32, I64, I32] [],
+    imp "write-via-stream" [I32, I32, I64] [I32],
+    imp "read-directory" [I32, I32] [],
+    imp "create-directory-at" [I32, I32, I32, I32] [],
+    imp "open-at" [I32, I32, I32, I32, I32, I32, I32] [],
+    imp "drop-descriptor" [I32] [],
+    imp "future-read" [I32, I32] [I32],
+    imp "drop-future" [I32] [],
+    imp "stream-read-sync" [I32, I32, I32] [I32],
+    imp "drop-readable" [I32] [],
+    imp "read-entries" [I32, I32, I32] [I32],
+    imp "drop-entries" [I32] []
   ];
 
   private callImport n::String = Call (positionOf n (List.map (i::AdapterImport -> i.importName) adapterImports) 0);
@@ -178,7 +295,7 @@ WasiP3 = module where [
   private fdWrite = [
     L 0, I32Const 1, I32Eq,
     If NoResult (writerFor stdoutGlobal "write-stdout" ++ [S 4])
-      [L 0, I32Const 2, I32Eq, If NoResult (writerFor stderrGlobal "write-stderr" ++ [S 4]) [I32Const 8, Return]],
+      [L 0, I32Const 2, I32Eq, If NoResult (writerFor stderrGlobal "write-stderr" ++ [S 4]) fileWriter],
     I32Const 0, S 10, I32Const 0, S 5,
     whileLoop [L 5, L 2, I32LtU] [
       L 1, L 5, I32Const 8, I32Mul, I32Add, I32Load 0, S 6,
@@ -212,7 +329,170 @@ WasiP3 = module where [
 
   private bufferSize = 65536;
 
-  private helper n::String = Call (List.length adapterImports + List.length Component.preview1 + 1 + positionOf n ["start-read", "await-read", "on-read"] 0);
+  private helper n::String = Call (List.length adapterImports + List.length Component.preview1 + 1 + positionOf n helperNames 0);
+
+  private helperNames = ["start-read", "await-read", "on-read", "errno", "load-preopens", "slot"];
+
+  private loadedGlobal = 9;
+  private preopenCountGlobal = 10;
+  private preopenListGlobal = 11;
+  private tableGlobal = 12;
+  private entriesGlobal = 13;
+
+  private maxFiles = 64;
+
+  private errno = [
+    L 0, I32Const 19, I32Eq, If NoResult [I32Const 44, Return] [],
+    L 0, I32Const 6, I32Eq, If NoResult [I32Const 20, Return] [],
+    L 0, I32Const 13, I32Eq, If NoResult [I32Const 31, Return] [],
+    L 0, I32Const 23, I32Eq, If NoResult [I32Const 54, Return] [],
+    L 0, I32Const 24, I32Eq, If NoResult [I32Const 55, Return] [],
+    L 0, I32Eqz, If NoResult [I32Const 2, Return] [],
+    I32Const 29
+  ];
+
+  private loadPreopens = [
+    GlobalGet loadedGlobal, If NoResult [Return] [],
+    I32Const 1, GlobalSet loadedGlobal,
+    I32Const 0, I32Const 0, I32Const 4, I32Const (maxFiles * 16), callImport "realloc", GlobalSet tableGlobal,
+    I32Const 0, S 0,
+    whileLoop [L 0, I32Const (maxFiles * 16), I32LtU] [GlobalGet tableGlobal, L 0, I32Add, I32Const 0, I32Store 0, L 0, I32Const 4, I32Add, S 0],
+    I32Const retPtr, callImport "get-directories",
+    I32Const retPtr, I32Load 0, GlobalSet preopenListGlobal,
+    I32Const retPtr, I32Load 4, GlobalSet preopenCountGlobal,
+    I32Const 0, S 0,
+    whileLoop [L 0, GlobalGet preopenCountGlobal, I32LtU] [
+      GlobalGet tableGlobal, L 0, I32Const 16, I32Mul, I32Add,
+      GlobalGet preopenListGlobal, L 0, I32Const 12, I32Mul, I32Add, I32Load 0, I32Store 0,
+      L 0, I32Const 1, I32Add, S 0
+    ]
+  ];
+
+  private slotOf = [
+    helper "load-preopens",
+    L 0, I32Const 3, I32LtU, If NoResult [I32Const 0, Return] [],
+    L 0, I32Const 3, I32Sub, I32Const maxFiles, I32GeU, If NoResult [I32Const 0, Return] [],
+    GlobalGet tableGlobal, L 0, I32Const 3, I32Sub, I32Const 16, I32Mul, I32Add, S 1,
+    L 1, I32Load 0, I32Eqz, If NoResult [I32Const 0, Return] [],
+    L 1
+  ];
+
+  private prestatGet = [
+    helper "load-preopens",
+    L 0, I32Const 3, I32LtU, If NoResult [I32Const 8, Return] [],
+    L 0, I32Const 3, I32Sub, GlobalGet preopenCountGlobal, I32GeU, If NoResult [I32Const 8, Return] [],
+    L 1, I32Const 0, I32Store8 0,
+    L 1, GlobalGet preopenListGlobal, L 0, I32Const 3, I32Sub, I32Const 12, I32Mul, I32Add, I32Load 8, I32Store 4,
+    I32Const 0
+  ];
+
+  private prestatDirName = [
+    helper "load-preopens",
+    L 0, I32Const 3, I32LtU, If NoResult [I32Const 8, Return] [],
+    L 0, I32Const 3, I32Sub, GlobalGet preopenCountGlobal, I32GeU, If NoResult [I32Const 8, Return] [],
+    GlobalGet preopenListGlobal, L 0, I32Const 3, I32Sub, I32Const 12, I32Mul, I32Add, S 3,
+    L 3, I32Load 8, S 4, L 4, L 2, I32GtU, If NoResult [L 2, S 4] [],
+    I32Const 0, S 5,
+    whileLoop [L 5, L 4, I32LtU] [L 1, L 5, I32Add, L 3, I32Load 4, L 5, I32Add, I32Load8U 0, I32Store8 0, L 5, I32Const 1, I32Add, S 5],
+    I32Const 0
+  ];
+
+  private pathOpen = [
+    L 0, helper "slot", S 9, L 9, I32Eqz, If NoResult [I32Const 8, Return] [],
+    I32Const 1, S 11,
+    L 5, I64Const 64, I64And, I64Eqz, I32Eqz, L 4, I32Const 9, I32And, I32Or, If NoResult [I32Const 3, S 11] [],
+    L 9, I32Load 0, L 1, I32Const 1, I32And, L 2, L 3, L 4, I32Const 15, I32And, L 11, I32Const retPtr, callImport "open-at",
+    I32Const retPtr, I32Load8U 0, If NoResult [I32Const retPtr, I32Load8U 4, helper "errno", Return] [],
+    GlobalGet preopenCountGlobal, S 12,
+    whileLoop [L 12, I32Const maxFiles, I32LtU, GlobalGet tableGlobal, L 12, I32Const 16, I32Mul, I32Add, I32Load 0, I32Const 0, I32Ne, I32And] [L 12, I32Const 1, I32Add, S 12],
+    L 12, I32Const maxFiles, I32GeU, If NoResult [I32Const retPtr, I32Load 4, callImport "drop-descriptor", I32Const 33, Return] [],
+    GlobalGet tableGlobal, L 12, I32Const 16, I32Mul, I32Add, S 10,
+    L 10, I32Const retPtr, I32Load 4, I32Store 0,
+    L 10, I32Const 0, I32Store 4, L 10, I32Const 0, I32Store 8, L 10, I32Const 0, I32Store 12,
+    L 8, L 12, I32Const 3, I32Add, I32Store 0,
+    I32Const 0
+  ];
+
+  private fileRead = [
+    L 0, helper "slot", S 4, L 4, I32Eqz, If NoResult [I32Const 8, Return] [],
+    L 4, I32Load 4, I32Eqz, If NoResult [
+      L 4, I32Load 0, I64Const 0, I32Const retPtr, callImport "read-via-stream",
+      L 4, I32Const retPtr, I32Load 0, I32Store 4, L 4, I32Const retPtr, I32Load 4, I32Store 12
+    ] [],
+    L 4, I32Load 4, L 1, I32Load 0, L 1, I32Load 4, callImport "stream-read-sync", S 5,
+    L 3, L 5, I32Const 4, I32ShrU, I32Store 0,
+    I32Const 0, Return
+  ];
+
+  private fileWriter = [
+    L 0, helper "slot", S 4, L 4, I32Eqz, If NoResult [I32Const 8, Return] [],
+    L 4, I32Load 8, I32Eqz, If NoResult [
+      callImport "stream-new", S 11,
+      L 4, I32Load 0, L 11, I32WrapI64, I64Const 0, callImport "write-via-stream", S 5,
+      L 4, L 11, I64Const 32, I64ShrU, I32WrapI64, I32Store 8, L 4, L 5, I32Store 12
+    ] [],
+    L 4, I32Load 8, S 4
+  ];
+
+  private fdClose = [
+    L 0, helper "slot", S 1, L 1, I32Eqz, If NoResult [I32Const 0, Return] [],
+    L 0, I32Const 3, I32Sub, GlobalGet preopenCountGlobal, I32LtU, If NoResult [I32Const 0, Return] [],
+    L 1, I32Load 8, If NoResult [
+      L 1, I32Load 8, callImport "drop-writable",
+      L 1, I32Load 12, I32Const retPtr, callImport "future-read", Drop,
+      L 1, I32Load 12, callImport "drop-future"
+    ] [],
+    L 1, I32Load 4, If NoResult [L 1, I32Load 4, callImport "drop-readable", L 1, I32Load 12, callImport "drop-future"] [],
+    L 1, I32Load 0, callImport "drop-descriptor",
+    L 1, I32Const 0, I32Store 0, L 1, I32Const 0, I32Store 4, L 1, I32Const 0, I32Store 8, L 1, I32Const 0, I32Store 12,
+    I32Const 0
+  ];
+
+  private entrySize = 24;
+  private entriesPerRead = 256;
+
+  private readDirectory = [
+    L 0, helper "slot", S 5, L 5, I32Eqz, If NoResult [I32Const 8, Return] [],
+    L 3, I64Eqz, I32Eqz, If NoResult [L 4, I32Const 0, I32Store 0, I32Const 0, Return] [],
+    GlobalGet entriesGlobal, I32Eqz, If NoResult [I32Const 0, I32Const 0, I32Const 4, I32Const (entrySize * entriesPerRead), callImport "realloc", GlobalSet entriesGlobal] [],
+    L 5, I32Load 0, I32Const retPtr, callImport "read-directory",
+    I32Const retPtr, I32Load 0, S 6, I32Const retPtr, I32Load 4, S 14,
+    I32Const 0, S 7, I32Const 0, S 11, I32Const 0, S 8,
+    whileLoop [L 8, I32Const 15, I32And, I32Eqz] [
+      L 6, GlobalGet entriesGlobal, I32Const entriesPerRead, callImport "read-entries", S 8,
+      L 8, I32Const 4, I32ShrU, S 9,
+      L 9, I32Eqz, If NoResult [I32Const 1, S 8] [],
+      I32Const 0, S 10,
+      whileLoop [L 10, L 9, I32LtU] [
+        GlobalGet entriesGlobal, L 10, I32Const entrySize, I32Mul, I32Add, S 13,
+        L 13, I32Load 20, S 12,
+        L 7, I32Const 24, I32Add, L 12, I32Add, L 2, I32LeU,
+        If NoResult [
+          L 1, L 7, I32Add, L 11, I32Const 1, I32Add, I64ExtendI32U, I64Store 0,
+          L 1, L 7, I32Add, I64Const 0, I64Store 8,
+          L 1, L 7, I32Add, L 12, I32Store 16,
+          L 1, L 7, I32Add,
+          L 13, I32Load8U 0, I32Const 2, I32Eq, If (Result I32) [I32Const 3] [L 13, I32Load8U 0, I32Const 5, I32Eq, If (Result I32) [I32Const 4] [I32Const 0]],
+          I32Store8 20,
+          I32Const 0, S 15,
+          whileLoop [L 15, L 12, I32LtU] [L 1, L 7, I32Add, I32Const 24, I32Add, L 15, I32Add, L 13, I32Load 16, L 15, I32Add, I32Load8U 0, I32Store8 0, L 15, I32Const 1, I32Add, S 15],
+          L 7, I32Const 24, I32Add, L 12, I32Add, S 7
+        ] [],
+        L 11, I32Const 1, I32Add, S 11,
+        L 10, I32Const 1, I32Add, S 10
+      ]
+    ],
+    L 6, callImport "drop-entries", L 14, callImport "drop-future",
+    L 4, L 7, I32Store 0,
+    I32Const 0
+  ];
+
+  private createDirectory = [
+    L 0, helper "slot", S 3, L 3, I32Eqz, If NoResult [I32Const 8, Return] [],
+    L 3, I32Load 0, L 1, L 2, I32Const retPtr, callImport "create-directory-at",
+    I32Const retPtr, I32Load8U 0, If NoResult [I32Const retPtr, I32Load8U 4, helper "errno", Return] [],
+    I32Const 0
+  ];
 
   private ready = [GlobalGet bufferedGlobal, GlobalGet eofGlobal, I32Or];
 
@@ -243,7 +523,7 @@ WasiP3 = module where [
   ];
 
   private fdRead = [
-    L 0, If NoResult [I32Const 8, Return] [],
+    L 0, If NoResult [Seq fileRead] [],
     whileLoop [GlobalGet bufferedGlobal, I32Eqz, GlobalGet eofGlobal, I32Eqz, I32And] [helper "await-read"],
     L 1, I32Load 4, S 4, L 4, GlobalGet bufferedGlobal, I32GtU, If NoResult [GlobalGet bufferedGlobal, S 4] [],
     L 1, I32Load 0, S 5,
@@ -311,15 +591,17 @@ WasiP3 = module where [
     match n [
       "fd_write" -> Util.pair [I32, I32, I32, I32, I32, I32, I32, I64] fdWrite;
       "fd_read" -> Util.pair [I32, I32, I32] fdRead;
+      "path_open" -> Util.pair [I32, I32, I32, I32, I32] pathOpen;
+      "path_create_directory" -> Util.pair [I32] createDirectory;
+      "fd_close" -> Util.pair [I32] fdClose;
+      "fd_readdir" -> Util.pair [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32] readDirectory;
+      "fd_prestat_get" -> Util.pair [] prestatGet;
+      "fd_prestat_dir_name" -> Util.pair [I32, I32, I32] prestatDirName;
       "poll_oneoff" -> Util.pair [I32, I32, I32, I64, I32, I32, I32, I32, I32, I32] pollOneoff;
       "proc_exit" -> Util.pair [] (finishWriting ++ [L 0, I32Const 0, I32Ne, callImport "exit", Unreachable]);
       "args_sizes_get" -> Util.pair [] [L 0, I32Const 0, I32Store 0, L 1, I32Const 0, I32Store 0, I32Const 0];
       "args_get" -> Util.pair [] [I32Const 0];
-      "fd_close" -> Util.pair [] [I32Const 0];
       "clock_time_get" -> Util.pair [] [L 2, callImport "now", I64Store 0, I32Const 0];
-      "fd_readdir" -> Util.pair [] [I32Const 8];
-      "fd_prestat_get" -> Util.pair [] [I32Const 8];
-      "fd_prestat_dir_name" -> Util.pair [] [I32Const 8];
       _ -> Util.pair [] [I32Const 76]
     ];
 
@@ -331,9 +613,11 @@ WasiP3 = module where [
     let finishType = base + List.length Component.preview1 in
     let functions = List.map (ip::Util.Pair<Int, Component.Preview1> -> let s = shim ip.second.p1Name in Component.fn ("shim:" ++ ip.second.p1Name) (base + ip.first) s.first s.second) (Util.indexed Component.preview1)
       ++ [Component.fn "finish" finishType [] finishWriting, Component.fn "start-read" finishType [I32] startRead,
-          Component.fn "await-read" finishType [] awaitRead, Component.fn "on-read" (finishType + 1) [] onRead] in
-    let globals = List.map (_ -> ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)) (List.range 0 8) in
-    Component.moduleOf (importTypes ++ exportTypes ++ [Component.funcType [] [], Component.funcType [I32] []]) imports functions globals 1 True
+          Component.fn "await-read" finishType [] awaitRead, Component.fn "on-read" (finishType + 1) [] onRead,
+          Component.fn "errno" (finishType + 2) [] errno, Component.fn "load-preopens" finishType [I32] loadPreopens,
+          Component.fn "slot" (finishType + 2) [I32] slotOf] in
+    let globals = List.map (_ -> ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)) (List.range 0 13) in
+    Component.moduleOf (importTypes ++ exportTypes ++ [Component.funcType [] [], Component.funcType [I32] [], Component.funcType [I32] [I32]]) imports functions globals 1 True
       (List.map (ip::Util.Pair<Int, Component.Preview1> -> Util.pair ip.second.p1Name (base + ip.first)) (Util.indexed Component.preview1)
         ++ [Util.pair "finish" (base + List.length Component.preview1)]);
 
@@ -351,7 +635,7 @@ WasiP3 = module where [
       Util.pair "stream-write" l.streamWrite, Util.pair "stream-read" l.streamRead, Util.pair "drop-writable" l.dropWritable,
       Util.pair "set-new" l.setNew, Util.pair "set-wait" l.setWait, Util.pair "join" l.joinF, Util.pair "subtask-drop" l.subtaskDrop,
       Util.pair "subtask-cancel" l.subtaskCancel, Util.pair "realloc" l.reallocF
-    ];
+    ] ++ List.map (p::Util.Pair<String, Int> -> Component.coreItem p.first Component.CoreFunc p.second) l.files;
 
   command core::List<Int> =
     match (importAll Component.empty) [ With w0 i ->

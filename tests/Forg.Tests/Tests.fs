@@ -1972,7 +1972,7 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         |> List.map (fun n -> [| box n |])
 
     static member P3Programs =
-        [ "barrier"; "calculator"; "events"; "parallel"; "readline"; "timeouts"; "wait" ]
+        [ "barrier"; "calculator"; "compiletime"; "continuations"; "events"; "folders"; "parallel"; "process"; "readline"; "timeouts"; "trycatch"; "wait" ]
         |> List.map (fun n -> [| box n |])
 
     static member private BuildComponent(file: string, out: string, flags: string list) =
@@ -1985,9 +1985,10 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         |> Option.map (fun exe ->
             let psi = ProcessStartInfo(exe)
 
-            for a in [ "run"; "-S"; "p3"; "-W"; "gc=y,function-references=y,tail-call=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; wasm ] do
+            for a in [ "run"; "-S"; "p3"; "-W"; "gc=y,function-references=y,tail-call=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; "--dir"; "."; wasm ] do
                 psi.ArgumentList.Add a
 
+            psi.WorkingDirectory <- Path.GetDirectoryName wasm
             execute psi stdin)
 
     static member private Expected(name: string) =
