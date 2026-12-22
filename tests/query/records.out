@@ -1,0 +1,12 @@
+$ forgc def tests/query/records.forg:2:30
+tests/query/Geometry.forg:2:3: value Geometry.square
+$ forgc def tests/query/records.forg:6:15
+tests/query/records.forg:4:16: field x
+$ forgc def tests/query/records.forg:8:26
+tests/query/records.forg:4:16: field x
+$ forgc def tests/query/records.forg:8:32
+tests/query/records.forg:4:16: field x
+$ forgc def tests/query/records.forg:10:54
+tests/query/records.forg:4:26: field y
+$ forgc type tests/query/records.forg:8:30
+p :: Point

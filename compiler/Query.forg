@@ -46,7 +46,7 @@ Query = module where [
 
   private definition name::String kind::String sp::Span = ({ defName = name, defKind = kind, defSpan = sp } :: Definition);
 
-  Scope = type values::Map<String, Definition>, types::Map<String, Definition>;
+  Scope = type values::Map<String, Definition>, types::Map<String, Definition>, fields::Map<String, Definition>;
 
   private globalsOf ds::List<Ast.Decl> =
     List.foldl (d acc::Scope ->
@@ -56,16 +56,28 @@ Query = module where [
             let withType = { acc | types = Map.insert t.typeName.text (definition t.typeName.text "type" t.typeName.span) acc.types } in
             match t.typeBody [
               Ast.Sum cs -> { withType | values = List.foldl (c::Ast.Ctor vs -> Map.insert c.ctorName.text (definition c.ctorName.text "constructor" c.ctorName.span) vs) withType.values cs };
+              Ast.Record fs -> { withType | fields = List.foldl (f::Ast.RecordField m -> Map.insert f.recordFieldName.text (definition f.recordFieldName.text "field" f.recordFieldName.span) m) withType.fields fs };
               _ -> withType
             ];
           Ast.DSigDecl sd -> { acc | types = Map.insert sd.sigName.text (definition sd.sigName.text "signature" sd.sigName.span) acc.types };
           _ -> acc
         ])
-      ({ values = Map.empty, types = Map.empty } :: Scope) ds;
+      ({ values = Map.empty, types = Map.empty, fields = Map.empty } :: Scope) ds;
 
   definitionAt loc::Location program::Ast.Module =
     let globals = globalsOf program.decls in
     firstOf (searchDecl loc globals) (List.filter (d -> covers loc (Ast.declSpan d)) program.decls);
+
+  definitionIn loc::Location program::Ast.Module written::Ast.Module =
+    match definitionAt loc program [
+      Just found -> Just found;
+      Nothing ->
+        let globals = globalsOf program.decls in
+        firstOf (d -> match d [
+          Ast.DModuleImport i -> firstOf (n::Ast.Name -> if covers loc n.span then exposed globals i.path n else Nothing) i.exposed;
+          _ -> Nothing
+        ]) written.decls
+    ];
 
   private firstOf search xs =
     match xs [
@@ -86,6 +98,22 @@ Query = module where [
     match Map.get n.text scope.values [
       Just d -> Just (Defined d);
       Nothing -> if Util.any (b::Prelude.Builtin -> b.name == n.text) Prelude.builtins then Just (Builtin n.text) else Just (Unknown n.text)
+    ];
+
+  private field scope::Scope n::Ast.Name =
+    match Map.get n.text scope.fields [
+      Just d -> Just (Defined d);
+      Nothing -> Just (Unknown n.text)
+    ];
+
+  private exposed scope::Scope path::List<Ast.Name> n::Ast.Name =
+    let qualified = String.join "." (List.map (p::Ast.Name -> p.text) path ++ [n.text]) in
+    match Map.get qualified scope.values [
+      Just d -> Just (Defined d);
+      Nothing -> match Map.get qualified scope.types [
+        Just d -> Just (Defined d);
+        Nothing -> Just (Unknown qualified)
+      ]
     ];
 
   private typeNamed scope::Scope n::Ast.Name =
@@ -183,8 +211,14 @@ Query = module where [
         let inner = bindAll scope (localNames ds) "value" in
         firstOf (searchDecl loc inner) ds;
       Ast.EAnnot x t _ -> firstOf (x -> x) [searchExpr loc scope x, searchType loc scope t];
+      Ast.EField x f _ -> if covers loc f.span then field scope f else searchExpr loc scope x;
+      Ast.ERecord fs _ -> fieldsAt loc scope fs;
+      Ast.EUpdate x fs _ -> firstOf (y -> y) [searchExpr loc scope x, fieldsAt loc scope fs];
       _ -> firstOf (searchExpr loc scope) (children e)
     ];
+
+  private fieldsAt loc::Location scope::Scope fs::List<Ast.Field> =
+    firstOf (f::Ast.Field -> if covers loc f.fieldName.span then field scope f.fieldName else searchExpr loc scope f.fieldValue) fs;
 
   private children e::Ast.Expr =
     match e [

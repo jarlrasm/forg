@@ -1,0 +1,11 @@
+Records = module where [
+  import Geometry exposing [ square ];
+
+  Point = type x::Float, y::Float;
+
+  origin = ({ x = 0.0, y = 0.0 } :: Point);
+
+  moved p::Point = { p | x = p.x + square 1.0 };
+
+  main world::World = Console.print "{(moved origin).y}" world
+]

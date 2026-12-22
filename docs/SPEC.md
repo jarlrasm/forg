@@ -2402,7 +2402,9 @@ The milestones:
   scope (parameters, `where` and `let` definitions, pattern variables) and falls back to the top-level values,
   types, constructors and signatures of the whole loaded program, where imported names already have their
   qualified names (`Geometry.square`). Built-in functions are named as such.
-- **Deviations:** Record fields, names in `import … exposing` and names inside custom syntax are not found yet.
+- **Deviations:** A record field is found by its name, since field names are unique in a program, and a name in
+  `import … exposing` goes to the definition in that module. Names inside custom syntax are found where the user wrote
+  them ("Errors in generated code").
   Normal `check` pays for one look at the `recording` flag per expression.
 - **Tests:** `tests/query/*.queries` with one command per line and the answers in `.out`, and unit tests in
   `compiler/Query.forg`.

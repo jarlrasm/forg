@@ -307,7 +307,7 @@ Forgc = module where [
     define = loc text k -> loadText o loc.atFile text (result ->
       match result [
         Err _ -> k Nothing;
-        Ok loaded -> k (Query.definitionAt loc (programOf loaded))
+        Ok loaded -> k (Query.definitionIn loc (programOf loaded) (Parse.parsePartial Map.empty loc.atFile text).partialModule)
       ])
   } :: Lsp.Services);
 
@@ -677,7 +677,7 @@ Forgc = module where [
 
   private definitionOf o::Options loaded::Modules.Loaded =
     let loc = placeOf o in
-    match Query.definitionAt loc loaded.program [
+    match Query.definitionIn loc loaded.program (Parse.parsePartial Map.empty loc.atFile (Util.withDefault "" (Map.get loc.atFile loaded.sources))).partialModule [
       Just (Query.Defined d) ->
         if asJson o then Console.print (jsonObject [field "name" (Sexp.quote d.defName), field "kind" (Sexp.quote d.defKind), field "file" (Sexp.quote d.defSpan.file), field "line" (show d.defSpan.start.line), field "column" (show d.defSpan.start.col)])
         else Console.print "{d.defSpan.file}:{d.defSpan.start.line}:{d.defSpan.start.col}: {d.defKind} {d.defName}";
