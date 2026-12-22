@@ -33,7 +33,6 @@ But (+) needs the right side to be:
 
     Int
 
-Found 1 error.
 $ forgc eval '[Just 1, Nothing]' --json
 {"type": "List<Maybe<Int>>", "value": "[Just 1, Nothing]"}
 $ forgc eval 'Console.print "x"' --json

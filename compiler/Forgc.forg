@@ -22,6 +22,7 @@ Forgc = module where [
   import Format;
   import Query;
   import Lsp;
+  import Repl;
   import Stdio;
   import Diagnostics exposing [ Diagnostic ];
 
@@ -52,7 +53,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
   private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def"];
 
@@ -78,6 +79,7 @@ Forgc = module where [
     else if o.command == "symbols" && o.file != "" then symbolsOfFile o world
     else if o.command == "lsp" then languageServer o world
     else if o.command == "eval" && o.file != "" then evaluate o world
+    else if o.command == "repl" then readEvalLoop o world
     else if Util.contains o.command projectCommands == False then Console.print usage world wait Process.exit (if o.command == "" then 0 else 1)
     else if o.file != "" && Packages.isInside o.file == False then withoutProject o world
     else File.readText Packages.projectFile (r ->
@@ -114,46 +116,78 @@ Forgc = module where [
   private eventsName = "forgcEvalEvents";
 
   private evaluate o::Options world::World =
-    let plain = { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing } in
-    match o.loadFile [
-      Nothing -> evaluateIn plain "eval.forg" "Eval = module where [\n]\n" world;
-      Just path -> File.readText path (r ->
+    answer (evalOptions o) o.loadFile [] o.file (result ->
+      match result [
+        Ok text -> Console.print text;
+        Err message -> w -> Console.printError message w wait Process.exit 1
+      ]) world;
+
+  private evalOptions o::Options = { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing };
+
+  Base = type baseFile::String, baseText::String;
+
+  private baseModule path::Maybe<String> k world::World =
+    match path [
+      Nothing -> k (Ok ({ baseFile = "eval.forg", baseText = "Eval = module where [\n]\n" } :: Base)) world;
+      Just p -> File.readText p (r ->
         match r [
-          Ok text -> evaluateIn plain path text;
-          Err _ -> cannotFind path
+          Ok text -> k (Ok ({ baseFile = p, baseText = text } :: Base));
+          Err _ -> k (Err "I cannot find the file {p}.")
         ]) world
     ];
 
-  private withDefinitions text::String definitions::String =
+  private withDefinitions text::String definitions::List<String> =
     let end = Util.lastIndexOf 93 text in
     let before = Util.trimEnd (String.slice 0 end text) in
-    let separator = if String.endsWith "[" before || String.endsWith ";" before then "" else ";" in
-    before ++ separator ++ "\n" ++ definitions ++ "\n" ++ String.slice end 1000000 text;
+    let separator = if String.endsWith "[" before || String.endsWith ";" before || definitions == [] then "" else ";" in
+    before ++ separator ++ "\n" ++ String.join ";\n" (List.map (d -> "  " ++ d) definitions) ++ "\n" ++ String.slice end 1000000 text;
 
-  private evaluateIn o::Options file::String text::String world::World =
-    checkedWith o file (withDefinitions text "  {evalName} = (\n{o.file}\n)") (c ->
-      let typeText = globalType c evalName in
-      if typeText == "World -> World" then
-        checkedWith o file (withDefinitions text "  {evalName} = (\n{o.file}\n);\n  {eventsName} = String.join \"\\n\" (List.map show (simulate [] {evalName}))") (c2 ->
-          match textOf c2 eventsName [
-            Ok events -> printEvaluated o "" typeText (if events == "" then [] else String.split "\n" events);
-            Err message -> stop message
-          ])
-      else match valueOf c evalName [
-        Ok shown -> printEvaluated o shown typeText [];
-        Err message -> stop message
+  private checkingIn o::Options path::Maybe<String> definitions::List<String> k world::World =
+    baseModule path (base ->
+      match base [
+        Err message -> k (Err message);
+        Ok b -> checking o b.baseFile (withDefinitions b.baseText definitions) k
       ]) world;
 
-  private checkedWith o::Options file::String text::String k world::World =
+  private checking o::Options file::String text::String k world::World =
     loadText o file text (result ->
       match result [
-        Err p -> report o p.second p.first;
+        Err p -> k (Err (rendered p.second p.first));
         Ok loaded -> withUniverse o loaded (u ->
           match Check.check o.target u loaded.program [
-            Ok c -> k c;
-            Err ds -> report o loaded.sources (Modules.blamingSyntax loaded.forms ds)
+            Ok c -> k (Ok c);
+            Err ds -> k (Err (rendered loaded.sources (Modules.blamingSyntax loaded.forms ds)))
           ])
       ]) world;
+
+  private rendered sources::Map<String, String> ds::List<Diagnostic> = dropNewline (Diagnostics.render False (linesOf sources) ds);
+
+  private mapOk f r = match r [ Ok x -> Ok (f x); Err e -> Err e ];
+
+  private flatOk f r = match r [ Ok x -> f x; Err e -> Err e ];
+
+  private resultDefinition expr::String = "{evalName} = (\n{expr}\n)";
+
+  private eventsDefinition = "{eventsName} = String.join \"\\n\" (List.map show (simulate [] {evalName}))";
+
+  private answer o::Options path::Maybe<String> definitions::List<String> expr::String k world::World =
+    let withResult = definitions ++ [resultDefinition expr] in
+    checkingIn o path withResult (r ->
+      match r [
+        Err message -> k (Err message);
+        Ok c ->
+          let typeText = globalType c evalName in
+          if typeText == "World -> World" then
+            checkingIn o path (withResult ++ [eventsDefinition]) (r2 ->
+              k (flatOk (c2 -> mapOk (events -> answerText o "" typeText (if events == "" then [] else String.split "\n" events)) (textOf c2 eventsName)) r2))
+          else k (mapOk (shown -> answerText o shown typeText []) (valueOf c evalName))
+      ]) world;
+
+  private typeOfExpression o::Options path::Maybe<String> definitions::List<String> expr::String k =
+    checkingIn o path (definitions ++ [resultDefinition expr]) (r -> k (mapOk (c -> "{expr} :: {globalType c evalName}") r));
+
+  private acceptDefinitions o::Options path::Maybe<String> definitions::List<String> k =
+    checkingIn o path definitions (r -> k (mapOk (_ -> "") r));
 
   private globalType c::Check.Checked name::String =
     match Map.get name c.globals [
@@ -174,11 +208,20 @@ Forgc = module where [
       PartialEval.Crashed message -> Err "Computing the value fails: {message}"
     ];
 
-  private printEvaluated o::Options shown::String typeText::String events::List<String> =
-    if asJson o then Console.print (jsonObject ([field "type" (Sexp.quote typeText)] ++ (if shown == "" then [] else [field "value" (Sexp.quote shown)])
-      ++ (if typeText == "World -> World" then [field "events" ("[" ++ String.join ", " (List.map Sexp.quote events) ++ "]")] else [])))
-    else if typeText == "World -> World" then Console.print (String.join "\n" (List.cons ":: World -> World" events))
-    else Console.print "{shown} :: {typeText}";
+  private answerText o::Options shown::String typeText::String events::List<String> =
+    if asJson o then jsonObject ([field "type" (Sexp.quote typeText)] ++ (if shown == "" then [] else [field "value" (Sexp.quote shown)])
+      ++ (if typeText == "World -> World" then [field "events" ("[" ++ String.join ", " (List.map Sexp.quote events) ++ "]")] else []))
+    else if typeText == "World -> World" then String.join "\n" (List.cons ":: World -> World" events)
+    else "{shown} :: {typeText}";
+
+  private readEvalLoop o::Options world::World =
+    let ready = evalOptions o in
+    if Stdio.available == False then stop "`forgc repl` only runs on .NET for now." world
+    else Repl.run ({
+      answer = answer ready,
+      typeOf = typeOfExpression ready,
+      accept = acceptDefinitions ready
+    } :: Repl.Services) o.loadFile world;
 
   private languageServer o::Options world::World =
     let plain = { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing } in

@@ -1,0 +1,17 @@
+1 + 2
+double x = x * 2
+double 21
+:type double
+double x = x * 3
+double 2
+bad = 1 +
+Console.print "hi" wait Console.print "there"
+:load tests/query/shapes.forg
+area (Circle 1.0)
+label
+:reset
+:nope
+"é" ++ "!"
+:help
+:quit
+1 + 1

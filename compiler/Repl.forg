@@ -1,0 +1,87 @@
+Repl = module where [
+  import Util;
+  import Ast;
+  import Parse;
+  import Stdio;
+  import Diagnostics;
+
+  Services = type
+    answer::(Maybe<String> -> List<String> -> String -> (Result<String, String> -> World -> World) -> World -> World),
+    typeOf::(Maybe<String> -> List<String> -> String -> (Result<String, String> -> World -> World) -> World -> World),
+    accept::(Maybe<String> -> List<String> -> (Result<String, String> -> World -> World) -> World -> World);
+
+  Definition = type definedNames::List<String>, definedText::String;
+
+  Session = type loaded::Maybe<String>, definitions::List<Definition>;
+
+  run services::Services loaded::Maybe<String> world::World =
+    let session = ({ loaded = loaded, definitions = [] } :: Session) in
+    Stdio.write "forg {Util.withDefault "" (mapMaybe (p -> "with " ++ p ++ ", ") loaded)}:help for commands\n" world
+      wait loop services session;
+
+  private mapMaybe f m = match m [ Just x -> Just (f x); Nothing -> Nothing ];
+
+  private loop services::Services session::Session world::World =
+    Stdio.write "> " world
+      wait Stdio.readLine (line ->
+        match line [
+          Nothing -> Stdio.write "\n";
+          Just text -> step services session (String.trim text)
+        ]);
+
+  private say text::String = Stdio.write (text ++ "\n");
+
+  private texts session::Session = List.map (d::Definition -> d.definedText) session.definitions;
+
+  private shown result::Result<String, String> =
+    match result [
+      Ok text -> if text == "" then w -> w else say text;
+      Err message -> say message
+    ];
+
+  private help = String.join "\n" [
+    "An expression prints its value and type; an effect runs in a simulated World and prints its events.",
+    "A definition, like `double x = x * 2`, is kept for the lines after it.",
+    ":type <expression>   print the type only",
+    ":load <file.forg>    read the definitions of a file",
+    ":reset               forget the definitions made here",
+    ":quit                stop"
+  ];
+
+  private step services::Services session::Session line::String world::World =
+    if line == "" then loop services session world
+    else if line == ":quit" || line == ":q" then world
+    else if line == ":help" then say help world wait loop services session
+    else if line == ":reset" then say "Forgot the definitions." world wait loop services { session | definitions = [] }
+    else if String.startsWith ":type " line then
+      services.typeOf session.loaded (texts session) (String.slice 6 1000000 line) (r -> shown r wait loop services session) world
+    else if String.startsWith ":load " line then
+      let path = String.trim (String.slice 6 1000000 line) in
+      services.accept (Just path) (texts session) (r ->
+        match r [
+          Ok _ -> say "Loaded {path}." wait loop services { session | loaded = Just path };
+          Err message -> say message wait loop services session
+        ]) world
+    else if String.startsWith ":" line then say "I do not know the command {line}. Type :help for the commands." world wait loop services session
+    else match Parse.parseFragment Map.empty "repl" line [
+      Ok (Parse.Definitions ds) -> define services session line (Util.concatMap namesOf ds) world;
+      Ok (Parse.Expression _) -> services.answer session.loaded (texts session) line (r -> shown r wait loop services session) world;
+      Err d -> say (String.trim (Diagnostics.render False (_ -> [line]) [d])) world wait loop services session
+    ];
+
+  private namesOf d::Ast.Decl =
+    match d [
+      Ast.DValue v -> [v.valueName.text];
+      Ast.DType t -> [t.typeName.text];
+      _ -> []
+    ];
+
+  private define services::Services session::Session line::String names::List<String> world::World =
+    let kept = List.filter (d::Definition -> Util.any (n -> Util.contains n names) d.definedNames == False) session.definitions in
+    let added = kept ++ [({ definedNames = names, definedText = line } :: Definition)] in
+    services.accept session.loaded (List.map (d::Definition -> d.definedText) added) (r ->
+      match r [
+        Ok _ -> say "Defined {String.join ", " names}." wait loop services { session | definitions = added };
+        Err message -> say message wait loop services session
+      ]) world
+]

@@ -1,0 +1,32 @@
+forg :help for commands
+> 3 :: Int
+> Defined double.
+> 42 :: Int
+> double :: Int -> Int
+> Defined double.
+> 6 :: Int
+> -- UNFINISHED CODE --------------------------------------------------------- repl
+
+I got stuck while parsing the definition of `bad`:
+
+1│ bad = 1 +
+            ^
+
+I was expecting to see a `-` or an expression here.
+> :: World -> World
+Print "hi"
+Barrier
+Print "there"
+> Loaded tests/query/shapes.forg.
+> 3.14 :: Float
+> "circle: 3.14" :: String
+> Forgot the definitions.
+> I do not know the command :nope. Type :help for the commands.
+> "é!" :: String
+> An expression prints its value and type; an effect runs in a simulated World and prints its events.
+A definition, like `double x = x * 2`, is kept for the lines after it.
+:type <expression>   print the type only
+:load <file.forg>    read the definitions of a file
+:reset               forget the definitions made here
+:quit                stop
+>

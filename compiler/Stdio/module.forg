@@ -3,5 +3,37 @@ Stdio = module where [
     available :: Bool;
     readBytes :: Int -> (List<Int> -> World -> World) -> World -> World;
     write :: String -> World -> World
-  ]
+  ];
+
+  readLine k world::World = lineFrom [] k world;
+
+  private lineFrom taken::List<Int> k world::World =
+    readBytes 1 (bytes ->
+      match bytes [
+        [] -> if taken == [] then k Nothing else k (Just (decodeUtf8 (List.reverse taken) []));
+        [10] -> k (Just (decodeUtf8 (List.reverse (dropReturn taken)) []));
+        [b] -> lineFrom (List.cons b taken) k;
+        _ -> k Nothing
+      ]) world;
+
+  private dropReturn taken::List<Int> = match taken [ [13, ...rest] -> rest; _ -> taken ];
+
+  decodeUtf8 bytes::List<Int> done::List<Int> =
+    match bytes [
+      [] -> String.fromCodePoints (List.reverse done);
+      [a, ...rest] ->
+        if a < 128 then decodeUtf8 rest (List.cons a done)
+        else if a < 224 then continued 1 (a - 192) rest done
+        else if a < 240 then continued 2 (a - 224) rest done
+        else continued 3 (a - 240) rest done
+    ];
+
+  private continued count::Int value::Int bytes::List<Int> done::List<Int> =
+    if count == 0 then decodeUtf8 bytes (List.cons value done)
+    else match bytes [
+      [b, ...rest] -> continued (count - 1) (value * 64 + b - 128) rest done;
+      [] -> decodeUtf8 [] (List.cons value done)
+    ];
+
+  test "UTF-8 bytes are decoded" = decodeUtf8 [104, 195, 169, 226, 130, 172] [] == "hé€"
 ]

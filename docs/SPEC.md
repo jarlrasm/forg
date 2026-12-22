@@ -1230,6 +1230,13 @@ Prioritized early:
   prints the value and the type, like `[2, 4, 6] :: List<Int>`. An expression of type `World -> World` runs in a
   simulated World, as with `simulate`, and prints its events one per line (`Print "hi"`, `Barrier`). With `--load`
   the expression sees everything in that file, also what is private.
+
+  `forgc repl [--load <file>]` is a loop over the same evaluation. A line that is an expression prints its value
+  and type; a line that is a definition (`double x = x * 2`) is checked and kept for the lines after it, and a new
+  definition of the same name replaces the old one. `:type <expression>` prints the type only, `:load <file>` reads
+  the definitions of a file, `:reset` forgets the definitions made in the session, `:help` lists the commands and
+  `:quit` (or the end of the input) stops. A line that is neither an expression nor a definition gets the parser's
+  message for that line.
 - **Formatter:** `forgc fmt` (below).
 
 **Formatter.** `forgc fmt <file.forg>...` rewrites files in place, `--check` only lists the files that would
@@ -2384,3 +2391,12 @@ The milestones:
   `Console.readLine` yet. A value of type `(a -> World -> World) -> World -> World` is shown as a function.
 - **Tests:** `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
   sets options for the lines after it.
+
+### `forgc repl` (milestone 6)
+- `compiler/Repl.forg` reads lines and keeps the session: the loaded file and the definitions made so far, as text.
+  `Forgc` gives it three services as functions, the same ones `forgc eval` uses: answer an expression, give its
+  type, and check a list of definitions. Each line builds the module again from the file and the definitions.
+- Lines are read through `Stdio.readLine`, which reads bytes until a newline, since `Console.readLine` gives `""` both
+  for an empty line and at the end of the input. So the REPL, like the language server, only runs on .NET for now.
+- `forgc eval` no longer prints `Found N errors.` after its messages.
+- **Tests:** `tests/repl/session.in` with the expected output in `session.out`.

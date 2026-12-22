@@ -1372,6 +1372,20 @@ type Evaluation() =
         // assert
         golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) answers
 
+type ReadEvalLoop() =
+    [<Fact>]
+    member _.``forgc repl answers a session read from stdin``() =
+        // arrange
+        let input = File.ReadAllText "tests/repl/session.in"
+        let exe, args = (forgcCommand "dotnet").Value
+
+        // act
+        let output, err, code, _ = runIn repoRoot exe (args @ [ "repl" ]) input
+
+        // assert
+        Assert.True((code = 0), err)
+        golden (Path.GetFullPath "tests/repl/session.out") output
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"
