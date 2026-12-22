@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1,"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true},"serverInfo":{"name":"forgc"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file://<root>/tests/projects/shop/src/Main.forg","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"plaintext","value":"same 1 :: String"}}}
+{"jsonrpc":"2.0","id":3,"result":{"uri":"file://<root>/tests/projects/shapes/Shapes.forg","range":{"start":{"line":4,"character":2},"end":{"line":4,"character":11}}}}
+{"jsonrpc":"2.0","id":4,"result":null}

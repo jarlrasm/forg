@@ -73,7 +73,7 @@ Forgc = module where [
         ]) world
     else if o.command == "fmt" then formatFiles o world
     else if o.command == "symbols" && o.file != "" then symbolsOfFile o world
-    else if o.command == "lsp" then languageServer { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing } world
+    else if o.command == "lsp" then languageServer o world
     else if Util.contains o.command projectCommands == False then Console.print usage world wait Process.exit (if o.command == "" then 0 else 1)
     else if o.file != "" && Packages.isInside o.file == False then withoutProject o world
     else File.readText Packages.projectFile (r ->
@@ -106,8 +106,20 @@ Forgc = module where [
     ];
 
   private languageServer o::Options world::World =
-    if Stdio.available then Lsp.serve (servicesFor o) world
-    else stop "`forgc lsp` only runs on .NET for now." world;
+    let plain = { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing } in
+    if Stdio.available == False then stop "`forgc lsp` only runs on .NET for now." world
+    else File.readText Packages.projectFile (r ->
+      match r [
+        Err _ -> Lsp.serve (servicesFor plain);
+        Ok text -> Packages.open preludeModules Nothing text (result ->
+          match result [
+            Err _ -> w -> Console.printError "forgc: {Packages.projectFile} has errors, so the language server reads files without it." w wait Lsp.serve (servicesFor plain);
+            Ok project -> Lsp.serve (servicesFor { plain |
+              target = Util.withDefault "dotnet" (List.head project.settings.targets),
+              sources = project.sources,
+              workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) })
+          ])
+      ]) world;
 
   private servicesFor o::Options = ({
     diagnose = file text k -> loadText o file text (result ->

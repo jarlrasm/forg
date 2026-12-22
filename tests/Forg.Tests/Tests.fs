@@ -1308,6 +1308,29 @@ type LanguageServer() =
         let answers = bodies output |> List.map (fun b -> b.Replace(repoRoot.TrimEnd('/'), "<root>")) |> String.concat "\n"
         golden (Path.GetFullPath "tests/lsp/session.out") answers
 
+    [<Fact>]
+    member _.``forgc lsp in a project folder uses the project's packages and grammar``() =
+        // arrange
+        let folder = Path.GetFullPath "tests/projects/shop"
+        let file = Path.Combine(folder, "src/Main.forg")
+        let uri = Text.Json.JsonSerializer.Serialize("file://" + file)
+        let messages =
+            [ sprintf """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":%s,"capabilities":{}}}""" (Text.Json.JsonSerializer.Serialize("file://" + folder))
+              sprintf """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":%s,"languageId":"forg","version":1,"text":%s}}}""" uri (Text.Json.JsonSerializer.Serialize(File.ReadAllText file))
+              sprintf """{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":%s},"position":{"line":5,"character":46}}}""" uri
+              sprintf """{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":%s},"position":{"line":9,"character":30}}}""" uri
+              """{"jsonrpc":"2.0","id":4,"method":"shutdown"}"""
+              """{"jsonrpc":"2.0","method":"exit"}""" ]
+        let exe, args = (forgcCommand "dotnet").Value
+
+        // act
+        let output, err, code, _ = runIn folder exe (args @ [ "lsp" ]) (messages |> List.map frame |> String.concat "")
+
+        // assert
+        Assert.True((code = 0), err)
+        let answers = bodies output |> List.map (fun b -> b.Replace(repoRoot.TrimEnd('/'), "<root>")) |> String.concat "\n"
+        golden (Path.GetFullPath "tests/lsp/project.out") answers
+
 type EditorSupport() =
     [<Fact>]
     member _.``the VS Code grammar highlights the keywords of the parser``() =

@@ -12,13 +12,15 @@ Lsp = module where [
     hover::(Query.Location -> String -> (Maybe<String> -> World -> World) -> World -> World),
     define::(Query.Location -> String -> (Maybe<Query.Found> -> World -> World) -> World -> World);
 
-  serve services::Services world::World = loop services Map.empty world;
+  Session = type documents::Map<String, String>, root::String;
 
-  private loop services::Services documents::Map<String, String> world::World =
+  serve services::Services world::World = loop services ({ documents = Map.empty, root = "" } :: Session) world;
+
+  private loop services::Services session::Session world::World =
     readMessage (message ->
       match message [
         Nothing -> w -> w;
-        Just text -> handle services documents text (next -> loop services next)
+        Just text -> handle services session text (next -> loop services next)
       ]) world;
 
   private readMessage k world::World = readHeaders 0 [] k world;
@@ -108,16 +110,16 @@ Lsp = module where [
 
   private notify method::String params::Json.Value = send (object [entry "jsonrpc" (Json.JString "2.0"), entry "method" (Json.JString method), entry "params" params]);
 
-  private handle services::Services documents::Map<String, String> text::String k world::World =
+  private handle services::Services session::Session text::String k world::World =
     match Json.parse text [
-      Err _ -> failWith Json.JNull (-32700) "The message is not JSON." world wait k documents;
+      Err _ -> failWith Json.JNull (-32700) "The message is not JSON." world wait k session;
       Ok message ->
         let method = textAt ["method"] message in
         let id = member "id" message in
         let params = Util.withDefault Json.JNull (member "params" message) in
         match id [
-          Just requestId -> request services documents method requestId params k world;
-          Nothing -> notification services documents method params k world
+          Just requestId -> request services session method requestId params k world;
+          Nothing -> notification services session method params k world
         ]
     ];
 
@@ -133,47 +135,47 @@ Lsp = module where [
       entry "serverInfo" (object [entry "name" (Json.JString "forgc")])
     ];
 
-  private request services::Services documents::Map<String, String> method::String id::Json.Value params::Json.Value k world::World =
+  private request services::Services session::Session method::String id::Json.Value params::Json.Value k world::World =
     let uri = textAt ["textDocument", "uri"] params in
     let file = pathOf uri in
-    let source = Util.withDefault "" (Map.get uri documents) in
+    let source = Util.withDefault "" (Map.get uri session.documents) in
     let loc = Query.location file (intAt ["position", "line"] params + 1) (intAt ["position", "character"] params + 1) in
     match method [
-      "initialize" -> respond id capabilities world wait k documents;
-      "shutdown" -> respond id Json.JNull world wait k documents;
+      "initialize" -> respond id capabilities world wait k { session | root = rootOf params };
+      "shutdown" -> respond id Json.JNull world wait k session;
       "textDocument/hover" -> services.hover loc source (answer ->
         respond id (match answer [
           Just shown -> object [entry "contents" (object [entry "kind" (Json.JString "plaintext"), entry "value" (Json.JString shown)])];
           Nothing -> Json.JNull
-        ]) wait k documents) world;
+        ]) wait k session) world;
       "textDocument/definition" -> services.define loc source (answer ->
         respond id (match answer [
-          Just (Query.Defined d) -> object [entry "uri" (Json.JString (uriOf d.defSpan.file)), entry "range" (range d.defSpan)];
+          Just (Query.Defined d) -> object [entry "uri" (Json.JString (uriOf (absolute session.root d.defSpan.file))), entry "range" (range d.defSpan)];
           _ -> Json.JNull
-        ]) wait k documents) world;
-      "textDocument/formatting" -> respond id (Json.JArray (formatting file source)) world wait k documents;
+        ]) wait k session) world;
+      "textDocument/formatting" -> respond id (Json.JArray (formatting file source)) world wait k session;
       "textDocument/documentSymbol" ->
-        respond id (Json.JArray (List.map documentSymbol (Query.symbolsOf (Parse.parsePartial Map.empty file source).partialModule))) world wait k documents;
-      _ -> failWith id (-32601) "forgc does not handle {method}." world wait k documents
+        respond id (Json.JArray (List.map documentSymbol (Query.symbolsOf (Parse.parsePartial Map.empty file source).partialModule))) world wait k session;
+      _ -> failWith id (-32601) "forgc does not handle {method}." world wait k session
     ];
 
-  private notification services::Services documents::Map<String, String> method::String params::Json.Value k world::World =
+  private notification services::Services session::Session method::String params::Json.Value k world::World =
     let uri = textAt ["textDocument", "uri"] params in
     match method [
       "exit" -> world;
-      "textDocument/didOpen" -> changed services documents uri (textAt ["textDocument", "text"] params) k world;
+      "textDocument/didOpen" -> changed services session uri (textAt ["textDocument", "text"] params) k world;
       "textDocument/didChange" ->
         let changes = match member "contentChanges" params [ Just (Json.JArray cs) -> cs; _ -> [] ] in
         match Util.last changes [
-          Just change -> changed services documents uri (textAt ["text"] change) k world;
-          Nothing -> k documents world
+          Just change -> changed services session uri (textAt ["text"] change) k world;
+          Nothing -> k session world
         ];
-      "textDocument/didClose" -> publish uri [] world wait k (Map.remove uri documents);
-      _ -> k documents world
+      "textDocument/didClose" -> publish uri [] world wait k { session | documents = Map.remove uri session.documents };
+      _ -> k session world
     ];
 
-  private changed services::Services documents::Map<String, String> uri::String text::String k world::World =
-    let next = Map.insert uri text documents in
+  private changed services::Services session::Session uri::String text::String k world::World =
+    let next = { session | documents = Map.insert uri text session.documents } in
     services.diagnose (pathOf uri) text (ds -> publish uri (List.filter (d::Diagnostic -> d.span.file == pathOf uri) ds) wait k next) world;
 
   private publish uri::String ds::List<Diagnostic> =
@@ -226,6 +228,27 @@ Lsp = module where [
       Err _ -> []
     ];
 
+  private rootOf params::Json.Value =
+    let fromFolders = match member "workspaceFolders" params [
+      Just (Json.JArray [first, ..._]) -> textAt ["uri"] first;
+      _ -> ""
+    ] in
+    let fromUri = textAt ["rootUri"] params in
+    pathOf (if fromUri != "" then fromUri else fromFolders);
+
+  absolute root::String file::String =
+    if String.startsWith "/" file || root == "" then file
+    else String.join "/" (normalized (String.split "/" (root ++ "/" ++ file)) []);
+
+  private normalized parts::List<String> done::List<String> =
+    match parts [
+      [] -> List.reverse done;
+      [".", ...rest] -> normalized rest done;
+      ["..", ...rest] -> normalized rest (match done [ [""] -> done; [] -> []; [_, ...earlier] -> earlier ]);
+      ["", ...rest] -> if done == [] then normalized rest [""] else normalized rest done;
+      [part, ...rest] -> normalized rest (List.cons part done)
+    ];
+
   pathOf uri::String = if String.startsWith "file://" uri then unescape (String.slice 7 1000000 uri) else uri;
 
   uriOf file::String = "file://" ++ String.replace " " "%20" file;
@@ -254,6 +277,8 @@ Lsp = module where [
   test "a message is framed with its length in bytes" = frame "\{\"a\":\"é\"}" == "Content-Length: 10\r\n\r\n\{\"a\":\"é\"}";
 
   test "UTF-8 bytes are decoded" = decodeUtf8 [104, 195, 169, 226, 130, 172] [] == "hé€";
+
+  test "a relative path is made absolute in the root folder" = absolute "/work/shop" "../shapes/./Shapes.forg" == "/work/shapes/Shapes.forg";
 
   test "a file URI becomes a path" = pathOf "file:///home/a%20b/M.forg" == "/home/a b/M.forg"
 ]

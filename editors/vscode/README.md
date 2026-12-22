@@ -22,4 +22,4 @@ Restart VS Code. To work on the extension instead, open this folder in VS Code a
 - `forg.server.command`: the command that starts the server, `["forgc", "lsp"]` by default.
 - `forg.server.libraries`: library folders for `-I`, relative to the workspace folder, like `["lib"]`.
 
-The server runs in the workspace folder. It does not read `Project.forg` yet.
+The server runs in the workspace folder, and uses its `Project.forg` if there is one.

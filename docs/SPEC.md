@@ -2348,8 +2348,12 @@ The milestones:
   `import dotnet` (`Console.OpenStandardInput`, `BinaryReader.ReadBytes`, `Console.Out`), so no new builtin was
   needed; `Console.readLine` cannot read a message, since a message does not end with a newline. On wasm
   (`wasi.forg`) `forgc lsp` says that it only runs on .NET.
+- **Projects:** Started in a folder with a `Project.forg`, the server reads files with the project's packages, its
+  grammar and its first target, as `forgc check` does; otherwise with the libraries given by `-I`. If the project
+  file has errors, it says so on stderr and goes on without it. Relative paths in answers (a definition in a
+  package) are made absolute with the folder from `initialize` (`rootUri`, or the first of `workspaceFolders`).
 - **Deviations:** Only the document's own diagnostics are published, not those of the files it imports. Columns are
-  code points, not UTF-16 units as the protocol says, so they differ after characters outside the BMP. There is no
-  project support yet: the server reads files with the libraries given by `-I`. Compile-time tests do not run.
+  code points, not UTF-16 units as the protocol says, so they differ after characters outside the BMP. Compile-time
+  tests do not run.
 - **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
   fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.
