@@ -706,6 +706,30 @@ total a b = do ifOk [
 ];
 ```
 
+With `Eff` as the function, the block is for effects (§5.3): `x <- e;` gives the rest to `e` as its continuation,
+a step without `<-` is followed by `wait`, and the block ends with an effect or with `give value`. With `give` the
+block is itself an `Eff<a>`, so another block can bind its value:
+
+```
+counted start = do Eff [
+  counter <- Ref.new start;
+  Console.print "counting from {start}";
+  after <- Ref.modify counter (n -> n + 1);
+  give (after * 2)
+];
+
+main = do Eff [
+  n <- counted 4;
+  Console.print "{n}"
+];
+```
+
+- A grammar does not see types, so it cannot tell a value from an effect at the end of a block. That is why `give`
+  is written out. `give` is a word of the form, so it cannot be a name in a module that uses `Do.notation`.
+- Two binds after each other already overlap: `a <- e1; b <- e2;` starts `e2` at once, because a continuation is
+  called before the result is there (§5.3). Only `;` after a step without `<-` orders effects. So there is no
+  separate form for binding in parallel.
+
 A form is used like `if` and `match`: as an operand it needs parentheses, as in `a wait (do f [ … ])`.
 
 - `quote [ … ]` is an expression of type `Syntax.Code`. `$x` and `$(f x)` put other code into it, and in a
@@ -1435,11 +1459,11 @@ forg why <package>                why the package is included, and whether it is
   `do`) is still open.
 - **Libraries:** versioning follows the packages (§13.6).
 - **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
-- **Sugar for continuations:** a `do [ … ]` block where `x <- eff; rest` means `eff (x -> rest)`, `e; rest` means
-  `e wait rest`, and a last value `v` means `k v`, so the block is an `Eff<a>`. `a <- e1 and b <- e2; rest` would
-  start both and go on when both are done. It works with `try`/`?` as it is. It is to be tried first as a library
-  grammar (§8.3), checked with `forgc expand`, and compared by rewriting `tests/servers/http.forg` with it before it
-  goes into the core language.
+- **Sugar for continuations:** `do Eff [ … ]` in `lib/Do.forg` (§8.3) is the library version.
+  `tests/syntax/server/http.forg` is `tests/servers/http.forg` written with it and answers the same requests. It
+  removes the parentheses of nested `wait`s and the `(x -> …)` of each continuation, but a handler of one line gets
+  longer. Whether it goes into the core language, so that the F# compiler and files without a grammar have it too, is
+  open.
 
 ---
 

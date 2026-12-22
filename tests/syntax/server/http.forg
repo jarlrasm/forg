@@ -1,0 +1,71 @@
+HttpServerDo = module where [
+  import Http;
+  import HttpJson;
+  import Do;
+
+  grammar syntax = syntax |> Do.notation;
+
+  handle visits req::Http.Request respond =
+    match List.cons req.method req.path [
+      ["GET"] -> respond (Http.text 200 "Hei fra forg");
+      ["GET", "visits"] -> do Eff [
+        n <- Ref.modify visits (n -> n + 1);
+        respond (Http.text 200 "visitor {n}")
+      ];
+      ["GET", "users", id] -> respond (Http.text 200 "user {id}" |> Http.withContentType "application/json" |> Http.withHeader "X-Forg" "yes");
+      ["GET", "query"] -> respond (Http.text 200 (String.join "," (List.map (h::Http.Header -> "{h.name}={h.value}") req.query)));
+      ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
+      ["POST", "echo"] -> do Eff [
+        r <- Http.readText req;
+        try respond (Http.text 200 "echo: {r?}") catch (e -> respond (Http.text 400 "{e}"))
+      ];
+      ["POST", "double"] -> do Eff [
+        r <- HttpJson.read req;
+        match (r :: Result<List<Int>, Http.HttpError>) [
+          Ok xs -> respond (HttpJson.ok 200 (List.map (n::Int -> n * 2) xs));
+          Err e -> respond (Http.text 400 "{e}")
+        ]
+      ];
+      ["GET", "silent"] -> (w -> w);
+      ["GET", "slow"] -> do Eff [
+        Call.onCancel (Console.print "cancelled slow");
+        Time.sleep 3000;
+        Console.print "slow finished";
+        respond (Http.text 200 "slow")
+      ];
+      ["GET", "pause"] -> do Eff [
+        Time.sleep 800;
+        respond (Http.text 200 "paused")
+      ];
+      ["GET", "crash"] -> respond (Http.text 200 "{selfDependent 1}");
+      _ -> respond Http.notFound
+    ];
+
+  selfDependent n::Int = let x = x + n in x;
+
+  withVisits req respond =
+    do Eff [
+      visits <- Ref.new 0;
+      handle visits req respond
+    ];
+
+  test "root answers" = (Http.simulate [] withVisits (Http.get "/")).status == 200;
+
+  test "unknown paths give 404" = (Http.simulate [] withVisits (Http.get "/nothing/here")).status == 404;
+
+  test "visits are counted" = (Http.simulate [] withVisits (Http.get "/visits")).body == Http.Text "visitor 1";
+
+  test "decoding in simulate is the same as on the server" =
+    List.map (target -> (Http.simulate [] withVisits (Http.get target)).body)
+      ["/users/a%2Fb", "/users/a%252Fb", "/users/a+b%20c", "/query?q=a+b&r=%2B&s=x%2Fy"]
+      == [Http.Text "user a/b", Http.Text "user a/b", Http.Text "user a+b c", Http.Text "q=a b,r=+,s=x/y"];
+
+  test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
+
+  main =
+    do Eff [
+      visits <- Ref.new 0;
+      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000 } (handle visits);
+      Console.print "stopped"
+    ];
+]

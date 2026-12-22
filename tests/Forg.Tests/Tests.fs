@@ -1542,6 +1542,17 @@ type CustomSyntax() =
             golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) output
 
     [<Fact>]
+    member _.``the server written with do Eff answers the same requests``() =
+        let out = workDir "syntax-http-server-do"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/syntax/server/http.forg"; "-I"; "lib"; "-o"; out; "--runtime"; runtimeDll ]).Value
+        Assert.True((code = 0), err)
+
+        exerciseHttpServer (fun () ->
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add(Path.Combine(out, "HttpServerDo.dll"))
+            psi)
+
+    [<Fact>]
     member _.``forgc on wasm reads a language in the evaluator``() =
         match findExe "wasmtime" with
         | None -> ()
