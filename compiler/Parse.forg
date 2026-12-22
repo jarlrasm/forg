@@ -24,7 +24,7 @@ Parse = module where [
 
   keywords = Set.fromList [
     "module", "where", "type", "sig", "let", "in", "if", "then", "else", "match", "import", "exposing", "pure",
-    "private", "implicit", "test", "try", "catch", "export", "before"
+    "private", "implicit", "test", "try", "catch", "export", "also", "wait"
   ];
 
   private elem c::Int xs::List<Int> =
@@ -245,7 +245,7 @@ Parse = module where [
   private applySuffix e::Ast.Expr s::Suffix =
     match s [
       SField f -> Ast.EField e f (Diagnostics.union (Ast.exprSpan e) f.span);
-      SBang sp -> Ast.EBarrier e (Diagnostics.union (Ast.exprSpan e) sp);
+      SBang sp -> Ast.EForce e (Diagnostics.union (Ast.exprSpan e) sp);
       SQuestion sp -> Ast.EQuestion e (Diagnostics.union (Ast.exprSpan e) sp)
     ];
 
@@ -277,8 +277,7 @@ Parse = module where [
       attempt (string "<="),
       attempt (string ">="),
       attempt (string "-" |> skip (notFollowedBy "" (char ">"))),
-      attempt (string "&" |> skip (notFollowedBy "" (char "&"))),
-      attempt (string "before" |> skip (notFollowedBy "" (satisfy "" isIdent))),
+      attempt (string "also" |> skip (notFollowedBy "" (satisfy "" isIdent))),
       string "<",
       string ">",
       string "+",
@@ -289,8 +288,7 @@ Parse = module where [
 
   private precedence op::String =
     match op [
-      "before" -> 0;
-      "&" -> 1;
+      "also" -> 1;
       "|>" -> 2;
       ">>" -> 3;
       "||" -> 4;
@@ -304,7 +302,7 @@ Parse = module where [
       _ -> 6
     ];
 
-  private rightAssoc op::String = op == "before" || op == "||" || op == "&&" || op == "++";
+  private rightAssoc op::String = op == "||" || op == "&&" || op == "++";
 
   Operation = type | Operation Ast.Name Ast.Expr;
 
@@ -344,8 +342,25 @@ Parse = module where [
     located (attempt (lexeme (char "-" |> skip (notFollowedBy "" (char ">")))) |> next (application allowList) |> map Ast.ENeg)
       |> orElse (application allowList);
 
-  private opExpr allowList::Bool =
+  private binaryExpr allowList::Bool =
     map2 buildOps (operand allowList) (many (map2 Operation operator (operand allowList)));
+
+  private waitWord =
+    located (map Ast.name (lexeme (attempt (string "wait" |> skip (notFollowedBy "" (satisfy "" isIdent)))))) |> label "an operator";
+
+  private waiting left::Ast.Expr word::Ast.Name right::Maybe<Ast.Expr> =
+    match right [
+      Just r -> binOp word left r;
+      Nothing -> Ast.EBarrier left (Diagnostics.union (Ast.exprSpan left) word.span)
+    ];
+
+  private opExpr allowList::Bool =
+    binaryExpr allowList |> andThen (left ->
+      optional waitWord |> andThen (word ->
+        match word [
+          Nothing -> succeed left;
+          Just w -> optional (opExpr allowList) |> map (waiting left w)
+        ]));
 
   private param =
     map2 (n t -> Ast.param n (Just t) True) (attempt (sym "\{" |> next upperIdent |> skip colons)) (typeExpr |> skip (sym "}"))

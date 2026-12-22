@@ -36,7 +36,7 @@ dependencies allow. The language has two backends, .NET and WebAssembly, and the
 - **Partial evaluation at compile time.** The compiler tries to evaluate everything that does not depend on World
   or runtime input. The evaluation has a budget, in steps or time. If the compiler does not finish, the expression
   becomes ordinary runtime code, and the compiler gives a warning.
-- **Parallelism from dependencies.** Effects run in parallel unless data or an explicit barrier (`before`)
+- **Parallelism from dependencies.** Effects run in parallel unless data or an explicit barrier (`wait`)
   says otherwise.
 - **Good error messages.** The compiler's error messages are part of the language. Elm is the model.
 - **Self-hosting.** The bootstrap compiler is written in F#, but forg will in time compile itself.
@@ -136,9 +136,9 @@ The set is fixed. Users cannot define their own operators, but the operators are
 | `++` | concatenation | `Append<a>` |
 | `\|>` | pipeline: `x \|> f` = `f x` | – |
 | `>>` | composition: `f >> g` = `x -> g (f x)` | – |
-| `&` | merge World values or effects | – |
-| `before` | order: `a before b` = "a done, then b" (§5.4) | – |
-| `!` | postfix: evaluate now (§2.8); on a World or an effect, a barrier (§5.4) | – |
+| `also` | merge World values or effects | – |
+| `wait` | order: `a wait b` = "a done, then b"; last in an expression, `a wait` = "a done, then whatever comes next" (§5.4) | – |
+| `!` | postfix: evaluate now (§2.8) | – |
 
 `::` is a type annotation. So there is no cons operator; the list pattern `[x, ...rest]` and `List.cons` are used
 instead.
@@ -172,8 +172,8 @@ This is useful when a lazy value would otherwise keep a lot of memory alive: a p
 and everything they refer to until someone asks for the result. If computing `x` fails, the failure then shows
 up earlier.
 
-On a `World` or an effect, `!` is a barrier instead (§5.4). The compiler decides from the type. A value whose
-type is still open, as in `id x = x!`, is evaluated.
+`!` never orders effects; `wait` does that (§5.4). `!` directly on a `World` or an effect is a compile error. A value
+whose type is still open, as in `id x = x!`, is evaluated.
 
 ---
 
@@ -376,33 +376,42 @@ Where control flow depends on a result, the graph becomes **dynamic** and grows 
 ```
 echoAll world::World =
   Console.readLine (line ->
-    if line == "" then (w -> w) else Console.print line before echoAll) world;
+    if line == "" then (w -> w) else Console.print line wait echoAll) world;
 ```
 
 ### 5.4 Order and barriers
-- Order is decided **only** by data dependencies, `before` and `!`.
+- Order is decided **only** by data dependencies and `wait`.
 - Two effects without a dependency can run in any order, even if they use the same resource
   (two `Console.print`). The exception is mutable foreign objects (§9.3).
-- `before` and postfix `!` on a World or an effect are **full barriers**: Everything put on World up to and
-  including the marked effect must be done before effects on derived World values start.
+- `wait` is a **full barrier**: Everything put on World up to and including the effect to its left must
+  be done before effects on derived World values start.
 
 ```
-Console.print "a" before Console.print "b"    # "a done, then b" (an effect)
-(Console.print "a" world)!                    # postfix on a World
-(Console.print "a")!                          # postfix on an effect: an effect with a barrier after it
+Console.print "a" wait Console.print "b"      # "a done, then b" (an effect)
+Console.print "a" world wait                  # last, on a World
+Console.print "a" wait                        # last, on an effect: an effect with a barrier after it
 ```
 
-On any other value, postfix `!` evaluates the value at once (§2.8).
+A function that ends in `wait` makes the effects its caller puts on World next wait for it:
 
-### 5.5 Branching and `&`
-The same World can be passed to several effects. The branches are merged with `&`, which works both on World
+```
+save doc = writeText doc also writeIndex doc wait Console.print "saved" wait;
+
+main world::World = save doc world |> Console.print "next";    # "next" comes after "saved"
+```
+
+`wait` binds loosest of all operators, so it covers everything to its left. It is last when no operand follows. To go
+on with another operator, use parentheses: `(a wait) |> f`.
+
+### 5.5 Branching and `also`
+The same World can be passed to several effects. The branches are merged with `also`, which works both on World
 values and on effects:
 
 ```
 main world::World =
-  Console.print "a" world & Log.write "b" world;
+  Console.print "a" world also Log.write "b" world;
 
-both = Console.print "a" & Log.write "b";    # an effect
+both = Console.print "a" also Log.write "b";    # an effect
 ```
 
 ### 5.6 All effects run
@@ -412,7 +421,7 @@ An effect put on World always runs, even when its result is not used.
 ```
 askName :: (String -> World -> World) -> World -> World;
 askName k world =
-  Console.readLine (raw -> k (String.trim raw)) (Console.print "Name?" world)!;
+  Console.print "Name?" world wait Console.readLine (raw -> k (String.trim raw));
 
 main world::World =
   askName (name -> Console.print "Hello {name}") world;
@@ -470,7 +479,7 @@ main world::World = Console.lines (lines -> echo 1 lines) world;
 echo n::Int lines::List<String> =
   match lines [
     []              -> (w -> w);
-    [line, ...rest] -> Console.print "{n}: {line}" before echo (n + 1) rest
+    [line, ...rest] -> Console.print "{n}: {line}" wait echo (n + 1) rest
   ];
 ```
 
@@ -582,7 +591,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
 `Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
-a `before`. Browser-specific effects
+a `wait`. Browser-specific effects
 (`Dom.*`, `Html.*`, `fetch`) go in the second group when they come.
 
 `forg check --target <target>` checks for a target (the default is `dotnet`). `wasm` is the same target as `wasi`,
@@ -667,7 +676,7 @@ because foreign objects are not thread-safe.
 
 - Effects that are ready at the same time (their barriers are done) run in the order they were put on World.
 - An effect never waits for an effect that was put on World earlier but is not ready yet. Otherwise an
-  effect after a `before` could wait for an effect that the `before` itself waits for.
+  effect after a `wait` could wait for an effect that the `wait` itself waits for.
 
 ### 9.4 DOM and UI
 The standard library follows the Elm architecture:
@@ -814,8 +823,8 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 
 ## 10. Runtime
 
-- **Graph:** A World points to a "frontier" of nodes. An effect becomes a node with dependencies. `before` (and
-  postfix `!` on a World) makes a barrier node, and `&` merges the frontier sets.
+- **Graph:** A World points to a "frontier" of nodes. An effect becomes a node with dependencies. `wait`
+  makes a barrier node, and `also` merges the frontier sets.
 - **Scheduler:** Starts a node as soon as its dependencies are done. The program exits when all nodes and all
   deferred graph extensions are done.
 - **.NET:** Runs on the thread pool.
@@ -858,7 +867,7 @@ the text might not be a number.
 The compiler:
 - remembers *why* two types must be equal (which argument, which branch, which annotation), and shows only
   the parts of the types that differ
-- has its own messages for forg-specific errors: World that is not passed on, `before` on something that is not World,
+- has its own messages for forg-specific errors: World that is not passed on, `wait` on something that is not World,
   and a continuation that does not return World
 - reports several independent errors, but never follow-on errors
 - writes the messages in English
@@ -1003,7 +1012,7 @@ forg why <package>                why the package is included, and whether it is
   design is in §13.
 - **Host imports in ordinary projects:** whether `import dotnet "System"` should also require a wrapper.
 - **Strictness analysis:** the details are deferred.
-- **Exact semantics of `&`** when branches fork from different World ancestors.
+- **Exact semantics of `also`** when branches fork from different World ancestors.
 - **Representation of dynamic module values** in the runtime.
 - **Error recovery in the parser:** handled when the LSP is built.
 - **Libraries:** versioning follows the packages (§13.6).
@@ -1032,7 +1041,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 - Records, sum types, generics, `match` with exhaustiveness check, `if`, `let`/`where`, lambdas, currying and
   string interpolation.
 - HM inference with signatures and let polymorphism.
-- World with `before`, postfix `!`, `&`, continuations called at once with lazy promises, and a parallel
+- World with `wait`, `also`, continuations called at once with lazy promises, and a parallel
   scheduler on the thread pool.
 - Built-in functions: `Console.print`, `Console.readLine`, `File.readText`, `File.writeText` and `Time.sleep`,
   plus a small selection from `String`, `List`, `Int` and `Float` (see `src/Forg.Types/Prelude.fs`).
@@ -1391,7 +1400,7 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
     | Time on Node | 4.0 s | 1.7 s | 1.1 s |
 
     What did it, found with a walk of the heap from the parse result and by counting allocations per constructor:
-    - `forgc parse` prints each module on its own (`Console.print` chained with `before`), so a syntax tree can be
+    - `forgc parse` prints each module on its own (`Console.print` chained with `wait`), so a syntax tree can be
       freed once its text is out. Before, all trees stayed alive until the text of the last one was joined. This
       halved the smallest heap.
     - A span evaluates its two positions, and `Parsec.advance` evaluates the offset, line and column it computes.
@@ -1679,6 +1688,16 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
   from 4.0 s and 450 MB peak to 3.1 s and 273 MB with workstation GC, and from 3.1 s and 1.06 GB to 2.7 s and
   0.77 GB with server GC (4 heaps). Before, most of the live heap during a parse was pending `f x` applications
   from `Parsec.map`.
+
+### `also` and `wait`
+- **`&` is now `also`, and `before` is now `wait`.** Both are keywords with the same precedence and associativity as
+  before. Earlier entries in this section use the old spellings.
+- **`wait` can come last.** `before` needed something after it, so a function that had to finish before its caller's
+  next effects ended in `(…)!`. Now it ends in `wait`. The syntax tree has `EBarrier` for that, and it lowers to the
+  same barrier primitive as before, so the runtimes are unchanged.
+- **`!` only evaluates.** It has its own node, `EForce`, which always lowers to `CForce`. `!` directly on a World or an
+  effect is a type error that points to `wait` (`tests/errors/force-on-world`), so old code cannot lose its order
+  without anyone noticing. In a generic function such as `same x = x!`, `x` can still be a World.
 
 The milestones:
 

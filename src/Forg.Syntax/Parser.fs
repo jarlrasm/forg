@@ -34,7 +34,7 @@ let private withSpan (p: P<'a>) : P<'a * Span> =
 let keywords =
     set
         [ "module"; "where"; "type"; "sig"; "let"; "in"; "if"; "then"; "else"; "match"; "import"; "exposing"; "pure"
-          "private"; "implicit"; "test"; "try"; "catch"; "export"; "before" ]
+          "private"; "implicit"; "test"; "try"; "catch"; "export"; "also"; "wait" ]
 
 let private identChar c = isAsciiLetter c || isDigit c || c = '_' || c = '\''
 
@@ -272,7 +272,7 @@ let private postfixed (allowList: bool) : P<Expr> =
 
     let bang =
         withSpan (attempt (pchar '!' >>. notFollowedBy (pchar '=') >>. markEnd >>. ws))
-        |>> fun (_, s) -> fun (acc: Expr) -> EBarrier(acc, Span.Union(acc.Span, s))
+        |>> fun (_, s) -> fun (acc: Expr) -> EForce(acc, Span.Union(acc.Span, s))
 
     let question =
         withSpan (lexeme (pchar '?'))
@@ -286,8 +286,7 @@ let private application (allowList: bool) : P<Expr> =
     |>> fun (f, args) -> args |> List.fold (fun acc a -> EApp(acc, a, Span.Union(acc.Span, a.Span))) f
 
 let private operatorTable =
-    [ "before", 0, true
-      "&", 1, false
+    [ "also", 1, false
       "|>", 2, false
       ">>", 3, false
       "||", 4, true
@@ -315,8 +314,7 @@ let private operator: P<Name> =
 
     let single =
         [ attempt (pstring "-" .>> notFollowedBy (pchar '>'))
-          attempt (pstring "&" .>> notFollowedBy (pchar '&'))
-          attempt (pstring "before" .>> notFollowedBy (satisfy identChar))
+          attempt (pstring "also" .>> notFollowedBy (satisfy identChar))
           pstring "<"
           pstring ">"
           pstring "+"
@@ -367,9 +365,27 @@ let private buildOps (first: Expr) (rest: (Name * Expr) list) =
 
     climb first 0
 
-let private opExpr (allowList: bool) : P<Expr> =
+let private binaryExpr (allowList: bool) : P<Expr> =
     operand allowList .>>. many (operator .>>. operand allowList)
     |>> fun (first, rest) -> buildOps first rest
+
+let private waitWord: P<Name> =
+    withSpan (lexeme (attempt (pstring "wait" .>> notFollowedBy (satisfy identChar))))
+    |>> (fun (t, sp) -> { Text = t; Span = sp })
+    <?> "an operator"
+
+let private waiting (left: Expr) (word: Name) (right: Expr option) =
+    match right with
+    | Some r -> EBinOp(word, left, r, Span.Union(left.Span, r.Span))
+    | None -> EBarrier(left, Span.Union(left.Span, word.Span))
+
+let rec private opExpr (allowList: bool) : P<Expr> =
+    binaryExpr allowList
+    >>= fun left ->
+        opt waitWord
+        >>= function
+            | None -> preturn left
+            | Some word -> opt (opExpr allowList) |>> waiting left word
 
 let private param: P<Param> =
     (attempt (sym "{" >>. upperIdent .>> colons) .>>. typeExpr .>> sym "}"

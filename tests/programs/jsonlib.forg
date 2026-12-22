@@ -26,7 +26,7 @@ JsonLib = module where [
 
   each lines = match lines [
     [] -> (w -> w);
-    [line, ...rest] -> Console.print (describe line) before each rest
+    [line, ...rest] -> Console.print (describe line) wait each rest
   ];
 
   describe line::String =

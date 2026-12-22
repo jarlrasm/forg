@@ -1,7 +1,7 @@
 Continuations = module where [
   main world::World =
-    (File.writeText "a.tmp" "Hello, " world & File.writeText "b.tmp" "world!" world)!
-      |> File.readText "a.tmp" (a ->
+    (File.writeText "a.tmp" "Hello, " world also File.writeText "b.tmp" "world!" world)
+      wait File.readText "a.tmp" (a ->
          File.readText "b.tmp" (b ->
          Console.print (both a b)))
     where [

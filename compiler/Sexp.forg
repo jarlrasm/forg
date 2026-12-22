@@ -60,6 +60,7 @@ Sexp = module where [
       Ast.ELet d body _ -> spanned "let" s [value d, expr body];
       Ast.EBinOp op l r _ -> spanned "op" s [named op, expr l, expr r];
       Ast.EBarrier x _ -> spanned "barrier" s [expr x];
+      Ast.EForce x _ -> spanned "force" s [expr x];
       Ast.ENeg x _ -> spanned "neg" s [expr x];
       Ast.EField x f _ -> spanned "field" s [expr x, named f];
       Ast.ERecord fs _ -> spanned "record" s (fields fs);

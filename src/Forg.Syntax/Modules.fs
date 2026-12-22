@@ -161,6 +161,7 @@ type private Renamer(own: Exports, prefix: string, imported: Map<string, Exports
             ELet(this.ValueDecl locals' types false d, this.Expr locals' types body, sp)
         | EBinOp(op, a, b, sp) -> EBinOp(op, go a, go b, sp)
         | EBarrier(a, sp) -> EBarrier(go a, sp)
+        | EForce(a, sp) -> EForce(go a, sp)
         | ENeg(a, sp) -> ENeg(go a, sp)
         | EField(a, f, sp) -> EField(go a, f, sp)
         | ERecord(fs, sp) -> ERecord(fs |> List.map (fun (n, v) -> n, go v), sp)

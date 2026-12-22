@@ -80,6 +80,7 @@ let private findUse (m: Ast.Module) (name: string) : Span option =
         | Ast.ETry(a, b, _) -> first [ expr a; expr b ]
         | Ast.ELam(_, b, _)
         | Ast.EBarrier(b, _)
+        | Ast.EForce(b, _)
         | Ast.ENeg(b, _)
         | Ast.EField(b, _, _)
         | Ast.EAnnot(b, _, _)

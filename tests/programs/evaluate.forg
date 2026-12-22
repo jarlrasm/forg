@@ -15,6 +15,4 @@ Evaluate = module where [
 
   main world::World =
     Console.print "{open (boxed String.toUpper "lazy")} {sumTo 1000 0} {same 7}" world
-      before (Console.print "barrier")!
-      before Console.print "done"
 ]

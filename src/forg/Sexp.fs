@@ -53,6 +53,7 @@ let rec expr (e: Expr) : string =
     | ELet(d, body, _) -> sp "let" s [ valueDecl d; expr body ]
     | EBinOp(op, l, r, _) -> sp "op" s [ op.Text + at op.Span; expr l; expr r ]
     | EBarrier(x, _) -> sp "barrier" s [ expr x ]
+    | EForce(x, _) -> sp "force" s [ expr x ]
     | ENeg(x, _) -> sp "neg" s [ expr x ]
     | EField(x, f, _) -> sp "field" s [ expr x; f.Text + at f.Span ]
     | ERecord(fs, _) -> sp "record" s (fs |> List.map (fun (n, v) -> list n.Text [ expr v ]))

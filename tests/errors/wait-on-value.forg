@@ -1,0 +1,4 @@
+WaitOnValue = module where [
+  greeting = "Hello" wait Console.print "x";
+  main world::World = Console.print greeting world
+]

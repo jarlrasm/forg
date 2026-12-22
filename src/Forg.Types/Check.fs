@@ -189,10 +189,10 @@ let private constraintFailed (reason: Reason) (c: Constraint) (t: Type) : Diagno
         | _, _ when fnName.IsSome ->
             let f, i = fnName.Value
             sprintf "The %s argument to %s is not what I expect:" (ordinal i) (code f)
-        | Some "before", _ -> "The `before` operator does not work on this value:"
-        | Some "&", _ -> "The `&` operator does not work on this value:"
+        | Some "wait", _ -> "The `wait` operator does not work on this value:"
+        | Some "also", _ -> "The `also` operator does not work on this value:"
         | Some op, _ -> sprintf "I cannot use (%s) on this value:" op
-        | None, WorldLike -> "The `before` operator does not work on this value:"
+        | None, WorldLike -> "The `wait` operator does not work on this value:"
         | None, _ -> "This value cannot be used here:"
 
     let sigOf c =
@@ -213,13 +213,20 @@ let private constraintFailed (reason: Reason) (c: Constraint) (t: Type) : Diagno
         | Num, TFn _ when opName = Some "-" ->
             Some "If you meant a negative number, put it in parentheses, like `f (-3)`. Without them, `f -3` means `f` minus 3."
         | WorldLike, _ ->
-            Some "`before` and `&` work on a `World`, or on an effect, which is a function from `World` to `World`. Make sure the world has been passed in."
+            Some "`also` and `wait` work on a `World`, or on an effect, which is a function from `World` to `World`. Make sure the world has been passed in."
         | Eq, TFn _ -> Some "Functions cannot be compared with `==`, because there is no way to tell if two functions always give the same answer."
         | _ -> None
 
     error "TYPE MISMATCH" (reasonSpan reason) intro
         [ Text "It is:"; Block what; Text(sprintf "But this needs %s." (constraintText c)) ]
         hint
+
+let private forcedWorld (sp: Span) (t: Type) : Diagnostic =
+    error "TYPE MISMATCH" sp "This `!` is on a `World` or an effect:"
+        [ Text "It is:"
+          Block(Printer().Print t)
+          Text "But `!` only evaluates a value now. It does not put effects in order." ]
+        (Some "To make later effects wait for this one, use `wait`, like `a wait b`, or `a wait` at the end.")
 
 let private infinite (reason: Reason) (v: TV) (t: Type) : Diagnostic =
     let p = Printer()
@@ -322,7 +329,7 @@ type Checker(m: Module, target: Prelude.Target) =
     let typeArity = Dictionary<string, int>()
     let fieldIndex = refDict<Expr, int> ()
     let recordOf = refDict<Expr, RecordInfo> ()
-    let bangs = List<Expr * Type>()
+    let forced = List<Span * Type>()
     let globals = Dictionary<string, Scheme>()
     let builtins = Dictionary<string, Scheme>()
     let notOnTarget = Dictionary<string, Prelude.Target list>()
@@ -790,8 +797,12 @@ type Checker(m: Module, target: Prelude.Target) =
             infer env' body
         | EBinOp(op, l, r, _) -> inferOp env e op l r
         | EBarrier(x, _) ->
+            let t = freshConstrained WorldLike
+            unify (OperatorLeft("wait", x.Span)) t (infer env x)
+            t
+        | EForce(x, sp) ->
             let t = infer env x
-            bangs.Add(e, t)
+            forced.Add(sp, t)
             t
         | ENeg(x, _) ->
             let tx = infer env x
@@ -994,6 +1005,7 @@ type Checker(m: Module, target: Prelude.Target) =
                     | EQuestion(a, _)
                     | EField(a, _, _)
                     | EBarrier(a, _)
+                    | EForce(a, _)
                     | ENeg(a, _)
                     | EAnnot(a, _, _) -> names a
                     | EString(parts, _) ->
@@ -1092,7 +1104,7 @@ type Checker(m: Module, target: Prelude.Target) =
 
                 let hint =
                     match other with
-                    | TCon("World", []) -> Some "The result is already a `World`. Maybe some arguments ended up in the wrong place, or you need `&` or `before` to combine effects?"
+                    | TCon("World", []) -> Some "The result is already a `World`. Maybe some arguments ended up in the wrong place, or you need `also` or `wait` to combine effects?"
                     | _ -> Some "Are there any missing commas or parentheses?"
 
                 fail (
@@ -1225,7 +1237,7 @@ type Checker(m: Module, target: Prelude.Target) =
         | "=="
         | "!=" -> both Eq (fun _ -> tBool)
         | "++" -> both Append id
-        | "&" -> both WorldLike id
+        | "also" -> both WorldLike id
         | "&&"
         | "||" ->
             unify (OperatorLeft(op.Text, l.Span)) tBool (infer env l)
@@ -1254,10 +1266,10 @@ type Checker(m: Module, target: Prelude.Target) =
             unify (OperatorLeft(op.Text, l.Span)) (TFn(a, b)) (infer env l)
             unify (OperatorRight(op.Text, r.Span)) (TFn(b, c)) (infer env r)
             TFn(a, c)
-        | "before" ->
+        | "wait" ->
             let t = freshConstrained WorldLike
-            unify (OperatorLeft("before", l.Span)) t (infer env l)
-            unify (OperatorRight("before", r.Span)) tEffect (infer env r)
+            unify (OperatorLeft("wait", l.Span)) t (infer env l)
+            unify (OperatorRight("wait", r.Span)) tEffect (infer env r)
             t
         | other -> failwithf "unknown operator %s" other
 
@@ -1373,6 +1385,7 @@ type Checker(m: Module, target: Prelude.Target) =
             | EBinOp(_, a, b, _) -> go a @ go b
             | ELam(ps, b, _) -> refs (ps |> List.fold (fun acc p -> Set.add p.Name.Text acc) bound) b
             | EBarrier(b, _)
+            | EForce(b, _)
             | ENeg(b, _)
             | EField(b, _, _)
             | EAnnot(b, _, _)
@@ -1815,13 +1828,9 @@ type Checker(m: Module, target: Prelude.Target) =
                         builtins[entry.Name.Text] <- mono TError
             | _ -> ()
 
-    member private _.EvaluatedBangs() =
-        let evaluated = refDict<Expr, bool> ()
-
-        for e, t in bangs do
-            evaluated[e] <- not (isWorldLike t)
-
-        evaluated
+    member private _.ReportForcedWorlds() =
+        for sp, t in forced do
+            if isWorldLike t then diagnostics.Add(forcedWorld sp t)
 
     member this.Run() : Result<Checked, Diagnostic list> =
         TypeState.Level <- 0
@@ -1989,6 +1998,8 @@ type Checker(m: Module, target: Prelude.Target) =
                 diagnostics.Add d
         | _ -> ()
 
+        this.ReportForcedWorlds()
+
         if diagnostics.Count > 0 then
             Result.Error(List.ofSeq diagnostics)
         else
@@ -2003,7 +2014,6 @@ type Checker(m: Module, target: Prelude.Target) =
                   ModuleOf = moduleOf
                   ImplicitArgs = implicitArgs
                   OperatorImplicits = operatorImplicits
-                  Evaluated = this.EvaluatedBangs()
                   Imports = imports }
 
 let check (target: Prelude.Target) (m: Module) =

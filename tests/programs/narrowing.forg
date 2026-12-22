@@ -9,6 +9,6 @@ Narrowing = module where [
     StringWriter.new (r ->
       match r [
         Err e -> Console.print e;
-        Ok writer -> TextWriter.Write writer "written through TextWriter" before Console.print (StringWriter.ToString writer)
+        Ok writer -> TextWriter.Write writer "written through TextWriter" wait Console.print (StringWriter.ToString writer)
       ]) world
 ]

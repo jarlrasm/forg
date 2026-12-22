@@ -1,0 +1,4 @@
+ForceOnWorld = module where [
+  announce = (Console.print "a")!;
+  main world::World = (announce world)! |> Console.print "b"
+]

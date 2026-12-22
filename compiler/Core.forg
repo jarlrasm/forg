@@ -92,6 +92,7 @@ Core = module where [
       Ast.EBinOp _ a b _ -> go a ++ go b;
       Ast.ELam _ b _ -> go b;
       Ast.EBarrier b _ -> go b;
+      Ast.EForce b _ -> go b;
       Ast.ENeg b _ -> go b;
       Ast.EField b _ _ -> go b;
       Ast.EAnnot b _ _ -> go b;
@@ -152,9 +153,8 @@ Core = module where [
         Just mi -> go x |> map (cx -> CApp (CField (implicitArg l scope mi.first) mi.second) cx);
         Nothing -> go x |> map (cx -> CApp (CBuiltin "negate") cx)
       ];
-      Ast.EBarrier x _ ->
-        if Util.withDefault False (Map.get (Ast.exprKey e) l.checked.evaluated) then go x |> map CForce
-        else go x |> map (cx -> CPrim Fence [cx]);
+      Ast.EBarrier x _ -> go x |> map (cx -> CPrim Fence [cx]);
+      Ast.EForce x _ -> go x |> map CForce;
       Ast.EField r _ _ -> go r |> map (cr -> CField cr (Util.withDefault 0 (Map.get (Ast.exprKey e) l.checked.fieldIndex)));
       Ast.ERecord fields _ ->
         let info = Util.withDefault emptyRecord (Map.get (Ast.exprKey e) l.checked.recordOf) in
@@ -211,8 +211,8 @@ Core = module where [
       ">" -> prim Gt;
       ">=" -> prim Ge;
       "++" -> prim Append;
-      "&" -> prim Merge;
-      "before" -> prim Then;
+      "also" -> prim Merge;
+      "wait" -> prim Then;
       "&&" -> go lhs |> andThen (cl -> go rhs |> map (cr -> CIf cl cr (CBool False)));
       "||" -> go lhs |> andThen (cl -> go rhs |> map (cr -> CIf cl (CBool True) cr));
       "|>" -> go rhs |> andThen (cr -> go lhs |> map (cl -> CApp cr cl));

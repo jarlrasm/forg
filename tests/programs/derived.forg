@@ -17,7 +17,7 @@ Derived = module where [
 
   main world::World =
     Console.print (say [1, 2, 3]) world
-      before Console.print (say [[1, 2], [3]])
-      before Console.print (say (Just [4, 5]))
-      before Console.print (say [Nothing, Just 6])
+      wait Console.print (say [[1, 2], [3]])
+      wait Console.print (say (Just [4, 5]))
+      wait Console.print (say [Nothing, Just 6])
 ]

@@ -26,7 +26,7 @@ Operators = module where [
 
   main world::World =
     Console.print "{total origin steps} {-(steps |> List.head |> orOrigin)}" world
-      before Console.print "{{ cents = 3 } < { cents = 4 }} {{ parts = ["usr"] } ++ { parts = ["bin"] }}"
-      before Console.print "{total 0 [1, 2, 3]} {1 + 2 * 3}"
+      wait Console.print "{{ cents = 3 } < { cents = 4 }} {{ parts = ["usr"] } ++ { parts = ["bin"] }}"
+      wait Console.print "{total 0 [1, 2, 3]} {1 + 2 * 3}"
     where [ orOrigin m = match m [ Just v -> v; Nothing -> origin ] ]
 ]

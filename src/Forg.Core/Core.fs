@@ -85,6 +85,7 @@ type private Lowerer(c: Checked) =
         | EBinOp(_, a, b, _) -> go a @ go b
         | ELam(_, b, _)
         | EBarrier(b, _)
+        | EForce(b, _)
         | ENeg(b, _)
         | EField(b, _, _)
         | EAnnot(b, _, _) -> go b
@@ -176,8 +177,8 @@ type private Lowerer(c: Checked) =
             | ">" -> prim Gt
             | ">=" -> prim Ge
             | "++" -> prim Append
-            | "&" -> prim Merge
-            | "before" -> prim Then
+            | "also" -> prim Merge
+            | "wait" -> prim Then
             | "&&" -> CIf(go l, go r, CBool false)
             | "||" -> CIf(go l, CBool true, go r)
             | "|>" -> CApp(go r, go l)
@@ -185,7 +186,7 @@ type private Lowerer(c: Checked) =
                 let x = fresh ()
                 CLam(x, CApp(go r, CApp(go l, CLocal x)))
             | other -> failwithf "unknown operator %s" other
-        | EBarrier(x, _) when c.Evaluated.GetValueOrDefault(e, false) -> CForce(go x)
+        | EForce(x, _) -> CForce(go x)
         | EBarrier(x, _) -> CPrim(Barrier, [ go x ])
         | ENeg(x, _) -> CApp(CBuiltin "negate", go x)
         | EField(r, _, _) -> CField(go r, c.FieldIndex[e])

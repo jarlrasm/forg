@@ -17,7 +17,7 @@ Hello = module where [
 
 - **Lazy and pure.** Functions have no side effects. Only the `World` returned from `main` does anything.
   Postfix `!` evaluates a value at once where laziness would keep too much memory alive.
-- **Parallel by default.** Effects run in parallel unless data or an explicit barrier (`before`) orders them.
+- **Parallel by default.** Effects run in parallel unless data or an explicit barrier (`wait`) orders them.
 - **Evaluated at compile time.** Everything that does not depend on the `World` is computed by the compiler,
   and tests run while compiling.
 - **Elm-style error messages.** They are part of the language.
@@ -119,7 +119,7 @@ Shapes = module where [
 
   main world::World =
     Console.print "{ada.name} is {(older ada).age}" world
-      before Console.print "areas: {area (Circle 2.0)} and {area (Rect 2.0 3.5)}"
+      wait Console.print "areas: {area (Circle 2.0)} and {area (Rect 2.0 3.5)}"
     where [
       ada = { name = "Ada", age = 36 }
     ]
@@ -128,27 +128,36 @@ Shapes = module where [
 
 `match` must cover every case. If it doesn't, the compiler lists the missing patterns.
 
-### Parallel effects, `&`, `before` and `!`
+### Parallel effects, `also` and `wait`
 
-Effects on the same `World` with no data between them run at the same time. `&` joins branches, and `before` is a
-barrier: everything before it finishes before anything after it starts. Postfix `!` on a `World`, as on the first
-line below, is a barrier too. On .NET, the three sleeps take 0.5 seconds in all, not 1.5.
+Effects on the same `World` with no data between them run at the same time. `also` joins branches, and `wait` is a
+barrier: everything before it finishes before anything after it starts. On .NET, the three sleeps take 0.5 seconds in
+all, not 1.5.
 
 ```forg
 Parallel = module where [
   main world::World =
-    (Time.sleep 500 world & Time.sleep 500 world & Time.sleep 500 world)!
-      |> Console.print "done"
-      before countdown 3;
+    (Time.sleep 500 world also Time.sleep 500 world also Time.sleep 500 world)
+      wait Console.print "done"
+      wait countdown 3;
 
   countdown n::Int =
-    if n == 0 then Console.print "liftoff" else Console.print "{n}" before countdown (n - 1)
+    if n == 0 then Console.print "liftoff" else Console.print "{n}" wait countdown (n - 1)
 ]
 ```
 
 `forg run --dump-graph` prints the effect graph the program built.
 
-On any other value, postfix `!` means "evaluate this now". forg is lazy, so `Done (f x) rest` stores a pending
+`wait` can also come last. Then whatever the caller puts on the `World` next waits for the whole function:
+
+```forg
+save doc::Doc =
+  writeText doc also writeIndex doc
+    wait Console.print "saved"
+    wait;
+```
+
+Postfix `!` means "evaluate this now" and never orders effects. forg is lazy, so `Done (f x) rest` stores a pending
 `f x` that holds on to `f` and `x` until someone needs the result. `Done (f x)! rest` builds the value at once.
 `lib/Parsec.forg` does this, so a parse gives a tree of finished nodes.
 
@@ -166,11 +175,11 @@ Files = module where [
     match String.toInt text [ Just n -> Ok n; Nothing -> Err "not a number: {text}" ];
 
   main world::World =
-    (File.writeText "a.tmp" "80" world & File.writeText "b.tmp" "80" world)!
-      |> File.readText "a.tmp" (a ->
+    (File.writeText "a.tmp" "80" world also File.writeText "b.tmp" "80" world)
+      wait File.readText "a.tmp" (a ->
          File.readText "b.tmp" (b ->
          Console.print (try "port {(parsePort (a? ++ b?))?}" catch (e -> "failed: {e}"))
-           before File.readText "missing.tmp" (m ->
+           wait File.readText "missing.tmp" (m ->
              Console.print (try m? catch (e -> "no file, as expected")))))
 ]
 ```
@@ -200,7 +209,7 @@ Describing = module where [
 
   main world::World =
     Console.print (listAll people) world
-      before Console.print (listAll {Shouting} people)
+      wait Console.print (listAll {Shouting} people)
 ]
 ```
 
@@ -233,7 +242,7 @@ CompileTime = module where [
   fib n::Int = if n < 2 then n else fib (n - 1) + fib (n - 2);
 
   askAndGreet world::World =
-    Console.readLine (name -> Console.print "Hello, {name}!") (Console.print "Name?" world)!;
+    Console.print "Name?" world wait Console.readLine (name -> Console.print "Hello, {name}!");
 
   test "fib" = fib 20 == 6765;
   test "greets" =
@@ -251,19 +260,19 @@ atomic updates.
 ```forg
 Events = module where [
   main world::World =
-    counter world before Console.lines (lines -> numbered 1 lines);
+    counter world wait Console.lines (lines -> numbered 1 lines);
 
   numbered n::Int lines::List<String> =
     match lines [
       [] -> Console.print "end of input";
-      [line, ...rest] -> Console.print "{n}: {line}" before numbered (n + 1) rest
+      [line, ...rest] -> Console.print "{n}: {line}" wait numbered (n + 1) rest
     ];
 
   counter world::World =
     Ref.new 0 (r ->
       Ref.modify r (n -> n + 1) ignore
-        & Ref.modify r (n -> n + 10) ignore
-        before Ref.read r (n -> Console.print "count: {n}")) world
+        also Ref.modify r (n -> n + 10) ignore
+        wait Ref.read r (n -> Console.print "count: {n}")) world
     where [ ignore x w = w ]
 ]
 ```
@@ -315,7 +324,7 @@ DotNet = module where [
 
   main world::World =
     Console.print "{hypotenuse}" world
-      before Environment.GetEnvironmentVariable "HOME" (v -> Console.print "home: {v}")
+      wait Environment.GetEnvironmentVariable "HOME" (v -> Console.print "home: {v}")
 ]
 ```
 

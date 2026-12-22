@@ -1,0 +1,15 @@
+-- TYPE MISMATCH -------------------------------- tests/errors/wait-on-value.forg
+
+The `wait` operator does not work on this value:
+
+2│   greeting = "Hello" wait Console.print "x";
+                ^^^^^^^
+
+It is:
+
+    String
+
+But this needs a `World` or an effect (`World -> World`).
+
+Hint: `also` and `wait` work on a `World`, or on an effect, which is a function
+from `World` to `World`. Make sure the world has been passed in.

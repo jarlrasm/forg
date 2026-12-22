@@ -1,0 +1,29 @@
+Wait = module where [
+  save name::String =
+    Console.print "write {name}" also Console.print "index {name}"
+      wait Console.print "saved {name}"
+      wait;
+
+  saveInWorld name::String world::World = Console.print "write {name}" world wait;
+
+  announce = Console.print name wait
+    where [ name = "announced" ];
+
+  waitress also2::Int = also2 + 1;
+
+  test "the caller waits for a trailing wait" =
+    simulate [] (w -> save "a" w |> Console.print "next")
+      == [Print "write a", Print "index a", Barrier, Print "saved a", Barrier, Print "next"];
+  test "a trailing wait on a World" =
+    simulate [] (w -> saveInWorld "a" w |> Console.print "next") == [Print "write a", Barrier, Print "next"];
+  test "a trailing wait on an effect" =
+    simulate [] (w -> announce w |> Console.print "next") == [Print "announced", Barrier, Print "next"];
+  test "a trailing wait in parentheses" =
+    simulate [] (w -> (Console.print "a" w wait) |> Console.print "b") == [Print "a", Barrier, Print "b"];
+  test "names may start with a keyword" = waitress 1 == 2;
+
+  main world::World =
+    Console.print "start" world
+      wait (Console.print "middle" wait)
+      wait (saveInWorld "a" >> Console.print "next")
+]

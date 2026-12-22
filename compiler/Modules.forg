@@ -312,6 +312,7 @@ Modules = module where [
         Ast.ELet (renameValueDecl r inner types False d) (renameExpr r inner types body) sp;
       Ast.EBinOp op a b sp -> Ast.EBinOp op (go a) (go b) sp;
       Ast.EBarrier a sp -> Ast.EBarrier (go a) sp;
+      Ast.EForce a sp -> Ast.EForce (go a) sp;
       Ast.ENeg a sp -> Ast.ENeg (go a) sp;
       Ast.EField a f sp -> Ast.EField (go a) f sp;
       Ast.ERecord fs sp -> Ast.ERecord (List.map (f::Ast.Field -> { f | fieldValue = go f.fieldValue }) fs) sp;
@@ -394,6 +395,7 @@ Modules = module where [
       Ast.ELet d body _ -> usesInValue d ++ usesInExpr body;
       Ast.EBinOp _ a b _ -> usesInExpr a ++ usesInExpr b;
       Ast.EBarrier a _ -> usesInExpr a;
+      Ast.EForce a _ -> usesInExpr a;
       Ast.ENeg a _ -> usesInExpr a;
       Ast.EField a _ _ -> usesInExpr a;
       Ast.ERecord fs _ -> Util.concatMap (f::Ast.Field -> usesInExpr f.fieldValue) fs;

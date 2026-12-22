@@ -26,6 +26,7 @@ Ast = module where [
     | ELet Value Expr Span
     | EBinOp Name Expr Expr Span
     | EBarrier Expr Span
+    | EForce Expr Span
     | ENeg Expr Span
     | EField Expr Name Span
     | ERecord List<Field> Span
@@ -130,6 +131,7 @@ Ast = module where [
       ELet _ _ s -> s;
       EBinOp _ _ _ s -> s;
       EBarrier _ s -> s;
+      EForce _ s -> s;
       ENeg _ s -> s;
       EField _ _ s -> s;
       ERecord _ s -> s;

@@ -1,5 +1,5 @@
 Parallel = module where [
   main world::World =
-    (Time.sleep 500 world & Time.sleep 500 world & Time.sleep 500 world)!
-      |> Console.print "done"
+    (Time.sleep 500 world also Time.sleep 500 world also Time.sleep 500 world)
+      wait Console.print "done"
 ]

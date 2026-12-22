@@ -23,13 +23,13 @@ JsImport = module where [
 
   main world::World =
     G.setTimeout (s -> Console.print "the callback got {s}") 20 "\u{e6} \u{f8}" world
-      & (Timers.setTimeout 1 "a promise" (r -> Console.print (describe r))
-      before Console.print (G.encodeURIComponent "a b/\u{e6}")
-      before Console.print "{G.BigInt "12"} {G.BigInt "x"}"
-      before Console.print "max {Math.max G.get_Math 1.5 2.5}"
-      before Console.print "argv has {List.length (NodeProcess.get_argv G.get_process)} entries"
-      before Thenable.then (Promises.resolve G.get_Promise "hei") shout (r -> Console.print (describe r))
-      before Thenable.then (Promises.resolve G.get_Promise "hei") forget (r -> Console.print (describe r))
-      before Time.sleep 300
-      before Console.print "done") world
+      also (Timers.setTimeout 1 "a promise" (r -> Console.print (describe r))
+      wait Console.print (G.encodeURIComponent "a b/\u{e6}")
+      wait Console.print "{G.BigInt "12"} {G.BigInt "x"}"
+      wait Console.print "max {Math.max G.get_Math 1.5 2.5}"
+      wait Console.print "argv has {List.length (NodeProcess.get_argv G.get_process)} entries"
+      wait Thenable.then (Promises.resolve G.get_Promise "hei") shout (r -> Console.print (describe r))
+      wait Thenable.then (Promises.resolve G.get_Promise "hei") forget (r -> Console.print (describe r))
+      wait Time.sleep 300
+      wait Console.print "done") world
 ]

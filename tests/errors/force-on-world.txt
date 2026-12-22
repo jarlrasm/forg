@@ -1,0 +1,31 @@
+-- TYPE MISMATCH ------------------------------- tests/errors/force-on-world.forg
+
+This `!` is on a `World` or an effect:
+
+2│   announce = (Console.print "a")!;
+                 ^^^^^^^^^^^^^^^^^^^
+
+It is:
+
+    World -> World
+
+But `!` only evaluates a value now. It does not put effects in order.
+
+Hint: To make later effects wait for this one, use `wait`, like `a wait b`, or
+`a wait` at the end.
+
+-- TYPE MISMATCH ------------------------------- tests/errors/force-on-world.forg
+
+This `!` is on a `World` or an effect:
+
+3│   main world::World = (announce world)! |> Console.print "b"
+                          ^^^^^^^^^^^^^^^^
+
+It is:
+
+    World
+
+But `!` only evaluates a value now. It does not put effects in order.
+
+Hint: To make later effects wait for this one, use `wait`, like `a wait b`, or
+`a wait` at the end.

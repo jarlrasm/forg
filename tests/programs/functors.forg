@@ -45,5 +45,5 @@ Functors = module where [
 
   main world::World =
     Console.print "{IntSet.toList numbers}" world
-      before Console.print "{ReverseSet.toList (addAll {ReverseSet} [5, 3, 8, 3, 1] ReverseSet.empty)}"
+      wait Console.print "{ReverseSet.toList (addAll {ReverseSet} [5, 3, 8, 3, 1] ReverseSet.empty)}"
 ]

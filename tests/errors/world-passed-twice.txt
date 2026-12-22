@@ -1,15 +1,15 @@
 -- TYPE MISMATCH --------------------------- tests/errors/world-passed-twice.forg
 
-The right side of (before) is not what I expect:
+The right side of (wait) is not what I expect:
 
-3│     Console.print "a" world before Console.print "b" world
-                                      ^^^^^^^^^^^^^^^^^^^^^^^
+3│     Console.print "a" world wait Console.print "b" world
+                                    ^^^^^^^^^^^^^^^^^^^^^^^
 
 It is:
 
     World
 
-But (before) needs the right side to be:
+But (wait) needs the right side to be:
 
     World -> World
 

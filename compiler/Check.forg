@@ -64,7 +64,7 @@ Check = module where [
     deferredCount::Int,
     implicitModules::List<ImplicitModule>,
     serial::Int,
-    bangs::List<Util.Pair<String, Type>>,
+    forced::List<Util.Pair<Span, Type>>,
     target::String,
     topLevelNames::List<String>;
 
@@ -79,7 +79,6 @@ Check = module where [
     moduleOf::Map<String, RecordInfo>,
     implicitArgs::Map<String, List<ImplicitArg>>,
     operatorImplicits::Map<String, Util.Pair<ImplicitArg, Int>>,
-    evaluated::Map<String, Bool>,
     imports::Map<String, String>,
     unifier::Unifier<St>;
 
@@ -291,10 +290,10 @@ Check = module where [
     let intro = match fnName [
       Just fi -> "The {Diagnostics.ordinal fi.second} argument to {code fi.first} is not what I expect:";
       Nothing -> match opName [
-        Just "before" -> "The `before` operator does not work on this value:";
-        Just "&" -> "The `&` operator does not work on this value:";
+        Just "wait" -> "The `wait` operator does not work on this value:";
+        Just "also" -> "The `also` operator does not work on this value:";
         Just op -> "I cannot use ({op}) on this value:";
-        Nothing -> if c == Types.CWorldLike then "The `before` operator does not work on this value:" else "This value cannot be used here:"
+        Nothing -> if c == Types.CWorldLike then "The `wait` operator does not work on this value:" else "This value cannot be used here:"
       ]
     ] in
     let resolved = Types.resolveIn u t in
@@ -319,7 +318,7 @@ Check = module where [
           Types.Fn _ _ -> if opName == Just "-" then Just "If you meant a negative number, put it in parentheses, like `f (-3)`. Without them, `f -3` means `f` minus 3." else Nothing;
           _ -> Nothing
         ];
-        Types.CWorldLike -> Just "`before` and `&` work on a `World`, or on an effect, which is a function from `World` to `World`. Make sure the world has been passed in.";
+        Types.CWorldLike -> Just "`also` and `wait` work on a `World`, or on an effect, which is a function from `World` to `World`. Make sure the world has been passed in.";
         Types.CEq -> match resolved [
           Types.Fn _ _ -> Just "Functions cannot be compared with `==`, because there is no way to tell if two functions always give the same answer.";
           _ -> Nothing
@@ -805,8 +804,10 @@ Check = module where [
       Ast.EMatch scrutinee arms sp -> inferMatch env scrutinee arms sp;
       Ast.ELet d body _ -> inferGroup env [Ast.DValue d] |> Types.andThen (env2::Env -> infer env2 body);
       Ast.EBinOp op l r _ -> inferOp env e op l r;
-      Ast.EBarrier x _ ->
-        infer env x |> Types.andThen (tx -> modify (s::St -> { s | bangs = List.cons (Util.pair (Ast.exprKey e) tx) s.bangs }) |> Types.next (ret tx));
+      Ast.EBarrier x _ -> Types.freshConstrained Types.CWorldLike |> Types.andThen (t ->
+        infer env x |> Types.andThen (tx -> unify (OperatorLeft "wait" (Ast.exprSpan x)) t tx) |> Types.next (ret t));
+      Ast.EForce x sp ->
+        infer env x |> Types.andThen (tx -> modify (s::St -> { s | forced = List.cons (Util.pair sp tx) s.forced }) |> Types.next (ret tx));
       Ast.ENeg x _ -> infer env x |> Types.andThen (tx -> defer env e "negate" Types.CNum tx (Ast.exprSpan x) |> Types.next (ret tx));
       Ast.EField r f sp -> inferField env e r f sp;
       Ast.ERecord fields sp -> inferRecord env e fields sp;
@@ -1037,6 +1038,7 @@ Check = module where [
       Ast.EQuestion a _ -> exprNames a;
       Ast.EField a _ _ -> exprNames a;
       Ast.EBarrier a _ -> exprNames a;
+      Ast.EForce a _ -> exprNames a;
       Ast.ENeg a _ -> exprNames a;
       Ast.EAnnot a _ _ -> exprNames a;
       Ast.EString parts _ -> Util.concatMap (p -> match p [ Ast.Interp x -> exprNames x; Ast.Lit _ -> [] ]) parts;
@@ -1132,7 +1134,7 @@ Check = module where [
                 else "{code f} is not a function, but it is given {count} argument{if count == 1 then "" else "s"}.";
       Nothing -> "This is not a function, but it is given {count} argument{if count == 1 then "" else "s"}."
     ] in
-    let hint = if other == Types.tWorld then Just "The result is already a `World`. Maybe some arguments ended up in the wrong place, or you need `&` or `before` to combine effects?"
+    let hint = if other == Types.tWorld then Just "The result is already a `World`. Maybe some arguments ended up in the wrong place, or you need `also` or `wait` to combine effects?"
                else Just "Are there any missing commas or parentheses?" in
     let lastArg = Util.withDefault head (Util.last args) in
     Types.unifier |> Types.andThen (u ->
@@ -1257,7 +1259,7 @@ Check = module where [
       "==" -> both Types.CEq (_ -> Types.tBool);
       "!=" -> both Types.CEq (_ -> Types.tBool);
       "++" -> both Types.CAppend (t -> t);
-      "&" -> both Types.CWorldLike (t -> t);
+      "also" -> both Types.CWorldLike (t -> t);
       "&&" -> boolOp env op l r;
       "||" -> boolOp env op l r;
       "|>" -> infer env l |> Types.andThen (tx -> infer env r |> Types.andThen (tf -> fresh |> Types.andThen (result ->
@@ -1273,8 +1275,8 @@ Check = module where [
           |> Types.next (infer env r) |> Types.andThen (tr -> unify (OperatorRight op.text (Ast.exprSpan r)) (Types.Fn b c) tr)
           |> Types.next (ret (Types.Fn a c)))));
       _ -> Types.freshConstrained Types.CWorldLike |> Types.andThen (t ->
-        infer env l |> Types.andThen (tl -> unify (OperatorLeft "before" (Ast.exprSpan l)) t tl)
-          |> Types.next (infer env r) |> Types.andThen (tr -> unify (OperatorRight "before" (Ast.exprSpan r)) Types.tEffect tr)
+        infer env l |> Types.andThen (tl -> unify (OperatorLeft "wait" (Ast.exprSpan l)) t tl)
+          |> Types.next (infer env r) |> Types.andThen (tr -> unify (OperatorRight "wait" (Ast.exprSpan r)) Types.tEffect tr)
           |> Types.next (ret t))
     ];
 
@@ -1334,6 +1336,7 @@ Check = module where [
       Ast.EBinOp _ a b _ -> go a ++ go b;
       Ast.ELam ps b _ -> refs names (List.foldl (p::Ast.Param acc -> Set.insert p.paramName.text acc) bound ps) b;
       Ast.EBarrier b _ -> go b;
+      Ast.EForce b _ -> go b;
       Ast.ENeg b _ -> go b;
       Ast.EField b _ _ -> go b;
       Ast.EAnnot b _ _ -> go b;
@@ -1848,7 +1851,7 @@ Check = module where [
     fieldIndex = Map.empty, recordOf = Map.empty, globals = Map.empty, builtins = Map.empty, builtinOrder = [], notOnTarget = Map.empty,
     skolemId = 0, tries = [], signatures = Map.empty, preludeRecords = Set.empty, recordHint = Nothing, sigAbstract = Map.empty,
     aliases = Map.empty, opaqueTypes = Map.empty, dotnetTypes = Map.empty, imports = Map.empty, memberAccess = Map.empty, moduleOf = Map.empty, pendingRev = [],
-    implicitSlots = Map.empty, operatorSlots = Map.empty, deferredRev = [], deferredCount = 0, implicitModules = [], serial = 0, bangs = [],
+    implicitSlots = Map.empty, operatorSlots = Map.empty, deferredRev = [], deferredCount = 0, implicitModules = [], serial = 0, forced = [],
     target = target,
     topLevelNames = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) program.decls
   } :: St);
@@ -1859,8 +1862,9 @@ Check = module where [
       Types.Failed _ u -> Err u.checker.diagnostics;
       Types.Done chosen u ->
         let s = u.checker in
-        match s.diagnostics [
-          [_, ..._] -> Err s.diagnostics;
+        let found = s.diagnostics ++ forcedWorlds u (List.reverse s.forced) in
+        match found [
+          [_, ..._] -> Err found;
           [] -> Ok ({
             program = program,
             ctors = s.ctors,
@@ -1872,12 +1876,19 @@ Check = module where [
             moduleOf = s.moduleOf,
             implicitArgs = Map.map (slots -> List.map (i -> Util.withDefault unknownArg (Map.get i chosen)) slots) s.implicitSlots,
             operatorImplicits = Map.map (p::Util.Pair<Int, Int> -> Util.pair (Util.withDefault unknownArg (Map.get p.first chosen)) p.second) s.operatorSlots,
-            evaluated = List.foldl (b::Util.Pair<String, Type> acc -> Map.insert b.first (isWorldLike u b.second == False) acc) Map.empty s.bangs,
             imports = s.imports,
             unifier = u
           } :: Checked)
         ]
     ];
+
+  private forcedWorlds u::Unifier<St> forced::List<Util.Pair<Span, Type>> =
+    Util.concatMap (f::Util.Pair<Span, Type> -> if isWorldLike u f.second then [forcedWorld u f.first f.second] else []) forced;
+
+  private forcedWorld u::Unifier<St> s::Span t::Type =
+    error "TYPE MISMATCH" s "This `!` is on a `World` or an effect:"
+      [text "It is:", block (Types.showIn u t), text "But `!` only evaluates a value now. It does not put effects in order."]
+      (Just "To make later effects wait for this one, use `wait`, like `a wait b`, or `a wait` at the end.");
 
   private isWorldLike u::Unifier<St> t::Type =
     match Types.pruneIn u t [

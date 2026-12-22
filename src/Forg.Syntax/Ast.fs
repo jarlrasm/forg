@@ -46,6 +46,7 @@ type Expr =
     | ELet of ValueDecl * Expr * Span
     | EBinOp of op: Name * Expr * Expr * Span
     | EBarrier of Expr * Span
+    | EForce of Expr * Span
     | ENeg of Expr * Span
     | EField of Expr * Name * Span
     | ERecord of (Name * Expr) list * Span
@@ -71,6 +72,7 @@ type Expr =
         | ELet(_, _, s)
         | EBinOp(_, _, _, s)
         | EBarrier(_, s)
+        | EForce(_, s)
         | ENeg(_, s)
         | EField(_, _, s)
         | ERecord(_, s)
