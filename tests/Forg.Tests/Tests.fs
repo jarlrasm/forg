@@ -1183,19 +1183,37 @@ let private withAndWithoutJspi (names: obj array seq) =
 
 let private harnessFor (jspi: bool) = if jspi then [] else [ "--no-jspi" ]
 
+let private pageSources () =
+    [ for folder in [ "browser"; "pages" ] do
+          for f in Directory.GetFiles(dir folder, "*.forg") |> Array.sort -> [| box (folder + "/" + Path.GetFileNameWithoutExtension f) |] ]
+
 type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
-    static member Names = withAndWithoutJspi (sources "browser")
+    static member Names = withAndWithoutJspi (pageSources ())
     static member ProgramNames = withAndWithoutJspi (sources "programs")
+    static member ErrorNames = sources "pages/errors"
+
+    [<Theory>]
+    [<MemberData("ErrorNames")>]
+    member _.``forgc check reports the golden diagnostics of a page``(name: string) =
+        // arrange
+        let file = Path.Combine(dir "pages", "errors", name + ".forg")
+
+        // act
+        let _, err, _, _ = (runForgcWith "dotnet" [ "check"; relative file; "-I"; "lib"; "--target"; "browser" ]).Value
+
+        // assert
+        let withoutSummary = (normalize err).Split('\n') |> Array.filter (fun l -> not (l.StartsWith "Found ")) |> String.concat "\n"
+        Assert.Equal(normalize (File.ReadAllText(Path.ChangeExtension(file, ".txt"))), normalize withoutSummary)
 
     [<Theory>]
     [<MemberData("Names")>]
     member _.``a page built by forgc matches golden file``(name: string, jspi: bool) =
         // arrange
-        let file = Path.Combine(dir "browser", name + ".forg")
-        let events = Path.Combine(dir "browser", name + ".events")
+        let file = Path.Combine(repoRoot, "tests", name + ".forg")
+        let events = Path.ChangeExtension(file, ".events")
 
         // act
-        match forgcPage file (sprintf "%s-%b" name jspi) with
+        match forgcPage file (sprintf "%s-%b" (name.Replace('/', '-')) jspi) with
         | Error err -> failwithf "forgc did not build %s for the browser:\n%s" name err
         | Ok wasm ->
             match runPageWith (harnessFor jspi) wasm (if File.Exists events then events else "") with
@@ -1205,7 +1223,7 @@ type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
 
                 // assert
                 Assert.True((code = 0), text)
-                golden (Path.Combine(dir "browser", name + ".out")) text
+                golden (Path.ChangeExtension(file, ".out")) text
 
     [<Fact>]
     member _.``the effect graph viewer built by forgc shows a pasted graph``() =

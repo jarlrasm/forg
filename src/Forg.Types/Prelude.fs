@@ -110,7 +110,13 @@ let targetOnly =
       "Html.id", "String -> Attr<msg>", dom
       "Html.class", "String -> Attr<msg>", dom
       "Html.onClick", "msg -> Attr<msg>", dom
-      "Html.onInput", "(String -> msg) -> Attr<msg>", dom ]
+      "Html.onInput", "(String -> msg) -> Attr<msg>", dom
+      "Html.onChange", "(String -> msg) -> Attr<msg>", dom
+      "Html.onSubmit", "msg -> Attr<msg>", dom
+      "Html.onKeyDown", "(String -> msg) -> Attr<msg>", dom
+      "Html.onFocus", "msg -> Attr<msg>", dom
+      "Html.onBlur", "msg -> Attr<msg>", dom
+      "Html.onCheck", "(Bool -> msg) -> Attr<msg>", dom ]
     @ [ for e in htmlElements -> "Html." + e, "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", dom ]
 
 let builtinTypes =

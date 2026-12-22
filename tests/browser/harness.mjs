@@ -88,15 +88,20 @@ if (eventsFile === '--no-page') process.exit(0);
 show();
 
 const events = eventsFile ? readFileSync(eventsFile, 'utf8').split('\n').filter((l) => l.trim() !== '') : [];
+const checks = { check: true, uncheck: false };
 for (const line of events) {
-  const [type, selector, ...rest] = line.split(' ');
+  const [verb, selector, ...rest] = line.split(' ');
+  const type = verb in checks ? 'change' : verb;
   const target = [...body.elements()].find((e) => e.matches(selector) && e.listeners[type]);
   console.log(`> ${line}`);
   if (!target) {
     console.log(`nothing matches ${selector} and listens for ${type}`);
     continue;
   }
-  if (type === 'input') target.value = rest.join(' ');
-  target.dispatchEvent({ type, target });
+  if (type === 'input' || (type === 'change' && !(verb in checks))) target.value = rest.join(' ');
+  if (verb in checks) target.checked = checks[verb];
+  let prevented = false;
+  target.dispatchEvent({ type, target, key: rest.join(' '), preventDefault: () => { prevented = true; } });
+  if (prevented) console.log('(default prevented)');
   show();
 }

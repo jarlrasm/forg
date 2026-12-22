@@ -1019,11 +1019,19 @@ main world::World =
 | `Html.attr` | `String -> String -> Attr<msg>`; `Html.id` and `Html.class` are short forms |
 | `Html.onClick` | `msg -> Attr<msg>` |
 | `Html.onInput` | `(String -> msg) -> Attr<msg>`, given the input's value |
+| `Html.onChange` | `(String -> msg) -> Attr<msg>`, given the value when it is committed (`change`) |
+| `Html.onKeyDown` | `(String -> msg) -> Attr<msg>`, given the key (`KeyboardEvent.key`, like `Enter`) |
+| `Html.onSubmit` | `msg -> Attr<msg>`; the page does not submit the form itself |
+| `Html.onFocus`, `Html.onBlur` | `msg -> Attr<msg>` |
+| `Html.onCheck` | `(Bool -> msg) -> Attr<msg>`, given whether a checkbox is checked (`change`) |
+
+The handlers after `Html.onInput` only exist in `forgc` (see "The browser target in forgc" in §15).
 
 `List.scan f start xs` (core) is `start` followed by each step of `List.foldl`, lazily, so it works on endless lists.
 
-**Testing pages at compile time.** `simulate` takes user actions as its input lines: `click <selector>` and
-`input <selector> <text>`. The selector is a tag name, `#id` or `.class`, and the action goes to the first element in
+**Testing pages at compile time.** `simulate` takes user actions as its input lines: `click <selector>`,
+`input <selector> <text>`, `change <selector> <text>`, `keydown <selector> <key>`, `submit <selector>`,
+`focus <selector>`, `blur <selector>`, `check <selector>` and `uncheck <selector>`. The selector is a tag name, `#id` or `.class`, and the action goes to the first element in
 document order that matches and listens for the event. Each view becomes a `Render` event with its HTML (without
 handlers), and direct DOM effects become `Dom` events (`Dom.query` gives `Nothing` in a simulation):
 
@@ -2267,7 +2275,8 @@ Still different from §9.7 and §9.2:
   they run while `main` waits in `poll_oneoff`. Forcing the message list happens in pure code, which cannot be
   suspended (as for `Console.lines`), so the throw, `unwind` and retry stay. A view cannot start effects, so there is
   nothing yet that would need a handler to wake the loop.
-- **Few events:** Only `click` and `input` have handlers (`Html.onClick`, `Html.onInput`).
+- **Few events in the F# compiler:** `forg` only has `Html.onClick` and `Html.onInput`; the other handlers are in
+  `forgc`.
 - **Children by position:** There are no keys, so inserting at the front of a list changes every item after it.
 - **Messages are kept** in the log until the message list has read them.
 - `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
@@ -2289,6 +2298,13 @@ browser support described above.
   are never called, because the type checker only allows `Dom.*` and `Html.*` in the browser. The DOM runtime is in
   every build. `trackEval` is a global that is 1 only in a page; while it is set, forcing a thunk records it for
   `unwind`.
+- **More events:** `Html.onChange`, `Html.onKeyDown`, `Html.onSubmit`, `Html.onFocus`, `Html.onBlur` and
+  `Html.onCheck` are `On` and `OnValue` attributes like the first two, and `Html.onCheck` is a new shape,
+  `OnChecked "check" f` (tag 3), whose function gets a `Bool`. The page listens for `change` for it, and the
+  event name `check` keeps it apart from an `Html.onChange` on the same element. The glue sends the value for
+  `input` and `change`, `"true"` or `"false"` for `check` and the key for `keydown`, and calls `preventDefault` for
+  `submit`. `tests/pages/form.forg` uses all of them, and `tests/pages/errors` has the error for an action
+  `simulate` does not know.
 - **No JSPI:** In a page, `_start` only sets the loop up (`pageSetup`). The page then calls the export `forg_tick`:
   it wakes the sleeping nodes whose time has come (`wakeDue`), runs nodes until the loop is idle (`drive`), and
   returns the next deadline in nanoseconds, or -1 when `main` is done. The page calls it again with `setTimeout`.

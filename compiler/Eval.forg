@@ -763,27 +763,37 @@ Eval = module where [
     ]);
 
   private notUnderstood line::String =
-    crash "simulate: I do not understand the page event \"{line}\". Use \"click <selector>\" or \"input <selector> <text>\".";
+    crash "simulate: I do not understand the page event \"{line}\". Use \"click <selector>\", \"input <selector> <text>\", \"change <selector> <text>\", \"keydown <selector> <key>\", \"submit <selector>\", \"focus <selector>\", \"blur <selector>\", \"check <selector>\" or \"uncheck <selector>\".";
+
+  PageEvent = type event::String, text::String;
+
+  private pageEvent verb::String rest::String =
+    if verb == "click" || verb == "submit" || verb == "focus" || verb == "blur" then Just ({ event = verb, text = "" } :: PageEvent)
+    else if verb == "input" || verb == "change" || verb == "keydown" then Just ({ event = verb, text = rest } :: PageEvent)
+    else if verb == "check" then Just ({ event = "check", text = "true" } :: PageEvent)
+    else if verb == "uncheck" then Just ({ event = "check", text = "false" } :: PageEvent)
+    else Nothing;
 
   private pageMessage id::Int page::Int line::String =
     match String.split " " line [
-      [verb, selector, ...more] ->
-        if verb == "click" || verb == "input" then
-          readRef page |> andThen whnf |> andThen (current -> match current [
-            VData 0 "Just" [html] _ -> findHandler html selector verb |> andThen (found -> match found [
-              Just handler -> messageOf handler (String.join " " more) |> andThen (msg ->
-                delayed (nextMessage id page) |> map (rest -> cons msg rest));
-              Nothing -> crash "simulate: nothing on the page matches `{selector}` and listens for {verb}."
-            ]);
-            _ -> crash "simulate: the page has not been rendered yet."
-          ])
-        else notUnderstood line;
+      [verb, selector, ...more] -> match pageEvent verb (String.join " " more) [
+        Just ev -> readRef page |> andThen whnf |> andThen (current -> match current [
+          VData 0 "Just" [html] _ -> findHandler html selector ev.event |> andThen (found -> match found [
+            Just handler -> messageOf handler ev.text |> andThen (msg ->
+              delayed (nextMessage id page) |> map (rest -> cons msg rest));
+            Nothing -> crash "simulate: nothing on the page matches `{selector}` and listens for {verb}."
+          ]);
+          _ -> crash "simulate: the page has not been rendered yet."
+        ]);
+        Nothing -> notUnderstood line
+      ];
       _ -> notUnderstood line
     ];
 
   private messageOf handler::Value text::String =
     match handler [
       VData 1 _ [_, msg] _ -> ret msg;
+      VData 3 _ [_, f] _ -> call f (VBool (text == "true"));
       VData _ _ [_, f] _ -> call f (VStr text);
       _ -> crash "Internal error: expected a handler."
     ];
@@ -903,6 +913,12 @@ Eval = module where [
       "Html.class" -> ret (plainAttr (VStr "class") a);
       "Html.onClick" -> ret (VData 1 "On" [VStr "click", a] Nothing);
       "Html.onInput" -> ret (VData 2 "OnValue" [VStr "input", a] Nothing);
+      "Html.onChange" -> ret (VData 2 "OnValue" [VStr "change", a] Nothing);
+      "Html.onSubmit" -> ret (VData 1 "On" [VStr "submit", a] Nothing);
+      "Html.onKeyDown" -> ret (VData 2 "OnValue" [VStr "keydown", a] Nothing);
+      "Html.onFocus" -> ret (VData 1 "On" [VStr "focus", a] Nothing);
+      "Html.onBlur" -> ret (VData 1 "On" [VStr "blur", a] Nothing);
+      "Html.onCheck" -> ret (VData 3 "OnChecked" [VStr "check", a] Nothing);
       "Dom.render" -> ret (VData 0 "App" [a] Nothing);
       _ -> crash "Internal error: unknown builtin {name}."
     ];

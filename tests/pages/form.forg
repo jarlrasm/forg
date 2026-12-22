@@ -1,0 +1,40 @@
+Form = module where [
+  Msg = type | Typed String | Changed String | Submitted | Key String | Focused | Blurred | Checked Bool;
+  State = type draft::String, saved::List<String>, lastKey::String, focused::Bool, done::Bool;
+
+  view state::State =
+    Html.form [Html.id "form", Html.onSubmit Submitted] [
+      Html.input [Html.id "draft", Html.attr "value" state.draft, Html.onInput Typed, Html.onKeyDown Key, Html.onFocus Focused, Html.onBlur Blurred] [],
+      Html.input [Html.id "name", Html.onChange Changed] [],
+      Html.input [Html.id "done", Html.attr "type" "checkbox", Html.onCheck Checked] [],
+      Html.p [] [Html.text "key {state.lastKey}, focused {show state.focused}, done {show state.done}"],
+      Html.ul [] (List.map (t -> Html.li [] [Html.text t]) state.saved)
+    ];
+
+  update msg::Msg state::State =
+    match msg [
+      Typed t -> { state | draft = t };
+      Changed t -> { state | saved = state.saved ++ ["name is {t}"] };
+      Submitted -> { state | saved = state.saved ++ [state.draft], draft = "" };
+      Key k -> { state | lastKey = k };
+      Focused -> { state | focused = True };
+      Blurred -> { state | focused = False };
+      Checked b -> { state | done = b }
+    ];
+
+  start = { draft = "", saved = [], lastKey = "none", focused = False, done = False };
+
+  app msgs::List<Msg> = Dom.render (List.scan update start msgs |> List.map view);
+
+  main world::World = Dom.app "#root" app world;
+
+  lastPage events::List<Event> = match List.reverse events [ [Render html, ..._] -> html; _ -> "" ];
+
+  test "every handler sends its message" =
+    lastPage (simulate ["focus #draft", "input #draft milk", "keydown #draft Enter", "submit #form", "blur #draft", "change #name Ada", "check #done"] (Dom.app "#root" app))
+      == "<form id=\"form\"><input id=\"draft\" value=\"\"></input><input id=\"name\"></input><input id=\"done\" type=\"checkbox\"></input><p>key Enter, focused False, done True</p><ul><li>milk</li><li>name is Ada</li></ul></form>";
+
+  test "uncheck sends False" =
+    lastPage (simulate ["check #done", "uncheck #done"] (Dom.app "#root" app))
+      == "<form id=\"form\"><input id=\"draft\" value=\"\"></input><input id=\"name\"></input><input id=\"done\" type=\"checkbox\"></input><p>key none, focused False, done False</p><ul></ul></form>"
+]

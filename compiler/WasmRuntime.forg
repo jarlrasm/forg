@@ -125,7 +125,13 @@ WasmRuntime = module where [
     Util.pair "Html.id" 1,
     Util.pair "Html.class" 1,
     Util.pair "Html.onClick" 1,
-    Util.pair "Html.onInput" 1
+    Util.pair "Html.onInput" 1,
+    Util.pair "Html.onChange" 1,
+    Util.pair "Html.onSubmit" 1,
+    Util.pair "Html.onKeyDown" 1,
+    Util.pair "Html.onFocus" 1,
+    Util.pair "Html.onBlur" 1,
+    Util.pair "Html.onCheck" 1
   ] ++ List.map (e -> Util.pair ("Html." ++ e) 2) htmlElements;
 
   declarations = [
