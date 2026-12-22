@@ -1,15 +1,16 @@
 WasmRuntime = module where [
   import Util;
+  import Prelude;
   import UnicodeTables;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType ];
-  import WasmLib exposing [ Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1; nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl; tPartial; tLimbs; tBig; tNode; tNodeList; tCallInfo; tCleanups; tEdge; outBuf; inBuf; fileBuf; bufSize; errnoAgain; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; declVar ];
+  import WasmLib exposing [ Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1; nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl; tPartial; tLimbs; tBig; tNode; tNodeList; tCallInfo; tCleanups; tEdge; outBuf; inBuf; fileBuf; bufSize; errnoAgain; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; pageDecl; declVar; externref ];
   import Wasm exposing [ anyref; refNull; refOf ];
 
   allDeclarations = declarations ++ List.map (p::Util.Pair<String, Int> -> typedDecl ("builtin:" ++ p.first) ("builtin:" ++ p.first) tImpl)
     (Util.sortBy (x::Util.Pair<String, Int> y::Util.Pair<String, Int> -> compare x.first y.first < 0) builtinArity)
     ++ List.map (n::String -> typedDecl ("action:" ++ n) ("action:" ++ n) tImpl) actionNames;
 
-  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines"];
+  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute"];
 
   action name::String = fnIndex ("action:" ++ name);
 
@@ -25,14 +26,15 @@ WasmRuntime = module where [
   inEof = 6; acc = 7; accLen = 8; accStarted = 9; lineOut = 10; inBlocking = 11;
   readyHead = 12; readyTail = 13; waitHead = 14; waitTail = 15; sleeps = 16; epoch = 17; loopActive = 18; awaiting = 19; callCount = 20;
   graphOn = 21; nodeCount = 22; graphNodes = 23; graphEdges = 24;
+  evalStack = 25; evalDepth = 26; trackEval = 27; stepBase = 28; mainBarrier = 29;
 
   kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6; kCancel = 7; kTimeout = 8; kTimer = 9;
 
   init = [I32Const 0, ArrayNewDefault tEnv, GlobalSet emptyEnv, I32Const 263168, ArrayNewDefault tEnv, GlobalSet smallInts, I32Const 64, ArrayNewDefault tStr, GlobalSet acc];
 
-  private arg i::Int = [L 0, I32Const i, ArrayGet tEnv];
+  arg i::Int = [L 0, I32Const i, ArrayGet tEnv];
   private forceI = Call force;
-  private panicWith msg::String = strI msg ++ [Call panic, Unreachable];
+  panicWith msg::String = strI msg ++ [Call panic, Unreachable];
   private thunk code::Int env::List<Instr> = [RefFunc code] ++ env ++ [Call mkThunk];
 
   builtinArity = [
@@ -105,7 +107,26 @@ WasmRuntime = module where [
     Util.pair "Call.timeout" 2,
     Util.pair "Call.onCancel" 2,
     Util.pair "Call.label" 2
-  ];
+  ] ++ pageArity;
+
+  private elementSignature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>";
+
+  htmlElements = List.map (b::Prelude.Builtin -> String.slice 5 1000000 b.name)
+    (List.filter (b::Prelude.Builtin -> String.startsWith "Html." b.name && b.signature == elementSignature) Prelude.builtins);
+
+  pageArity = [
+    Util.pair "Dom.app" 3,
+    Util.pair "Dom.render" 1,
+    Util.pair "Dom.query" 3,
+    Util.pair "Node.setAttribute" 4,
+    Util.pair "Html.text" 1,
+    Util.pair "Html.node" 3,
+    Util.pair "Html.attr" 2,
+    Util.pair "Html.id" 1,
+    Util.pair "Html.class" 1,
+    Util.pair "Html.onClick" 1,
+    Util.pair "Html.onInput" 1
+  ] ++ List.map (e -> Util.pair ("Html." ++ e) 2) htmlElements;
 
   declarations = [
     importDecl "fdWrite" "wasi_snapshot_preview1" "fd_write" [I32, I32, I32, I32] [I32],
@@ -121,6 +142,20 @@ WasmRuntime = module where [
     importDecl "fdPrestatGet" "wasi_snapshot_preview1" "fd_prestat_get" [I32, I32] [I32],
     importDecl "fdPrestatDirName" "wasi_snapshot_preview1" "fd_prestat_dir_name" [I32, I32, I32] [I32],
     importDecl "clockTimeGet" "wasi_snapshot_preview1" "clock_time_get" [I32, I64, I32] [I32],
+    pageDecl "pageQuery" "query" [I32, I32] [externref],
+    pageDecl "pageCreate" "create" [I32, I32] [externref],
+    pageDecl "pageText" "text" [I32, I32] [externref],
+    pageDecl "pageSetAttr" "setAttr" [externref, I32, I32, I32, I32] [],
+    pageDecl "pageRemoveAttr" "removeAttr" [externref, I32, I32] [],
+    pageDecl "pageSetText" "setText" [externref, I32, I32] [],
+    pageDecl "pageAppend" "append" [externref, externref] [],
+    pageDecl "pageReplace" "replace" [externref, externref] [],
+    pageDecl "pageRemove" "remove" [externref] [],
+    pageDecl "pageListen" "listen" [externref, I32, I32, externref] [],
+    pageDecl "pageUnlisten" "unlisten" [externref, I32, I32] [],
+    pageDecl "pageMount" "mount" [externref, externref] [],
+    pageDecl "pageStart" "start" [externref] [],
+    pageDecl "pagePending" "pending" [] [],
     fnDecl "force" "force" [a] [a],
     fnDecl "thunkEval" "thunkEval" [a] [a],
     fnDecl "apply" "apply" [a, a] [a],
@@ -281,7 +316,25 @@ WasmRuntime = module where [
     fnDecl "floatToInt" "big.ofFloat" [F64] [anyref],
     fnDecl "showFloat" "float.show" [F64] [(refOf tStr)],
     fnDecl "bitLen" "mag.bitLen" [mag] [I32],
-    fnDecl "parseFloat" "float.parse" [mag, I32, I32] [F64]
+    fnDecl "parseFloat" "float.parse" [mag, I32, I32] [F64],
+    fnDecl "pageSetup" "pageSetup" [a] [],
+    fnDecl "drive" "drive" [] [I64],
+    fnDecl "wakeDue" "wakeDue" [] [],
+    fnDecl "pageTick" "forg_tick" [] [I64],
+    fnDecl "evalPush" "evalPush" [a] [],
+    fnDecl "evalReset" "evalReset" [I32] [],
+    fnDecl "domStage" "dom.stage" [str, I32] [I32],
+    fnDecl "domMemToStr" "dom.memToStr" [I32, I32] [a],
+    fnDecl "domCreate" "dom.create" [a] [(refOf tEnv)],
+    fnDecl "domPatch" "dom.patch" [(refOf tEnv), a] [(refOf tEnv)],
+    fnDecl "domSetAttr" "dom.setAttr" [a, a] [],
+    fnDecl "domRemoveAttr" "dom.removeAttr" [a, a] [],
+    fnDecl "domFindAttr" "dom.findAttr" [a, a] [a],
+    fnDecl "domRender" "dom.render" [(refOf tEnv), a] [],
+    typedDecl "domEventT" "dom.eventT" tThunkCode,
+    fnDecl "domStep" "step" [externref] [],
+    fnDecl "domDispatch" "dispatch" [externref, externref, I32] [],
+    fnDecl "domUnwind" "unwind" [] []
   ];
 
   add = fnIndex "add";
@@ -441,6 +494,12 @@ WasmRuntime = module where [
   thenCode = fnIndex "thenCode";
   thenOp = fnIndex "thenOp";
   thunkEval = fnIndex "thunkEval";
+  evalPush = fnIndex "evalPush";
+  pageSetup = fnIndex "pageSetup";
+  drive = fnIndex "drive";
+  wakeDue = fnIndex "wakeDue";
+  pageTick = fnIndex "pageTick";
+  evalReset = fnIndex "evalReset";
   toBig = fnIndex "toBig";
   treeItems = fnIndex "treeItems";
   caseMap = fnIndex "caseMap";
@@ -512,9 +571,9 @@ WasmRuntime = module where [
   private queuePop head::Int tail::Int = [(GlobalGet head), (S 0), (L 0), RefIsNull, (If NoResult [(RefNull (Idx tNode)), Return] []), (L 0), (StructGet tNodeList 1), (GlobalSet head), (GlobalGet head), RefIsNull, (If NoResult [(RefNull (Idx tNodeList)), (GlobalSet tail)] []), (L 0), (StructGet tNodeList 0)];
   private lineDone = [(GlobalGet acc), (I32Const 0), (GlobalGet accLen), (Call substr), (GlobalSet lineOut), (I32Const 0), (GlobalSet accLen), (I32Const 0), (GlobalSet accStarted)];
   private lineOrEmpty = [(I32Const 1), I32Eq, (If (Result anyref) [(GlobalGet lineOut)] [(Seq (strI ""))])];
-  private doCall w::Int name::String = (arg w) ++ [(I32Const (labelled kCall (actionCode name))), (RefFunc (action name)), (I32Const 0), (L 0), (StructNew tPartial), (Call env1), (Call doEffect)];
-  private withCall w::Int k::Int name::String = (arg w) ++ [(I32Const (labelled kCall (actionCode name))), (RefFunc (action name)), (I32Const 0), (L 0), (StructNew tPartial), (Call env1)] ++ (arg k) ++ [(Call withResult)];
-  private none = [(RefNull Any)];
+  doCall w::Int name::String = (arg w) ++ [(I32Const (labelled kCall (actionCode name))), (RefFunc (action name)), (I32Const 0), (L 0), (StructNew tPartial), (Call env1), (Call doEffect)];
+  withCall w::Int k::Int name::String = (arg w) ++ [(I32Const (labelled kCall (actionCode name))), (RefFunc (action name)), (I32Const 0), (L 0), (StructNew tPartial), (Call env1)] ++ (arg k) ++ [(Call withResult)];
+  none = [(RefNull Any)];
   private printTo fd::Int = [(I32Const fd)] ++ (arg 0) ++ [(Call strOf), (Call writeStr), (I32Const fd), (Seq (strI "\n")), (Call writeStr)] ++ none;
   private refOfArg = (arg 0) ++ [forceI, (RefCast (Idx tRef))];
   private actionCodes = [
@@ -522,7 +581,8 @@ WasmRuntime = module where [
     Util.pair "list" "File.list", Util.pair "createFolder" "File.createFolder", Util.pair "args" "Process.args",
     Util.pair "exit" "Process.exit", Util.pair "readText" "File.readText", Util.pair "readBytes" "File.readBytes",
     Util.pair "writeText" "File.writeText", Util.pair "refNew" "Ref.new", Util.pair "refRead" "Ref.read",
-    Util.pair "refWrite" "Ref.write", Util.pair "refModify" "Ref.modify", Util.pair "lines" "Console.lines"
+    Util.pair "refWrite" "Ref.write", Util.pair "refModify" "Ref.modify", Util.pair "lines" "Console.lines",
+    Util.pair "domApp" "Dom.app", Util.pair "domQuery" "Dom.query", Util.pair "nodeSetAttribute" "Node.setAttribute"
   ];
 
   private actionCode name::String =
@@ -531,10 +591,10 @@ WasmRuntime = module where [
       Nothing -> 0
     ];
 
-  private codeBarrier = 16;
-  private codeJoin = 17;
-  private codeContinuation = 18;
-  private codeStart = 19;
+  private codeBarrier = List.length actionCodes + 1;
+  private codeJoin = codeBarrier + 1;
+  private codeContinuation = codeBarrier + 2;
+  private codeStart = codeBarrier + 3;
 
   private labelTexts =
     List.map (p::Util.Pair<Int, Util.Pair<String, String>> -> Util.pair (p.first + 1) p.second.second) (Util.indexed actionCodes)
@@ -575,7 +635,7 @@ WasmRuntime = module where [
     def callText [] [(L 0), (StructGet tCallInfo 1), RefIsNull, (If (Result str) [(Seq (strI "main"))] [(L 0), (StructGet tCallInfo 1), (Call strOf)])],
 
     def force [] [(L 0), (RefTest (Idx tThunk)), (If (Result anyref) [(L 0), (Call thunkEval)] [(L 0)])],
-    def thunkEval [(refNull tThunk), anyref] ([(L 0), (RefCast (Idx tThunk)), (S 1), (L 1), (StructGet tThunk 0), (I32Const 2), I32Eq, (If NoResult [(L 1), (StructGet tThunk 3), Return] []), (L 1), (StructGet tThunk 0), (I32Const 1), I32Eq, (If NoResult (panicWith "This value depends on itself (an infinite loop).") []), (L 1), (I32Const 1), (StructSet tThunk 0), (L 1), (StructGet tThunk 2), (L 1), (StructGet tThunk 1), (CallRef tThunkCode), (Call force), (S 2), (L 1), (L 2), (StructSet tThunk 3), (L 1), (I32Const 2), (StructSet tThunk 0), (L 1), (RefNull (Idx tThunkCode)), (StructSet tThunk 1), (L 1), (RefNull (Idx tEnv)), (StructSet tThunk 2), (L 2)]),
+    def thunkEval [(refNull tThunk), anyref] ([(L 0), (RefCast (Idx tThunk)), (S 1), (L 1), (StructGet tThunk 0), (I32Const 2), I32Eq, (If NoResult [(L 1), (StructGet tThunk 3), Return] []), (L 1), (StructGet tThunk 0), (I32Const 1), I32Eq, (If NoResult (panicWith "This value depends on itself (an infinite loop).") []), (L 1), (I32Const 1), (StructSet tThunk 0), (GlobalGet trackEval), (If NoResult [(L 1), (Call evalPush)] []), (L 1), (StructGet tThunk 2), (L 1), (StructGet tThunk 1), (CallRef tThunkCode), (Call force), (S 2), (L 1), (L 2), (StructSet tThunk 3), (L 1), (I32Const 2), (StructSet tThunk 0), (GlobalGet trackEval), (If NoResult [(GlobalGet evalDepth), (I32Const 1), I32Sub, (GlobalSet evalDepth)] []), (L 1), (RefNull (Idx tThunkCode)), (StructSet tThunk 1), (L 1), (RefNull (Idx tEnv)), (StructSet tThunk 2), (L 2)]),
     def apply [(refNull tClosure)] ([(L 0), (Call force), (RefCast (Idx tClosure)), (S 2), (L 2), (StructGet tClosure 1), (L 1), (L 2), (StructGet tClosure 0), (ReturnCallRef tCode)]),
     def panic [] ([(I32Const 2), (Seq (strI "forg: ")), (Call writeStr), (I32Const 2), (L 0), (Call writeStr), (I32Const 2), (Seq (strI "\n")), (Call writeStr), (I32Const 1), (Call procExit), Unreachable]),
     def writeStr [I32, I32, I32, I32, I32] ([(L 1), ArrayLen, (S 3), (I32Const 0), (S 2), (whileLoop [(L 2), (L 3), I32LtS] [(L 3), (L 2), I32Sub, (S 4), (L 4), (I32Const bufSize), I32GtS, (If NoResult [(I32Const bufSize), (S 4)] []), (I32Const 0), (S 5), (whileLoop [(L 5), (L 4), I32LtS] [(L 5), (I32Const outBuf), I32Add, (L 1), (L 2), (L 5), I32Add, (ArrayGetU tStr), (I32Store8 0), (L 5), (I32Const 1), I32Add, (S 5)]), (I32Const 0), (S 5), (whileLoop [(L 5), (L 4), I32LtS] [(I32Const 0), (I32Const outBuf), (L 5), I32Add, (I32Store 0), (I32Const 4), (L 4), (L 5), I32Sub, (I32Store 0), (L 0), (I32Const 0), (I32Const 1), (I32Const 8), (Call fdWrite), (S 6), (L 6), I32Eqz, (If NoResult [(L 5), (I32Const 8), (I32Load 0), I32Add, (S 5)] [(L 6), (I32Const errnoAgain), I32Eq, I32Eqz, (If NoResult [(L 4), (S 5)] [])])]), (L 2), (L 4), I32Add, (S 2)])]),
@@ -619,7 +679,7 @@ WasmRuntime = module where [
     def update [(refNull tData), (refNull tEnv)] ([(L 0), forceI, (RefCast (Idx tData)), (S 3), (L 3), (StructGet tData 2), ArrayLen, (ArrayNewDefault tEnv), (S 4), (L 4), (I32Const 0), (L 3), (StructGet tData 2), (I32Const 0), (L 3), (StructGet tData 2), ArrayLen, (ArrayCopy tEnv tEnv), (L 4), (L 1), (L 2), (ArraySet tEnv), (L 3), (StructGet tData 0), (L 3), (StructGet tData 1), (L 4), (L 3), (StructGet tData 3), (StructNew tData)]),
     def showInt [(refNull tStr), I32, I32] ([(L 0), (I64Const (-9223372036854775808)), I64Eq] ++ [(If NoResult [(Seq (strI "-9223372036854775808")), Return] [])] ++ [(I32Const 20), (ArrayNewDefault tStr), (S 1), (I32Const 20), (S 2), (L 0), (I64Const 0), I64LtS, (S 3), (L 3), (If NoResult [(I64Const 0), (L 0), I64Sub, (S 0)] []), (Block NoResult [(Loop NoResult [(L 2), (I32Const 1), I32Sub, (S 2), (L 1), (L 2), (L 0), (I64Const 10), I64RemU, I32WrapI64, (I32Const 48), I32Add, (ArraySet tStr), (L 0), (I64Const 10), I64DivU, (S 0), (L 0), I64Eqz, (BrIf 1), (Br 0)])]), (L 3), (If NoResult [(L 2), (I32Const 1), I32Sub, (S 2), (L 1), (L 2), (I32Const 45), (ArraySet tStr)] []), (L 1), (L 2), (I32Const 20), (L 2), I32Sub, (Call substr)]),
     def showString [(refNull tStr), I32, I32] ([(Seq (strI "\"")), (S 1), (I32Const 0), (S 2), (whileLoop [(L 2), (L 0), ArrayLen, I32LtS] ([(L 0), (L 2), (ArrayGetU tStr), (S 3), (L 3), (I32Const 34), I32Eq, (L 3), (I32Const 92), I32Eq, I32Or, (If NoResult [(L 1), (Seq (strI "\\")), (Call concat2), (S 1)] []), (L 1), (L 0), (L 2), (I32Const 1), (Call substr), (Call concat2), (S 1), (L 2), (I32Const 1), I32Add, (S 2)])), (L 1), (Seq (strI "\"")), (Call concat2)]),
-    def show [(refNull tData), (refNull tStr), I32, I32, anyref, I32] ([(L 0), forceI, (S 0), (L 0), (RefTest (Idx tStr)), (If NoResult [(L 0), (RefCast (Idx tStr)), (Call showString), Return] []), (L 0), (RefTest (Idx tInt)), (If NoResult [(L 0), (RefCast (Idx tInt)), (StructGet tInt 0), (Call showInt), Return] []), (L 0), (RefTest (Idx tBig)), (If NoResult [(L 0), (Call bigShow), Return] []), (L 0), (RefTest (Idx tFloat)), (If NoResult [(L 0), (RefCast (Idx tFloat)), (StructGet tFloat 0), (Call showFloat), Return] []), (L 0), (RefTest I31), (If NoResult [(L 0), (RefCast I31), I31GetU, (If (Result (refOf tStr)) (strI "True") (strI "False")), Return] []), (L 0), (RefTest (Idx tClosure)), (If NoResult [(Seq (strI "<function>")), Return] []), (L 0), (RefTest (Idx tWorld)), (If NoResult [(Seq (strI "<world>")), Return] []), (L 0), (RefTest (Idx tRef)), (If NoResult [(Seq (strI "<ref>")), Return] []), (L 0), (RefCast (Idx tData)), (S 1), (L 1), (StructGet tData 1), (Seq (strI "<bytes>")), (Call strEq), (If NoResult [(Seq (strI "Bytes.fromList ")), (L 0), (Call bytesList), (Call show), (Call concat2), Return] []), (L 0), (Call treeKind), (S 3), (L 3), (If NoResult [(L 3), (I32Const 1), I32Eq, (If (Result (refOf tStr)) (strI "Map.fromList ") [(L 3), (I32Const 2), I32Eq, (If (Result (refOf tStr)) (strI "Set.fromList ") (strI "Vector.fromList "))]), (L 0), (Call treeItems), (Call show), (Call concat2), Return] [])] ++ [(L 1), (StructGet tData 1), (Seq (nameI "Nil")), (Call strEq)] ++ [(L 1), (StructGet tData 1), (Seq (nameI "Cons")), (Call strEq), I32Or] ++ [(If NoResult [(Seq (strI "[")), (S 2), (L 0), (S 5), (I32Const 1), (S 6), (whileLoop [(L 5), forceI, (Tee 5), tagOf0, tagOf1, (I32Const 1), I32Eq] ([(L 6), I32Eqz, (If NoResult [(L 2), (Seq (strI ", ")), (Call concat2), (S 2)] []), (I32Const 0), (S 6), (L 2), (L 5), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv), (Call show), (Call concat2), (S 2), (L 5), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 5)])), (L 2), (Seq ((strI "]"))), (Call concat2), Return] [])] ++ [(L 1), (StructGet tData 3), RefIsNull, I32Eqz, (If NoResult [(Seq (strI "\{ ")), (S 2), (I32Const 0), (S 3), (L 1), (StructGet tData 2), ArrayLen, (S 4), (whileLoop [(L 3), (L 4), I32LtS] ([(L 3), (If NoResult [(L 2), (Seq (strI ", ")), (Call concat2), (S 2)] []), (L 2), (L 1), (StructGet tData 3), (L 3), (ArrayGet tEnv), (RefCast (Idx tStr)), (Call concat2), (Seq (strI " = ")), (Call concat2), (L 1), (StructGet tData 2), (L 3), (ArrayGet tEnv), (Call show), (Call concat2), (S 2), (L 3), (I32Const 1), I32Add, (S 3)])), (L 2), (Seq (strI " }")), (Call concat2), Return] [])] ++ [(L 1), (StructGet tData 1), (S 2), (I32Const 0), (S 3), (L 1), (StructGet tData 2), ArrayLen, (S 4), (whileLoop [(L 3), (L 4), I32LtS] ([(L 2), (Seq (strI " ")), (Call concat2), (L 1), (StructGet tData 2), (L 3), (ArrayGet tEnv), (Call showArg), (Call concat2), (S 2), (L 3), (I32Const 1), I32Add, (S 3)])), (L 2), RefAsNonNull]),
+    def show [(refNull tData), (refNull tStr), I32, I32, anyref, I32] ([(L 0), forceI, (S 0), (L 0), (RefTest (Idx tStr)), (If NoResult [(L 0), (RefCast (Idx tStr)), (Call showString), Return] []), (L 0), (RefTest (Idx tInt)), (If NoResult [(L 0), (RefCast (Idx tInt)), (StructGet tInt 0), (Call showInt), Return] []), (L 0), (RefTest (Idx tBig)), (If NoResult [(L 0), (Call bigShow), Return] []), (L 0), (RefTest (Idx tFloat)), (If NoResult [(L 0), (RefCast (Idx tFloat)), (StructGet tFloat 0), (Call showFloat), Return] []), (L 0), (RefTest I31), (If NoResult [(L 0), (RefCast I31), I31GetU, (If (Result (refOf tStr)) (strI "True") (strI "False")), Return] []), (L 0), (RefTest (Idx tClosure)), (If NoResult [(Seq (strI "<function>")), Return] []), (L 0), (RefTest (Idx tWorld)), (If NoResult [(Seq (strI "<world>")), Return] []), (L 0), (RefTest (Idx tRef)), (If NoResult [(Seq (strI "<ref>")), Return] []), (L 0), (RefTest (Idx tData)), I32Eqz, (If NoResult [(Seq (strI "<node>")), Return] []), (L 0), (RefCast (Idx tData)), (S 1), (L 1), (StructGet tData 1), (Seq (strI "<bytes>")), (Call strEq), (If NoResult [(Seq (strI "Bytes.fromList ")), (L 0), (Call bytesList), (Call show), (Call concat2), Return] []), (L 0), (Call treeKind), (S 3), (L 3), (If NoResult [(L 3), (I32Const 1), I32Eq, (If (Result (refOf tStr)) (strI "Map.fromList ") [(L 3), (I32Const 2), I32Eq, (If (Result (refOf tStr)) (strI "Set.fromList ") (strI "Vector.fromList "))]), (L 0), (Call treeItems), (Call show), (Call concat2), Return] [])] ++ [(L 1), (StructGet tData 1), (Seq (nameI "Nil")), (Call strEq)] ++ [(L 1), (StructGet tData 1), (Seq (nameI "Cons")), (Call strEq), I32Or] ++ [(If NoResult [(Seq (strI "[")), (S 2), (L 0), (S 5), (I32Const 1), (S 6), (whileLoop [(L 5), forceI, (Tee 5), tagOf0, tagOf1, (I32Const 1), I32Eq] ([(L 6), I32Eqz, (If NoResult [(L 2), (Seq (strI ", ")), (Call concat2), (S 2)] []), (I32Const 0), (S 6), (L 2), (L 5), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv), (Call show), (Call concat2), (S 2), (L 5), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 5)])), (L 2), (Seq ((strI "]"))), (Call concat2), Return] [])] ++ [(L 1), (StructGet tData 3), RefIsNull, I32Eqz, (If NoResult [(Seq (strI "\{ ")), (S 2), (I32Const 0), (S 3), (L 1), (StructGet tData 2), ArrayLen, (S 4), (whileLoop [(L 3), (L 4), I32LtS] ([(L 3), (If NoResult [(L 2), (Seq (strI ", ")), (Call concat2), (S 2)] []), (L 2), (L 1), (StructGet tData 3), (L 3), (ArrayGet tEnv), (RefCast (Idx tStr)), (Call concat2), (Seq (strI " = ")), (Call concat2), (L 1), (StructGet tData 2), (L 3), (ArrayGet tEnv), (Call show), (Call concat2), (S 2), (L 3), (I32Const 1), I32Add, (S 3)])), (L 2), (Seq (strI " }")), (Call concat2), Return] [])] ++ [(L 1), (StructGet tData 1), (S 2), (I32Const 0), (S 3), (L 1), (StructGet tData 2), ArrayLen, (S 4), (whileLoop [(L 3), (L 4), I32LtS] ([(L 2), (Seq (strI " ")), (Call concat2), (L 1), (StructGet tData 2), (L 3), (ArrayGet tEnv), (Call showArg), (Call concat2), (S 2), (L 3), (I32Const 1), I32Add, (S 3)])), (L 2), RefAsNonNull]),
     def showArg [(refNull tStr)] ([(L 0), (Call show), (S 1), (L 0), forceI, (S 0), (L 0), (Call treeKind), (If NoResult [(Seq (strI "(")), (L 1), (Call concat2), (Seq ((strI ")"))), (Call concat2), Return] []), (L 0), (RefTest (Idx tData)), (If NoResult [(L 0), (RefCast (Idx tData)), (StructGet tData 2), ArrayLen, (I32Const 0), I32GtS, (L 0), (RefCast (Idx tData)), (StructGet tData 3), RefIsNull, I32And, (L 0), (RefCast (Idx tData)), (StructGet tData 1), (Seq (nameI "Cons")), (Call strEq), I32Eqz, I32And, (If NoResult [(Seq (strI "(")), (L 1), (Call concat2), (Seq ((strI ")"))), (Call concat2), Return] [])] []), (L 0), (RefTest (Idx tFloat)), (If NoResult [(L 0), (RefCast (Idx tFloat)), (StructGet tFloat 0), (F64Const 0.0), F64Lt, (If NoResult [(Seq (strI "(")), (L 1), (Call concat2), (Seq ((strI ")"))), (Call concat2), Return] [])] []), (L 1), (I32Const 0), (ArrayGetU tStr), (I32Const 45), I32Eq, (L 0), (RefTest (Idx tInt)), (L 0), (RefTest (Idx tBig)), I32Or, I32And, (If NoResult [(Seq (strI "(")), (L 1), (Call concat2), (Seq ((strI ")"))), (Call concat2), Return] []), (L 1), RefAsNonNull]),
     def showInterp [] [(L 0), forceI, (S 0), (L 0), (RefTest (Idx tStr)), (If (Result anyref) [(L 0)] [(L 0), (Call show)])],
     def concatParts [(refNull tStr), I32, I32, I32, (refNull tStr)] ([(I32Const 0), (S 3), (I32Const 0), (S 2), (whileLoop [(L 2), (L 0), ArrayLen, I32LtS] [(L 3), (L 0), (L 2), (ArrayGet tEnv), (Call strOf), ArrayLen, I32Add, (S 3), (L 2), (I32Const 1), I32Add, (S 2)]), (L 3), (ArrayNewDefault tStr), (S 1), (I32Const 0), (S 2), (I32Const 0), (S 4), (whileLoop [(L 2), (L 0), ArrayLen, I32LtS] [(L 0), (L 2), (ArrayGet tEnv), (Call strOf), (S 5), (L 1), (L 4), (L 5), (I32Const 0), (L 5), ArrayLen, (ArrayCopy tStr tStr), (L 4), (L 5), ArrayLen, I32Add, (S 4), (L 2), (I32Const 1), I32Add, (S 2)]), (L 1)]),
@@ -666,6 +726,19 @@ WasmRuntime = module where [
     def worldFor [(refNull tNode)] (joinLabelled codeStart ++ [(S 1), (L 1), (I32Const 2), (StructSet tNode 0), (L 1), (RefNull (Idx tNodeList)), (L 0), (StructNew tWorld)]),
     def freshWorld [] [(Call newCall), (Call worldFor)],
     def runWorld [(refNull tNode), (refNull tNode), I32] ([(L 0), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 1), (L 0), (Call worldOf), (StructGet tWorld 2), (L 1), (StructSet tCallInfo 4), (I32Const 1), (GlobalSet loopActive), (whileLoop [(L 1), (nodeField 0), (I32Const 2), I32LtS, (GlobalGet awaiting), I32Or, (GlobalGet readyHead), RefIsNull, I32Eqz, I32Or] [(Call dequeue), (S 2), (L 2), RefIsNull, (If NoResult ([(GlobalGet sleeps), RefIsNull, (GlobalGet waitHead), RefIsNull, I32And, (If NoResult (panicWith "Internal error: effects are waiting for each other and can never finish.") []), (Call waitHost)]) [(L 2), (Call runNode)])]), (I32Const 0), (GlobalSet loopActive), (L 1), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(L 1), (nodeField 5), (Call strOf), (Call panic)] [])]),
+    def pageSetup [(refNull tNode)] [(L 0), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 1), (L 0), (Call worldOf), (StructGet tWorld 2), (L 1), (StructSet tCallInfo 4), (L 1), (GlobalSet mainBarrier), (I32Const 1), (GlobalSet loopActive)],
+    def drive [(refNull tNode), I64, (refNull tNodeList), I64] [
+      (whileLoop [(GlobalGet mainBarrier), (nodeField 0), (I32Const 2), I32LtS, (GlobalGet readyHead), RefIsNull, I32Eqz, I32Or] [
+        (Call dequeue), (S 0), (L 0), RefIsNull,
+        (If NoResult ([(GlobalGet sleeps), RefIsNull, (If NoResult (panicWith "Internal error: effects are waiting for each other and can never finish.") []),
+          (I64Const 9223372036854775807), (S 1), (GlobalGet sleeps), (S 2),
+          (forEach 2 ((item 2) ++ [(Call deadlineOf), (S 3), (L 3), (L 1), I64LtS, (If NoResult [(L 3), (S 1)] [])])),
+          (L 1), Return]) [(L 0), (Call runNode)])]),
+      (I32Const 0), (GlobalSet loopActive),
+      (GlobalGet mainBarrier), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(GlobalGet mainBarrier), (nodeField 5), (Call strOf), (Call panic)] []),
+      (Call dumpGraph), (I64Const (-1))],
+    def wakeDue [I64, (refNull tNodeList), (refNull tNodeList)] [(GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(Call now), (S 0), (GlobalGet sleeps), (S 1), (RefNull (Idx tNodeList)), (S 2), (forEach 1 ((item 1) ++ [(Call deadlineOf), (L 0), I64LeS, (If NoResult ((item 1) ++ [(Call wake)]) ((item 1) ++ [(L 2), (StructNew tNodeList), (S 2)]))])), (L 2), (GlobalSet sleeps)] [])],
+    def pageTick [] [(Call wakeDue), (Call drive)],
     def now [] [(I32Const 1), (I64Const 1), (I32Const 40), (Call clockTimeGet), Drop, (I32Const 40), (I64Load 0)],
     def waitHost [I32, I64, (refNull tNodeList), I64, (refNull tNodeList), I32, I32, I32, I32] ([(I32Const 0), (S 0), (GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(I64Const 9223372036854775807), (S 1), (GlobalGet sleeps), (S 2), (forEach 2 ((item 2) ++ [(Call deadlineOf), (S 3), (L 3), (L 1), I64LtS, (If NoResult [(L 3), (S 1)] [])])), (L 1), (Call now), I64Sub, (S 1), (L 1), (I64Const 0), I64LtS, (If NoResult [(I64Const 0), (S 1)] []), (I32Const 256), (I64Const 0), (I64Store 0), (I32Const 264), (I32Const 0), (I32Store 0), (I32Const 272), (I32Const 1), (I32Store 0), (I32Const 280), (L 1), (I64Store 0), (I32Const 288), (I64Const 0), (I64Store 0), (I32Const 296), (I32Const 0), (I32Store 0), (I32Const 1), (S 0)] []),
       (GlobalGet waitHead), RefIsNull, I32Eqz, (GlobalGet inBlocking), I32Or, (If NoResult [(I32Const 256), (L 0), (I32Const 48), I32Mul, I32Add, (S 7), (L 7), (I64Const 1), (I64Store 0), (L 7), (I32Const 1), (I32Store 8), (L 7), (I32Const 0), (I32Store 16), (L 0), (I32Const 1), I32Add, (S 0)] []),

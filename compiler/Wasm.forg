@@ -41,7 +41,7 @@ Wasm = module where [
     | ArrayNew Int | ArrayNewDefault Int | ArrayNewFixed Int Int | ArrayNewData Int Int
     | ArrayGet Int | ArrayGetU Int | ArraySet Int | ArrayLen | ArrayCopy Int Int
     | RefTest HeapType | RefTestNull HeapType | RefCast HeapType | RefCastNull HeapType
-    | RefI31 | I31GetS | I31GetU;
+    | RefI31 | I31GetS | I31GetU | AnyConvertExtern | ExternConvertAny;
 
   Import = type importModule::String, importName::String, importType::Int;
 
@@ -195,7 +195,7 @@ Wasm = module where [
       RefTestNull h -> join (gc 21) (heapType h);
       RefCast h -> join (gc 22) (heapType h);
       RefCastNull h -> join (gc 23) (heapType h);
-      RefI31 -> gc 28; I31GetS -> gc 29; I31GetU -> gc 30
+      RefI31 -> gc 28; I31GetS -> gc 29; I31GetU -> gc 30; AnyConvertExtern -> gc 26; ExternConvertAny -> gc 27
     ];
 
   private section id::Int content::Builder =

@@ -1169,6 +1169,78 @@ type ForgcPrograms() =
             let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
             Assert.Equal(normalize (File.ReadAllText golden), normalize output)
 
+let private forgcPage (file: string) (name: string) =
+    let out = workDir ("forgc-page-" + name)
+    let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "--target"; "browser"; "-o"; out ]).Value
+    if code = 0 then Ok(Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) else Error err
+
+let private pageOutput (out: string, err: string, code: int) =
+    let err = if err = "" then "" else "-- stderr --\n" + err
+    out + err, code
+
+let private withAndWithoutJspi (names: obj array seq) =
+    names |> Seq.collect (fun n -> [ [| n[0]; box true |]; [| n[0]; box false |] ])
+
+let private harnessFor (jspi: bool) = if jspi then [] else [ "--no-jspi" ]
+
+type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Names = withAndWithoutJspi (sources "browser")
+    static member ProgramNames = withAndWithoutJspi (sources "programs")
+
+    [<Theory>]
+    [<MemberData("Names")>]
+    member _.``a page built by forgc matches golden file``(name: string, jspi: bool) =
+        // arrange
+        let file = Path.Combine(dir "browser", name + ".forg")
+        let events = Path.Combine(dir "browser", name + ".events")
+
+        // act
+        match forgcPage file (sprintf "%s-%b" name jspi) with
+        | Error err -> failwithf "forgc did not build %s for the browser:\n%s" name err
+        | Ok wasm ->
+            match runPageWith (harnessFor jspi) wasm (if File.Exists events then events else "") with
+            | None -> output.WriteLine "node is not installed; skipped."
+            | Some result ->
+                let text, code = pageOutput result
+
+                // assert
+                Assert.True((code = 0), text)
+                golden (Path.Combine(dir "browser", name + ".out")) text
+
+    [<Fact>]
+    member _.``the effect graph viewer built by forgc shows a pasted graph``() =
+        // act
+        match forgcPage "tools/graph/Viewer.forg" "graph-viewer" with
+        | Error err -> failwithf "forgc did not build the viewer:\n%s" err
+        | Ok wasm ->
+            match runPage wasm (Path.GetFullPath "tests/graph/viewer.events") with
+            | None -> output.WriteLine "node is not installed; skipped."
+            | Some(out, err, code) ->
+
+                // assert
+                Assert.True((code = 0), err)
+                golden (Path.GetFullPath "tests/graph/viewer.out") out
+
+    [<Theory>]
+    [<MemberData("ProgramNames")>]
+    member _.``program output in a page built by forgc matches golden file``(name: string, jspi: bool) =
+        // arrange
+        let file = Path.Combine(dir "programs", name + ".forg")
+
+        // act
+        match forgcPage file (sprintf "program-%s-%b" name jspi) with
+        | Error err when err.Contains "NOT AVAILABLE ON WASM" || err.Contains "NOT ON THIS TARGET" ->
+            output.WriteLine(sprintf "%s uses things a page does not have; skipped." name)
+        | Error err -> failwithf "forgc did not build %s for the browser:\n%s" name err
+        | Ok wasm ->
+            match runPageWith (harnessFor jspi) wasm "--no-page" with
+            | None -> output.WriteLine "node is not installed; skipped."
+            | Some(out, err, code) ->
+
+                // assert
+                Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
+                Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
+
 let private syntaxFiles (folder: string) =
     Directory.GetFiles(folder, "*.forg")
     |> Array.sort

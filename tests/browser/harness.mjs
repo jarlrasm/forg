@@ -77,7 +77,12 @@ const show = () => {
   created = 0;
 };
 
-const [moduleFile, eventsFile] = process.argv.slice(2);
+const args = process.argv.slice(2);
+if (args.includes('--no-jspi')) {
+  delete WebAssembly.Suspending;
+  delete WebAssembly.promising;
+}
+const [moduleFile, eventsFile] = args.filter((a) => a !== '--no-jspi');
 await import(pathToFileURL(moduleFile).href);
 if (eventsFile === '--no-page') process.exit(0);
 show();

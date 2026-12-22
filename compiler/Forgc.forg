@@ -10,6 +10,7 @@ Forgc = module where [
   import CoreText;
   import Strictness;
   import WasmCodegen;
+  import WasmDom;
   import CilCodegen;
   import DotNet;
   import Metadata;
@@ -53,7 +54,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|browser] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, for WebAssembly with --target wasm,\n                                          or for a web page with --target browser;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
   private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def"];
 
@@ -539,7 +540,7 @@ Forgc = module where [
     ];
 
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
-    if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w wait Process.exit 1
+    if o.target != "wasi" && o.target != "dotnet" && o.target != "browser" then w -> Console.printError "forgc: only .NET, `--target wasm` and `--target browser` can be built so far." w wait Process.exit 1
     else match compileProgram o u loaded [
       Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w wait emitProgram o loaded program frameworks;
       Failed ds -> report o loaded.sources ds
@@ -551,6 +552,7 @@ Forgc = module where [
         "This module has no `main` definition, so there is nothing to run." []
         (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
     else if o.target == "wasi" then emitWasm o loaded program
+    else if o.target == "browser" then emitPage o loaded program
     else emitDotnet o program frameworks;
 
   private emitDotnet o::Options program::Core.Program frameworks::List<String> =
@@ -576,6 +578,20 @@ Forgc = module where [
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
             (Just "Build it for .NET instead (without `--target wasm`).")]
         ];
+
+  private emitPage o::Options loaded::Modules.Loaded program::Core.Program =
+    match WasmCodegen.compilePage (Util.contains "--dump-graph" o.flags) program [
+      WasmCodegen.Compiled bytes ->
+        let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+        let script = program.programName ++ ".mjs" in
+        File.createFolder o.outDir wait File.writeBytes wasm bytes
+          wait File.writeText (o.outDir ++ "/" ++ script) (WasmDom.pageRunner (program.programName ++ ".wasm"))
+          wait File.writeText (o.outDir ++ "/index.html") (WasmDom.indexPage program.programName script)
+          wait Console.print "Built {wasm}";
+      WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+        "This program uses something a page does not support:" [Diagnostics.Text message]
+        (Just "Build it for .NET instead (without `--target browser`).")]
+    ];
 
   private placeOf o::Options = Util.withDefault (Query.location o.file 1 1) o.queryAt;
 
