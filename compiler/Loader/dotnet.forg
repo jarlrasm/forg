@@ -1,0 +1,3 @@
+Loader = module where [
+  run assembly global input limit k = Compiled.call assembly global input limit (result -> k (Just result))
+]

@@ -122,10 +122,30 @@ public sealed class Bytes(byte[] data)
     public int CompareTo(Bytes other) => Math.Sign(Data.AsSpan().SequenceCompareTo(other.Data));
 }
 
+public sealed class StepLimitException : Exception;
+
 public static class Budget
 {
     [ThreadStatic] private static Action? _tick;
     private static bool _everSet;
+
+    [ThreadStatic] private static long _stepsUsed;
+    [ThreadStatic] private static long _stepLimit;
+
+    public static long StepsLeft
+    {
+        set
+        {
+            _stepsUsed = 0;
+            _stepLimit = value;
+        }
+    }
+
+    public static void Step()
+    {
+        if (++_stepsUsed > _stepLimit) throw new StepLimitException();
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+    }
 
     public static Action? Tick
     {

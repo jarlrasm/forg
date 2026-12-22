@@ -1,0 +1,12 @@
+-- SYNTAX DID NOT FINISH ----------------------- tests/syntax/errors/endless.forg
+
+I could not expand this use of `forever`:
+
+4│   main world::World = Console.print (forever 1) world
+                                        ^^^^^^^^^
+
+I gave up because the recursion went more than 100,000 calls deep.
+
+Hint: This is a problem in the syntax, not in the code that uses it.
+
+Found 1 error.

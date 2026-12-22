@@ -1,0 +1,8 @@
+ExpandLater = module where [
+  import Control;
+  import Syntax;
+
+  private expanded source::String = Syntax.expand Control.unless source;
+
+  main world::World = Console.readLine (line w -> Console.print "{expanded (Syntax.text (Syntax.Text "{line}"))}" w) world
+]

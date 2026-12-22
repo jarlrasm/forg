@@ -1,0 +1,5 @@
+Grammar = module where [
+  import Control;
+
+  grammar syntax = syntax |> Control.unless |> Control.twice
+]

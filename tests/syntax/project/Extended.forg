@@ -1,0 +1,7 @@
+Extended = module where [
+  import Control;
+
+  grammar syntax = syntax |> Control.sum;
+
+  text n::Int = "extended {total twice n and unless True then 1 else 2}"
+]

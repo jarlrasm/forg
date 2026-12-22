@@ -2,6 +2,7 @@
 
 open System
 open System.IO
+open System.Text.RegularExpressions
 open System.Diagnostics
 open System.Runtime
 open Xunit
@@ -574,7 +575,11 @@ let private filesIn (dirs: string list) =
     |> List.collect (fun d -> Directory.GetFiles(d, "*.forg") |> Array.sort |> List.ofArray)
     |> List.map (fun f -> f.Replace('\\', '/'))
 
-let private parseCases = filesIn [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib" ]
+let private usesCustomSyntax (file: string) = (File.ReadAllText file).Contains "import Syntax"
+
+let private parseCases =
+    filesIn [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib" ]
+    |> List.filter (fun f -> not (usesCustomSyntax f))
 
 let private importsHostModules (file: string) =
     let text = File.ReadAllText file
@@ -815,6 +820,180 @@ type ForgcPrograms() =
             let wasiGolden = Path.ChangeExtension(file, ".wasi.out")
             let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
             Assert.Equal(normalize (File.ReadAllText golden), normalize output)
+
+let private syntaxFiles (folder: string) =
+    Directory.GetFiles(folder, "*.forg")
+    |> Array.sort
+    |> Array.filter (fun f -> Char.IsLower((Path.GetFileName f).[0]))
+    |> Array.map (fun f -> f.Replace('\\', '/'))
+
+type PrintedSource() =
+    static let withoutPositions (tree: string) = Regex.Replace(tree, @"@\d+:\d+-\d+:\d+", "")
+
+    static let treeOf (file: string) =
+        let trees, _ = (runForgc "dotnet" file).Value
+        let start = trees.IndexOf("(file \"" + file + "\"")
+        let next = trees.IndexOf("\n(file ", start)
+        let tree = if next < 0 then trees.Substring start else trees.Substring(start, next - start)
+        withoutPositions (tree.Substring(tree.IndexOf '\n').TrimEnd())
+
+    static member Files =
+        filesIn [ "tests/programs"; "tests/servers"; "tests/node"; "compiler"; "lib"; "tests/syntax" ]
+        |> List.filter (fun f -> let text = File.ReadAllText f in not (text.Contains "  grammar" || text.Contains "import Family"))
+        |> theoryData
+
+    [<Theory>]
+    [<MemberData("Files")>]
+    member _.``code that forgc prints has the same syntax tree as the original``(file: string) =
+        // arrange
+        let output, err, code, _ = (runForgcWith "dotnet" [ "expand"; file; "-I"; "lib" ]).Value
+        Assert.True((code = 0), err)
+        let printed = Path.Combine(workDir ("printed-" + file.Replace('/', '-')), "printed.forg").Replace('\\', '/')
+        File.WriteAllText(printed, output)
+
+        // act
+        let actual = treeOf printed
+
+        // assert
+        Assert.Equal(treeOf file, actual)
+
+type CustomSyntax() =
+    static member Programs =
+        syntaxFiles "tests/syntax"
+        |> Array.collect (fun f -> [| [| box f; box "dotnet" |]; [| box f; box "wasmtime" |]; [| box f; box "node" |] |])
+
+    static member Errors = syntaxFiles "tests/syntax/errors" |> Array.map (fun f -> [| box f |])
+
+    [<Theory>]
+    [<MemberData("Programs")>]
+    member _.``a program with a grammar prints its golden output``(file: string, host: string) =
+        // arrange
+        let out = workDir ("syntax-" + Path.GetFileNameWithoutExtension file + "-" + host)
+        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm" ]
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
+        Assert.True((code = 0), err)
+
+        // act
+        let result =
+            if host = "dotnet" then
+                let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+                let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+                Some(output, runErr, runCode)
+            else
+                runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) None
+
+        // assert
+        match result with
+        | None -> ()
+        | Some(output, runErr, runCode) ->
+            Assert.True((runCode = 0), runErr)
+            golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) output
+
+    [<Fact>]
+    member _.``forgc on wasm reads a language in the evaluator``() =
+        match findExe "wasmtime" with
+        | None -> ()
+        | Some _ ->
+            // act
+            let output, err, code, _ = (runForgcWith "wasmtime" [ "check"; "tests/syntax/logic.forg"; "-I"; "lib" ]).Value
+
+            // assert
+            Assert.True((code = 0), err)
+            Assert.Contains("1 test passed", output)
+
+    static member private Expand(file: string) =
+        let output, err, code, _ = (runForgcWith "dotnet" [ "expand"; file; "-I"; "lib"; "-I"; "tests/syntax" ]).Value
+        Assert.True((code = 0), err)
+        output
+
+    static member Expanded =
+        Array.append (syntaxFiles "tests/syntax") [| "tests/syntax/Family.forg" |]
+        |> Array.filter (fun f -> (File.ReadAllText f).Contains "  grammar")
+        |> Array.map (fun f -> [| box f |])
+
+    [<Theory>]
+    [<MemberData("Expanded")>]
+    member _.``forgc expand prints the golden code``(file: string) =
+        // act
+        let output = CustomSyntax.Expand file
+
+        // assert
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".expanded"))) output
+
+    [<Theory>]
+    [<InlineData("blocks")>]
+    [<InlineData("records")>]
+    [<InlineData("replaced")>]
+    member _.``an expanded program does the same as the original``(name: string) =
+        // arrange
+        let out = workDir ("expanded-" + name)
+        let expanded = Path.Combine(out, name + ".forg")
+        Directory.CreateDirectory(Path.Combine(out, "bin")) |> ignore
+        File.WriteAllText(expanded, CustomSyntax.Expand("tests/syntax/" + name + ".forg"))
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; expanded; "-I"; "lib"; "-I"; "tests/syntax"; "-o"; Path.Combine(out, "bin"); "--runtime"; runtimeDll ]).Value
+        Assert.True((code = 0), err)
+        let dll = Directory.GetFiles(Path.Combine(out, "bin"), "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+
+        // act
+        let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+
+        // assert
+        Assert.True((runCode = 0), runErr)
+        golden (Path.GetFullPath("tests/syntax/" + name + ".out")) output
+
+    [<Fact>]
+    member _.``forgc expand with a project grammar prints a module of the project``() =
+        // act
+        let output, err, code, _ = (runForgcWith "dotnet" ([ "expand"; CustomSyntax.Project + "/main.forg" ] @ CustomSyntax.WithGrammar "Grammar.forg")).Value
+
+        // assert
+        Assert.True((code = 0), err)
+        golden (Path.GetFullPath(CustomSyntax.Project + "/main.expanded")) output
+
+    static member private Project = "tests/syntax/project"
+
+    static member private WithGrammar (grammar: string) =
+        [ "--grammar"; CustomSyntax.Project + "/" + grammar; "-I"; "lib"; "-I"; "tests/syntax"; "-I"; CustomSyntax.Project + "/library" ]
+
+    [<Fact>]
+    member _.``a project grammar reaches the modules of the project but not its libraries``() =
+        // arrange
+        let out = workDir "syntax-project"
+        let main = CustomSyntax.Project + "/main.forg"
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; main; "-o"; out; "--runtime"; runtimeDll ] @ CustomSyntax.WithGrammar "Grammar.forg")).Value
+        Assert.True((code = 0), err)
+
+        // act
+        let output, runErr, runCode, _ = runIn out "dotnet" [ Path.Combine(out, "Main.dll") ] ""
+
+        // assert
+        Assert.True((runCode = 0), runErr)
+        golden (Path.GetFullPath(Path.ChangeExtension(main, ".out"))) output
+
+    [<Theory>]
+    [<InlineData("main", "NoGrammar")>]
+    [<InlineData("repeated", "Grammar")>]
+    [<InlineData("keyword", "Grammar")>]
+    member _.``a problem with a project grammar gives the golden message``(file: string, grammar: string) =
+        // arrange
+        let source = CustomSyntax.Project + "/" + file + ".forg"
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "check"; source ] @ CustomSyntax.WithGrammar(grammar + ".forg"))).Value
+
+        // assert
+        Assert.NotEqual(0, code)
+        golden (Path.GetFullPath(CustomSyntax.Project + "/" + file + "-" + grammar + ".txt")) err
+
+    [<Theory>]
+    [<MemberData("Errors")>]
+    member _.``a problem with a grammar gives the golden message``(file: string) =
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "check"; file; "-I"; "lib"; "-I"; "tests/syntax" ]).Value
+
+        // assert
+        Assert.NotEqual(0, code)
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".txt"))) err
 
 [<CollectionDefinition("Performance", DisableParallelization = true)>]
 type PerformanceCollection() = class end

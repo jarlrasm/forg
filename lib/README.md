@@ -1,6 +1,7 @@
 # Libraries (`lib/`)
 
-> Status: `Parsec`, `Json`, `HttpJson` and `Http` work, `Http` and `HttpJson` on .NET and Node. See
+> Status: `Parsec`, `Json`, `HttpJson`, `Http`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and `HttpJson` on .NET and
+> Node. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
 > [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
 `lib/` holds forg libraries that are not part of the core. The core is the built-in functions: `Console`,

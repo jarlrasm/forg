@@ -1,0 +1,5 @@
+MissingWord = module where [
+  import Control;
+  grammar syntax = syntax |> Control.unless;
+  main world::World = Console.print (unless True "a" else "b") world
+]

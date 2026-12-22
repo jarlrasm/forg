@@ -1,0 +1,13 @@
+-- SYNTAX COLLISION ----------------- tests/syntax/errors/operator-collision.forg
+
+This grammar has a form that starts with `+`:
+
+3│   grammar syntax = syntax |> Symbols.joined;
+     ^^^^^^^
+
+`+` already has a meaning in forg, so I could not tell the two apart.
+
+Hint: Choose another word, or use `Syntax.replace` if you want to change what it
+means.
+
+Found 1 error.

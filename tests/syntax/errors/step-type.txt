@@ -1,0 +1,16 @@
+-- TYPE MISMATCH ----------------------------- tests/syntax/errors/step-type.forg
+
+The 2nd argument to `ifJust` is not what I expect:
+
+5│   bad = do ifJust [ x <- Just 1; y <- "text"; Just (x + y) ];
+                                         ^^^^^^
+
+This argument is:
+
+    String
+
+But `ifJust` needs the 2nd argument to be:
+
+    Maybe<a>
+
+Found 1 error.

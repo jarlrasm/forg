@@ -1,0 +1,234 @@
+Logic = module where [
+  import Parsec exposing [ Parser ];
+  import Syntax exposing [ Code; Declaration ];
+
+  Name = type name::String, from::Int, to::Int;
+
+  Term = type | Variable Name | Constant Code | Anything Int;
+
+  Atom = type predicate::Name, terms::List<Term>;
+
+  Clause = type head::Atom, conditions::List<Atom>;
+
+  Group = type groupName::Name, arity::Int, clauses::List<Clause>;
+
+  language = Syntax.language read;
+
+  each f xs = List.foldl (x acc -> acc ++ f x) [] xs;
+
+  closure step = grow step [];
+
+  private grow step known =
+    let next = distinct (step known) [] in
+    if List.length next == List.length known then known else grow step next;
+
+  distinct rows found =
+    match rows [
+      [] -> List.reverse found;
+      [row, ...rest] -> distinct rest (if contains row found then found else List.cons row found)
+    ];
+
+  private contains x xs =
+    match xs [
+      [] -> False;
+      [y, ...rest] -> x == y || contains x rest
+    ];
+
+  private read source::String =
+    match Parsec.parse (blank |> Parsec.next (Parsec.many clause) |> Parsec.skip Parsec.eof) source [
+      Err p -> Err (Syntax.problem p.origin.offset (expectation p));
+      Ok clauses -> match groups clauses ([]) [
+        Err p -> Err p;
+        Ok found -> translated found found []
+      ]
+    ];
+
+  private expectation p::Parsec.Problem =
+    match p.expected [
+      [] -> "I did not expect this.";
+      labels -> "I expected {String.join " or " (distinct (List.filter (l -> l != "") labels) [])} here."
+    ];
+
+  private comment = Parsec.char "%" |> Parsec.next (Parsec.skipWhile "" (c -> c != 10)) |> Parsec.next Parsec.spaces;
+
+  private blank = Parsec.quiet (Parsec.spaces |> Parsec.next (Parsec.skipMany comment));
+
+  private token p::Parser<a> = p |> Parsec.skip blank;
+
+  private symbol text::String = token (Parsec.string text) |> Parsec.label "`{text}`";
+
+  private isLower c::Int = c >= 97 && c <= 122;
+  private isUpper c::Int = c >= 65 && c <= 90;
+  private isRest c::Int = Char.isAlphaNum c || c == 95;
+
+  private located f p::Parser<a> =
+    token (Parsec.map3 (start x end -> f start x end) offset p offset);
+
+  private offset = Parsec.map (p::Parsec.Pos -> p.offset) Parsec.position;
+
+  private word first = Parsec.map2 (c cs -> String.fromCodePoints (List.cons c cs)) (Parsec.satisfy "" first) (Parsec.manyCodes "" isRest);
+
+  private named first =
+    located (start text end -> ({ name = text, from = start, to = end } :: Name)) (word first);
+
+  private reserved = ["if", "and"];
+
+  private predicate =
+    Parsec.attempt (named isLower |> Parsec.andThen (n::Name -> if contains n.name reserved then Parsec.never else Parsec.succeed n))
+      |> Parsec.label "a relation, like `parent`";
+
+  private keyword text::String =
+    Parsec.attempt (named isLower |> Parsec.andThen (n::Name -> if n.name == text then Parsec.succeed n else Parsec.never))
+      |> Parsec.label "`{text}`";
+
+  private quoted =
+    Parsec.char "\"" |> Parsec.next (Parsec.map String.fromCodePoints (Parsec.manyCodes "" (c -> c != 34 && c != 10))) |> Parsec.skip (Parsec.char "\"");
+
+  private term =
+    Parsec.choice [
+      Parsec.map Variable (named isUpper),
+      located (start _ _ -> Anything start) (Parsec.string "_"),
+      located (start text end -> Constant (Syntax.At start end (Syntax.Text text))) quoted,
+      located (start n end -> Constant (Syntax.At start end (Syntax.Number n))) Parsec.int
+    ] |> Parsec.label "a value or a variable";
+
+  private atom = Parsec.map2 (p ts -> ({ predicate = p, terms = ts } :: Atom)) predicate (Parsec.many1 term);
+
+  private clause =
+    Parsec.map2 (h cs -> ({ head = h, conditions = cs } :: Clause)) atom
+      (keyword "if" |> Parsec.next (Parsec.sepBy1 atom (keyword "and")) |> Parsec.orElse (Parsec.succeed []))
+      |> Parsec.skip (symbol ".");
+
+  private at n::Name code::Code = Syntax.At n.from n.to code;
+
+  private problemAt n::Name message::String = Err (Syntax.problem n.from message);
+
+  private groups clauses::List<Clause> found::List<Group> =
+    match clauses [
+      [] -> Ok (List.reverse found);
+      [c, ...rest] ->
+        let p = c.head.predicate in
+        let arity = List.length c.head.terms in
+        match find p.name found [
+          Nothing -> groups rest (List.cons ({ groupName = p, arity = arity, clauses = [c] } :: Group) found);
+          Just g ->
+            if g.arity != arity then problemAt p (wrongArity p g.arity arity)
+            else groups rest (List.map (o::Group -> if o.groupName.name == p.name then { o | clauses = o.clauses ++ [c] } else o) found)
+        ]
+    ];
+
+  private wrongArity p::Name expected::Int actual::Int =
+    "`{p.name}` has {expected} values elsewhere, but here it has {actual}.";
+
+  private find text::String found::List<Group> =
+    match found [
+      [] -> Nothing;
+      [g, ...rest] -> if g.groupName.name == text then Just g else find text rest
+    ];
+
+  private translated remaining::List<Group> all::List<Group> done::List<Declaration> =
+    match remaining [
+      [] -> Ok (List.reverse done);
+      [g, ...rest] -> match relation g all [
+        Err p -> Err p;
+        Ok d -> translated rest all (List.cons d done)
+      ]
+    ];
+
+  private known = Syntax.Fresh "known";
+
+  private relation g::Group all::List<Group> =
+    match circle g.groupName.name g.clauses all [
+      Just n -> problemAt n "`{g.groupName.name}` and `{n.name}` depend on each other. A relation can only depend on itself.";
+      Nothing -> match rules g.clauses g all [
+        Err p -> Err p;
+        Ok body -> Ok (Syntax.Value (at g.groupName (Syntax.Named g.groupName.name))
+          (at g.groupName (quote [ closure (rows -> match rows [ $known -> $body ]) ])))
+      ]
+    ];
+
+  private circle self::String clauses::List<Clause> all::List<Group> =
+    firstJust (List.map (n::Name -> if n.name != self && reaches n.name self all [] then Just n else Nothing) (used clauses));
+
+  private firstJust xs =
+    match xs [
+      [] -> Nothing;
+      [Just x, ..._] -> Just x;
+      [Nothing, ...rest] -> firstJust rest
+    ];
+
+  private used clauses::List<Clause> = each (c::Clause -> List.map (a::Atom -> a.predicate) c.conditions) clauses;
+
+  private reaches start::String goal::String all::List<Group> seen::List<String> =
+    if start == goal then True
+    else if contains start seen then False
+    else match find start all [
+      Nothing -> False;
+      Just g -> List.length (List.filter (n::Name -> reaches n.name goal all (List.cons start seen)) (used g.clauses)) > 0
+    ];
+
+  private rules clauses::List<Clause> g::Group all::List<Group> =
+    match clauses [
+      [] -> Ok (quote [ [] ]);
+      [c, ...rest] -> match rule c.conditions c g all ([]) [
+        Err p -> Err p;
+        Ok first -> match rules rest g all [
+          Err p -> Err p;
+          Ok others -> Ok (quote [ $first ++ $others ])
+        ]
+      ]
+    ];
+
+  private rule conditions::List<Atom> c::Clause g::Group all::List<Group> bound::List<String> =
+    match conditions [
+      [] -> match values c.head.terms bound [
+        Err p -> Err p;
+        Ok row -> Ok (quote [ List.cons $row [] ])
+      ];
+      [a, ...rest] -> match find a.predicate.name all [
+        Nothing -> problemAt a.predicate "There is no relation called `{a.predicate.name}`.";
+        Just other ->
+          if other.arity != List.length a.terms then problemAt a.predicate (wrongArity a.predicate other.arity (List.length a.terms))
+          else match rule rest c g all (bound ++ variables a.terms) [
+            Err p -> Err p;
+            Ok inner ->
+              let source = if a.predicate.name == g.groupName.name then known else Syntax.Named a.predicate.name in
+              Ok (quote [ each $(matching a.terms bound inner) $(at a.predicate source) ])
+          ]
+      ]
+    ];
+
+  private variables terms::List<Term> = each (t -> match t [ Variable n -> [n.name]; _ -> [] ]) terms;
+
+  private variable n::Name = Syntax.Fresh ("v" ++ n.name);
+
+  private values terms::List<Term> bound::List<String> =
+    match terms [
+      [] -> Ok (quote [ [] ]);
+      [t, ...rest] -> match values rest bound [
+        Err p -> Err p;
+        Ok others -> match t [
+          Constant code -> Ok (quote [ List.cons $code $others ]);
+          Variable n ->
+            if contains n.name bound then Ok (quote [ List.cons $(at n (variable n)) $others ])
+            else problemAt n "`{n.name}` is not used in any condition, so I do not know its values.";
+          Anything offset_ -> Err (Syntax.problem offset_ "`_` can only be used in a condition.")
+        ]
+      ]
+    ];
+
+  private matching terms::List<Term> bound::List<String> inner::Code =
+    match terms [
+      [] -> quote [ _ -> $inner ];
+      [t, ...rest] -> match t [
+        Anything _ -> quote [ cells -> match cells [ [] -> []; [_, ...others] -> $(matching rest bound inner) others ] ];
+        Constant code -> tested code (matching rest bound inner);
+        Variable n ->
+          if contains n.name bound then tested (at n (variable n)) (matching rest bound inner)
+          else quote [ cells -> match cells [ [] -> []; [$(variable n), ...others] -> $(matching rest (List.cons n.name bound) inner) others ] ]
+      ]
+    ];
+
+  private tested expected::Code following::Code =
+    quote [ cells -> match cells [ [] -> []; [cell, ...others] -> if cell == $expected then $following others else [] ] ]
+]

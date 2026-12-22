@@ -1,0 +1,10 @@
+-- PARSE ERROR ---------------------------- tests/syntax/errors/missing-word.forg
+
+I got stuck while parsing the syntax `unless`:
+
+4│   main world::World = Console.print (unless True "a" else "b") world
+                                                            ^
+
+I was expecting to see a `then` here.
+
+Found 1 error.

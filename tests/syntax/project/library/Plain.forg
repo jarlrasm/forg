@@ -1,0 +1,5 @@
+Plain = module where [
+  private unless n::Int = "library {n}";
+
+  text n::Int = unless n
+]

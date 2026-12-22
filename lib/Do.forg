@@ -1,0 +1,36 @@
+Do = module where [
+  import Syntax exposing [ Syntax; Code; Item ];
+
+  notation syntax::Syntax =
+    syntax |> Syntax.form "do" [Syntax.Expr, Syntax.Block [
+      Syntax.option "bind" [Syntax.Pattern, Syntax.Word "<-", Syntax.Expr],
+      Syntax.option "let" [Syntax.Name, Syntax.Word "=", Syntax.Expr],
+      Syntax.option "run" [Syntax.Expr]
+    ]] (parts ->
+      match parts [
+        [bind, block] -> steps bind (Syntax.items block);
+        _ -> Err "I need a function and a block."
+      ]);
+
+  private steps bind::Code items::List<Item> =
+    match items [
+      [] -> Err "A `do` block needs at least one step.";
+      [last] -> match last.parts [
+        [value] -> Ok value;
+        _ -> Err "The last step of a `do` block has to be an expression, because it is the result of the block."
+      ];
+      [item, ...rest] -> match steps bind rest [
+        Err message -> Err message;
+        Ok following -> Ok (step bind item following)
+      ]
+    ];
+
+  private step bind::Code item::Item following::Code =
+    match item.parts [
+      [target, value] ->
+        if item.option == "let" then quote [ match $value [ $target -> $following ] ]
+        else quote [ $bind (x -> match x [ $target -> $following ]) $value ];
+      [value] -> quote [ $bind (_ -> $following) $value ];
+      _ -> following
+    ]
+]

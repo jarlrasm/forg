@@ -1,0 +1,21 @@
+Records = module where [
+  import Json;
+  import JsonRecord;
+
+  grammar syntax = syntax |> JsonRecord.notation;
+
+  json record User [ name::String; age::Int; tags::List<String> ];
+  json record Team [ title::String; members::List<User> ];
+
+  ada = ({ name = "Ada", age = 36, tags = ["math"] } :: User);
+
+  team = ({ title = "Engines", members = [ada] } :: Team);
+
+  private read text::String = (Json.decode text :: Result<Team, Json.JsonError>);
+
+  test "a record survives a round trip" = read (Json.encode team) == Ok team;
+
+  main world::World =
+    Console.print (Json.encode team) world
+      wait Console.print (match read "\{\"title\": \"x\"}" [ Ok _ -> "ok"; Err e -> Json.describe e ])
+]

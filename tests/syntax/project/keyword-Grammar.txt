@@ -1,0 +1,14 @@
+-- PARSE ERROR -------------------------------- tests/syntax/project/keyword.forg
+
+I got stuck while parsing the syntax `twice`:
+
+2│   main world::World = Console.print "{twice}" world
+                                              ^
+
+I was expecting to see a `{`, a name, an `if` expression, a `match`, a `let`, a
+`try` expression, a `module`, a `-` or an expression here.
+
+Hint: In a string, `{` starts an interpolation like "{name}". Write `\{` for a
+`{` that is just text.
+
+Found 1 error.

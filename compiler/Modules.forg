@@ -2,6 +2,7 @@ Modules = module where [
   import Ast;
   import Util;
   import Parse;
+  import Template;
   import Diagnostics exposing [ Diagnostic; Span ];
 
   preludePrefix = "<prelude>/";
@@ -35,6 +36,8 @@ Modules = module where [
   Location = type | SingleFile String | Folder String;
 
   locationKey l::Location = match l [ SingleFile f -> f; Folder d -> d ++ "/module.forg" ];
+
+  private locationBase l::Location = match l [ SingleFile f -> String.slice 0 (String.length f - 5) f; Folder d -> d ];
 
   targetFiles folder::String k world::World =
     File.list folder (r ->
@@ -91,15 +94,29 @@ Modules = module where [
 
   emptySupport = ({ parsedFiles = Map.empty, importsByFile = Map.empty, known = Map.empty } :: Support);
 
+  private wholeModule result = match result [ Ok m -> Just m; Err _ -> Nothing ];
+
+  private firstJust xs =
+    match xs [
+      [] -> Nothing;
+      [Just x, ..._] -> Just x;
+      [Nothing, ...rest] -> firstJust rest
+    ];
+
   private importsOfFile file::String s::Support k world::World =
     match Map.get file s.importsByFile [
       Just xs -> k xs s world;
       Nothing -> File.readText file (r ->
-        let parsed = match r [
-          Ok text -> match Parse.parseModule file text [ Ok m -> Just m; Err _ -> Nothing ];
+        let head = match r [ Ok text -> Parse.parseHead file text; Err _ -> Nothing ] in
+        let whole = match r [
+          Ok text -> if Util.isJust head then Nothing else wholeModule (Parse.parseModule file text);
           Err _ -> Nothing
         ] in
-        let s1 = match parsed [ Just m -> { s | parsedFiles = Map.insert file m s.parsedFiles }; Nothing -> s ] in
+        let parsed = match r [
+          Ok text -> firstJust [head, whole, Parse.parseImports file text];
+          Err _ -> Nothing
+        ] in
+        let s1 = match whole [ Just m -> { s | parsedFiles = Map.insert file m s.parsedFiles }; Nothing -> s ] in
         let xs = match parsed [
           Just m -> Util.concatMap (d -> match d [ Ast.DModuleImport i -> [({ importFrom = file, importDecl = i } :: Import)]; _ -> [] ]) m.decls;
           Nothing -> []
@@ -228,14 +245,22 @@ Modules = module where [
     prefix::String,
     exposedValues::Map<String, String>,
     exposedTypes::Map<String, String>,
-    exposedCtors::Map<String, String>;
+    exposedCtors::Map<String, String>,
+    outside::Set<String>;
 
   private rename n::Ast.Name text::String = { n | text = text };
+
+  private closed n::Ast.Name =
+    if Template.isGlobal n.text && (Template.isBuiltin n.text == False || startsUpper (Template.withoutDot n.text))
+    then rename n (Template.withoutDot n.text) else n;
+
+  private startsUpper text::String = match String.codePoints text [ [c, ..._] -> c >= 65 && c <= 90; [] -> False ];
 
   private qualified n::Ast.Name = String.contains "." n.text;
 
   private renameValue r::Renamer locals::Set<String> n::Ast.Name =
-    if qualified n || Set.member n.text locals then n
+    if Template.isGlobal n.text then closed n
+    else if qualified n || Set.member n.text locals then n
     else if Set.member n.text r.own.values || Set.member n.text r.own.ctors then rename n (r.prefix ++ n.text)
     else match Map.get n.text r.exposedValues [
       Just q -> rename n q;
@@ -246,7 +271,8 @@ Modules = module where [
     ];
 
   private renameCtor r::Renamer n::Ast.Name =
-    if qualified n then n
+    if Template.isGlobal n.text then closed n
+    else if qualified n then n
     else if Set.member n.text r.own.ctors then rename n (r.prefix ++ n.text)
     else match Map.get n.text r.exposedCtors [
       Just q -> rename n q;
@@ -257,7 +283,8 @@ Modules = module where [
     match t [
       Ast.TName n args sp ->
         let n2 =
-          if qualified n || Set.member n.text localTypes then n
+          if Template.isGlobal n.text then closed n
+          else if qualified n || Set.member n.text localTypes then n
           else if Set.member n.text r.own.types then rename n (r.prefix ++ n.text)
           else match Map.get n.text r.exposedTypes [
             Just q -> rename n q;
@@ -275,6 +302,7 @@ Modules = module where [
   private renamePattern r::Renamer p::Ast.Pattern =
     match p [
       Ast.PVar n -> bound p (Set.singleton n.text);
+      Ast.PSplice x sp -> bound (Ast.PSplice (renameExpr r r.outside Set.empty x) sp) Set.empty;
       Ast.PCon n args sp ->
         let parts = List.map (renamePattern r) args in
         bound (Ast.PCon (renameCtor r n) (List.map (b::Bound -> b.renamedPattern) parts) sp) (unionAll parts);
@@ -322,6 +350,9 @@ Modules = module where [
       Ast.ETry a b sp -> Ast.ETry (go a) (go b) sp;
       Ast.EQuestion a sp -> Ast.EQuestion (go a) sp;
       Ast.EImplicitArg a sp -> Ast.EImplicitArg (go a) sp;
+      Ast.EQuote a sp -> Ast.EQuote (renameExpr { r | outside = locals } Set.empty types a) sp;
+      Ast.ESplice a sp -> Ast.ESplice (renameExpr r r.outside types a) sp;
+      Ast.EForm _ _ _ -> e;
       Ast.EModule ds sp ->
         let innerLocals = boundValues locals ds in
         let innerTypes = List.foldl (d acc -> match d [ Ast.DType t -> Set.insert t.typeName.text acc; _ -> acc ]) types ds in
@@ -360,6 +391,7 @@ Modules = module where [
         Ast.DSigDecl s -> [Ast.DSigDecl { s | sigName = top s.sigName, members = List.map (m::Ast.Member -> { m | memberType = ty m.memberType }) s.members }];
         Ast.DTest name nameSpan body sp -> [Ast.DTest name nameSpan (renameExpr r locals types body) sp];
         Ast.DImport _ -> [d];
+        Ast.DForm _ _ _ -> [d];
         Ast.DModuleImport _ -> []
       ]) ds;
 
@@ -405,6 +437,8 @@ Modules = module where [
       Ast.ETry a b _ -> usesInExpr a ++ usesInExpr b;
       Ast.EQuestion a _ -> usesInExpr a;
       Ast.EImplicitArg a _ -> usesInExpr a;
+      Ast.EQuote a _ -> usesInExpr a;
+      Ast.ESplice a _ -> usesInExpr a;
       Ast.EModule ds _ -> qualifiedUses ds;
       _ -> []
     ];
@@ -451,6 +485,19 @@ Modules = module where [
 
   Renamed = type renamedDecls::List<Ast.Decl>, renameProblems::List<Diagnostic>;
 
+  private pointing words::List<String> =
+    ({
+      own = ({ moduleName = "", file = "", values = Set.empty, types = Set.empty, ctors = Set.empty, typeCtors = Map.empty, privates = Set.empty } :: Exports),
+      prefix = "", exposedValues = List.foldl (w acc -> Map.insert w ("." ++ w) acc) Map.empty words,
+      exposedTypes = Map.empty, exposedCtors = Map.empty, outside = Set.empty
+    } :: Renamer);
+
+  markGlobal words::List<String> e::Ast.Expr = renameExpr (pointing words) Set.empty Set.empty e;
+
+  markGlobalIn words::List<String> ds::List<Ast.Decl> =
+    let defined = boundValues Set.empty ds in
+    Util.concatMap (d -> match d [ Ast.DModuleImport _ -> [d]; _ -> renameDecls (pointing words) defined Set.empty False [d] ]) ds;
+
   private renameModule exports::Map<String, Exports> preludeNames::List<String> file::String m::Ast.Module prefix::String =
     let imports = Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls in
     let isPrelude = String.startsWith preludePrefix file in
@@ -463,7 +510,7 @@ Modules = module where [
         ]) Map.empty visiblePrelude in
     let exposure = List.foldl (i x -> expose exports x i) ({ values = Map.empty, types = preludeTypes, ctors = Map.empty, problems = [] } :: Exposure) imports in
     let own = Util.withDefault (exportsOf file m) (Map.get m.moduleName.text exports) in
-    let r = ({ own = own, prefix = prefix, exposedValues = exposure.values, exposedTypes = exposure.types, exposedCtors = exposure.ctors } :: Renamer) in
+    let r = ({ own = own, prefix = prefix, exposedValues = exposure.values, exposedTypes = exposure.types, exposedCtors = exposure.ctors, outside = Set.empty } :: Renamer) in
     ({
       renamedDecls = renameDecls r Set.empty Set.empty True m.decls,
       renameProblems = exposure.problems ++ Util.concatMap (privateUse importedHere) (qualifiedUses m.decls)
@@ -475,21 +522,186 @@ Modules = module where [
     byName::Map<String, String>,
     problems::List<Diagnostic>,
     sources::Map<String, String>,
-    support::Support;
+    support::Support,
+    projectFiles::Set<String>;
 
   private problem st::LoadState d::Diagnostic = { st | problems = st.problems ++ [d] };
 
   ModuleText = type textName::String, textSource::String;
 
-  load prelude::List<ModuleText> libraries::List<String> platform::Platform rootFile::String rootSource::String k world::World =
-    let virtualFiles = List.foldl (p::ModuleText acc -> Map.insert (preludePrefix ++ p.textName ++ ".forg") p.textSource acc) Map.empty prelude in
-    let empty = ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFiles, support = emptySupport } :: LoadState) in
-    let preludeState = List.foldl (p::ModuleText st -> loadPrelude p st) empty prelude in
-    let withRoot = { preludeState | sources = Map.insert rootFile rootSource preludeState.sources } in
-    match Parse.parseModule rootFile rootSource [
-      Err d -> k (Err (Util.pair [d] withRoot.sources)) world;
-      Ok root -> visit (env virtualFiles libraries platform) rootFile root [rootFile] withRoot (st -> finish prelude rootFile root st k) world
+  load extend::Extend prelude::List<ModuleText> libraries::List<String> platform::Platform grammar::Maybe<ProjectGrammar> rootFile::String rootSource::String k world::World =
+    readRoot (env prelude extend (virtualFilesOf prelude) libraries platform) grammar rootFile rootSource (result ->
+      match result [
+        Err failed -> k (Err failed);
+        Ok root -> loadRoot root.rootEnv rootFile root.rootModule [] root.rootState k
+      ]) world;
+
+  expanded extend::Extend prelude::List<ModuleText> libraries::List<String> platform::Platform grammar::Maybe<ProjectGrammar> file::String source::String k world::World =
+    readRoot (env prelude extend (virtualFilesOf prelude) libraries platform) grammar file source (result ->
+      k (match result [
+        Err failed -> Err failed;
+        Ok root -> Ok root.rootModule
+      ])) world;
+
+  Root = type rootEnv::Env, rootModule::Ast.Module, rootState::LoadState;
+
+  private readRoot plain::Env grammar::Maybe<ProjectGrammar> file::String source::String k world::World =
+    withProject plain grammar (result ->
+      match result [
+        Err failed -> k (Err failed);
+        Ok e -> readModule e file source [] (inProject file (withSource file source (startState e))) (read st::LoadState ->
+          k (match read [
+            Nothing -> Err (Util.pair st.problems st.sources);
+            Just root -> Ok ({ rootEnv = e, rootModule = root, rootState = st } :: Root)
+          ]))
+      ]) world;
+
+  private withProject e::Env grammar::Maybe<ProjectGrammar> k world::World =
+    match grammar [
+      Nothing -> k (Ok e) world;
+      Just g ->
+        let st = withSource g.grammarFile g.grammarSource (startState e) in
+        match Parse.parseModule g.grammarFile g.grammarSource [
+          Err d -> k (Err (Util.pair [d] st.sources)) world;
+          Ok m ->
+            if Util.any isGrammar m.decls then loadProject e g.grammarFile m st k world
+            else k (Err (Util.pair [noGrammar m] st.sources)) world
+        ]
     ];
+
+  private noGrammar m::Ast.Module =
+    Diagnostics.error "NO GRAMMAR" m.moduleName.span "The module {code m.moduleName.text} is used as the grammar of the project, but it has no {code "grammar"}:" []
+      (Just "Add a definition like `grammar syntax = syntax |> Control.unless;`.");
+
+  private loadProject e::Env file::String m::Ast.Module st::LoadState k world::World =
+    let named = { st | byName = Map.insert m.moduleName.text file st.byName } in
+    let empty = { m | moduleName = { m.moduleName | text = "<project>" }, decls = [] } in
+    visit e file (typedGrammar [] m) [file] named (visited::LoadState ->
+      let state = { visited | order = visited.order ++ [file] } in
+      finish e.prelude "<project>" empty state (result ->
+        match result [
+          Err failed -> k (Err failed);
+          Ok loaded -> extendWith e [m.moduleName.text ++ ".grammar"] loaded (extended ->
+            match extended [
+              Err failed -> k (Err failed);
+              Ok extension -> k (Ok { e | project = Just ({ grammarName = m.moduleName.text ++ ".grammar", projectState = state, projectExtension = extension } :: Project) })
+            ])
+        ])) world;
+
+  private extendWith e::Env grammars::List<String> loaded::Loaded k world::World =
+    match e.extend [
+      Extend extend -> extend grammars loaded (extended ->
+        k (match extended [
+          Err ds -> Err (Util.pair ds loaded.sources);
+          Ok extension -> Ok extension
+        ])) world
+    ];
+
+  private projectOf e::Env file::String st::LoadState = if Set.member file st.projectFiles then e.project else Nothing;
+
+  private inProject file::String st::LoadState = { st | projectFiles = Set.insert file st.projectFiles };
+
+  private withSource file::String text::String st::LoadState = { st | sources = Map.insert file text st.sources };
+
+  private virtualFilesOf prelude::List<ModuleText> =
+    List.foldl (p::ModuleText acc -> Map.insert (preludePrefix ++ p.textName ++ ".forg") p.textSource acc) Map.empty prelude;
+
+  private startState e::Env =
+    match e.project [
+      Just p -> p.projectState;
+      Nothing -> preludeState e.prelude
+    ];
+
+  private preludeState prelude::List<ModuleText> =
+    List.foldl loadPrelude
+      ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFilesOf prelude, support = emptySupport, projectFiles = Set.empty } :: LoadState)
+      prelude;
+
+  private loadRoot e::Env file::String root::Ast.Module stack::List<String> st::LoadState k world::World =
+    visit e file root (List.cons file stack) st (done -> finish e.prelude file root done k) world;
+
+  private readModule e::Env file::String text::String stack::List<String> st::LoadState k world::World =
+    match Parse.parseHead file text [
+      Nothing -> match projectOf e file st [
+        Just p -> readExtended p.projectExtension file text st k world;
+        Nothing -> match Parse.parseModule file text [
+          Err d -> k Nothing (problem st d) world;
+          Ok m -> k (Just m) st world
+        ]
+      ];
+      Just head -> extensionOf e file text head stack (projectOf e file st) (result ->
+        match result [
+          Err failed -> k Nothing { st |
+            problems = st.problems ++ failed.first,
+            sources = List.foldl (x::Map.Entry<String, String> acc -> Map.insert x.key x.value acc) st.sources (Map.toList failed.second) };
+          Ok extension -> readExtended extension file text st k
+        ]) world
+    ];
+
+  private readExtended extension::Extension file::String text::String st::LoadState k world::World =
+    match extension.language [
+      Just language -> readForeign language file text st k world;
+      Nothing -> readForms extension file text st k world
+    ];
+
+  private readForeign language::Language file::String text::String st::LoadState k world::World =
+    match Parse.parseForeign file text [
+      Err d -> k Nothing (problem st d) world;
+      Ok found ->
+        let end = Util.lastIndexOf 93 text in
+        if end < found.bodyStart.offset then k Nothing (problem st (unfinished file found.foreignHead)) world
+        else match language [
+          Language read -> read ({
+              bodyFile = file, bodyText = String.slice found.bodyStart.offset end text,
+              bodyLine = found.bodyStart.line, bodyColumn = found.bodyStart.column
+            } :: Body) (result ->
+            match result [
+              Err ds -> k Nothing { st | problems = st.problems ++ ds };
+              Ok ds -> k (Just { found.foreignHead | decls = List.filter (d -> isGrammar d == False) found.foreignHead.decls ++ ds }) st
+            ]) world
+        ]
+    ];
+
+  private unfinished file::String m::Ast.Module =
+    Diagnostics.error "UNFINISHED CODE" m.moduleName.span "The module {code m.moduleName.text} has no `]` at the end:" [] Nothing;
+
+  private readForms extension::Extension file::String text::String st::LoadState k world::World =
+    match Parse.parseModuleWith extension.words file text [
+      Err d -> k Nothing (problem st d) world;
+      Ok m -> match extension.expand { m | decls = List.filter (d -> isGrammar d == False) m.decls } [
+        Err ds -> k Nothing { st | problems = st.problems ++ ds } world;
+        Ok expanded -> k (Just expanded) st world
+      ]
+    ];
+
+  private isGrammar d::Ast.Decl = match d [ Ast.DValue v -> v.valueName.text == "grammar"; _ -> False ];
+
+  private extensionOf e::Env file::String text::String head::Ast.Module stack::List<String> project::Maybe<Project> k world::World =
+    loadRoot e file (typedGrammar (match project [ Just p -> [p.grammarName]; Nothing -> [] ]) head) stack ((if Util.isJust project then inProject file else (st -> st)) (withSource file text (startState e))) (result ->
+      let outer = match project [ Just p -> [p.grammarName]; Nothing -> [] ] in
+      match result [
+        Err failed -> k (Err failed);
+        Ok loaded -> extendWith e (outer ++ ["grammar"]) loaded k
+      ]) world;
+
+  readerName = "readSource^";
+
+  private typedGrammar outer::List<String> head::Ast.Module =
+    let at = Util.withDefault head.moduleName.span (List.head (Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.span]; _ -> [] ]) head.decls)) in
+    let syntax = Ast.TName (Ast.name "Syntax.Syntax" at) [] at in
+    { head | decls = head.decls ++ [
+      Ast.DModuleImport ({ path = [Ast.name "Syntax" at], exposed = [Ast.name "Syntax" at], moduleImportSpan = at } :: Ast.ModuleImport),
+      Ast.DSig (Ast.name "grammar" at) (Ast.TFun syntax syntax at) at,
+      Ast.DValue (readerOf (outer ++ ["grammar"]) at)
+    ] };
+
+  private readerOf grammars::List<String> at::Span =
+    let variable = name -> Ast.EVar (Ast.name name at) in
+    let syntax = List.foldl (g acc -> Ast.EApp (variable g) acc at) (variable "Syntax.standard") grammars in
+    ({
+      valueName = Ast.name readerName at, params = [], body = Ast.EApp (variable "Syntax.readWith") syntax at,
+      locals = [], isPrivate = False, isImplicitValue = False, valueSpan = at
+    } :: Ast.Value);
 
   private loadPrelude p::ModuleText st::LoadState =
     let path = preludePrefix ++ p.textName ++ ".forg" in
@@ -500,10 +712,25 @@ Modules = module where [
         { visited | order = visited.order ++ [path] }
     ];
 
-  Env = type virtualFiles::Map<String, String>, libraries::List<String>, platform::Platform;
+  Extension = type
+    words::Map<String, List<String>>,
+    expand::(Ast.Module -> Result<Ast.Module, List<Diagnostic>>),
+    language::Maybe<Language>;
 
-  private env virtualFiles::Map<String, String> libraries::List<String> platform::Platform =
-    ({ virtualFiles = virtualFiles, libraries = libraries, platform = platform } :: Env);
+  Body = type bodyFile::String, bodyText::String, bodyLine::Int, bodyColumn::Int;
+
+  Language = type | Language (Body -> (Result<List<Ast.Decl>, List<Diagnostic>> -> World -> World) -> World -> World);
+
+  Extend = type | Extend (List<String> -> Loaded -> (Result<Extension, List<Diagnostic>> -> World -> World) -> World -> World);
+
+  ProjectGrammar = type grammarFile::String, grammarSource::String;
+
+  Project = type grammarName::String, projectState::LoadState, projectExtension::Extension;
+
+  Env = type prelude::List<ModuleText>, extend::Extend, project::Maybe<Project>, virtualFiles::Map<String, String>, libraries::List<String>, platform::Platform;
+
+  private env prelude::List<ModuleText> extend::Extend virtualFiles::Map<String, String> libraries::List<String> platform::Platform =
+    ({ prelude = prelude, extend = extend, project = Nothing, virtualFiles = virtualFiles, libraries = libraries, platform = platform } :: Env);
 
   private visit e::Env file::String m::Ast.Module stack::List<String> st::LoadState k world::World =
     visitImports e file (Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls) stack
@@ -520,7 +747,9 @@ Modules = module where [
         let candidates = List.map (b -> b ++ ".forg") bases in
         locate e st bases (found ->
           let path = match found [ Just f -> locationKey f.location; Nothing -> Util.withDefault "" (List.head candidates) ] in
-          let st1 = match found [ Just f -> { st | sources = Map.insert path f.foundText st.sources }; Nothing -> st ] in
+          let known = match found [ Just f -> { st | sources = Map.insert path f.foundText st.sources }; Nothing -> st ] in
+          let isRelative = match found [ Just f -> Just (locationBase f.location) == List.head bases; Nothing -> False ] in
+          let st1 = if isRelative && Set.member file st.projectFiles then inProject path known else known in
           if Util.contains path stack then
             let cycle = dropUntil path (List.reverse stack) ++ [path] in
             continue (problem st1 (Diagnostics.error "IMPORT CYCLE" imp.moduleImportSpan "These modules import each other in a circle:"
@@ -593,21 +822,27 @@ Modules = module where [
 
   private dropExtension name::String = String.slice 0 (String.length name - 5) name;
 
-  private parseNamed name::String path::String text::String st::LoadState k world::World =
-    match (match Map.get path st.support.parsedFiles [ Just m -> Ok m; Nothing -> Parse.parseModule path text ]) [
-      Err d -> k (problem st d) Nothing world;
-      Ok m ->
-        if m.moduleName.text != name then
-          k (problem st (Diagnostics.error "MODULE NAME MISMATCH" m.moduleName.span
-            "This file is imported as {code name}, but the module in it is called {code m.moduleName.text}:"
-            [Diagnostics.Text "The name of the module has to match the name of its file."]
-            (Just "Rename the module to {name}, or the file to {m.moduleName.text}.forg."))) Nothing world
-        else k st (Just m) world
+  private parseNamed e::Env name::String path::String text::String stack::List<String> st::LoadState k world::World =
+    match (if Util.isJust (projectOf e path st) then Nothing else Map.get path st.support.parsedFiles) [
+      Just m -> namedModule name path m st k world;
+      Nothing -> readModule e path text stack st (read st2 ->
+        match read [
+          Nothing -> k st2 Nothing;
+          Just m -> namedModule name path m st2 k
+        ]) world
     ];
+
+  private namedModule name::String path::String m::Ast.Module st::LoadState k world::World =
+    if m.moduleName.text != name then
+      k (problem st (Diagnostics.error "MODULE NAME MISMATCH" m.moduleName.span
+        "This file is imported as {code name}, but the module in it is called {code m.moduleName.text}:"
+        [Diagnostics.Text "The name of the module has to match the name of its file."]
+        (Just "Rename the module to {name}, or the file to {m.moduleName.text}.forg."))) Nothing world
+    else k st (Just m) world;
 
   private imported e::Env imp::Ast.ModuleImport l::Location path::String text::String stack::List<String> st::LoadState k world::World =
     let name = Ast.moduleName imp in
-    parseNamed name path text st (st1::LoadState parsed ->
+    parseNamed e name path text stack st (st1::LoadState parsed ->
       match parsed [
         Nothing -> k st1;
         Just common -> match l [
@@ -618,8 +853,9 @@ Modules = module where [
                 match r [
                   Err _ -> k st1;
                   Ok targetText ->
-                    let st2 = { st1 | sources = Map.insert targetFile targetText st1.sources } in
-                    parseNamed name targetFile targetText st2 (st3::LoadState specificModule ->
+                    let withTarget = { st1 | sources = Map.insert targetFile targetText st1.sources } in
+                    let st2 = if Set.member path st1.projectFiles then inProject targetFile withTarget else withTarget in
+                    parseNamed e name targetFile targetText stack st2 (st3::LoadState specificModule ->
                       match specificModule [
                         Nothing -> k st3;
                         Just specific ->

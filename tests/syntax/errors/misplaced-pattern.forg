@@ -1,0 +1,5 @@
+MisplacedPattern = module where [
+  import Misplaced;
+  grammar syntax = syntax |> Misplaced.wrong;
+  main world::World = Console.print (wrong Just x) world
+]

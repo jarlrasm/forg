@@ -1,0 +1,10 @@
+-- DUPLICATE TYPE ----------------- tests/syntax/errors/duplicate-definition.forg
+
+There are multiple types named `User`:
+
+6│   User = type name::String;
+     ^^^^
+
+Hint: Rename one of them, so I know which one you mean.
+
+Found 1 error.

@@ -1,0 +1,10 @@
+-- SYNTAX PROBLEM ----------------------------- tests/syntax/errors/rejected.forg
+
+The syntax `never` cannot be used like this:
+
+4│   main world::World = Console.print (never 1) world
+                                        ^^^^^^^
+
+This form always refuses.
+
+Found 1 error.

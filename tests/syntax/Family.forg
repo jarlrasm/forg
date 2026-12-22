@@ -1,0 +1,21 @@
+Family = module where [
+  import Logic;
+
+  grammar _ = Logic.language;
+
+  % who is whose parent
+  parent "Ada" "Bo".
+  parent "Bo" "Cato".
+  parent "Cato" "Dina".
+
+  age 80.
+  age 55.
+
+  grandparent X Z if parent X Y and parent Y Z.
+
+  ancestor X Y if parent X Y.
+  ancestor X Z if ancestor X Y and parent Y Z.
+
+  selfish X if parent X X.
+  child_of_bo X if parent "Bo" X.
+]

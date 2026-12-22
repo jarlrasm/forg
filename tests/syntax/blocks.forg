@@ -1,0 +1,40 @@
+Blocks = module where [
+  import Do;
+  import Query;
+
+  grammar syntax = syntax |> Do.notation |> Query.from;
+
+  User = type | User String Int;
+
+  users = [User "Ada" 36, User "Bo" 12, User "Cato" 50];
+
+  private ifOk next r = match r [ Ok x -> next x; Err e -> Err e ];
+
+  private number text::String = match String.toInt text [ Just n -> Ok n; Nothing -> Err "not a number: {text}" ];
+
+  total a::String b::String =
+    do ifOk [
+      x <- number a;
+      y <- number b;
+      sum = x + y;
+      number "1";
+      Ok (sum * 2)
+    ];
+
+  adults limit::Int = from User name age in users where age > limit select name, "{age}";
+
+  names = from User name _ in users select name;
+
+  test "a block stops at the first error" = total "2" "b" == Err "not a number: b";
+  test "a block gives its last step" = total "2" "3" == Ok 10;
+
+  main world::World =
+    Console.print "{total "2" "3"} {adults 20} {names}" world
+      wait (do after [
+        a <- Ref.new 1;
+        b <- Ref.read a;
+        Console.print "read {b}"
+      ]);
+
+  private after k effect = effect k
+]

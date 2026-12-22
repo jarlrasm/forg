@@ -3,6 +3,7 @@ Core = module where [
   import Util;
   import Check;
   import Types;
+  import Template;
   import Diagnostics exposing [ Span ];
 
   PrimOp = type | Add | Sub | Mul | Div | Mod | Eq | Neq | Lt | Le | Gt | Ge | Append | Merge | Then | Fence;
@@ -47,6 +48,46 @@ Core = module where [
 
   case p::CPat b::CExpr = ({ casePattern = p, caseBody = b } :: Case);
 
+  children e::CExpr =
+    match e [
+      CApp f x -> [f, x];
+      CLam _ body -> [body];
+      CLet binds body -> List.map (b::Bind -> b.bindValue) binds ++ [body];
+      CCon _ _ _ args -> args;
+      CPrim _ args -> args;
+      CIf c t f -> [c, t, f];
+      CMatch x cases -> List.cons x (List.map (c::Case -> c.caseBody) cases);
+      CField r _ -> [r];
+      CUpdate r sets -> List.cons r (List.map (u::FieldSet -> u.setValue) sets);
+      CConcat parts -> Util.concatMap (p -> match p [ PExpr x -> [x]; PText _ -> [] ]) parts;
+      CForce x -> [x];
+      _ -> []
+    ];
+
+  globalsIn e::CExpr = globalsFrom [e] Set.empty;
+
+  private globalsFrom pending::List<CExpr> found::Set<String> =
+    match pending [
+      [] -> found;
+      [CGlobal n, ...rest] -> globalsFrom rest (Set.insert n found)!;
+      [e, ...rest] -> globalsFrom (children e ++ rest) found
+    ];
+
+  reachable root::String p::Program =
+    let bodies = List.foldl (g::Global acc -> Map.insert g.globalName g.globalExpr acc) Map.empty p.globals in
+    reachableFrom bodies [root] Set.empty;
+
+  private reachableFrom bodies::Map<String, CExpr> pending::List<String> found::Set<String> =
+    match pending [
+      [] -> found;
+      [n, ...rest] ->
+        if Set.member n found then reachableFrom bodies rest found
+        else match Map.get n bodies [
+          Just body -> reachableFrom bodies (Set.toList (globalsIn body) ++ rest) (Set.insert n found)!;
+          Nothing -> reachableFrom bodies rest found
+        ]
+    ];
+
   Gen<a> = type | Gen (Int -> Generated<a>);
 
   Generated<a> = type | Generated a Int;
@@ -69,7 +110,7 @@ Core = module where [
 
   mapGenBack f xs = mapGen f (List.reverse xs) |> map List.reverse;
 
-  Lowering = type checked::Check.Checked, globalNames::Set<String>, questionVars::Map<String, Int>;
+  Lowering = type checked::Check.Checked, globalNames::Set<String>, questionVars::Map<Int, Int>;
 
   private unqualified name::String =
     let dot = Util.lastIndexOf 46 name in
@@ -103,6 +144,7 @@ Core = module where [
       Ast.EUpdate r fs _ -> go r ++ Util.concatMap (f::Ast.Field -> go f.fieldValue) fs;
       Ast.EList xs _ -> Util.concatMap go xs;
       Ast.EString parts _ -> Util.concatMap (p -> match p [ Ast.Interp x -> go x; Ast.Lit _ -> [] ]) parts;
+      Ast.EQuote body _ -> Util.concatMap go (Template.spliced body);
       _ -> []
     ];
 
@@ -115,7 +157,7 @@ Core = module where [
       Ast.ECon n -> if n.text == "True" || n.text == "False" || isCtor l n.text then constructor l n.text else ret (reference l scope e n.text);
       Ast.EImplicitArg x _ -> go x;
       Ast.EModule decls _ ->
-        let info = Util.withDefault emptyRecord (Map.get (Ast.exprKey e) l.checked.moduleOf) in
+        let info = Util.withDefault emptyRecord (Map.get (Ast.exprId e) l.checked.moduleOf) in
         group l scope decls |> map (g::Grouped ->
           let names = List.map (f::Check.FieldType -> f.fname) info.fields in
           let value = CCon 0 (unqualified info.recordName) (Just names) (List.map (f -> CLocal (Util.withDefault 0 (Map.get f g.scope))) names) in
@@ -136,7 +178,7 @@ Core = module where [
             lowerExpr l lp.second a.armBody |> map (b -> case lp.first b))) arms
             |> map (cases -> CMatch cs cases));
       Ast.ELet d body _ -> group l scope [Ast.DValue d] |> andThen (g::Grouped -> lowerExpr l g.scope body |> map (b -> CLet g.binds b));
-      Ast.EBinOp op lhs rhs _ -> match Map.get (Ast.exprKey e) l.checked.operatorImplicits [
+      Ast.EBinOp op lhs rhs _ -> match Map.get (Ast.exprId e) l.checked.operatorImplicits [
         Just mi ->
           go lhs |> andThen (cl -> go rhs |> map (cr ->
             let call = CApp (CApp (CField (implicitArg l scope mi.first) mi.second) cl) cr in
@@ -149,15 +191,15 @@ Core = module where [
             ]));
         Nothing -> binOp l scope op.text lhs rhs
       ];
-      Ast.ENeg x _ -> match Map.get (Ast.exprKey e) l.checked.operatorImplicits [
+      Ast.ENeg x _ -> match Map.get (Ast.exprId e) l.checked.operatorImplicits [
         Just mi -> go x |> map (cx -> CApp (CField (implicitArg l scope mi.first) mi.second) cx);
         Nothing -> go x |> map (cx -> CApp (CBuiltin "negate") cx)
       ];
       Ast.EBarrier x _ -> go x |> map (cx -> CPrim Fence [cx]);
       Ast.EForce x _ -> go x |> map CForce;
-      Ast.EField r _ _ -> go r |> map (cr -> CField cr (Util.withDefault 0 (Map.get (Ast.exprKey e) l.checked.fieldIndex)));
+      Ast.EField r _ _ -> go r |> map (cr -> CField cr (Util.withDefault 0 (Map.get (Ast.exprId e) l.checked.fieldIndex)));
       Ast.ERecord fields _ ->
-        let info = Util.withDefault emptyRecord (Map.get (Ast.exprKey e) l.checked.recordOf) in
+        let info = Util.withDefault emptyRecord (Map.get (Ast.exprId e) l.checked.recordOf) in
         let names = List.map (f::Check.FieldType -> f.fname) info.fields in
         mapGen (n -> match Util.find (f::Ast.Field -> f.fieldName.text == n) (List.reverse fields) [
             Just f -> go f.fieldValue;
@@ -165,18 +207,22 @@ Core = module where [
           ]) names
           |> map (args -> CCon 0 (unqualified info.recordName) (Just names) args);
       Ast.EUpdate r fields _ ->
-        let info = Util.withDefault emptyRecord (Map.get (Ast.exprKey e) l.checked.recordOf) in
+        let info = Util.withDefault emptyRecord (Map.get (Ast.exprId e) l.checked.recordOf) in
         go r |> andThen (cr ->
           mapGen (f::Ast.Field -> go f.fieldValue |> map (v -> ({ setIndex = fieldIndexOf info f.fieldName.text, setValue = v } :: FieldSet))) fields
             |> map (sets -> CUpdate cr sets));
       Ast.EList items _ ->
         mapGenBack go items |> map (xs -> List.foldl (x acc -> CCon 1 "Cons" Nothing [x, acc]) (CCon 0 "Nil" Nothing []) (List.reverse xs));
       Ast.EAnnot x _ _ -> go x;
-      Ast.EQuestion _ _ -> ret (CLocal (Util.withDefault 0 (Map.get (Ast.exprKey e) l.questionVars)));
+      Ast.EQuote body s ->
+        go (Ast.EApp (Ast.EApp (Ast.ECon (Ast.name "Syntax.Template" s)) (Ast.EInt s.node s) s) (Ast.EList (Template.spliced body) s) s);
+      Ast.ESplice x _ -> go x;
+      Ast.EForm _ _ _ -> ret (CBool False);
+      Ast.EQuestion _ _ -> ret (CLocal (Util.withDefault 0 (Map.get (Ast.exprId e) l.questionVars)));
       Ast.ETry body handler _ ->
         fresh |> andThen (h ->
           mapGen (q -> fresh |> map (v -> Util.pair q v)) (questions body) |> andThen (qs ->
-            let l2 = { l | questionVars = List.foldl (p::Util.Pair<Ast.Expr, Int> acc -> Map.insert (Ast.exprKey p.first) p.second acc) l.questionVars qs } in
+            let l2 = { l | questionVars = List.foldl (p::Util.Pair<Ast.Expr, Int> acc -> Map.insert (Ast.exprId p.first) p.second acc) l.questionVars qs } in
             lowerExpr l2 scope body |> andThen (inner ->
               tryChain l2 scope h (List.reverse qs) inner |> andThen (chain ->
                 lowerExpr l2 scope handler |> map (ch -> CLet [bind h ch] chain)))))
@@ -230,7 +276,8 @@ Core = module where [
     ];
 
   private name l::Lowering scope::Map<String, Int> n::String =
-    match Map.get n scope [
+    if Template.isGlobal n then CBuiltin (Template.withoutDot n)
+    else match Map.get n scope [
       Just v -> CLocal v;
       Nothing ->
         if Set.member n l.globalNames then CGlobal n
@@ -244,12 +291,12 @@ Core = module where [
     List.foldl (x acc -> CApp acc (implicitArg l scope x)) (name l scope a.argName) a.args;
 
   private reference l::Lowering scope::Map<String, Int> e::Ast.Expr n::String =
-    let key = Ast.exprKey e in
-    let target = match Map.get key l.checked.memberAccess [
+    let id = Ast.exprId e in
+    let target = match Map.get id l.checked.memberAccess [
       Just mi -> CField (name l scope mi.first) mi.second;
       Nothing -> name l scope n
     ] in
-    match Map.get key l.checked.implicitArgs [
+    match Map.get id l.checked.implicitArgs [
       Just args -> List.foldl (a acc -> CApp acc (implicitArg l scope a)) target args;
       Nothing -> target
     ];
@@ -267,6 +314,7 @@ Core = module where [
   private lowerPattern l::Lowering scope::Map<String, Int> p::Ast.Pattern =
     match p [
       Ast.PWild _ -> ret (Util.pair CPAny scope);
+      Ast.PSplice _ _ -> ret (Util.pair CPAny scope);
       Ast.PVar n -> fresh |> map (v -> Util.pair (CPBind v) (Map.insert n.text v scope));
       Ast.PInt i _ -> ret (Util.pair (CPInt i) scope);
       Ast.PString s _ -> ret (Util.pair (CPString s) scope);

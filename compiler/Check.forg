@@ -1,6 +1,8 @@
 Check = module where [
   import Ast;
   import Util;
+  import Number;
+  import Template;
   import Parse;
   import Prelude;
   import Exhaustive;
@@ -23,7 +25,7 @@ Check = module where [
 
   Pending = type slot::Int, required::Type, function::String, pendingSpan::Span, localCandidates::List<Util.Pair<String, Type>>;
 
-  Deferred = type denv::Env, key::String, espan::Span, op::String, dconstraint::Constraint, dtype::Type, dspan::Span;
+  Deferred = type denv::Env, node::Int, espan::Span, op::String, dconstraint::Constraint, dtype::Type, dspan::Span;
 
   ImplicitModule = type imName::String, imScheme::Scheme, imCount::Int;
 
@@ -39,8 +41,8 @@ Check = module where [
     recordOrder::List<String>,
     typeArity::Map<String, Int>,
     typeOrder::List<String>,
-    fieldIndex::Map<String, Int>,
-    recordOf::Map<String, RecordInfo>,
+    fieldIndex::Map<Int, Int>,
+    recordOf::Map<Int, RecordInfo>,
     globals::Map<String, Scheme>,
     builtins::Map<String, Scheme>,
     builtinOrder::List<String>,
@@ -55,11 +57,11 @@ Check = module where [
     opaqueTypes::Map<String, Type>,
     dotnetTypes::Map<String, String>,
     imports::Map<String, String>,
-    memberAccess::Map<String, Util.Pair<String, Int>>,
-    moduleOf::Map<String, RecordInfo>,
+    memberAccess::Map<Int, Util.Pair<String, Int>>,
+    moduleOf::Map<Int, RecordInfo>,
     pendingRev::List<Pending>,
-    implicitSlots::Map<String, List<Int>>,
-    operatorSlots::Map<String, Util.Pair<Int, Int>>,
+    implicitSlots::Map<Int, List<Int>>,
+    operatorSlots::Map<Int, Util.Pair<Int, Int>>,
     deferredRev::List<Deferred>,
     deferredCount::Int,
     implicitModules::List<ImplicitModule>,
@@ -72,13 +74,13 @@ Check = module where [
     program::Ast.Module,
     ctors::Map<String, CtorInfo>,
     records::Map<String, RecordInfo>,
-    fieldIndex::Map<String, Int>,
-    recordOf::Map<String, RecordInfo>,
+    fieldIndex::Map<Int, Int>,
+    recordOf::Map<Int, RecordInfo>,
     globals::Map<String, Scheme>,
-    memberAccess::Map<String, Util.Pair<String, Int>>,
-    moduleOf::Map<String, RecordInfo>,
-    implicitArgs::Map<String, List<ImplicitArg>>,
-    operatorImplicits::Map<String, Util.Pair<ImplicitArg, Int>>,
+    memberAccess::Map<Int, Util.Pair<String, Int>>,
+    moduleOf::Map<Int, RecordInfo>,
+    implicitArgs::Map<Int, List<ImplicitArg>>,
+    operatorImplicits::Map<Int, Util.Pair<ImplicitArg, Int>>,
     imports::Map<String, String>,
     unifier::Unifier<St>;
 
@@ -643,15 +645,14 @@ Check = module where [
     ];
 
   private lookupVar env::Env e::Ast.Expr n::Ast.Name =
-    state |> Types.andThen (s::St ->
+    if Template.isGlobal n.text then lookupBuiltin { n | text = Template.withoutDot n.text }
+    else state |> Types.andThen (s::St ->
       let blocked = match Map.get n.text s.notOnTarget [
         Just targets -> if Map.member n.text env.locals || Map.member n.text s.globals then Nothing else Just targets;
         Nothing -> Nothing
       ] in
       match blocked [
-        Just targets -> fail (error "NOT ON THIS TARGET" n.span "{code n.text} does not exist on the {code s.target} target:"
-          [text "It only exists on: {String.join ", " targets}.", text "Everything in the core library works on every target, but this one needs something that not every platform has."]
-          (Just "Use only core builtins in code meant for every target, or pass the effect in from target-specific code."));
+        Just targets -> notOnTarget n s.target targets;
         Nothing -> match tryValue env s n.text [
           Just sc -> Types.instantiate sc;
           Nothing ->
@@ -660,6 +661,43 @@ Check = module where [
               Just moduleScheme -> memberOf env e n s moduleScheme (String.slice 0 dot n.text) (String.slice (dot + 1) 1000000 n.text);
               Nothing -> fail (unknownName "variable" n (allNames env s))
             ]
+        ]
+      ]);
+
+  private notOnTarget n::Ast.Name target::String targets::List<String> =
+    fail (error "NOT ON THIS TARGET" n.span "{code n.text} does not exist on the {code target} target:"
+      [text "It only exists on: {String.join ", " targets}.", text "Everything in the core library works on every target, but this one needs something that not every platform has."]
+      (Just "Use only core builtins in code meant for every target, or pass the effect in from target-specific code."));
+
+  private lookupBuiltin n::Ast.Name =
+    state |> Types.andThen (s::St ->
+      match Map.get n.text s.notOnTarget [
+        Just targets -> notOnTarget n s.target targets;
+        Nothing -> match Map.get n.text s.builtins [
+          Just sc -> Types.instantiate sc;
+          Nothing -> fail (unknownName "variable" n s.builtinOrder)
+        ]
+      ]);
+
+  private spliceOutside sp::Span =
+    fail (error "SPLICE OUTSIDE A QUOTE" sp "`$` puts code into a quote, but there is no quote around this:" []
+      (Just "Write it inside a quote, like `quote [ f $x ]`."));
+
+  private tCode = Types.Con "Syntax.Code" [];
+
+  private inferQuote env::Env body::Ast.Expr sp::Span =
+    state |> Types.andThen (s::St ->
+      if Map.member "Syntax.Template" s.ctors == False then
+        fail (error "QUOTE WITHOUT SYNTAX" sp "A quote gives a value of the type `Syntax.Code`, but this program does not have the {code "Syntax"} module:" []
+          (Just "Add `import Syntax;` to this module. It is in the library folder, `-I lib`."))
+      else match Template.unsupported body [
+        Just found -> fail (error "NOT ALLOWED IN A QUOTE" found.second "A quote cannot contain {found.first}:" [] Nothing);
+        Nothing -> match Util.find (n::Ast.Name -> Map.member n.text s.builtins == False && Map.member n.text s.notOnTarget == False && Util.contains n.text s.topLevelNames == False) (Template.freeNames body) [
+          Just n -> fail (error "UNKNOWN NAME IN A QUOTE" n.span "I cannot find a {code n.text} that this quote can use:"
+            [text "The code in a quote only sees names in the quote itself, top-level names and built-in functions."]
+            (Just "To put in the code that a variable holds, write `${n.text}`."));
+          Nothing -> Types.each (x -> infer env x |> Types.andThen (t -> unify (Generic (Ast.exprSpan x)) tCode t)) (Template.spliced body)
+            |> Types.next (ret tCode)
         ]
       ]);
 
@@ -680,7 +718,7 @@ Check = module where [
               else
                 recordInstantiate info |> Types.andThen (r::Util.Pair<Type, List<FieldType>> ->
                   Types.unifyRaw r.first tm
-                    |> Types.next (modify (x::St -> { x | memberAccess = Map.insert (Ast.exprKey e) (Util.pair moduleName (fieldIndexOf info memberName)) x.memberAccess }))
+                    |> Types.next (modify (x::St -> { x | memberAccess = (Map.insert (Ast.exprId e) (Util.pair moduleName (fieldIndexOf info memberName)) x.memberAccess)! }))
                     |> Types.next (ret (fieldTypeOf r.second memberName)));
             Nothing -> notAModule n moduleName memberName p
           ];
@@ -748,6 +786,7 @@ Check = module where [
   private checkPattern bindings::Bindings p::Ast.Pattern expected::Type =
     match p [
       Ast.PWild _ -> ret bindings;
+      Ast.PSplice _ sp -> spliceOutside sp;
       Ast.PVar n ->
         if Map.member n.text bindings.types then
           fail (error "DUPLICATE PATTERN VARIABLE" n.span "The name {code n.text} is used more than once in this pattern:" []
@@ -849,7 +888,10 @@ Check = module where [
             |> Types.next (infer env handler)
             |> Types.andThen (th -> unify (CatchHandler (Ast.exprSpan handler)) (Types.Fn errType tb) th)
             |> Types.next (ret tb)));
-      Ast.EQuestion x sp -> inferQuestion env x sp
+      Ast.EQuestion x sp -> inferQuestion env x sp;
+      Ast.EQuote body sp -> inferQuote env body sp;
+      Ast.ESplice _ sp -> spliceOutside sp;
+      Ast.EForm word _ sp -> fail (error "SYNTAX NOT EXPANDED" sp "The syntax {code word.text} was not expanded:" [] Nothing)
     ];
 
   private mapMaybe f m = match m [ Just x -> Just (f x); Nothing -> Nothing ];
@@ -901,7 +943,7 @@ Check = module where [
         if Util.contains f.text (fieldNames info) == False then fail (fieldMissing info f)
         else recordInstantiate info |> Types.andThen (rf::Util.Pair<Type, List<FieldType>> ->
           unify (Generic (Ast.exprSpan r)) rf.first tr
-            |> Types.next (modify (x::St -> { x | fieldIndex = Map.insert (Ast.exprKey e) (fieldIndexOf info f.text) x.fieldIndex }))
+            |> Types.next (modify (x::St -> { x | fieldIndex = (Map.insert (Ast.exprId e) (fieldIndexOf info f.text) x.fieldIndex)! }))
             |> Types.next (ret (fieldTypeOf rf.second f.text)))))));
 
   private notARecord r::Ast.Expr f::Ast.Name t::Type =
@@ -935,7 +977,7 @@ Check = module where [
             |> Types.next (recordInstantiate info)
             |> Types.andThen (rf::Util.Pair<Type, List<FieldType>> ->
               Types.each (f::Ast.Field -> infer env f.fieldValue |> Types.andThen (tv -> unify (RecordField f.fieldName.text (Ast.exprSpan f.fieldValue)) (fieldTypeOf rf.second f.fieldName.text) tv)) fields
-                |> Types.next (modify (x::St -> { x | recordOf = Map.insert (Ast.exprKey e) info x.recordOf }))
+                |> Types.next (modify (x::St -> { x | recordOf = (Map.insert (Ast.exprId e) info x.recordOf)! }))
                 |> Types.next (ret rf.first))))
     ];
 
@@ -955,7 +997,7 @@ Check = module where [
                 Just ft -> infer env f.fieldValue |> Types.andThen (tv -> unify (RecordField f.fieldName.text (Ast.exprSpan f.fieldValue)) ft.ftype tv);
                 Nothing -> fail (fieldMissing info f.fieldName)
               ]) fields)
-            |> Types.next (modify (x::St -> { x | recordOf = Map.insert (Ast.exprKey e) info x.recordOf }))
+            |> Types.next (modify (x::St -> { x | recordOf = (Map.insert (Ast.exprId e) info x.recordOf)! }))
             |> Types.next (ret rf.first))))));
 
   private inferModule env::Env moduleExpr::Ast.Expr decls::List<Ast.Decl> te::Ast.TypeExpr =
@@ -1015,7 +1057,7 @@ Check = module where [
                         ];
                         Nothing -> ret True
                       ]) rm.second
-                    |> Types.next (modify (x::St -> { x | moduleOf = Map.insert (Ast.exprKey moduleExpr) info x.moduleOf }))
+                    |> Types.next (modify (x::St -> { x | moduleOf = (Map.insert (Ast.exprId moduleExpr) info x.moduleOf)! }))
                     |> Types.next (ret c.converted)
                 ])))));
 
@@ -1050,6 +1092,7 @@ Check = module where [
       Ast.EMatch a arms _ -> exprNames a ++ Util.concatMap (arm::Ast.Arm -> exprNames arm.armBody) arms;
       Ast.ELet d b _ -> exprNames d.body ++ exprNames b;
       Ast.ETry a b _ -> exprNames a ++ exprNames b;
+      Ast.EQuote body _ -> Util.concatMap exprNames (Template.spliced body);
       Ast.EImplicitArg x _ -> exprNames x;
       _ -> []
     ];
@@ -1166,7 +1209,7 @@ Check = module where [
         |> Types.andThen (r::Util.Pair<Type, List<Int>> ->
           (match r.second [
             [] -> ret True;
-            slots -> modify (s::St -> { s | implicitSlots = Map.insert (Ast.exprKey head) slots s.implicitSlots })
+            slots -> modify (s::St -> { s | implicitSlots = (Map.insert (Ast.exprId head) slots s.implicitSlots)! })
           ]) |> Types.next (ret r.first));
 
   private addPending required::Type function::String sp::Span candidates::List<Util.Pair<String, Type>> =
@@ -1177,7 +1220,7 @@ Check = module where [
 
   private defer env::Env e::Ast.Expr op::String c::Constraint t::Type sp::Span =
     modify (s::St -> { s |
-      deferredRev = List.cons ({ denv = env, key = Ast.exprKey e, espan = Ast.exprSpan e, op = op, dconstraint = c, dtype = t, dspan = sp } :: Deferred) s.deferredRev,
+      deferredRev = List.cons ({ denv = env, node = Ast.exprId e, espan = Ast.exprSpan e, op = op, dconstraint = c, dtype = t, dspan = sp } :: Deferred) s.deferredRev,
       deferredCount = s.deferredCount + 1 });
 
   private userOperand env::Env c::Constraint t::Type =
@@ -1223,16 +1266,16 @@ Check = module where [
           let opText = if d.op == "negate" then "-" else d.op in
           (match operatorMember d.op [
             Just sm -> userOperand d.denv d.dconstraint d.dtype |> Types.andThen (user ->
-              if user then operatorModule d.denv d.key d.espan opText sm.first sm.second d.dtype
+              if user then operatorModule d.denv d.node d.espan opText sm.first sm.second d.dtype
               else Types.freshConstrained d.dconstraint |> Types.andThen (fc -> unify (OperatorLeft opText d.dspan) fc d.dtype));
             Nothing -> Types.freshConstrained d.dconstraint |> Types.andThen (fc -> unify (OperatorLeft opText d.dspan) fc d.dtype)
           ]) |> catching reportIfTitled) items));
 
-  private operatorModule env::Env key::String sp::Span opText::String sigName::String memberName::String t::Type =
+  private operatorModule env::Env node::Int sp::Span opText::String sigName::String memberName::String t::Type =
     state |> Types.andThen (s::St ->
       addPending (Types.Con sigName [t]) "({opText})" sp env.implicitParams |> Types.andThen (slot ->
         let index = match Map.get sigName s.signatures [ Just info -> fieldIndexOf info memberName; Nothing -> 0 ] in
-        modify (x::St -> { x | operatorSlots = Map.insert key (Util.pair slot index) x.operatorSlots })));
+        modify (x::St -> { x | operatorSlots = (Map.insert node (Util.pair slot index) x.operatorSlots)! })));
 
   private inferOp env::Env e::Ast.Expr op::Ast.Name l::Ast.Expr r::Ast.Expr =
     let both = c::Constraint result ->
@@ -1348,6 +1391,7 @@ Check = module where [
       Ast.ERecord fs _ -> Util.concatMap (f::Ast.Field -> go f.fieldValue) fs;
       Ast.EUpdate r fs _ -> go r ++ Util.concatMap (f::Ast.Field -> go f.fieldValue) fs;
       Ast.EList xs _ -> Util.concatMap go xs;
+      Ast.EQuote body _ -> Util.concatMap go (Template.spliced body);
       _ -> []
     ];
 
@@ -1857,7 +1901,7 @@ Check = module where [
   } :: St);
 
   check target::String u::DotNet.Universe m::Ast.Module =
-    let program = { m | decls = Parse.parseDecls "<prelude>" Prelude.source ++ m.decls } in
+    let program = { m | decls = Number.decls (Parse.parseDecls "<prelude>" Prelude.source ++ m.decls) } in
     match Types.runStep (checkAll u program) (Types.emptyUnifier (initialState target program)) [
       Types.Failed _ u -> Err u.checker.diagnostics;
       Types.Done chosen u ->

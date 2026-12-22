@@ -1,0 +1,29 @@
+Control = module where [
+  import Syntax exposing [ Syntax ];
+
+  private describe n::Int = "helper {n}";
+
+  unless syntax::Syntax =
+    syntax |> Syntax.form "unless" [Syntax.Expr, Syntax.Word "then", Syntax.Expr, Syntax.Word "else", Syntax.Expr] (parts ->
+      match parts [
+        [condition, body, other] -> Ok (quote [ if $condition then $other else $body ]);
+        _ -> Err "I need a condition and two branches."
+      ]);
+
+  twice syntax::Syntax =
+    syntax |> Syntax.form "twice" [Syntax.Expr] (parts ->
+      match parts [
+        [value] -> Ok (quote [ let x = $value in x + x ]);
+        _ -> Err "I need one value."
+      ]);
+
+  described syntax::Syntax =
+    syntax |> Syntax.form "described" [Syntax.Expr] (parts ->
+      match parts [
+        [value] -> Ok (quote [ match Just $value [ Just n -> show n ++ " " ++ describe n; Nothing -> "" ] ]);
+        _ -> Err "I need one value."
+      ]);
+
+  sum syntax::Syntax =
+    syntax |> Syntax.form "total" [Syntax.Expr, Syntax.Word "and", Syntax.Expr] (parts -> Ok (List.foldl (part acc -> quote [ $acc + $part ]) (quote [ 0 ]) parts))
+]

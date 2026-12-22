@@ -1,0 +1,10 @@
+-- SPLICE OUTSIDE A QUOTE --------------- tests/syntax/errors/splice-outside.forg
+
+`$` puts code into a quote, but there is no quote around this:
+
+2│   main world::World = let x = 1 in Console.print "{$x}" world
+                                                      ^^
+
+Hint: Write it inside a quote, like `quote [ f $x ]`.
+
+Found 1 error.

@@ -124,8 +124,8 @@ Strings are UTF-8. `{expression}` inside a string is interpolated via `Show`:
 `\{` gives a literal `{`.
 
 ### 2.6 Operators
-The set is fixed. Users cannot define their own operators, but the operators are overloaded via implicit modules
-(see §4).
+The set is fixed in standard forg. A custom syntax can add operators (§8.3). The operators are overloaded
+via implicit modules (see §4).
 
 | Operator | Meaning | Via |
 |---|---|---|
@@ -564,6 +564,247 @@ test "greets by name" =
 - There is no real World at compile time, only simulated ones. So it is safe for the compiler to evaluate
   anything.
 
+### 8.3 Custom syntax
+
+> Partly implemented, only in `forgc`: a `grammar` for a module or a project, forms and quotes. What is missing is listed at the end of
+> this section.
+
+New syntax, from small sugar to a whole language, is treated like effects. A program describes a change to the
+syntax as a value of type `Syntax`, and only the compiler uses it:
+
+| World | Syntax |
+|---|---|
+| `main :: World -> World` | `grammar :: Syntax -> Syntax` |
+| The runtime gives `main` a `World` | The compiler gives `grammar` a `Syntax` |
+| The runtime runs the result | The compiler reads the code with the result |
+| `simulate` tests an effect | `expand` tests a syntax |
+
+Code that uses a custom syntax has no marking of its own. The `grammar` declaration says what applies.
+
+**For a project or for a module.** A developer can set the syntax for the whole project, for single modules, or both.
+The project file names a grammar module (§13.1). Until there are project files, `--grammar <file>` does:
+
+```
+Grammar = module where [
+  import Sql;
+  grammar syntax::Syntax = syntax |> Sql.query;
+]
+```
+
+A module can have its own `grammar`. It gets the syntax of the project as its argument, or standard forg if the
+project has none:
+
+| In the module | The module is read with |
+|---|---|
+| no `grammar` | the syntax of the project |
+| `grammar syntax = syntax \|> Do.notation;` | the syntax of the project, and `Do` |
+| `grammar _ = Syntax.standard;` | standard forg |
+| `grammar _ = Lua.language;` | another language |
+
+- **The module head is always standard forg:** the name, the imports and `grammar`, in that order. So the compiler
+  finds the imports and the grammar without running any custom syntax. Another language replaces the rest of the body.
+- **The grammar module of a project,** and everything it imports, is read with standard forg.
+- **The reach is limited.** An import never changes the syntax of the module that imports it. The grammar of a project
+  does not apply to its dependencies, and theirs does not apply to the project. A module belongs to the project if it is
+  found relative to another module of the project, and not if it is found through a library folder (`-I`).
+- **Collisions are compile errors.** A new form has a fixed first word, or is an operator with a precedence. Two forms
+  that start the same way are an error. Changing an existing form requires `Syntax.replace`.
+- **New first words are keywords** wherever the grammar applies. The compiler lists the names already in use that
+  collide with them, in one error.
+
+**Forms and quotes.** A form has a first word and a list of pieces. The function gets the code the user wrote for each
+piece that is not a `Word`, and gives new code or an error message. The library `lib/Syntax.forg` has the types:
+
+```
+unless syntax::Syntax =
+  syntax |> Syntax.form "unless" [Syntax.Expr, Syntax.Word "then", Syntax.Expr, Syntax.Word "else", Syntax.Expr] (parts ->
+    match parts [
+      [condition, body, other] -> Ok (quote [ if $condition then $other else $body ]);
+      _ -> Err "I need a condition and two branches."
+    ]);
+```
+
+| Piece | Reads |
+|---|---|
+| `Expr` | an expression |
+| `Name` | a name, which can be put in a quote as an expression and as a pattern |
+| `Pattern` | a pattern |
+| `Type`, `TypeName` | a type, and a name with a capital letter |
+| `Word "then"`, `Word "<-"` | that word or symbol. A symbol cannot come right after an `Expr` |
+| `Block [option "bind" [ … ], …]` | `[ item; item ]`, where each item is one of the options. They are tried in order |
+| `Commas [ … ]` | one or more items with commas between them |
+| `Optional [Word "where", … ]` | the pieces, if the first word is there |
+
+`Syntax.items` gives the items of a `Block`, `Commas` or `Optional`, each with the name of its option and its parts. An
+option is chosen when everything through its first `Word` fits, so an error after that is reported where it is. Two
+pieces where the first has no clear end, such as `[Expr, Expr]`, are the error `UNCLEAR SYNTAX`.
+
+`lib/Do.forg` is written this way. It has a block for any function that takes a continuation and a value:
+
+```
+total a b = do ifOk [
+  x <- number a;
+  y <- number b;
+  sum = x + y;
+  Ok (sum * 2)
+];
+```
+
+A form is used like `if` and `match`: as an operand it needs parentheses, as in `a wait (do f [ … ])`.
+
+- `quote [ … ]` is an expression of type `Syntax.Code`. `$x` and `$(f x)` put other code into it, and in a
+  `match` branch also a pattern: `match $value [ $pattern -> $body ]`.
+- `quote` directly before `[` always starts a quote. To call a function named `quote` with a list, write `quote ([1, 2])`.
+- A quote sees its own names, top-level names (`private` ones too) and built-in functions. Any other name is an error in
+  the quote. It cannot contain a module or another quote.
+
+**Operators.** `Syntax.operator` adds an infix operator. `Left` and `Right` say how it groups, with a precedence from 0 to 9
+on the same scale as the built-in ones: `also` 1, `|>` 2, `>>` 3, `||` 4, `&&` 5, comparison 6, `++` 7, `+ -` 8 and
+`* / %` 9. `wait` binds looser than all of them, also those with precedence 0.
+
+```
+orElse syntax::Syntax =
+  syntax |> Syntax.operator "<|>" (Syntax.Right 4) (left right ->
+    Ok (quote [ match $left [ Just x -> Just x; Nothing -> $right ] ]));
+```
+
+An operator is read as the longest run of symbols, so `a <|> -b` needs the space. It cannot start with `!`, `?` or `.`.
+
+**Definitions.** `Syntax.declaration` adds a form at the top level of a module. It gives a list of definitions: `Value`,
+`RecordType`, `SumType` or `Implicit`. They are added to the module and can never replace a definition, so two with the
+same name are the usual error. The number of fields varies, so this code is built with functions and not in a quote:
+
+| Code | Gives |
+|---|---|
+| `Syntax.text part` | the text of a name, for example to make a new name |
+| `Text "a"` | a string literal |
+| `Named "userToJson"` | a name that the user's code can see and use |
+| `Fresh "value"` | a name that no other code can use |
+| `Field code name`, `Record entries`, `Typed code type` | `code.name`, `{ name = … }` and `(code :: type)` |
+| `TypeNamed "Json.ToJson" [type]` | a type, looked up as in a quote |
+
+`lib/JsonRecord.forg` uses this to define a record type together with its `Json.ToJson` and `Json.FromJson`:
+
+```
+json record User [ name::String; age::Int ];
+```
+
+**Replacing syntax.** `syntax |> Syntax.replace Mine.loudIf` is the only way to change what something means. It can replace a
+form that the grammar already has, `if`, `match`, `let`, `try` and the operators except `also` and `wait`. If there is
+nothing to replace, it is the error `NOTHING TO REPLACE`. Libraries and the grammar itself are read without it.
+
+**Guarantees.** A syntax produces ordinary forg code, which then goes through every check: names, types, exhaustive
+`match`, World and targets. A hosted language gets these guarantees, but forg does not check that language's own
+rules.
+
+- A syntax builds code with the opaque type `Code`, for example through quotes. It cannot produce Core, which has no
+  types.
+- Names in generated code are looked up where the syntax was defined. Local names it makes never capture the user's.
+- Generated code cannot contain `import dotnet`, `import js` or `import wit`, because `pure` members can run at compile
+  time.
+- A syntax gets no World, so it cannot read files. It does not see the types of the code it is given.
+- A syntax that does not finish within its limit is a compile error. There is no runtime code to fall back to.
+- An error points at the user's text and names the syntax that read it. If the generated code is wrong in itself, the
+  error says that the syntax has a bug. `forgc expand` prints the result as standard forg.
+
+**Seeing what a syntax makes.** `forgc expand <file>` prints a module as standard forg, the way the type checker sees it.
+It does not type-check the module first, so it also works when the generated code is what is wrong.
+
+- A name that the syntax made up is printed with a `'` after it, as many as it takes to be unused in the module. A local
+  name in the module that hides a built-in function the generated code calls gets one too.
+- A name from the module that defines the syntax is printed with the name of that module, like `Symbols.raise`. Such a name can
+  be `private`, or in a module that this one does not import. Then the output is for reading only, and does not compile.
+- Comments and the layout of the original are not kept, and `grammar` is left out.
+
+In a test, `Syntax.expand` gives the same code as text on one line, so its layout does not matter:
+
+```
+test "unless swaps the branches" =
+  Syntax.expand Control.unless "unless ready then stay else go" == Ok "if ready then go else stay";
+```
+
+- The first argument is a function like `grammar`. The text is an expression or definitions, or the source of a language:
+  `Syntax.expand (_ -> Logic.language) "…"`.
+- `Err` has the message if the text cannot be read, or if the syntax refuses it.
+- It only exists while compiling. If the program still needs it when it runs, it is the error `ONLY WHILE COMPILING`.
+
+**What it requires in the compiler:**
+- Every node needs a unique id, because generated nodes can share a position. Done: `compiler/Number.forg` numbers the
+  expressions of the whole program just before type checking, and the tables of the type checker use the number.
+- Modules that define syntax must be compiled before the modules that use it are read. Imports have no cycles, so
+  there is always a valid order.
+- The grammar must be part of the cache key of every module it applies to.
+
+**How `forgc` does it:** `Modules.readModule` reads the head of a module. If it has a `grammar`, the head is compiled as a
+program of its own and `compiler/Extend.forg` computes the grammar in the evaluator. The pieces of each form reach the
+parser as `compiler/Shape.forg`. The compiled parser reads the pieces, and only the function that makes the new code
+runs in the evaluator. A quote is a template that the compiler keeps, and the `Code` value only says which template to
+use and what to put in it. `compiler/Template.forg` fills it in. The F# parser does not know quotes, so libraries that
+use them only work with `forgc`.
+`compiler/Source.forg` prints a syntax tree as forg, and `Extend.compileTime` gives `Syntax.expand` its meaning in the evaluator.
+`tests/syntax/` has the tests. Every forg file in the repository without a grammar is also printed and parsed again, and has
+to give the same syntax tree.
+
+The grammar of a project is loaded and computed once, before the program. Its modules become part of the program, since
+generated code can use them. The `grammar` of a module is called with the result of the one for the project.
+
+**Not implemented yet:**
+- `grammar` in the project file, and signing.
+- `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
+- A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
+- `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
+  another quote in the same grammar. The result is type-checked like all other code.
+- An error in generated code points at the use of the form, but does not say that the syntax may be at fault.
+- Each module with a `grammar` computes it again. There is no cache.
+
+**Languages.** `Syntax.language` makes a syntax that reads the text of the module itself. It gives the same definitions as a
+declaration, or a `Problem` with an offset in the text and a message:
+
+```
+language = Syntax.language (source -> …);      # String -> Result<List<Declaration>, Problem>
+```
+
+- The text is what is between the module head and the last `]` in the file.
+- `At from to code` says which part of the text some code comes from, so type errors point there.
+- `lib/Logic.forg` is a small logic language, written with `Parsec`. Each relation becomes a list of rows that other forg
+  modules can use, and forg checks that a column has one type:
+
+```
+Family = module where [
+  import Logic;
+  grammar _ = Logic.language;
+
+  parent "Ada" "Bo".
+  parent "Bo" "Cato".
+  ancestor X Y if parent X Y.
+  ancestor X Z if ancestor X Y and parent Y Z.
+]
+```
+
+**A language runs as compiled code.** The compile-time evaluator is too slow for whole modules, and it never frees its heap.
+`forgc` on .NET compiles the grammar in memory and runs it with the built-in effect `Compiled.call`. The result comes
+back as text and goes through the same checks as the result of a form.
+
+- **Limit:** the compiled grammar counts every function call, and stops after 100 000 000. The count does not depend on
+  the machine. Recursion that is too deep is stopped too, and both are the error `LANGUAGE CRASHED`.
+- **No effects:** the grammar gets no World. If it or its imports use `import dotnet` or `import js`, it runs in the
+  evaluator, which cannot call them.
+- **On wasm** `forgc` cannot load code, so a language runs in the evaluator. The result is the same, but a large module can
+  reach the limits of the evaluator (`compiler/Loader/`).
+
+Measured in December 2026 with `forgc` on .NET:
+
+| | Time | Peak memory |
+|---|---|---|
+| forg's own parser on `compiler/Parse.forg` (27 kB), in the evaluator | about 30 s | 5.4 GB |
+| the same as a compiled program, with startup | 0.27 s | 67 MB |
+| `forgc check` of a `Logic` module of 41 kB | 5.0 s | 327 MB |
+| `forgc check` of a `Logic` module with one fact | 2.5 s | 208 MB |
+| `forgc check` of a module that only imports `Logic` | 1.0 s | 94 MB |
+
+So a grammar costs about 1.5 s for each module that has its own. The grammar of a project is compiled once. There is no
+cache on disk yet.
+
 ---
 
 ## 9. Interop with .NET, wasm and DOM
@@ -587,6 +828,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
 | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
+| `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
@@ -910,7 +1152,9 @@ Project = module where [
 - The project file gets no World, so it cannot do I/O. It is type-checked, and errors in it give ordinary
   error messages.
 - `targets` uses the same targets as the compiler.
-- Without a project file, `forg build file.forg` works as before.
+- `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
+  because it can import packages, and the compiler must read `deps` before it can find them.
+- Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
 
 ### 13.2 Importing packages
 Each dependency becomes a library directory (§15, "Library directories"), like `-I`. Its modules are imported like
@@ -949,11 +1193,11 @@ Project = module where [
   target files.
 
 ### 13.4 Signing
-A dependency must be signed if it touches World or is a wrapper. Pure packages need no signature.
+A dependency must be signed if it touches World, exports syntax or is a wrapper. Other pure packages need no signature.
 
-- **The compiler decides whether a package is effectful:** It is if a public value has `World` in its type, if it
-  uses a built-in effect, or if it is a wrapper. This is computed again on the user's side, so the package cannot
-  lie about it.
+- **The compiler decides whether a package is effectful:** It is if a public value has `World` or `Syntax` in its
+  type, if it uses a built-in effect, or if it is a wrapper. This is computed again on the user's side, so the
+  package cannot lie about it.
 - `forg publish` signs the manifest (hash of the source, hash of the public module signature, whether the package is
   effectful, and `native`) with an ed25519 key.
 - Approved keys are in the project file or in the user's `trust.forg`. `forg add` shows the key of an effectful
@@ -1011,6 +1255,8 @@ forg why <package>                why the package is included, and whether it is
 - **Packages:** central registry, shared log of releases and restricted World (`World<Console>`). The rest of the
   design is in §13.
 - **Host imports in ordinary projects:** whether `import dotnet "System"` should also require a wrapper.
+- **Custom syntax (§8.3):** how `forgc` on wasm could load a compiled grammar, a cache for compiled grammars, and whether
+  a syntax may later see types.
 - **Strictness analysis:** the details are deferred.
 - **Exact semantics of `also`** when branches fork from different World ancestors.
 - **Representation of dynamic module values** in the runtime.
@@ -1445,8 +1691,8 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
     exhaustive `match` and the same Elm-like error messages.
   - The F# version uses mutable union-find and exceptions. In forg it is a state monad (`Types.Step`): the state
     holds the type variables (link, level and constraints), and errors are passed as values (`Failure`).
-  - The tables that lowering needs (fields, records, module members, implicit arguments) use the key
-    `Ast.exprKey`, which is the kind of the node plus its position.
+  - The tables that lowering needs (fields, records, module members, implicit arguments) use the id of the node
+    (`Ast.exprId`), which `compiler/Number.forg` gives every expression before type checking.
   - `forg types <file>` and `forgc types <file>` print the type of each global name, or the errors. The tests
     compare them for all programs and error tests that do not import from .NET.
   - **Remaining:** import from .NET. It will come via a reader for .NET metadata written in forg, so that it also
@@ -1695,6 +1941,8 @@ The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE
 - **`wait` can come last.** `before` needed something after it, so a function that had to finish before its caller's
   next effects ended in `(…)!`. Now it ends in `wait`. The syntax tree has `EBarrier` for that, and it lowers to the
   same barrier primitive as before, so the runtimes are unchanged.
+- **Custom syntax (§8.3):** `&` is free for a grammar to define as an operator. `also` cannot be replaced, since an
+  operator in a grammar is made of symbols.
 - **`!` only evaluates.** It has its own node, `EForce`, which always lowers to `CForce`. `!` directly on a World or an
   effect is a type error that points to `wait` (`tests/errors/force-on-world`), so old code cannot lose its order
   without anyone noticing. In a generic function such as `same x = x!`, `x` can still be a World.

@@ -34,7 +34,8 @@ Sexp = module where [
       Ast.PInt i s -> spanned "pint" s [show i];
       Ast.PString v s -> spanned "pstring" s [quote v];
       Ast.PCon n args s -> spanned "pcon" s (List.cons n.text (List.map pattern args));
-      Ast.PList items rest s -> spanned "plist" s (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (Util.maybeToList rest))
+      Ast.PList items rest s -> spanned "plist" s (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (Util.maybeToList rest));
+      Ast.PSplice x s -> spanned "psplice" s [expr x]
     ];
 
   private part p::Ast.Part =
@@ -70,7 +71,18 @@ Sexp = module where [
       Ast.ETry b h _ -> spanned "try" s [expr b, expr h];
       Ast.EQuestion x _ -> spanned "question" s [expr x];
       Ast.EModule ds _ -> spanned "module" s (List.map decl ds);
-      Ast.EImplicitArg x _ -> spanned "implicit-arg" s [expr x]
+      Ast.EImplicitArg x _ -> spanned "implicit-arg" s [expr x];
+      Ast.EQuote x _ -> spanned "quote" s [expr x];
+      Ast.ESplice x _ -> spanned "splice" s [expr x];
+      Ast.EForm word parts _ -> spanned "form" s (List.cons word.text (List.map formPart parts))
+    ];
+
+  private formPart p::Ast.FormPart =
+    match p [
+      Ast.FExpr x -> expr x;
+      Ast.FPattern q -> pattern q;
+      Ast.FType t -> typeExpr t;
+      Ast.FItems items -> node "items" (List.map (i::Ast.FormItem -> node "item" (List.cons (quote i.itemOption) (List.map formPart i.itemParts))) items)
     ];
 
   private param p::Ast.Param =
@@ -115,6 +127,7 @@ Sexp = module where [
           ([s.sigName.text, node "tparams" (texts s.sigParams), node "abstract" (texts s.abstractTypes)]
             ++ List.map (m::Ast.Member -> node "member" [m.memberName.text, typeExpr m.memberType]) s.members);
       Ast.DImport i -> spanned ("import-" ++ i.kind) i.importSpan (List.cons (quote i.namespace) (List.map named (Util.maybeToList i.alias) ++ List.map entry i.entries));
+      Ast.DForm word parts s -> spanned "form" s (List.cons word.text (List.map formPart parts));
       Ast.DModuleImport i -> spanned "import" i.moduleImportSpan [node "path" (List.map named i.path), node "exposing" (List.map named i.exposed)];
       Ast.DTest name nameSpan body s -> spanned "test" s [quote name ++ at nameSpan, expr body]
     ];

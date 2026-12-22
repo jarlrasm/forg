@@ -1,6 +1,7 @@
 Parse = module where [
   import Ast;
   import Util;
+  import Shape exposing [ Shape ];
   import Diagnostics exposing [ Diagnostic; Span ];
   import Parsec exposing [ Parser; succeed; problem; map; map2; map3; andThen; keep; skip; next; orElse; choice; attempt; label; context; optional; many; many1; skipMany; sepBy; sepBy1; sepEndBy; satisfy; manyCodes; many1Codes; skipWhile; char; string; eof; notFollowedBy; position; markEnd; lastEnd; inputName ];
 
@@ -8,6 +9,61 @@ Parse = module where [
     match Parsec.parseNamed file moduleParser text [
       Ok m -> Ok m;
       Err p -> Err (toDiagnostic file text p)
+    ];
+
+  parseModuleWith words::Map<String, List<String>> file::String text::String =
+    match Parsec.parseWith words file moduleParser text [
+      Ok m -> Ok m;
+      Err p -> Err (toDiagnostic file text p)
+    ];
+
+  parseHead file::String text::String =
+    match Parsec.parseNamed file headParser text [
+      Ok m -> Just m;
+      Err _ -> Nothing
+    ];
+
+  Fragment = type | Expression Ast.Expr | Definitions List<Ast.Decl>;
+
+  parseFragment words::Map<String, List<String>> file::String text::String =
+    match Parsec.parseWith words file (ws |> next expr |> skip eof) text [
+      Ok e -> Ok (Expression e);
+      Err notExpression -> match Parsec.parseWith words file (ws |> next (sepEndBy (formDecl |> orElse decl) semi) |> skip eof) text [
+        Ok ds -> Ok (Definitions ds);
+        Err notDefinitions -> Err (toDiagnostic file text (furthest notExpression notDefinitions))
+      ]
+    ];
+
+  private furthest a::Parsec.Problem b::Parsec.Problem = if b.origin.offset > a.origin.offset then b else a;
+
+  Foreign = type foreignHead::Ast.Module, bodyStart::Parsec.Pos;
+
+  parseForeign file::String text::String =
+    match Parsec.parseNamed file foreignParser text [
+      Ok found -> Ok found;
+      Err p -> Err (toDiagnostic file text p)
+    ];
+
+  private foreignParser =
+    map2 (m at -> ({ foreignHead = m, bodyStart = at } :: Foreign))
+      (headParser |> attempt |> orElse (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module)))) position;
+
+  parseImports file::String text::String =
+    match Parsec.parseNamed file (moduleStart (n imports -> ({ moduleName = n, decls = imports } :: Ast.Module))) text [
+      Ok m -> Just m;
+      Err _ -> Nothing
+    ];
+
+  isUpperName word::String =
+    match String.codePoints word [
+      [c, ...rest] -> isUpper c && List.length (List.filter isIdent rest) == List.length rest;
+      [] -> False
+    ];
+
+  isName word::String =
+    match String.codePoints word [
+      [c, ...rest] -> isLower c && List.length (List.filter isIdent rest) == List.length rest;
+      [] -> False
     ];
 
   parseDecls file::String text::String =
@@ -63,7 +119,9 @@ Parse = module where [
   private lowerRaw = word isLower;
   private upperRaw = word isUpper;
 
-  private notKeyword s::String = if Set.member s keywords then problem "keyword" else succeed s;
+  private notKeyword s::String = if Set.member s keywords then problem "keyword" else Parsec.unreserved reservedMessage s;
+
+  private reservedMessage word::String = "`{word}` belongs to a custom syntax in the grammar here, so it cannot be used as a name.";
 
   private lowerIdent = attempt (located (map Ast.name (lexeme (lowerRaw |> andThen notKeyword)))) |> label "a name";
   private upperIdent = located (map Ast.name (lexeme upperRaw)) |> label "a capitalized name";
@@ -161,7 +219,8 @@ Parse = module where [
       map (n::Ast.Name -> if n.text == "_" then Ast.PWild n.span else Ast.PVar n) lowerIdent,
       map (n::Ast.Name -> Ast.PCon n [] n.span) qualifiedUpper,
       listPattern,
-      sym "(" |> next pattern |> skip (sym ")")
+      sym "(" |> next pattern |> skip (sym ")"),
+      located (char "$" |> next splicedCode |> map Ast.PSplice)
     ] |> label "a pattern";
 
   private pattern = located (attempt (map2 Ast.PCon qualifiedUpper (many1 patAtom))) |> orElse patAtom;
@@ -220,17 +279,27 @@ Parse = module where [
             Just ty -> spanFrom start |> map (Ast.EAnnot e ty)
           ])));
 
+  private quoteExpr =
+    located (attempt (keyword "quote" |> skip (sym "[")) |> next expr |> skip (sym "]") |> map Ast.EQuote)
+      |> context "a quote";
+
+  private splicedCode = map Ast.EVar lowerIdent |> orElse parens;
+
+  private splice = located (char "$" |> next splicedCode |> map Ast.ESplice);
+
   private listLiteral = located (sym "[" |> next (sepBy expr comma) |> skip (sym "]") |> map Ast.EList);
 
   private atom allowList::Bool =
     choice ([
       numberLiteral,
       stringLiteral,
+      quoteExpr,
       qualifiedVar,
       map Ast.EVar lowerIdent,
       map Ast.ECon upperIdent,
       parens,
-      braces
+      braces,
+      splice
     ] ++ (if allowList then [listLiteral] else [])) |> label "an expression";
 
   Suffix = type | SField Ast.Name | SBang Span | SQuestion Span;
@@ -265,7 +334,24 @@ Parse = module where [
 
   private application allowList::Bool = map2 foldApps (postfixed allowList) (many (postfixed allowList));
 
-  private operator =
+  Operator = type operatorName::Ast.Name, strength::Int, isRight::Bool, isCustom::Bool;
+
+  builtinOperators = ["|>", ">>", "++", "&&", "||", "==", "!=", "<=", ">=", "-", "<", ">", "+", "*", "/", "%"];
+
+  private builtin n::Ast.Name = ({ operatorName = n, strength = precedence n.text, isRight = rightAssoc n.text, isCustom = False } :: Operator);
+
+  private customOperator =
+    Parsec.withWords (located (attempt (chars (many1Codes "" Shape.isSymbolCode) |> andThen (symbol ->
+      Parsec.wordShape symbol |> andThen (tokens ->
+        match (Shape.readForm tokens).kind [
+          Shape.Operator isRight strength -> lexeme (succeed (sp ->
+            ({ operatorName = Ast.name symbol sp, strength = strength, isRight = isRight, isCustom = True } :: Operator)));
+          _ -> Parsec.never
+        ])))));
+
+  private operator = customOperator |> orElse (map builtin builtinOperator) |> label "an operator";
+
+  private builtinOperator =
     located (map Ast.name (lexeme (choice [
       attempt (string "|>"),
       attempt (string ">>"),
@@ -284,10 +370,11 @@ Parse = module where [
       string "*",
       string "/",
       string "%"
-    ]))) |> label "an operator";
+    ])));
 
-  private precedence op::String =
+  precedence op::String =
     match op [
+      "wait" -> 0;
       "also" -> 1;
       "|>" -> 2;
       ">>" -> 3;
@@ -302,19 +389,21 @@ Parse = module where [
       _ -> 6
     ];
 
-  private rightAssoc op::String = op == "||" || op == "&&" || op == "++";
+  rightAssoc op::String = op == "wait" || op == "||" || op == "&&" || op == "++";
 
-  Operation = type | Operation Ast.Name Ast.Expr;
+  Operation = type | Operation Operator Ast.Expr;
 
   Climbed = type | Climbed Ast.Expr List<Operation>;
 
-  private binOp op::Ast.Name l::Ast.Expr r::Ast.Expr = Ast.EBinOp op l r (Diagnostics.union (Ast.exprSpan l) (Ast.exprSpan r));
+  private binOp op::Operator l::Ast.Expr r::Ast.Expr =
+    let whole = Diagnostics.union (Ast.exprSpan l) (Ast.exprSpan r) in
+    if op.isCustom then Ast.EForm op.operatorName [Ast.FExpr l, Ast.FExpr r] whole else Ast.EBinOp op.operatorName l r whole;
 
   private climb lhs::Ast.Expr minPrec::Int input::List<Operation> =
     match input [
       [Operation op rhs, ...tail] ->
-        if precedence op.text >= minPrec then
-          match climbRight rhs (precedence op.text) tail [
+        if op.strength >= minPrec then
+          match climbRight rhs op.strength tail [
             Climbed right rest -> climb (binOp op lhs right) minPrec rest
           ]
         else Climbed lhs input;
@@ -324,8 +413,8 @@ Parse = module where [
   private climbRight rhs::Ast.Expr prec::Int input::List<Operation> =
     match input [
       [Operation op2 _, ..._] ->
-        let p2 = precedence op2.text in
-        if p2 > prec || (p2 == prec && rightAssoc op2.text) then
+        let p2 = op2.strength in
+        if p2 > prec || (p2 == prec && op2.isRight) then
           match climb rhs (if p2 > prec then prec + 1 else prec) input [
             Climbed right rest -> climbRight right prec rest
           ]
@@ -350,7 +439,7 @@ Parse = module where [
 
   private waiting left::Ast.Expr word::Ast.Name right::Maybe<Ast.Expr> =
     match right [
-      Just r -> binOp word left r;
+      Just r -> Ast.EBinOp word left r (Diagnostics.union (Ast.exprSpan left) (Ast.exprSpan r));
       Nothing -> Ast.EBarrier left (Diagnostics.union (Ast.exprSpan left) word.span)
     ];
 
@@ -413,7 +502,68 @@ Parse = module where [
 
   private tryExpr = located (map2 Ast.ETry (keyword "try" |> next expr) (keyword "catch" |> next expr) |> context "a `try` expression");
 
-  private expr = choice [lambda, ifExpr, matchExpr, letExpr, tryExpr, moduleExpr, opExpr True];
+  private formPieces shapes::List<Shape> done::List<Ast.FormPart> =
+    match shapes [
+      [] -> succeed (List.reverse done);
+      [Shape.Word w, ...rest] -> formWord w |> andThen (_ -> formPieces rest done);
+      [shape, ...rest] -> formPiece shape rest |> andThen (part -> formPieces rest (List.cons part done))
+    ];
+
+  private formWord w::String =
+    if Shape.isSymbol w then lexeme (attempt (string w |> skip (notFollowedBy "" (satisfy "" Shape.isSymbolCode)))) |> label "`{w}`"
+    else keyword w;
+
+  private formPiece shape::Shape rest::List<Shape> =
+    match shape [
+      Shape.Name -> map (n -> Ast.FExpr (Ast.EVar n)) lowerIdent;
+      Shape.Pattern -> map Ast.FPattern pattern;
+      Shape.Type -> map Ast.FType typeExpr;
+      Shape.TypeName -> map (n -> Ast.FExpr (Ast.ECon n)) upperIdent;
+      Shape.Block options -> map Ast.FItems (bracketBlock (formOptions options));
+      Shape.Commas inner -> map Ast.FItems (sepBy1 (formItem "" inner) comma);
+      Shape.Optional inner -> map (found -> Ast.FItems (Util.maybeToList found)) (optional (formItem "" inner));
+      _ -> map Ast.FExpr (match rest [ [Shape.Block _, ..._] -> exprNoList; _ -> expr ])
+    ];
+
+  private formItem name::String shapes::List<Shape> =
+    map (parts -> ({ itemOption = name, itemParts = parts } :: Ast.FormItem)) (formPieces shapes []);
+
+  private formOptions options::List<Shape.Option> =
+    match options [
+      [] -> Parsec.never;
+      [o] -> formItem o.optionName o.optionShapes;
+      [o, ...rest] -> committed o |> orElse (formOptions rest)
+    ];
+
+  private committed o::Shape.Option =
+    let split = throughWord o.optionShapes [] in
+    attempt (formPieces split.first []) |> andThen (start -> formPieces split.second [] |> map (end ->
+      ({ itemOption = o.optionName, itemParts = start ++ end } :: Ast.FormItem)));
+
+  private throughWord shapes::List<Shape> done::List<Shape> =
+    match shapes [
+      [] -> Util.pair (List.reverse done) [];
+      [Shape.Word w, ...rest] -> Util.pair (List.reverse (List.cons (Shape.Word w) done)) rest;
+      [shape, ...rest] -> throughWord rest (List.cons shape done)
+    ];
+
+  private formShapes kind::Shape.Kind word::String =
+    Parsec.wordShape word |> andThen (tokens ->
+      let form = Shape.readForm tokens in
+      if form.kind == kind then succeed form.shapes else Parsec.never);
+
+  private formStart kind::Shape.Kind =
+    attempt (located (map Ast.name (lexeme lowerRaw)) |> andThen (n::Ast.Name -> formShapes kind n.text |> map (shapes -> Util.pair n shapes)));
+
+  private formOf pieces kind::Shape.Kind build =
+    Parsec.withWords (located (formStart kind |> andThen (start::Util.Pair<Ast.Name, List<Shape>> ->
+      pieces start.second [] |> map (build start.first) |> Parsec.within "the syntax `{start.first.text}`")));
+
+  private formExpr = formOf formPieces Shape.Expression Ast.EForm;
+
+  private formDecl = formOf formPieces Shape.Declaration Ast.DForm;
+
+  private expr = choice [formExpr, lambda, ifExpr, matchExpr, letExpr, tryExpr, moduleExpr, opExpr True];
 
   private exprNoList = opExpr False;
 
@@ -531,7 +681,18 @@ Parse = module where [
   private moduleParser =
     map2 (n ds -> ({ moduleName = n, decls = ds } :: Ast.Module))
       (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where"))
-      (bracketBlock decl |> skip eof);
+      (bracketBlock (formDecl |> orElse decl) |> skip eof);
+
+  private grammarDecl =
+    attempt (Parsec.lookahead (keyword "grammar")) |> next valueDecl |> skip (semi |> orElse (sym "]"));
+
+  private headParser =
+    moduleStart (n imports grammar -> ({ moduleName = n, decls = imports ++ [grammar] } :: Ast.Module)) |> keep grammarDecl;
+
+  private moduleStart build =
+    succeed build
+      |> keep (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
+      |> keep (sepEndBy importDecl semi);
 
   private structural = ["`;`", "`]`", "`)`", "`}`", "`then`", "`else`", "`in`", "`->`", "`=`", "`,`", "`>`", "`where`"];
 
@@ -597,11 +758,12 @@ Parse = module where [
         (Just "Add a `;` at the end of this line.")
     else
       let messages = Util.distinct p.messages in
-      match messages [
-        [m, ..._] -> if String.contains "...rest" m then Diagnostics.error "PARSE ERROR" (Diagnostics.point file at) intro [Diagnostics.Text m] Nothing
-                     else generic file lines at current expected p intro;
+      match List.filter isExplanation messages [
+        [m, ..._] -> Diagnostics.error "PARSE ERROR" (Diagnostics.point file at) intro [Diagnostics.Text m] Nothing;
         [] -> generic file lines at current expected p intro
       ];
+
+  private isExplanation message::String = String.contains "...rest" message || String.contains "custom syntax" message;
 
   private generic file::String lines::List<String> at::Diagnostics.Pos current expected::List<String> p::Parsec.Problem intro::String =
     let expectation = match expected [

@@ -1,0 +1,7 @@
+LogicArity = module where [
+  import Logic;
+  grammar _ = Logic.language;
+
+  parent "Ada" "Bo".
+  lonely X if parent X.
+]

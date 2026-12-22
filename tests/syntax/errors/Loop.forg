@@ -1,0 +1,5 @@
+Loop = module where [
+  import Syntax exposing [ Syntax ];
+  private spin n::Int = spin (n + 1);
+  forever syntax::Syntax = Syntax.form "forever" [Syntax.Expr] (_ -> spin 0) syntax
+]

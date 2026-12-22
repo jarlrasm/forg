@@ -358,6 +358,7 @@ The built-in functions come in two groups (`core` and `targetOnly` in
   | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
   | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
   | `Process.args`, `Process.exit` | ✓ | ✓ | – |
+  | `Compiled.call` | ✓ | – | – |
   | `import dotnet` | ✓ | – | – |
 
 Using one of these on a target that lacks it is a compile error, `NOT ON THIS TARGET`, that points at the use.

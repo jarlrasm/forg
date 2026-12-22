@@ -9,6 +9,7 @@ Exhaustive = module where [
   simplify p::Ast.Pattern =
     match p [
       Ast.PWild _ -> Any;
+      Ast.PSplice _ _ -> Any;
       Ast.PVar _ -> Any;
       Ast.PInt i _ -> Literal (show i);
       Ast.PString s _ -> Literal ("\"" ++ s ++ "\"");

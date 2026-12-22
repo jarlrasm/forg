@@ -1,0 +1,97 @@
+Pretty = module where [
+  import Util;
+
+  Doc = type
+    | Text String
+    | Name String
+    | Line
+    | Edge
+    | Blank
+    | Nest Doc
+    | Join List<Doc>
+    | Group Doc
+    | OneLine Doc;
+
+  empty = Join [];
+
+  commas items::List<Doc> = separated (Join [Text ",", Line]) items;
+
+  separated separator::Doc items::List<Doc> =
+    match items [
+      [] -> empty;
+      [first, ...rest] -> Join (List.cons first (Util.concatMap (d -> [separator, d]) rest))
+    ];
+
+  names doc::Doc = List.reverse (namesFrom [doc] []);
+
+  private namesFrom pending::List<Doc> found::List<String> =
+    match pending [
+      [] -> found;
+      [d, ...rest] -> match d [
+        Name n -> namesFrom rest (List.cons n found)!;
+        Nest inner -> namesFrom (List.cons inner rest) found;
+        Group inner -> namesFrom (List.cons inner rest) found;
+        OneLine inner -> namesFrom (List.cons inner rest) found;
+        Join parts -> namesFrom (parts ++ rest) found;
+        _ -> namesFrom rest found
+      ]
+    ];
+
+  Pending = type indent::Int, isFlat::Bool, doc::Doc;
+
+  private pending indent::Int isFlat::Bool doc::Doc = ({ indent = indent, isFlat = isFlat, doc = doc } :: Pending);
+
+  render width::Int shown::(String -> String) doc::Doc = String.join "" (List.reverse (layout width shown 0 [pending 0 False doc] []));
+
+  oneLine shown::(String -> String) doc::Doc = render 0 shown (OneLine doc);
+
+  private newLine indent::Int = "\n" ++ String.repeat indent " ";
+
+  private layout width::Int shown::(String -> String) column::Int work::List<Pending> done::List<String> =
+    match work [
+      [] -> done;
+      [p, ...rest] ->
+        let put = text::String -> layout width shown (column + String.length text)! rest (List.cons text done)! in
+        let break = text::String -> layout width shown p.indent rest (List.cons text done)! in
+        let inner = List.map (pending p.indent p.isFlat) in
+        match p.doc [
+          Text text -> put text;
+          Name name -> put (shown name);
+          Line -> if p.isFlat then put " " else break (newLine p.indent);
+          Edge -> if p.isFlat then put "" else break (newLine p.indent);
+          Blank -> if p.isFlat then put " " else break ("\n" ++ newLine p.indent);
+          Nest d -> layout width shown column (List.cons (pending (p.indent + 2) p.isFlat d) rest) done;
+          Join parts -> layout width shown column (inner parts ++ rest) done;
+          OneLine d -> layout width shown column (List.cons (pending p.indent True d) rest) done;
+          Group d ->
+            let isFlat = p.isFlat || fits shown (width - column) (List.cons (pending p.indent True d) rest) in
+            layout width shown column (List.cons (pending p.indent isFlat d) rest) done
+        ]
+    ];
+
+  private fits shown::(String -> String) room::Int work::List<Pending> =
+    if room < 0 then False
+    else match work [
+      [] -> True;
+      [p, ...rest] ->
+        match p.doc [
+          Text text -> fits shown (room - String.length text)! rest;
+          Name name -> fits shown (room - String.length (shown name))! rest;
+          Line -> if p.isFlat then fits shown (room - 1)! rest else True;
+          Edge -> if p.isFlat then fits shown room rest else True;
+          Blank -> if p.isFlat then fits shown (room - 1)! rest else True;
+          Join parts -> fits shown room (List.map (pending p.indent p.isFlat) parts ++ rest);
+          Nest d -> fits shown room (List.cons (pending p.indent p.isFlat d) rest);
+          Group d -> fits shown room (List.cons (pending p.indent p.isFlat d) rest);
+          OneLine d -> fits shown room (List.cons (pending p.indent True d) rest)
+        ]
+    ];
+
+  private sample = Group (Join [Text "[", Nest (Join [Edge, commas [Name "a", Name "b"]]), Edge, Text "]"]);
+
+  private same name::String = name;
+
+  test "a group that fits is on one line" = render 6 same sample == "[a, b]";
+  test "a group that does not fit is broken" = render 5 same sample == "[\n  a,\n  b\n]";
+  test "one line ignores the width" = oneLine (String.repeat 3) sample == "[aaa, bbb]"
+]

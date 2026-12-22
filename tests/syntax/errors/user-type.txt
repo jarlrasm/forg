@@ -1,0 +1,14 @@
+-- TYPE MISMATCH ----------------------------- tests/syntax/errors/user-type.forg
+
+This `if` condition does not evaluate to a `Bool` value, `True` or `False`.
+
+4│   bad = unless "text" then 1 else 2;
+                  ^^^^^^
+
+It is:
+
+    String
+
+But I need this `if` condition to be a `Bool` value.
+
+Found 1 error.

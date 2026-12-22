@@ -1,0 +1,8 @@
+Replaced = module where [
+  import Symbols;
+  import Syntax;
+
+  grammar syntax = syntax |> Syntax.replace Symbols.loudIf |> Syntax.replace Symbols.joined;
+
+  main world::World = Console.print (if True then "{1 + 2}" else "no") world
+]

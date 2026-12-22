@@ -1,0 +1,3 @@
+NoGrammar = module where [
+  value = 1
+]

@@ -15,7 +15,7 @@ PartialEval = module where [
   private restore heap::Map<Int, Eval.Cell> =
     Map.map (c -> match c [ Eval.Busy original -> original; other -> other ]) heap;
 
-  private attempt limit::Int m::E<a> s::St =
+  attempt limit::Int m::E<a> s::St =
     match Eval.runE m { s | steps = 0, limit = limit, depth = 0 } [
       Eval.Fine x s2 -> Util.pair (Done x) s2;
       Eval.Stop r s2 -> Util.pair (match r [ Eval.Crash message -> Crashed message; other -> GaveUp other ]) { s2 | heap = restore s2.heap }
@@ -27,7 +27,7 @@ PartialEval = module where [
     String.fromCodePoints (Util.concatMap (ic::Util.Pair<Int, Int> ->
       if ic.first > 0 && Util.floorMod (count - ic.first) 3 == 0 then [44, ic.second] else [ic.second]) (Util.indexed (String.codePoints digits)));
 
-  private gaveUpText r::Reason =
+  gaveUpText r::Reason =
     match r [
       Eval.TooManySteps n -> "after {thousands n} steps";
       Eval.TooDeep d -> "because the recursion went more than {thousands d} calls deep";
@@ -42,13 +42,17 @@ PartialEval = module where [
   private warning title::String s::Span intro::String details::List<Diagnostics.Para> hint::Maybe<String> =
     Diagnostics.warning title s intro details hint;
 
-  optimize p::Core.Program =
+  startState p::Core.Program =
     let base = List.length p.globals in
-    let start = ({
+    ({
       heap = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc) Map.empty (Util.indexed p.globals),
       next = base, steps = 0, limit = 0, depth = 0, sims = Map.empty, refs = Map.empty,
       globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc) Map.empty (Util.indexed p.globals)
-    } :: St) in
+    } :: St);
+
+  optimize known::Map<String, Value> p::Core.Program =
+    let empty = startState p in
+    let start = { empty | globals = List.foldl (e::Map.Entry<String, Value> acc -> Map.insert e.key e.value acc) empty.globals (Map.toList known) } in
     let globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> -> globalStep p ig acc) (Util.pair (Util.pair [] []) start) (Util.indexed p.globals) in
     let tests = List.foldl (t::Core.Test acc::Util.Pair<List<Diagnostic>, St> -> testStep t acc) (Util.pair [] globals.second) p.tests in
     let testDiagnostics = List.reverse tests.first in
@@ -80,21 +84,7 @@ PartialEval = module where [
       Eval.Stop _ _ -> foldInside e s
     ];
 
-  private hasLambda e::CExpr =
-    match e [
-      Core.CLam _ _ -> True;
-      Core.CApp f a -> hasLambda f || hasLambda a;
-      Core.CLet binds body -> hasLambda body || Util.any (b::Core.Bind -> hasLambda b.bindValue) binds;
-      Core.CCon _ _ _ args -> Util.any hasLambda args;
-      Core.CPrim _ args -> Util.any hasLambda args;
-      Core.CIf c t f -> hasLambda c || hasLambda t || hasLambda f;
-      Core.CMatch x cases -> hasLambda x || Util.any (c::Core.Case -> hasLambda c.caseBody) cases;
-      Core.CField r _ -> hasLambda r;
-      Core.CForce x -> hasLambda x;
-      Core.CUpdate r sets -> hasLambda r || Util.any (u::Core.FieldSet -> hasLambda u.setValue) sets;
-      Core.CConcat parts -> Util.any (p -> match p [ Core.PExpr x -> hasLambda x; _ -> False ]) parts;
-      _ -> False
-    ];
+  private hasLambda e::CExpr = match e [ Core.CLam _ _ -> True; _ -> Util.any hasLambda (Core.children e) ];
 
   private foldAll es::List<CExpr> s::St acc::List<CExpr> =
     match es [
@@ -147,7 +137,7 @@ PartialEval = module where [
 
   private globalStep p::Core.Program ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> =
     let g = ig.second in
-    let keep = gl::Core.Global ws::List<Diagnostic> s::St -> Util.pair (Util.pair (List.cons gl acc.first.first) (ws ++ acc.first.second)) s in
+    let keep = gl::Core.Global ws::List<Diagnostic> s::St -> Util.pair (Util.pair (List.cons gl acc.first.first)! (ws ++ acc.first.second)!)! s in
     match g.globalExpr [
       Core.CLam _ _ -> keepFolded g acc.second keep;
       _ ->

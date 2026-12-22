@@ -1,0 +1,7 @@
+PartialPattern = module where [
+  import Do;
+  grammar syntax = syntax |> Do.notation;
+  ifJust next m = match m [ Just x -> next x; Nothing -> Nothing ];
+  bad = do ifJust [ Just x <- Just (Just 1); Just x ];
+  main world::World = Console.print "{bad}" world
+]

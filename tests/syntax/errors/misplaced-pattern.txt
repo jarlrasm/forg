@@ -1,0 +1,12 @@
+-- SYNTAX CRASHED -------------------- tests/syntax/errors/misplaced-pattern.forg
+
+Expanding this use of `wrong` fails:
+
+4│   main world::World = Console.print (wrong Just x) world
+                                        ^^^^^^^^^^^^
+
+The syntax used a pattern where the code needs an expression.
+
+Hint: This is a problem in the syntax, not in the code that uses it.
+
+Found 1 error.

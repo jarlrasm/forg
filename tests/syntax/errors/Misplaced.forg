@@ -1,0 +1,4 @@
+Misplaced = module where [
+  import Syntax exposing [ Syntax ];
+  wrong syntax::Syntax = syntax |> Syntax.form "wrong" [Syntax.Pattern] (parts -> match parts [ [p] -> Ok (quote [ show $p ]); _ -> Err "" ])
+]

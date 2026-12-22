@@ -1,0 +1,5 @@
+Endless = module where [
+  import Loop;
+  grammar syntax = syntax |> Loop.forever;
+  main world::World = Console.print (forever 1) world
+]

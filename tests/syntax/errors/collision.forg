@@ -1,0 +1,5 @@
+Collision = module where [
+  import Control;
+  grammar syntax = syntax |> Control.twice |> Control.twice;
+  main world::World = Console.print "{twice 1}" world
+]

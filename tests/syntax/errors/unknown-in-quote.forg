@@ -1,0 +1,5 @@
+UnknownInQuote = module where [
+  import Syntax;
+  code x::Syntax.Code = quote [ x + 1 ];
+  main world::World = Console.print "" world
+]

@@ -1,0 +1,6 @@
+LogicType = module where [
+  import Logic;
+  grammar _ = Logic.language;
+
+  size "small" 1.
+]

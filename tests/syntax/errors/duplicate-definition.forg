@@ -1,0 +1,8 @@
+DuplicateDefinition = module where [
+  import JsonRecord;
+  grammar syntax = syntax |> JsonRecord.notation;
+  json record User [ name::String ];
+  userToJson = 1;
+  User = type name::String;
+  main world::World = Console.print "" world
+]

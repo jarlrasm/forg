@@ -1,0 +1,43 @@
+Encoded = module where [
+  import Eval exposing [ Value ];
+  import Util;
+
+  Read<a> = type | Read a List<Int>;
+
+  value text::String = match valueFrom (String.codePoints text) [ Read v _ -> v ];
+
+  private valueFrom codes::List<Int> =
+    match codes [
+      [105, ...rest] -> match numberFrom rest 0 [ Read n after -> Read (Eval.VInt n) after ];
+      [115, ...rest] -> match numberFrom rest 0 [ Read count after -> taken count after [] ];
+      [116, ...rest] -> Read (Eval.VBool True) rest;
+      [100, ...rest] -> match numberFrom rest 0 [
+        Read tag afterTag -> match numberFrom afterTag 0 [
+          Read count after -> match valuesFrom count after ([]) [ Read fields end -> Read (Eval.VData tag "" fields Nothing) end ]
+        ]
+      ];
+      [_, ...rest] -> Read (Eval.VBool False) rest;
+      [] -> Read (Eval.VBool False) []
+    ];
+
+  private valuesFrom count::Int codes::List<Int> done::List<Value> =
+    if count <= 0 then Read (List.reverse done) codes
+    else match valueFrom codes [ Read v rest -> valuesFrom (count - 1) rest (List.cons v done) ];
+
+  private numberFrom codes::List<Int> n::Int =
+    match codes [
+      [45, ...rest] -> match numberFrom rest 0 [ Read m after -> Read (0 - m) after ];
+      [c, ...rest] -> if c >= 48 && c <= 57 then numberFrom rest (n * 10 + c - 48)! else Read n rest;
+      [] -> Read n []
+    ];
+
+  private taken count::Int codes::List<Int> done::List<Int> =
+    if count <= 0 then Read (Eval.VStr (String.fromCodePoints (List.reverse done))) codes
+    else match codes [
+      [c, ...rest] -> taken (count - 1) rest (List.cons c done);
+      [] -> Read (Eval.VStr (String.fromCodePoints (List.reverse done))) []
+    ];
+
+  test "a value is read back from its text" =
+    value "d1,2;i-12;s3:a,bt" == Eval.VData 1 "" [Eval.VInt (-12), Eval.VStr "a,b"] Nothing
+]

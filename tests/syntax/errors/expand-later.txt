@@ -1,0 +1,14 @@
+-- ONLY WHILE COMPILING ------------------- tests/syntax/errors/expand-later.forg
+
+This needs `Syntax.expand` when the program runs:
+
+5│   private expanded source::String = Syntax.expand Control.unless source;
+             ^^^^^^^^
+
+Only the compiler can expand syntax, and I could not compute the result while
+compiling.
+
+Hint: Use it in a `test`, or in a value that does not depend on anything from
+the World.
+
+Found 1 error.

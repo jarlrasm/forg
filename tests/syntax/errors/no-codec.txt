@@ -1,0 +1,31 @@
+-- NO IMPLICIT FOUND -------------------------- tests/syntax/errors/no-codec.forg
+
+`Json.toValue` needs an implicit `Json.ToJson<Secret>` module, but I cannot find
+one:
+
+5│   json record User [ name::String; secret::Secret ];
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+There is no module marked `implicit` with this signature in scope, and no
+implicit parameter for it.
+
+Hint: Define one like `implicit MyJson.ToJson = module where [ ... ] ::
+Json.ToJson<Secret>`, or pass a module explicitly like `Json.toValue {MyModule}
+...`.
+
+-- NO IMPLICIT FOUND -------------------------- tests/syntax/errors/no-codec.forg
+
+`Json.fromValue` needs an implicit `Json.FromJson<Secret>` module, but I cannot
+find one:
+
+5│   json record User [ name::String; secret::Secret ];
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+There is no module marked `implicit` with this signature in scope, and no
+implicit parameter for it.
+
+Hint: Define one like `implicit MyJson.FromJson = module where [ ... ] ::
+Json.FromJson<Secret>`, or pass a module explicitly like `Json.fromValue
+{MyModule} ...`.
+
+Found 2 errors.

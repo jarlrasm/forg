@@ -1,0 +1,18 @@
+Hygiene = module where [
+  import Control;
+
+  describe n::Int = "mine {n}";
+
+  shadowed show'::Int n::Int =
+    match Just (show' + n) [ Just n' -> show n' ++ " " ++ Control.describe n'; Nothing -> "" ];
+
+  nested x::Int = let x' = let x' = x + 1 in x' + x' in x' + x';
+
+  test "a quote keeps its own names" = nested 1 == 8;
+
+  main world::World =
+    Console.print (if 1 > 2 then "wrong" else "unless") world
+      wait Console.print (shadowed 1 2)
+      wait Console.print (describe (nested 1))
+      wait Console.print "{let x = 5 in let x' = x in x' + x'} {0 + (1 + 2) + 3 * 4}"
+]

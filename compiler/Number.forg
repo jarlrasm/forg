@@ -1,0 +1,18 @@
+Number = module where [
+  import Ast;
+  import Diagnostics;
+  import Walk;
+
+  decls ds::List<Ast.Decl> =
+    match Walk.decls (Walk.everywhere number) ds 1 [ Walk.Walked numbered _ -> numbered ];
+
+  private number e::Ast.Expr next::Int =
+    Walk.Walked (Ast.withSpan ({ Ast.exprSpan e | node = next })! e)! (next + 1)!;
+
+  test "copies of the same node get ids of their own" =
+    let copy = Ast.EVar (Ast.name "x" Diagnostics.noSpan) in
+    match Walk.everywhere number (Ast.EApp copy copy Diagnostics.noSpan) 1 [
+      Walk.Walked (Ast.EApp a b s) next -> [Ast.exprId a, Ast.exprId b, s.node, next] == [1, 2, 3, 4];
+      _ -> False
+    ]
+]

@@ -1,0 +1,5 @@
+HangingLanguage = module where [
+  import Hang;
+  grammar _ = Hang.language;
+  anything at all
+]

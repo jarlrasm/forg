@@ -1,0 +1,6 @@
+LogicUnknown = module where [
+  import Logic;
+  grammar _ = Logic.language;
+
+  lonely X if friend X.
+]

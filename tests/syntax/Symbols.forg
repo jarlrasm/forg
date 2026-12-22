@@ -1,0 +1,21 @@
+Symbols = module where [
+  import Syntax exposing [ Syntax ];
+
+  orElse syntax::Syntax =
+    syntax |> Syntax.operator "<|>" (Syntax.Right 4) (left right -> Ok (quote [ match $left [ Just x -> Just x; Nothing -> $right ] ]));
+
+  power syntax::Syntax =
+    syntax |> Syntax.operator "**" (Syntax.Left 9) (left right -> Ok (quote [ raise $left $right ]));
+
+  private raise base::Int exponent::Int = if exponent <= 0 then 1 else base * raise base (exponent - 1);
+
+  loudIf syntax::Syntax =
+    syntax |> Syntax.form "if" [Syntax.Expr, Syntax.Word "then", Syntax.Expr, Syntax.Word "else", Syntax.Expr] (parts ->
+      match parts [
+        [c, t, e] -> Ok (quote [ (if $c then $t else $e) ++ "!" ]);
+        _ -> Err ""
+      ]);
+
+  joined syntax::Syntax =
+    syntax |> Syntax.operator "+" (Syntax.Left 8) (left right -> Ok (quote [ "{$left}+{$right}" ]))
+]

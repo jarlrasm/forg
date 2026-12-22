@@ -1,0 +1,13 @@
+-- UNKNOWN NAME IN A QUOTE ------------ tests/syntax/errors/unknown-in-quote.forg
+
+I cannot find a `x` that this quote can use:
+
+3│   code x::Syntax.Code = quote [ x + 1 ];
+                                   ^
+
+The code in a quote only sees names in the quote itself, top-level names and
+built-in functions.
+
+Hint: To put in the code that a variable holds, write `$x`.
+
+Found 1 error.
