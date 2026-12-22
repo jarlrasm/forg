@@ -1,0 +1,5 @@
+input #json {"calls":[{"id":1,"label":"main","nodes":[{"id":2,"label":"Time.sleep","deps":[],"start":10.0,"end":510.0},{"id":3,"label":"Time.sleep","deps":[],"start":10.5,"end":511.0},{"id":4,"label":"barrier","deps":[2,3],"start":511.0,"end":511.0},{"id":5,"label":"Console.print","deps":[4],"start":511.2,"end":513.7}]},{"id":6,"label":"GET /users/42","nodes":[{"id":7,"label":"File.readText","deps":[],"start":600.0,"end":604.25}]}]}
+click #show-layers
+click #call-6
+click #show-timeline
+input #json not json

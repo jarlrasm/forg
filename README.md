@@ -116,7 +116,8 @@ forgc symbols src/Main.forg             # the definitions of a file
 forgc lsp -I lib                        # a language server on stdin and stdout
 ```
 
-The VS Code extension in [editors/vscode](editors/vscode/README.md) runs `forgc lsp`.
+The VS Code extension in [editors/vscode](editors/vscode/README.md) runs `forgc lsp`. `forg run --dump-graph=graph.json`
+writes the effect graph of a run, and [tools/graph](tools/graph/README.md) is a viewer for it in the browser.
 
 ---
 
@@ -621,6 +622,7 @@ src/                  the bootstrap compiler in F# and the runtime in C#
   forg                  the CLI
 compiler/             forgc, the compiler written in forg
 editors/vscode/       VS Code extension: highlighting and the forgc language server
+tools/graph/          a browser app that shows the effect graph of a run
 lib/                  libraries: Parsec, Json, Http, HttpJson
 tests/                golden tests: programs/, errors/, errors-wasm/, servers/
 docs/SPEC.md          the language design and the implementation status

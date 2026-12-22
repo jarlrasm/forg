@@ -1230,6 +1230,8 @@ Prioritized early:
   `FORG_DUMP_GRAPH=<file>.json` writes it to that file as JSON: `{"calls": [{"id", "label", "nodes": [{"id", "label",
   "deps", "start", "end"}]}]}`, with the times in milliseconds since the program started. A node starts when its
   dependencies are done and ends when its effect is. `forg run --dump-graph[=<file>.json]` sets it.
+  `tools/graph/Viewer.forg` is a forg app for the browser that shows such a file: the calls in a list, and for the
+  call you pick a timeline or the layers of the graph.
 - **REPL:** with a simulated World. The shell command comes first: `forgc eval '<expression>' [--load <file>] [--json]`
   prints the value and the type, like `[2, 4, 6] :: List<Int>`. An expression of type `World -> World` runs in a
   simulated World, as with `simulate`, and prints its events one per line (`Print "hi"`, `Barrier`). With `--load`
@@ -2410,6 +2412,10 @@ The milestones:
   with a `.json` file the time when the dependencies were done and when the node was done (`ContinueWith` on the
   tasks). The times are written when the program ends; a start that a race puts after the end is cut to the end.
   A node that never finished has `null` times.
-- **Not yet:** the dump on wasm (§14), and a viewer. Only `main` writes the dump; a library called from C# or
-  JavaScript does not.
+- **Viewer:** `tools/graph/Viewer.forg`, built with `forg build --target browser`. The JSON is pasted into a field and
+  read with `lib/Json`. The timeline has one row per node, sorted by start, with a bar placed with `style` (there is
+  no SVG yet); the layers view puts each node one layer after its deepest dependency. Its pure parts have
+  compile-time tests, and `tests/graph/viewer.events` drives it in the fake DOM of the browser tests.
+- **Not yet:** the dump on wasm (§14), a static graph from the program without running it, and drawn edges. Only
+  `main` writes the dump; a library called from C# or JavaScript does not.
 - **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.

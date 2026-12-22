@@ -1,0 +1,159 @@
+Viewer = module where [
+  import Json;
+
+  Step = type stepId::Int, label::String, deps::List<Int>, start::Float, end::Float;
+
+  CallTrace = type callId::Int, callLabel::String, steps::List<Step>;
+
+  Tab = type | Timeline | Layers;
+
+  Msg = type | Paste String | Pick Int | Show Tab;
+
+  State = type calls::List<CallTrace>, picked::Int, problem::String, tab::Tab;
+
+  start = ({ calls = [], picked = 0, problem = "", tab = Timeline } :: State);
+
+  private orZero r = match r [ Ok x -> x; Err _ -> 0.0 ];
+
+  private time name::String v::Json.Value =
+    match Json.field name v [
+      Ok (Json.JNumber n) -> n;
+      _ -> 0.0
+    ];
+
+  private step v::Json.Value =
+    Json.andThen (id ->
+      Json.andThen (label ->
+        Json.map (deps -> ({ stepId = id, label = label, deps = deps, start = time "start" v, end = time "end" v } :: Step))
+          (Json.andThen (Json.list Json.int) (Json.field "deps" v)))
+        (Json.andThen Json.string (Json.field "label" v)))
+      (Json.andThen Json.int (Json.field "id" v));
+
+  private call v::Json.Value =
+    Json.andThen (id ->
+      Json.andThen (label ->
+        Json.map (steps -> ({ callId = id, callLabel = label, steps = steps } :: CallTrace))
+          (Json.andThen (Json.list step) (Json.field "nodes" v)))
+        (Json.andThen Json.string (Json.field "label" v)))
+      (Json.andThen Json.int (Json.field "id" v));
+
+  readGraph text::String = Json.andThen (Json.list call) (Json.andThen (Json.field "calls") (Json.parse text));
+
+  update msg::Msg state::State =
+    match msg [
+      Paste text -> match readGraph text [
+        Ok calls -> { state | calls = calls, picked = match calls [ [first, ..._] -> first.callId; [] -> 0 ], problem = "" };
+        Err e -> { state | problem = if String.trim text == "" then "" else "This is not an effect graph: {Json.describe e}." }
+      ];
+      Pick id -> { state | picked = id };
+      Show tab -> { state | tab = tab }
+    ];
+
+  firstStart steps::List<Step> = List.foldl (s::Step acc -> if s.start < acc then s.start else acc) 1000000000.0 steps;
+
+  lastEnd steps::List<Step> = List.foldl (s::Step acc -> if s.end > acc then s.end else acc) 0.0 steps;
+
+  milliseconds ms::Float =
+    match Int.toFloat (Float.round (ms * 10.0)) / 10.0 [
+      Ok rounded -> "{rounded} ms";
+      Err _ -> "? ms"
+    ];
+
+  private percent part::Float whole::Float = if whole <= 0.0 then 0.0 else orZero (part * 100.0 / whole);
+
+  layerOf steps::List<Step> id::Int = depth steps [] id;
+
+  private depth steps::List<Step> seen::List<Int> id::Int =
+    if List.length (List.filter (s -> s == id) seen) > 0 then 0
+    else match List.head (List.filter (s::Step -> s.stepId == id) steps) [
+      Just s -> List.foldl (d acc -> let below = depth steps (List.cons id seen) d + 1 in if below > acc then below else acc) 0 s.deps;
+      Nothing -> 0
+    ];
+
+  private sortedByStart steps::List<Step> =
+    List.foldl (s::Step acc::List<Step> -> insertByStart s acc) [] steps;
+
+  private insertByStart s::Step sorted::List<Step> =
+    match sorted [
+      [] -> [s];
+      [first, ...rest] -> if s.start < first.start then List.cons s sorted else List.cons first (insertByStart s rest)
+    ];
+
+  private nodes n::Int = if n == 1 then "1 node" else "{n} nodes";
+
+  private depsText deps::List<Int> = match deps [ [] -> ""; _ -> " ← " ++ String.join ", " (List.map (d -> "#{d}") deps) ];
+
+  private style text::String = Html.attr "style" text;
+
+  private callButton state::State c::CallTrace =
+    let span = lastEnd c.steps - firstStart c.steps in
+    Html.li [] [
+      Html.button [Html.id "call-{c.callId}", Html.onClick (Pick c.callId),
+        style (if c.callId == state.picked then "font-weight: bold" else "")] [
+        Html.text "#{c.callId} {c.callLabel} · {nodes (List.length c.steps)} · {milliseconds span}"
+      ]
+    ];
+
+  private timelineRow t0::Float span::Float s::Step =
+    Html.div [Html.class "row", style "display: flex; align-items: center; margin: 2px 0; font: 12px monospace"] [
+      Html.span [style "width: 18em"] [Html.text "#{s.stepId} {s.label}{depsText s.deps}"],
+      Html.div [style "flex: 1; position: relative; height: 14px; background: #f3f3f3"] [
+        Html.div [style "position: absolute; left: {percent (s.start - t0) span}%; width: {percent (s.end - s.start) span}%; min-width: 2px; height: 14px; background: #4a7fd4"] []
+      ],
+      Html.span [style "width: 7em; text-align: right"] [Html.text (milliseconds (s.end - s.start))]
+    ];
+
+  private timeline c::CallTrace =
+    let t0 = firstStart c.steps in
+    let span = lastEnd c.steps - t0 in
+    Html.div [Html.id "timeline"] (List.map (timelineRow t0 span) (sortedByStart c.steps));
+
+  private layerColumn c::CallTrace n::Int =
+    Html.div [Html.class "layer", style "display: inline-block; vertical-align: top; margin-right: 1em"] (
+      List.map (s::Step -> Html.div [style "border: 1px solid #888; padding: 2px 4px; margin: 2px; font: 12px monospace"] [
+          Html.text "#{s.stepId} {s.label}{depsText s.deps}"
+        ])
+        (List.filter (s::Step -> layerOf c.steps s.stepId == n) (sortedByStart c.steps)));
+
+  private layers c::CallTrace =
+    let deepest = List.foldl (s::Step acc -> let d = layerOf c.steps s.stepId in if d > acc then d else acc) 0 c.steps in
+    Html.div [Html.id "layers", style "white-space: nowrap; overflow-x: auto"] (List.map (layerColumn c) (List.range 0 deepest));
+
+  private picked state::State = List.head (List.filter (c::CallTrace -> c.callId == state.picked) state.calls);
+
+  view state::State =
+    Html.div [] [
+      Html.h1 [] [Html.text "Effect graph"],
+      Html.p [] [Html.text "Run a program with FORG_DUMP_GRAPH=graph.json and paste the file here:"],
+      Html.input [Html.id "json", Html.onInput Paste] [],
+      Html.p [Html.class "problem"] [Html.text state.problem],
+      Html.section [Html.id "calls"] [Html.ul [] (List.map (callButton state) state.calls)],
+      match picked state [
+        Just c -> Html.section [Html.id "call"] [
+          Html.h2 [] [Html.text "#{c.callId} {c.callLabel}"],
+          Html.button [Html.id "show-timeline", Html.onClick (Show Timeline)] [Html.text "Timeline"],
+          Html.button [Html.id "show-layers", Html.onClick (Show Layers)] [Html.text "Layers"],
+          match state.tab [
+            Timeline -> timeline c;
+            Layers -> layers c
+          ]
+        ];
+        Nothing -> Html.section [Html.id "call"] []
+      ]
+    ];
+
+  main world::World = Dom.app "#root" (msgs -> Dom.render (List.scan update start msgs |> List.map view)) world;
+
+  private sample = "\{\"calls\": [\{\"id\": 1, \"label\": \"main\", \"nodes\": [\{\"id\": 2, \"label\": \"Time.sleep\", \"deps\": [], \"start\": 10.0, \"end\": 510.0}, \{\"id\": 3, \"label\": \"Console.print\", \"deps\": [2], \"start\": 510.0, \"end\": 512.5}]}]}";
+
+  private sampleCalls = match readGraph sample [ Ok calls -> calls; Err _ -> [] ];
+
+  test "a graph is read from JSON" = List.map (c::CallTrace -> List.length c.steps) sampleCalls == [2];
+
+  test "a node is one layer after its deepest dependency" =
+    match sampleCalls [ [c, ..._] -> layerOf c.steps 3 == 1 && layerOf c.steps 2 == 0; [] -> False ];
+
+  test "durations are shown in tenths of a millisecond" = milliseconds 2.54 == "2.5 ms";
+
+  test "pasting something else is a problem, not a crash" = (update (Paste "[1, 2]") start).problem != ""
+]

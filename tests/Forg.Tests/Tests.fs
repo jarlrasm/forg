@@ -684,6 +684,24 @@ type Browser(output: Xunit.Abstractions.ITestOutputHelper) =
                 let err = if err = "" then "" else "-- stderr --\n" + err
                 golden (Path.Combine(dir "browser", name + ".out")) (out + err)
 
+    [<Fact>]
+    member _.``the effect graph viewer shows a pasted graph``() =
+        // arrange
+        let file = "tools/graph/Viewer.forg"
+        let source = File.ReadAllText file
+
+        // act
+        match Driver.buildBrowser file source (Path.Combine(workDir "graph-viewer", "bin")) with
+        | Error ds -> failwithf "the viewer did not compile for the browser:\n%s" (Driver.renderDiagnostics false file source ds)
+        | Ok(wasm, _) ->
+            match runPage wasm (Path.GetFullPath "tests/graph/viewer.events") with
+            | None -> output.WriteLine "node is not installed; skipped."
+            | Some(out, err, code) ->
+
+                // assert
+                Assert.True((code = 0), err)
+                golden (Path.GetFullPath "tests/graph/viewer.out") out
+
     [<Theory>]
     [<MemberData("ProgramNames")>]
     member _.``program output in a page matches golden file``(name: string) =
