@@ -1,0 +1,18 @@
+DoBlock = module where [
+  import Do;
+
+  grammar syntax = syntax |> Do.notation;
+
+  counted start::Int =
+    do Eff [
+      counter <- Ref.new start;
+      Console.print "counting from" ++;
+      after <- Ref.modify counter (n -> n + 1);
+      Console.print "now" ++;
+      give after
+    ];
+
+  broken = [1, 2;
+
+  main world::World = Console.print "fine" world
+]

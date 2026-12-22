@@ -1455,9 +1455,8 @@ forg why <package>                why the package is included, and whether it is
 - **Strictness analysis:** the details are deferred.
 - **Exact semantics of `also`** when branches fork from different World ancestors.
 - **Representation of dynamic module values** in the runtime.
-- **Error recovery in the parser:** `forgc` recovers at top-level definitions and inside `match`, `where` and
-  `module where` blocks (§15, "Parser error recovery"). Recovery inside the blocks of custom syntax (forms like
-  `do`) is still open.
+- **Error recovery in the parser:** `forgc` recovers at top-level definitions and inside `match`, `where`,
+  `module where` blocks and the blocks of custom syntax (§15, "Parser error recovery").
 - **Libraries:** versioning follows the packages (§13.6).
 - **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md). With
   `wasmtime serve` the component exports `wasi:http/handler.handle`, and wasmtime makes a new instance for each request,
@@ -2385,7 +2384,8 @@ The milestones:
   definition, whichever comes first. Strings and comments are skipped as a whole, so a `;` or `]` in them does not
   count. Then it goes on parsing. `forgc check` reports one error per broken definition, and does not check the
   types of a file with parse errors, so there are no follow-on errors.
-- **Blocks:** Inside a `match`, a `where` block and `module where [ … ]`, a broken arm or definition is skipped the
+- **Blocks:** Inside a `match`, a `where` block, `module where [ … ]` and the block of a custom syntax form (`do f [ … ]`),
+  a broken arm, definition or step is skipped the
   same way, up to the next `;` or the `]` of the block, and the rest of the block is read. After a skipped item a
   missing `;` is not a second error. The error keeps the context it would have had (`the branches of a match`), since
   Combinators now keeps recovered errors as notes in its state and `context` adds its name to the notes made inside it.

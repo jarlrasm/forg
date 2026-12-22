@@ -1308,7 +1308,7 @@ type ParserRecovery() =
     [<MemberData("Files")>]
     member _.``forgc check reports every broken definition once``(file: string) =
         // act
-        let _, err, code, _ = (runForgcWith "dotnet" [ "check"; file ]).Value
+        let _, err, code, _ = (runForgcWith "dotnet" [ "check"; file; "-I"; "lib" ]).Value
 
         // assert
         Assert.Equal(1, code)

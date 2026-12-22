@@ -1,0 +1,28 @@
+-- PARSE ERROR ------------------------------------- tests/recovery/do-block.forg
+
+I got stuck while parsing the syntax `do`:
+
+9│       Console.print "counting from" ++;
+                                         ^
+
+I was expecting to see a `-` or an expression here.
+
+-- PARSE ERROR ------------------------------------- tests/recovery/do-block.forg
+
+I got stuck while parsing the syntax `do`:
+
+11│       Console.print "now" ++;
+                                ^
+
+I was expecting to see a `-` or an expression here.
+
+-- PARSE ERROR ------------------------------------- tests/recovery/do-block.forg
+
+I got stuck while parsing the definition of `broken`:
+
+15│   broken = [1, 2;
+                    ^
+
+I was expecting to see a `,` or a `]` here.
+
+Found 3 errors.

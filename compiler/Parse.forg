@@ -547,7 +547,7 @@ Parse = module where [
       Shape.Pattern -> map Ast.FPattern pattern;
       Shape.Type -> map Ast.FType typeExpr;
       Shape.TypeName -> map (n -> Ast.FExpr (Ast.ECon n)) upperIdent;
-      Shape.Block options -> map Ast.FItems (bracketBlock (formOptions options));
+      Shape.Block options -> map Ast.FItems (recoveringBlock (formOptions options));
       Shape.Commas inner -> map Ast.FItems (sepBy1 (formItem "" inner) comma);
       Shape.Optional inner -> map (found -> Ast.FItems (Util.maybeToList found)) (optional (formItem "" inner));
       _ -> map Ast.FExpr (match rest [ [Shape.Block _, ..._] -> exprNoList; _ -> expr ])
