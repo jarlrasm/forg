@@ -67,7 +67,7 @@ Ast = module where [
 
   CtorField = type label::Maybe<Name>, ctorFieldType::TypeExpr;
 
-  Ctor = type ctorName::Name, ctorFields::List<CtorField>;
+  Ctor = type ctorName::Name, ctorFields::List<CtorField>, isPrivateCtor::Bool;
 
   TypeBody = type | Record List<RecordField> | Sum List<Ctor> | Alias TypeExpr;
 

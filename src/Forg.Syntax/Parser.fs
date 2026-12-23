@@ -465,7 +465,7 @@ let private typeDecl: P<Decl> =
             (attempt (lowerIdent .>> colons) .>>. typeAtom |>> fun (l, t) -> { Label = Some l; Type = t })
             <|> (typeAtom |>> fun t -> { Label = None; Type = t })
 
-        let ctor = upperIdent .>>. many ctorField |>> fun (n, fs) -> { Name = n; Fields = fs }
+        let ctor = opt (keyword "private") >>. upperIdent .>>. many ctorField |>> fun (n, fs) -> { Name = n; Fields = fs }
         let sum = many1 (sym "|" >>. ctor) |>> Sum
 
         let record =

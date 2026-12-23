@@ -389,7 +389,7 @@ Source = module where [
 
   private ctor c::Ast.Ctor =
     let ending = Util.withDefault c.ctorName.span (Util.last (List.map (f::Ast.CtorField -> Ast.typeSpan f.ctorFieldType) c.ctorFields)) in
-    marked (reaching c.ctorName.span ending) (Layout.separated (text " ") ([text "|", name c.ctorName] ++ List.map ctorField c.ctorFields));
+    marked (reaching c.ctorName.span ending) (Layout.separated (text " ") ([text "|"] ++ (if c.isPrivateCtor then [text "private"] else []) ++ [name c.ctorName] ++ List.map ctorField c.ctorFields));
 
   private ctorField f::Ast.CtorField =
     match f.label [

@@ -1,0 +1,13 @@
+-- PRIVATE NAME ------------------------- tests/syntax/errors/hand-made-code.forg
+
+`Template` is private to the `Syntax` module:
+
+3│   sneaky = Syntax.Template 1 [Syntax.Text "x"];
+              ^^^^^^^^^^^^^^^
+
+Only code in lib/Syntax.forg can use it.
+
+Hint: Remove `private` from its definition in lib/Syntax.forg if other modules
+should use it.
+
+Found 1 error.

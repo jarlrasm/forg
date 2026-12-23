@@ -92,9 +92,9 @@ WitImports = module where [
       let body = match t [
         Wit.WRecord _ fs -> Ast.Record (List.map (f::Util.Pair<String, WType> -> ({ recordFieldName = Ast.name (Wit.camel f.first) sp, recordFieldType = typeExpr sp f.second } :: Ast.RecordField)) fs);
         Wit.WVariant _ cs -> Ast.Sum (List.map (c::Util.Pair<String, Maybe<WType>> ->
-          ({ ctorName = Ast.name (Wit.pascal c.first) sp, ctorFields = List.map (x -> ({ label = Nothing, ctorFieldType = typeExpr sp x } :: Ast.CtorField)) (Util.maybeToList c.second) } :: Ast.Ctor)) cs);
-        Wit.WEnum _ cs -> Ast.Sum (List.map (c -> ({ ctorName = Ast.name (Wit.pascal c) sp, ctorFields = [] } :: Ast.Ctor)) cs);
-        _ -> Ast.Sum [({ ctorName = Ast.name (n ++ "$") sp, ctorFields = [({ label = Nothing, ctorFieldType = named sp "Int" [] } :: Ast.CtorField)] } :: Ast.Ctor)]
+          ({ ctorName = Ast.name (Wit.pascal c.first) sp, ctorFields = List.map (x -> ({ label = Nothing, ctorFieldType = typeExpr sp x } :: Ast.CtorField)) (Util.maybeToList c.second), isPrivateCtor = False } :: Ast.Ctor)) cs);
+        Wit.WEnum _ cs -> Ast.Sum (List.map (c -> ({ ctorName = Ast.name (Wit.pascal c) sp, ctorFields = [], isPrivateCtor = False } :: Ast.Ctor)) cs);
+        _ -> Ast.Sum [({ ctorName = Ast.name (n ++ "$") sp, ctorFields = [({ label = Nothing, ctorFieldType = named sp "Int" [] } :: Ast.CtorField)], isPrivateCtor = False } :: Ast.Ctor)]
       ] in
       { p | preparedProgram = withDecl p.preparedProgram (Ast.DType ({ typeName = Ast.name n sp, typeParams = [], typeBody = body, typeSpan = sp } :: Ast.TypeDecl)) };
 

@@ -436,7 +436,7 @@ Extend = module where [
       match w [
         Eval.VData _ _ [n, fields] _ -> readName ready parts at n |> Eval.andThen (name ->
           Eval.toList fields |> Eval.andThen (Eval.mapE (readType ready parts at)) |> Eval.map (ts ->
-            ({ ctorName = name, ctorFields = List.map (t -> ({ label = Nothing, ctorFieldType = t } :: Ast.CtorField)) ts } :: Ast.Ctor)));
+            ({ ctorName = name, ctorFields = List.map (t -> ({ label = Nothing, ctorFieldType = t } :: Ast.CtorField)) ts, isPrivateCtor = False } :: Ast.Ctor)));
         _ -> Eval.crash "The syntax did not give a constructor."
       ]);
 

@@ -254,7 +254,12 @@ Modules = module where [
         Ast.DType t -> match t.typeBody [
           Ast.Sum cs ->
             let names = List.map (c::Ast.Ctor -> c.ctorName.text) cs in
-            { e | types = Set.insert t.typeName.text e.types, ctors = List.foldl Set.insert e.ctors names, typeCtors = Map.insert t.typeName.text names e.typeCtors };
+            let hidden = List.map (c::Ast.Ctor -> c.ctorName.text) (List.filter (c::Ast.Ctor -> c.isPrivateCtor) cs) in
+            { e |
+              types = Set.insert t.typeName.text e.types,
+              ctors = List.foldl Set.insert e.ctors names,
+              typeCtors = Map.insert t.typeName.text (List.filter (n -> Util.contains n hidden == False) names) e.typeCtors,
+              privates = List.foldl Set.insert e.privates hidden };
           _ -> { e | types = Set.insert t.typeName.text e.types }
         ];
         Ast.DSigDecl s -> { e | types = Set.insert s.sigName.text e.types };
@@ -407,7 +412,8 @@ Modules = module where [
             Ast.Record fs -> Ast.Record (List.map (f::Ast.RecordField -> { f | recordFieldType = ty f.recordFieldType }) fs);
             Ast.Sum cs -> Ast.Sum (List.map (c::Ast.Ctor -> ({
               ctorName = top c.ctorName,
-              ctorFields = List.map (f::Ast.CtorField -> { f | ctorFieldType = ty f.ctorFieldType }) c.ctorFields
+              ctorFields = List.map (f::Ast.CtorField -> { f | ctorFieldType = ty f.ctorFieldType }) c.ctorFields,
+              isPrivateCtor = c.isPrivateCtor
             } :: Ast.Ctor)) cs);
             Ast.Alias target -> Ast.Alias (ty target)
           ] }];

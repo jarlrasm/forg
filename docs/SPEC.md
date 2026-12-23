@@ -206,6 +206,10 @@ area s::Shape =
   ];
 ```
 
+A constructor can be `private`: `Code = type | private Part Int String | Text String`. Then only its own module can make
+or match values with it, and `exposing` the type does not expose it. The type itself and its other constructors stay
+public. The F# compiler reads `private` here and ignores it.
+
 ### 3.3 Built-in types
 - **Integers:** `Int` is arbitrarily large, with a fast path for small numbers. `Int32` and `Int64` exist for interop
   and performance. Arithmetic gives exactly the same answer at compile time, on .NET and on wasm.
@@ -734,6 +738,10 @@ main = do Eff [
 
 A form is used like `if` and `match`: as an operand it needs parentheses, as in `a wait (do f [ … ])`.
 
+- `Syntax.Code` is opaque where it matters: `Part`, `Template` and `Group`, which point to the parts of a form and to
+  quotes, are `private` constructors (`tests/syntax/errors/hand-made-code`). A grammar gets them only from the parts of
+  a form and from quotes, and builds the rest with `Named`, `Text`, `Fresh`, `Field`, `Record`, `Typed`, `TypeNamed`,
+  `At` and `Number`.
 - `quote [ … ]` is an expression of type `Syntax.Code`. `$x` and `$(f x)` put other code into it, and in a
   `match` branch also a pattern: `match $value [ $pattern -> $body ]`.
 - `quote` directly before `[` always starts a quote. To call a function named `quote` with a list, write `quote ([1, 2])`.
@@ -836,8 +844,6 @@ generated code can use them. The `grammar` of a module is called with the result
 **Not implemented yet:**
 - Signing of packages with syntax.
 - `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
-- `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
-  another quote in the same grammar. The result is type-checked like all other code.
 - Grammars are not kept between runs. A cache on disk would have to keep the places in the module's own text that
   errors point to, so it is left open (§14).
 

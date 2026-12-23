@@ -1,0 +1,5 @@
+HandMadeCode = module where [
+  import Syntax;
+  sneaky = Syntax.Template 1 [Syntax.Text "x"];
+  main world::World = Console.print "" world
+]

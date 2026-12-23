@@ -1,8 +1,8 @@
 Syntax = module where [
   Code = type
-    | Part Int String
-    | Template Int List<Code>
-    | Group List<Item>
+    | private Part Int String
+    | private Template Int List<Code>
+    | private Group List<Item>
     | Named String
     | Text String
     | Field Code Code

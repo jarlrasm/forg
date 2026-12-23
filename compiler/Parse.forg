@@ -603,7 +603,7 @@ Parse = module where [
     map2 (l t -> ({ label = Just l, ctorFieldType = t } :: Ast.CtorField)) (attempt (lowerIdent |> skip colons)) typeAtom
       |> orElse (map (t -> ({ label = Nothing, ctorFieldType = t } :: Ast.CtorField)) typeAtom);
 
-  private ctor = map2 (n fs -> ({ ctorName = n, ctorFields = fs } :: Ast.Ctor)) upperIdent (many ctorField);
+  private ctor = map3 (p n fs -> ({ ctorName = n, ctorFields = fs, isPrivateCtor = Util.isJust p } :: Ast.Ctor)) (optional (keyword "private")) upperIdent (many ctorField);
 
   private sumBody = many1 (sym "|" |> next ctor) |> map Ast.Sum;
 
