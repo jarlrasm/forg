@@ -359,8 +359,8 @@ Service = module where [
 ]
 ```
 
-[lib/Json](lib/Json/README.md) reads and writes JSON in pure forg, and `lib/HttpJson.forg` joins the two. In a page,
-[lib/HttpClient](lib/HttpClient/README.md) sends requests with the browser's `fetch`, and `lib/HttpClientJson.forg` joins it with Json.
+[lib/Json](lib/Json/README.md) reads and writes JSON in pure forg, and `lib/HttpJson.forg` joins the two. [lib/HttpClient](lib/HttpClient/README.md)
+sends requests from pages, .NET and Node, and `lib/HttpClientJson.forg` joins it with Json.
 
 ### Calling .NET
 

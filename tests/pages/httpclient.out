@@ -12,5 +12,5 @@ fetch GET /missing
 > click #send
 <body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>sending</p></div></div></body> (0 new nodes)
 > wait 50
-fetch POST /echo body=hei [x-name: Ada]
+fetch POST /echo body=hei [content-type: text/plain; charset=utf-8, x-name: Ada]
 <body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>POST /echo hei</p></div></div></body> (0 new nodes)

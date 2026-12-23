@@ -1323,6 +1323,67 @@ type ForgcServers() =
             Assert.True((runCode = 0), runErr)
             Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
 
+let private echoServer (port: int) =
+    let listener = new Net.HttpListener()
+    listener.Prefixes.Add(sprintf "http://127.0.0.1:%d/" port)
+    listener.Start()
+
+    let answer (ctx: Net.HttpListenerContext) =
+        let req = ctx.Request
+        use reader = new StreamReader(req.InputStream, Text.Encoding.UTF8)
+        let body = reader.ReadToEnd()
+        let shown (name: string) = match req.Headers[name] with null -> "-" | v -> v
+        let path = req.Url.AbsolutePath
+
+        let status, text =
+            match path with
+            | "/missing" -> 404, "not here"
+            | "/double" -> 200, Text.Json.JsonSerializer.Serialize(Text.Json.JsonSerializer.Deserialize<int[]> body |> Array.map (fun n -> n * 2))
+            | _ -> 200, sprintf "%s %s body=%s x-name=%s content-type=%s" req.HttpMethod path body (shown "X-Name") (shown "Content-Type")
+
+        let bytes = Text.Encoding.UTF8.GetBytes text
+        ctx.Response.StatusCode <- status
+        ctx.Response.ContentLength64 <- int64 bytes.Length
+        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length)
+        ctx.Response.Close()
+
+    let serve () =
+        try
+            while listener.IsListening do
+                answer (listener.GetContext())
+        with _ -> ()
+
+    Threading.Thread(serve, IsBackground = true).Start()
+
+    { new IDisposable with
+        member _.Dispose() = listener.Stop() }
+
+type ForgcClients() =
+    static member Hosts = [ [| box "dotnet" |]; [| box "node" |] ]
+
+    [<Theory>]
+    [<MemberData("Hosts")>]
+    member _.``lib/HttpClient built by forgc sends real requests``(host: string) =
+        // arrange
+        let out = workDir ("forgc-http-client-" + host)
+        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm"; "--host"; "node" ]
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; "tests/clients/httpclient.forg"; "-I"; "lib"; "-o"; out ] @ target)).Value
+        Assert.True((code = 0), err)
+        let port = if host = "dotnet" then 18796 else 18797
+        use _server = echoServer port
+        let url = sprintf "http://127.0.0.1:%d" port
+
+        let run =
+            if host = "dotnet" then Some(runIn out "dotnet" [ Path.Combine(out, "Client.dll"); url ] "")
+            else findExe "node" |> Option.map (fun node -> runIn out node [ "--no-warnings"; Path.Combine(out, "Client.mjs"); url ] "")
+
+        match run with
+        | None -> ()
+        | Some(output, runErr, runCode, _) ->
+            // assert
+            Assert.True((runCode = 0), runErr)
+            golden (Path.GetFullPath "tests/clients/httpclient.out") output
+
 type ForgcRun() =
     [<Fact>]
     member _.``forgc run builds a program and passes its arguments and exit code``() =

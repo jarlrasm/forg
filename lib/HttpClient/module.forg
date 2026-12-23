@@ -39,6 +39,14 @@ HttpClient = module where [
 
   text url::String k world::World = expectText send (get url) k world;
 
+  private hasBody req::Request = req.method != "GET" && req.method != "HEAD";
+
+  private isContentType h::Header = String.toLower h.name == "content-type";
+
+  private sentHeaders req::Request =
+    if hasBody req && List.filter isContentType req.headers == [] then req.headers ++ [({ name = "Content-Type", value = "text/plain; charset=utf-8" } :: Header)]
+    else req.headers;
+
   describe e::ClientError =
     match e [
       NetworkError message -> "The request failed: {message}";
@@ -55,6 +63,10 @@ HttpClient = module where [
 
   test "a status that is not 2xx is an error" =
     simulateValue [] (expectText (fake echo) (get "/missing")) == Just (Err (BadStatus 404 "GET /missing "));
+
+  test "a body gets a text content type unless it has one" =
+    List.map (r -> List.map (h::Header -> h.value) (sentHeaders r)) [post "/" "x", post "/" "x" |> withHeader "content-type" "a/b", get "/"]
+      == [["text/plain; charset=utf-8"], ["a/b"], []];
 
   test "headers are kept in order" =
     List.map (h::Header -> h.name) (get "/" |> withHeader "Accept" "text/plain" |> withHeader "X-Id" "7").headers == ["Accept", "X-Id"]
