@@ -601,6 +601,17 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let fileHead = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, url "/static/hello.txt"))
         let outside = get "/static/..%2Fhttp.forg"
 
+        let ranged (range: string) =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/static/hello.txt")
+            r.Headers.TryAddWithoutValidation("Range", range) |> ignore
+            r.Headers.Add("Accept-Encoding", "gzip, br")
+            let response = client.Send r
+            let contentRange = if isNull response.Content.Headers.ContentRange then "" else response.Content.Headers.ContentRange.ToString()
+            int response.StatusCode, contentRange, String.concat "," response.Content.Headers.ContentEncoding, response.Content.ReadAsByteArrayAsync().Result
+
+        let part = ranged "bytes=1-2"
+        let unsatisfiable = ranged "bytes=100-"
+
         let secure (version: Version) (path: string) =
             use handler = new System.Net.Http.SocketsHttpHandler()
             handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
@@ -749,6 +760,11 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let _, _, headResponse = fileHead
         Assert.Equal((200, "", Nullable 22L), (status fileHead, body fileHead, headResponse.Content.Headers.ContentLength))
         Assert.Equal(404, status outside)
+        Assert.True(fileResponse.Content.Headers.LastModified.HasValue, "a file should have Last-Modified")
+        Assert.Equal<string seq>([ "bytes" ], fileResponse.Headers.GetValues "Accept-Ranges")
+        Assert.Equal((206, "bytes 1-2/22", "", "el"B), part)
+        let unsatisfiableStatus, unsatisfiableRange, _, _ = unsatisfiable
+        Assert.Equal((416, "bytes */22"), (unsatisfiableStatus, unsatisfiableRange))
         Assert.Equal((200, "Hei fra forg", Version(2, 0)), overHttp2)
         Assert.Equal((200, "Hello from a file ✓\n", Version(1, 1)), overHttp11)
         Assert.Equal(("gzip", "user 42"), (fst gzipped, Text.Encoding.UTF8.GetString(snd gzipped)))

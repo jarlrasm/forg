@@ -35,7 +35,7 @@ Http = module where [
     pure TextBufferClass.from :: TextBufferClass -> String -> Buffer;
     pure Buffer.get_length :: Buffer -> Int;
     pure NodeGlobal.get_JSON :: JsonObject;
-    pure JsonObject.parse :: JsonObject -> String -> ZlibOptions;
+    pure JsonObject.parse :: JsonObject -> String -> Options;
     ReflectObject.set :: ReflectObject -> SecureOptions -> String -> Bool -> Bool;
     pure NodeGlobal.get_process :: NodeProcess;
     pure NodeGlobal.get_Array :: ArrayClass;
@@ -58,7 +58,7 @@ Http = module where [
     NodeConsumers.buffer :: IncomingMessage -> Buffer
   ];
   import js "node:fs" as NodeFs where [
-    NodeFs.createReadStream :: String -> ReadStream
+    NodeFs.createReadStream :: String -> Options -> ReadStream
   ];
   import js "node:fs/promises" as NodeFiles where [
     NodeFiles.stat :: String -> Stats;
@@ -75,9 +75,9 @@ Http = module where [
   ];
   import js "node:zlib" as NodeZlib where [
     NodeZlib.gzipSync :: Buffer -> Buffer;
-    NodeZlib.brotliCompressSync :: Buffer -> ZlibOptions -> Buffer;
+    NodeZlib.brotliCompressSync :: Buffer -> Options -> Buffer;
     NodeZlib.createGzip :: ReadStream;
-    NodeZlib.createBrotliCompress :: ZlibOptions -> ReadStream;
+    NodeZlib.createBrotliCompress :: Options -> ReadStream;
     ReadStream.pipe :: ReadStream -> ServerResponse -> ServerResponse;
     ReadStream.write :: ReadStream -> Buffer -> Bool;
     ReadStream.flush :: ReadStream -> World;
@@ -279,10 +279,14 @@ Http = module where [
             produce (chunk -> ReadStream.write through (bufferOf chunk) (_ -> ReadStream.flush through))
               wait ReadStream.end through))) world
       ];
-      FromFile path -> NodeFs.createReadStream path (orEnd res (stream ->
-        compressor encoding (orEnd res (through ->
-          NodeStreams.pipeline stream through res (_ -> w -> w))))) world
+      FromFile path -> sendFile res encoding path (options "\{}") world;
+      FilePart path start length -> sendFile res encoding path (options "\{\"start\": {start}, \"end\": {start + length - 1}}") world
     ];
+
+  private sendFile res encoding::Maybe<String> path::String range world::World =
+    NodeFs.createReadStream path range (orEnd res (stream ->
+      compressor encoding (orEnd res (through ->
+        NodeStreams.pipeline stream through res (_ -> w -> w))))) world;
 
   private bufferOf data::Bytes = BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data);
 
@@ -301,7 +305,9 @@ Http = module where [
       Nothing -> PassThrough.new k world
     ];
 
-  private brotliOptions = JsonObject.parse NodeGlobal.get_JSON "\{\"params\": \{\"1\": 4}}";
+  private brotliOptions = options "\{\"params\": \{\"1\": 4}}";
+
+  private options json::String = JsonObject.parse NodeGlobal.get_JSON json;
 
   private orEnd res next r =
     match r [

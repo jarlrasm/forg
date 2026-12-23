@@ -50,7 +50,7 @@ Http = module where [
     HeaderDictionaryExtensions.Append;
     HttpResponseWritingExtensions.WriteAsync :: HttpResponse -> String -> CancellationToken -> World;
     HttpResponse.CompleteAsync;
-    SendFileResponseExtensions.SendFileAsync :: HttpResponse -> String -> CancellationToken -> World
+    SendFileResponseExtensions.SendFileAsync :: HttpResponse -> String -> Int -> Int -> CancellationToken -> World
   ];
   import dotnet "Microsoft.Extensions.Primitives" where [
     pure StringValues.ToString :: StringValues -> String;
@@ -123,9 +123,11 @@ Http = module where [
   fileStat path::String k world::World =
     FileInfo.new path (r ->
       match r [
-        Ok info -> if FileInfo.Exists info then k (Just ({ size = FileInfo.Length info, modified = DateTime.Ticks (FileInfo.LastWriteTimeUtc info) } :: FileStat)) else k Nothing;
+        Ok info -> if FileInfo.Exists info then k (Just ({ size = FileInfo.Length info, modified = unixMilliseconds (DateTime.Ticks (FileInfo.LastWriteTimeUtc info)) } :: FileStat)) else k Nothing;
         Err _ -> k Nothing
       ]) world;
+
+  private unixMilliseconds ticks::Int = quot (ticks - 621355968000000000) 10000;
 
   private orFail next r =
     match r [
@@ -226,6 +228,7 @@ Http = module where [
     match body [
       Empty -> -1;
       FromFile _ -> -1;
+      FilePart _ _ _ -> -1;
       Stream _ -> -1;
       Upgrade _ -> -1;
       Text s -> Encoding.GetByteCount Encoding.UTF8 s;
@@ -237,7 +240,12 @@ Http = module where [
       Empty -> world;
       Text s -> HttpResponseWritingExtensions.WriteAsync response s CancellationToken.None world;
       Bytes data -> Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList data) 0 (Bytes.length data) world;
-      FromFile path -> SendFileResponseExtensions.SendFileAsync response path CancellationToken.None world;
+      FromFile path -> FileInfo.new path (r ->
+        match r [
+          Ok info -> if FileInfo.Exists info then SendFileResponseExtensions.SendFileAsync response path 0 (FileInfo.Length info) CancellationToken.None else (w -> w);
+          Err _ -> w -> w
+        ]) world;
+      FilePart path start length -> SendFileResponseExtensions.SendFileAsync response path start length CancellationToken.None world;
       Stream produce -> produce (chunk ->
         Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList chunk) 0 (Bytes.length chunk)
           wait Stream.FlushAsync (HttpResponse.Body response)) world;

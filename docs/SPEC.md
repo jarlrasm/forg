@@ -2159,6 +2159,18 @@ Still different from §9.7 and §9.2:
   runtime loaded. `forgc` reads the metadata of `Forg.Runtime.dll` when a program imports that namespace: the file
   from `--runtime`, or the one next to `forgc` itself (`AppContext.BaseDirectory`), so `forgc check` needs no
   `--runtime`. On wasm `forgc` has no folder of its own, so it needs `--runtime` there.
+- **Ranges in `Http.Static`:** Only one range is served. A request with several ranges (`bytes=0-1,5-6`) gets the
+  whole file as 200, which RFC 9110 allows, so there is no `multipart/byteranges`. A range that cannot be parsed, or
+  another unit, also gives 200. The part is `Body | FilePart path start length`, a new constructor next to
+  `FromFile`. Neither `FilePart` nor a 206 is compressed; ASP.NET Core's `ResponseCompression` also leaves responses
+  with `Content-Range` alone.
+- **HTTP dates:** `Http.httpDate` writes IMF-fixdate from Unix milliseconds, and `Http.parseHttpDate` only reads
+  IMF-fixdate. The two obsolete forms (RFC 850 and asctime) give `Nothing`, so such an `If-Modified-Since` is ignored
+  and an `If-Range` with one never matches. Dates are compared to the second.
+- **`FileStat.modified`** is Unix milliseconds on both hosts. On .NET it was `DateTime.Ticks` before, so the ETags
+  of `Http.Static` changed once.
+- **One `SendFileAsync` overload:** An import has one member per name, so `dotnet.forg` imports only the overload
+  with `offset` and `count`. `FromFile` therefore reads the length of the file with `FileInfo` before it sends it.
 - **Node:** See "JS import, JSPI and Http on Node" below.
 
 ### JS import, JSPI and Http on Node (milestone 5)

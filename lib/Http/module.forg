@@ -1,7 +1,7 @@
 Http = module where [
   Header = type name::String, value::String;
 
-  Body = type | Empty | Text String | Bytes Bytes | FromFile String | Stream ((Bytes -> World -> World) -> World -> World) | Upgrade (Socket -> World -> World);
+  Body = type | Empty | Text String | Bytes Bytes | FromFile String | FilePart String Int Int | Stream ((Bytes -> World -> World) -> World -> World) | Upgrade (Socket -> World -> World);
 
   Message = type | TextMessage String | BinaryMessage Bytes;
 
@@ -79,8 +79,10 @@ Http = module where [
   encodingFor cfg::Config req::Request resp::Response =
     let usable = match cfg.tls [ NoTls -> cfg.compression; CertFile _ _ -> False ] in
     if usable == False || compressible resp == False then Nothing
+    else if resp.status == 206 then Nothing
     else match resp.body [
       Empty -> Nothing;
+      FilePart _ _ _ -> Nothing;
       _ -> acceptedEncoding req
     ];
 
@@ -150,6 +152,7 @@ Http = module where [
       Text s -> k [Bytes.fromList (utf8Bytes s)] world;
       Bytes data -> k [data] world;
       FromFile _ -> k [] world;
+      FilePart _ _ _ -> k [] world;
       Upgrade _ -> k [] world;
       Stream produce -> Ref.new [] (written -> produce (b -> Ref.modify written (xs -> xs ++ [b]) (_ -> w -> w)) wait Ref.read written k) world
     ];
@@ -411,6 +414,69 @@ Http = module where [
       [] -> [65533]
     ];
 
+  httpDate ms::Int =
+    let seconds = quot (if ms < 0 then 0 else ms) 1000 in
+    let days = quot seconds 86400 in
+    let ofDay = seconds - days * 86400 in
+    let date = civilFromDays days in
+    "{weekday days}, {twoDigits date.day} {monthName date.month} {date.year} "
+      ++ "{twoDigits (quot ofDay 3600)}:{twoDigits (quot ofDay 60 - quot ofDay 3600 * 60)}:{twoDigits (ofDay - quot ofDay 60 * 60)} GMT";
+
+  CivilDate = type year::Int, month::Int, day::Int;
+
+  private civilFromDays days::Int =
+    let z = days + 719468 in
+    let era = quot z 146097 in
+    let dayOfEra = z - era * 146097 in
+    let yearOfEra = quot (dayOfEra - quot dayOfEra 1460 + quot dayOfEra 36524 - quot dayOfEra 146096) 365 in
+    let dayOfYear = dayOfEra - (365 * yearOfEra + quot yearOfEra 4 - quot yearOfEra 100) in
+    let shiftedMonth = quot (5 * dayOfYear + 2) 153 in
+    let month = if shiftedMonth < 10 then shiftedMonth + 3 else shiftedMonth - 9 in
+    ({ year = yearOfEra + era * 400 + (if month <= 2 then 1 else 0), month = month, day = dayOfYear - quot (153 * shiftedMonth + 2) 5 + 1 } :: CivilDate);
+
+  private daysFromCivil date::CivilDate =
+    let year = if date.month <= 2 then date.year - 1 else date.year in
+    let era = quot year 400 in
+    let yearOfEra = year - era * 400 in
+    let dayOfYear = quot (153 * (if date.month > 2 then date.month - 3 else date.month + 9) + 2) 5 + date.day - 1 in
+    era * 146097 + yearOfEra * 365 + quot yearOfEra 4 - quot yearOfEra 100 + dayOfYear - 719468;
+
+  private weekdays = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+
+  private months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  private weekday days::Int = nameAt (days - quot days 7 * 7) weekdays;
+
+  private monthName month::Int = nameAt (month - 1) months;
+
+  private nameAt i::Int names::List<String> = match List.reverse (List.take (i + 1) names) [ [n, ..._] -> n; [] -> "" ];
+
+  private twoDigits n::Int = if n < 10 then "0{n}" else String.fromInt n;
+
+  parseHttpDate text::String =
+    match String.split " " (String.trim text) [
+      [name, day, month, year, time, "GMT"] ->
+        match ([digitsOf day, monthNumber month, digitsOf year] ++ List.map digitsOf (String.split ":" time)) [
+          [Just d, Just m, Just y, Just h, Just mi, Just s] ->
+            if String.length day == 2 && String.length year == 4 && String.endsWith "," name && d >= 1 && d <= 31 && h < 24 && mi < 60 && s < 61
+            then Just ((daysFromCivil ({ year = y, month = m, day = d } :: CivilDate) * 86400 + h * 3600 + mi * 60 + s) * 1000)
+            else Nothing;
+          _ -> Nothing
+        ];
+      _ -> Nothing
+    ];
+
+  wholeSeconds ms::Int = quot ms 1000 * 1000;
+
+  digitsOf text::String =
+    if text != "" && List.length (List.filter (c -> Char.isDigit c == False) (String.codePoints text)) == 0 then String.toInt text else Nothing;
+
+  private monthNumber name::String =
+    match List.filter (i -> nameAt (i - 1) months == name) (List.range 1 12) [
+      [i, ..._] -> Just i;
+      [] -> Nothing
+    ];
+
   entry name::String v::String = ({ name = name, value = v } :: Header);
 
   test "a body over the limit is refused" =
@@ -443,6 +509,18 @@ Http = module where [
     let on = { defaults | compression = True } in
     [encodingFor on req (text 200 "x"), encodingFor on req (bytes 200 (Bytes.fromList [1])), encodingFor defaults req (text 200 "x"), encodingFor { on | tls = certFile "c" "k" } req (text 200 "x")]
       == [Just "gzip", Nothing, Nothing, Nothing];
+
+  test "HTTP dates are written as IMF-fixdate" =
+    List.map httpDate [0, 784111777000, 1709251199999, 951868800000]
+      == ["Thu, 01 Jan 1970 00:00:00 GMT", "Sun, 06 Nov 1994 08:49:37 GMT", "Thu, 29 Feb 2024 23:59:59 GMT", "Wed, 01 Mar 2000 00:00:00 GMT"];
+
+  test "a written HTTP date is read back to the second" =
+    List.map (ms -> parseHttpDate (httpDate ms)) [0, 784111777000, 1709251199999, 951868800000]
+      == [Just 0, Just 784111777000, Just 1709251199000, Just 951868800000];
+
+  test "other date forms are not read" =
+    List.map parseHttpDate ["Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994", "Sun, 06 Nov 1994 08:49:37 UTC", "Sun, 06 Foo 1994 08:49:37 GMT"]
+      == [Nothing, Nothing, Nothing, Nothing];
 
   test "an event is written as server-sent events" =
     eventText { event "line 1\nline 2" | event = "note", id = "7" } == "event: note\nid: 7\ndata: line 1\ndata: line 2\n\n";
