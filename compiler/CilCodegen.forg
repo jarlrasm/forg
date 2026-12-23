@@ -807,16 +807,16 @@ CilCodegen = module where [
   private runJob job::Job =
     match job [
       LambdaJob owner row free param body ->
-        ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next countStep |> next (tail body) |> next (endMethod row "{owner}$l{row}" 145 lambdaSig);
+        ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next countStep |> next (tail body) |> next (endMethod row "{owner}$l{row}" 147 lambdaSig);
       ThunkJob owner row free body ->
-        ownedBy owner |> next (startMethod (thunkVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 145 thunkSig);
+        ownedBy owner |> next (startMethod (thunkVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 147 thunkSig);
       DirectJob owner row params body ->
         let vars = List.foldl (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc) Map.empty (Util.indexed params) in
         ownedBy owner |> next (startMethod vars) |> next countStep |> next (tail body)
-          |> next (endMethod row "{owner}$d{row}" 145 (staticSig [object] (List.repeat (List.length params) [object])));
+          |> next (endMethod row "{owner}$d{row}" 147 (staticSig [object] (List.repeat (List.length params) [object])));
       CurriedJob owner first direct arity i ->
         ownedBy owner |> next (startMethod Map.empty) |> next (curriedStep first direct arity i)
-          |> next (endMethod (first + i - 1) "{owner}$c{first + i - 1}" 145 lambdaSig)
+          |> next (endMethod (first + i - 1) "{owner}$c{first + i - 1}" 147 lambdaSig)
     ];
 
   private curriedStep first::Int direct::Int arity::Int i::Int =
@@ -877,7 +877,7 @@ CilCodegen = module where [
         startMethod Map.empty
           |> next (each (init -> init) chunk)
           |> next (emit Cil.Ret)
-          |> next (endMethod row "init{row}" 145 (staticSig [1] []))
+          |> next (endMethod row "init{row}" 147 (staticSig [1] []))
           |> next (initMethods rest (List.cons row acc)))
     ];
 
@@ -952,6 +952,10 @@ CilCodegen = module where [
 
   private table id::Int columns::List<Column> rows::List<List<Cell>> = ({ tableId = id, columns = columns, rows = rows } :: Pe.Table);
 
+  private perType = 50000;
+
+  private extraTypes s::Cg = Util.floorDiv (Util.max s.methodCount s.fieldCount - 1) perType;
+
   private mvid name::String = List.take 16 (Binary.utf8 name ++ List.repeat 16 0);
 
   private image name::String s::Cg =
@@ -962,10 +966,12 @@ CilCodegen = module where [
         table Pe.module_ [Pe.U16, Pe.StrIdx, Pe.GuidIdx, Pe.GuidIdx, Pe.GuidIdx] [[Pe.Num 0, Pe.Text (name ++ ".dll"), Pe.Guid (mvid name), Pe.Num 0, Pe.Num 0]],
         table Pe.typeRef [Pe.CodedIdx Pe.resolutionScope, Pe.StrIdx, Pe.StrIdx]
           (List.map (r -> match r [ TypeRefRow _ scope ns n -> [Pe.Num (Pe.coded Pe.resolutionScope Pe.assemblyRef scope), Pe.Text n, Pe.Text ns] ]) typeRefs),
-        table Pe.typeDef [Pe.U32, Pe.StrIdx, Pe.StrIdx, Pe.CodedIdx Pe.typeDefOrRef, Pe.TableIdx Pe.field, Pe.TableIdx Pe.methodDef] [
+        table Pe.typeDef [Pe.U32, Pe.StrIdx, Pe.StrIdx, Pe.CodedIdx Pe.typeDefOrRef, Pe.TableIdx Pe.field, Pe.TableIdx Pe.methodDef] ([
           [Pe.Num 0, Pe.Text "<Module>", Pe.Text "", Pe.Num 0, Pe.Num 1, Pe.Num 1],
           [Pe.Num 385, Pe.Text "ForgProgram", Pe.Text "", Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")), Pe.Num 1, Pe.Num 1]
-        ],
+        ] ++ List.map (i -> [Pe.Num 385, Pe.Text "ForgProgram{i}", Pe.Text "", Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")),
+            Pe.Num (Util.min (1 + perType * i) (s.fieldCount + 1)), Pe.Num (Util.min (1 + perType * i) (s.methodCount + 1))])
+          (List.range 1 (extraTypes s))),
         table Pe.field [Pe.U16, Pe.StrIdx, Pe.BlobIdx] (List.map (d::FieldDef -> [Pe.Num 22, Pe.Text d.fieldName, Pe.Blob (fieldSig d.fieldType)]) (List.reverse s.fieldDefs)),
         table Pe.methodDef [Pe.U32, Pe.U16, Pe.U16, Pe.StrIdx, Pe.BlobIdx, Pe.TableIdx Pe.param]
           (List.map (ip::Util.Pair<Int, MethodDef> -> [Pe.BodyRva ip.first, Pe.Num 0, Pe.Num ip.second.methodFlags, Pe.Text ip.second.methodName, Pe.Blob ip.second.methodSig, Pe.Num 1]) (Util.indexed methods)),

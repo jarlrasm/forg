@@ -1,0 +1,7 @@
+<body><div id="root"><div><button id="front">add</button><button id="reverse">reverse</button><button id="drop">drop</button><ul><li>a</li><li>b</li><li>c</li></ul></div></div></body> (14 new nodes)
+> click #front
+<body><div id="root"><div><button id="front">add</button><button id="reverse">reverse</button><button id="drop">drop</button><ul><li>item 1</li><li>a</li><li>b</li><li>c</li></ul></div></div></body> (2 new nodes)
+> click #reverse
+<body><div id="root"><div><button id="front">add</button><button id="reverse">reverse</button><button id="drop">drop</button><ul><li>c</li><li>b</li><li>a</li><li>item 1</li></ul></div></div></body> (0 new nodes, 3 moved)
+> click #drop
+<body><div id="root"><div><button id="front">add</button><button id="reverse">reverse</button><button id="drop">drop</button><ul><li>b</li><li>a</li><li>item 1</li></ul></div></div></body> (0 new nodes)

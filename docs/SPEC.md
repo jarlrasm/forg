@@ -1043,11 +1043,20 @@ main world::World =
 | `Html.attr` | `String -> String -> Attr<msg>`; `Html.id` and `Html.class` are short forms |
 | `Html.onClick` | `msg -> Attr<msg>` |
 | `Html.onInput` | `(String -> msg) -> Attr<msg>`, given the input's value |
+| `Html.onChange` | `(String -> msg) -> Attr<msg>`, given the value when it is committed (`change`) |
+| `Html.onKeyDown` | `(String -> msg) -> Attr<msg>`, given the key (`KeyboardEvent.key`, like `Enter`) |
+| `Html.onSubmit` | `msg -> Attr<msg>`; the page does not submit the form itself |
+| `Html.onFocus`, `Html.onBlur` | `msg -> Attr<msg>` |
+| `Html.onCheck` | `(Bool -> msg) -> Attr<msg>`, given whether a checkbox is checked (`change`) |
+| `Html.key` | `String -> Attr<msg>`: the element keeps its DOM node when its place among its siblings changes |
+
+The handlers after `Html.onInput` and `Html.key` only exist in `forgc` (see "The browser target in forgc" in §15).
 
 `List.scan f start xs` (core) is `start` followed by each step of `List.foldl`, lazily, so it works on endless lists.
 
-**Testing pages at compile time.** `simulate` takes user actions as its input lines: `click <selector>` and
-`input <selector> <text>`. The selector is a tag name, `#id` or `.class`, and the action goes to the first element in
+**Testing pages at compile time.** `simulate` takes user actions as its input lines: `click <selector>`,
+`input <selector> <text>`, `change <selector> <text>`, `keydown <selector> <key>`, `submit <selector>`,
+`focus <selector>`, `blur <selector>`, `check <selector>` and `uncheck <selector>`. The selector is a tag name, `#id` or `.class`, and the action goes to the first element in
 document order that matches and listens for the event. Each view becomes a `Render` event with its HTML (without
 handlers), and direct DOM effects become `Dom` events (`Dom.query` gives `Nothing` in a simulation):
 
@@ -1340,6 +1349,8 @@ Project = module where [
   packages. A file outside the folder does not.
 - `-I` and `--grammar` still work, and `--grammar` replaces the grammar in the project file.
 - `kind = Wrapper`, `native` and `git` are the error `NOT SUPPORTED YET`.
+- `compiler/` is a project itself (`compiler/Project.forg`, with `path "../lib"`), so `forgc check` and `forgc build` work in
+  that folder. The F# compiler does not read project files, so it still builds forgc with `-I lib`.
 - `compiler/Packages.forg` reads the project file. `Check.projectTarget` is the target it is checked for, where `main` can be a
   string and no effect that needs a host exists.
 
@@ -1979,10 +1990,11 @@ Still different from §9.7 and §9.2:
   `forgc core <file> [--strict]` print the program (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), and the tests
   compare them for all programs and for the compiler itself.
 - **The wasm backend (`compiler/Wasm.forg`, `WasmLib.forg`, `WasmRuntime.forg`, `WasmCodegen.forg`):**
-  - `forgc build <file> --target wasm [-o dir]` gives the same bytes as `forg build --target wasm --no-eval`.
-    `--no-eval` turns off partial evaluation in the F# compiler, since it does not exist in `forgc` yet.
-  - The runtime in `WasmRuntime.forg` was machine-translated from `Runtime.fs` and `Bignum.fs`. Strings and
-    function references are registered in the same order as in F#, so the indexes are the same.
+  - `forgc build <file> --target wasm [-o dir]` builds a WASI command, and `--target browser` a page (see "The
+    browser target in forgc").
+  - The runtime in `WasmRuntime.forg` was machine-translated from `Runtime.fs` and `Bignum.fs`. The two have grown
+    apart since then (`forgc` has the page runtime and the loop that returns to the page), so the bytes are no
+    longer the same as from `forg build --target wasm`.
   - The `-o` directory must already exist.
 - **Bootstrap on wasm:** `forgc`, compiled by itself to wasm and run on wasmtime, compiles itself to
   exactly the same bytes. The `Bootstrap` test checks the fixed point: stage 2 and stage 3 must be equal.
@@ -2317,19 +2329,61 @@ Still different from §9.7 and §9.2:
   The counter and todo apps were also checked by hand in a browser with `forg run --target browser`.
 
 ### Deviations for the browser
-- **JSPI:** `Time.sleep` needs a browser with JS promise integration (`WebAssembly.Suspending`). Without it the
-  program runs, and a `Time.sleep` stops it with an error on the console.
+- **JSPI in the F# compiler:** A page built by `forg` needs JS promise integration (`WebAssembly.Suspending`) for
+  `Time.sleep`. Without it the program runs, and a `Time.sleep` stops it with an error on the console. A page built
+  by `forgc` does not need it (see "The browser target in forgc").
 - **Messages from handlers are not graph nodes:** `step` and `dispatch` run directly from the event handler, not as
   nodes in the loop. They only evaluate views (pure code) and change the DOM, so they need nothing from the loop, and
   they run while `main` waits in `poll_oneoff`. Forcing the message list happens in pure code, which cannot be
   suspended (as for `Console.lines`), so the throw, `unwind` and retry stay. A view cannot start effects, so there is
   nothing yet that would need a handler to wake the loop.
-- **Few events:** Only `click` and `input` have handlers (`Html.onClick`, `Html.onInput`).
-- **Children by position:** There are no keys, so inserting at the front of a list changes every item after it.
+- **Few events in the F# compiler:** `forg` only has `Html.onClick` and `Html.onInput`; the other handlers are in
+  `forgc`.
+- **Children by position in the F# compiler:** `forg` has no keys, so inserting at the front of a list changes every
+  item after it. `forgc` has `Html.key`.
 - **Messages are kept** in the log until the message list has read them.
-- **forgc:** The self-hosted compiler knows the types of `Dom.*` and `Html.*` (from the generated prelude), but has no
-  browser target, and its evaluator does not run them, so compile-time tests of pages only run in the F# compiler. `ForgcErrors` leaves such tests out.
-  `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
+- `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
+
+### The browser target in forgc (milestone 6)
+The F# compiler is to be replaced by `forgc`, so the browser target goes on in `forgc`. The F# backend keeps the
+browser support described above.
+
+- **Compile-time tests:** The evaluator in `compiler/Eval.forg` runs `Dom.app`, `Dom.query`, `Node.setAttribute` and
+  `Html.*` the way `src/Forg.Runtime/Dom.cs` does, with the same `Render` and `Dom` events and the same error texts.
+  `ForgcErrors` checks `tests/errors/simulate-page-event.forg`, and `forgc eval --target browser` evaluates page code.
+- **`forgc build --target browser`** writes `<Name>.wasm`, `<Name>.mjs` and `index.html`, like `forg build --target
+  browser`. `compiler/WasmDom.forg` is the virtual DOM, the message log, `step`, `dispatch` and `unwind`, ported
+  from `src/Forg.Backend.Wasm/Dom.fs`, with the same value shapes and the same page functions. `WasmDom.pageRunner`
+  is the glue.
+- **One list of functions for both builds:** Function indexes come from the one list `WasmRuntime.allDeclarations`,
+  and imports must come first. The page functions (`query`, `create` …) are `PageDecl`s right after the WASI
+  imports. In a page they are imports from the module `dom`; in a WASI build they are functions that trap, which
+  are never called, because the type checker only allows `Dom.*` and `Html.*` in the browser. The DOM runtime is in
+  every build. `trackEval` is a global that is 1 only in a page; while it is set, forcing a thunk records it for
+  `unwind`.
+- **More events:** `Html.onChange`, `Html.onKeyDown`, `Html.onSubmit`, `Html.onFocus`, `Html.onBlur` and
+  `Html.onCheck` are `On` and `OnValue` attributes like the first two, and `Html.onCheck` is a new shape,
+  `OnChecked "check" f` (tag 3), whose function gets a `Bool`. The page listens for `change` for it, and the
+  event name `check` keeps it apart from an `Html.onChange` on the same element. The glue sends the value for
+  `input` and `change`, `"true"` or `"false"` for `check` and the key for `keydown`, and calls `preventDefault` for
+  `submit`. `tests/pages/form.forg` uses all of them, and `tests/pages/errors` has the error for an action
+  `simulate` does not know.
+- **Keys:** `Html.key k` is the attribute shape `Key k` (tag 4). It is not set on the DOM and not shown in `Render`.
+  When children are compared, a new child with a key takes the old child with the same key, wherever it is, and a
+  new child without a key takes the old child at the same place if that one has no key either. The old children
+  that were not taken are removed, and the others are patched. Then the children are put in order from the last
+  one to the first with the page function `place`, which only moves a node that is not already right before the
+  next one. Without keys this is the same as comparing by position. `tests/pages/keyed.forg` adds at the front,
+  reverses and drops, and `harness.mjs` prints how many nodes were moved.
+- **No JSPI:** In a page, `_start` only sets the loop up (`pageSetup`). The page then calls the export `forg_tick`:
+  it wakes the sleeping nodes whose time has come (`wakeDue`), runs nodes until the loop is idle (`drive`), and
+  returns the next deadline in nanoseconds, or -1 when `main` is done. The page calls it again with `setTimeout`.
+  The loop never blocks, so `poll_oneoff` is not needed, and sleeps overlap as on the other hosts. `step` and
+  `dispatch` run between ticks.
+- **Tests:** `ForgcBrowser` builds every page in `tests/browser`, the graph viewer and every program in
+  `tests/programs` with `forgc`, runs them in `tests/browser/harness.mjs` and compares them with the same golden
+  files as the F# compiler. Each one runs twice, the second time with `--no-jspi`, which removes
+  `WebAssembly.Suspending` and `WebAssembly.promising` before the page loads.
 
 The milestones:
 

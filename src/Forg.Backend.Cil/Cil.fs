@@ -160,13 +160,52 @@ type private Compiler(name: string) =
     let builtins = Dictionary<string, FieldBuilder>()
     let mutable methodCount = 0
     let mutable currentGlobal = ""
+    let extraHosts = List<TypeBuilder>()
+    let mutable hosted = 0
+
+    let methodHost () =
+        hosted <- hosted + 1
+        let index = (hosted - 1) / 50000
+
+        if index = 0 then
+            program
+        else
+            while extraHosts.Count < index do
+                extraHosts.Add(
+                    modul.DefineType(
+                        sprintf "ForgProgram%d" (extraHosts.Count + 1),
+                        TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed ||| TypeAttributes.Class
+                    )
+                )
+
+            extraHosts[index - 1]
+
+    let fieldHosts = List<TypeBuilder>()
+    let mutable fieldCount = 0
+
+    let fieldHost () =
+        fieldCount <- fieldCount + 1
+        let index = (fieldCount - 1) / 50000
+
+        if index = 0 then
+            program
+        else
+            while fieldHosts.Count < index do
+                fieldHosts.Add(
+                    modul.DefineType(
+                        sprintf "ForgData%d" (fieldHosts.Count + 1),
+                        TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed ||| TypeAttributes.Class
+                    )
+                )
+
+            fieldHosts[index - 1]
 
     let newMethod (prefix: string) (parameters: Type[]) =
         methodCount <- methodCount + 1
 
-        program.DefineMethod(
+        methodHost().DefineMethod(
             sprintf "%s_%s_%d" currentGlobal prefix methodCount,
-            MethodAttributes.Private ||| MethodAttributes.Static,
+            MethodAttributes.Assembly ||| MethodAttributes.Static,
             typeof<obj>,
             parameters
         )
@@ -179,7 +218,7 @@ type private Compiler(name: string) =
         match ints.TryGetValue i with
         | true, f -> f
         | _ ->
-            let f = program.DefineField(sprintf "I_%d" ints.Count, typeof<obj>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            let f = fieldHost().DefineField(sprintf "I_%d" ints.Count, typeof<obj>, FieldAttributes.Assembly ||| FieldAttributes.Static)
             ints[i] <- f
             f
 
@@ -188,7 +227,7 @@ type private Compiler(name: string) =
             match delegates.TryGetValue m with
             | true, (f, _) -> f
             | _ ->
-                let f = program.DefineField("D_" + m.Name, ctor.DeclaringType, FieldAttributes.Private ||| FieldAttributes.Static)
+                let f = fieldHost().DefineField("D_" + m.Name, ctor.DeclaringType, FieldAttributes.Assembly ||| FieldAttributes.Static)
                 delegates[m] <- (f, ctor)
                 f
 
@@ -212,7 +251,7 @@ type private Compiler(name: string) =
         match shapes.TryGetValue key with
         | true, f -> f
         | _ ->
-            let f = program.DefineField(sprintf "S_%d" shapes.Count, typeof<Shape>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            let f = fieldHost().DefineField(sprintf "S_%d" shapes.Count, typeof<Shape>, FieldAttributes.Assembly ||| FieldAttributes.Static)
             shapes[key] <- f
             f
 
@@ -221,7 +260,7 @@ type private Compiler(name: string) =
         | true, f -> f
         | _ ->
             shapeField key |> ignore
-            let f = program.DefineField(sprintf "C_%d" nullaries.Count, typeof<obj>, FieldAttributes.Private ||| FieldAttributes.Static ||| FieldAttributes.InitOnly)
+            let f = fieldHost().DefineField(sprintf "C_%d" nullaries.Count, typeof<obj>, FieldAttributes.Assembly ||| FieldAttributes.Static)
             nullaries[key] <- f
             f
 
@@ -230,7 +269,7 @@ type private Compiler(name: string) =
         | true, f -> f
         | _ ->
             let f =
-                program.DefineField("B_" + n.Replace(".", "_"), typeof<obj>, FieldAttributes.Private ||| FieldAttributes.Static)
+                fieldHost().DefineField("B_" + n.Replace(".", "_"), typeof<obj>, FieldAttributes.Assembly ||| FieldAttributes.Static)
 
             builtins[n] <- f
             f
@@ -871,14 +910,14 @@ type private Compiler(name: string) =
 
     member this.Compile(p: Program, outputPath: string) =
         for n, _ in p.Globals do
-            globals[n] <- program.DefineField("G_" + n, typeof<obj>, FieldAttributes.Public ||| FieldAttributes.Static)
+            globals[n] <- fieldHost().DefineField("G_" + n, typeof<obj>, FieldAttributes.Public ||| FieldAttributes.Static)
 
         for n, e in p.Globals do
             match lambdas e with
             | [], _ -> ()
             | ps, body ->
                 let m =
-                    program.DefineMethod(n + "_direct", MethodAttributes.Private ||| MethodAttributes.Static, typeof<obj>, Array.create ps.Length typeof<obj>)
+                    methodHost().DefineMethod(n + "_direct", MethodAttributes.Assembly ||| MethodAttributes.Static, typeof<obj>, Array.create ps.Length typeof<obj>)
 
                 directs[n] <- (m, ps, body)
 
@@ -993,6 +1032,12 @@ type private Compiler(name: string) =
                 None
 
         program.CreateType() |> ignore
+
+        for h in extraHosts do
+            h.CreateType() |> ignore
+
+        for h in fieldHosts do
+            h.CreateType() |> ignore
 
         if not p.Wit.Exports.IsEmpty then
             this.ExportClass(p).CreateType() |> ignore

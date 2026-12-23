@@ -1,0 +1,12 @@
+-- TEST CRASHED --------------------------- tests/pages/errors/unknown-event.forg
+
+The test "double-clicks the button" crashed:
+
+5│   test "double-clicks the button" = simulate ["dblclick button"] (Dom.app "#root" app) == []
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+simulate: I do not understand the page event "dblclick button". Use "click
+<selector>", "input <selector> <text>", "change <selector> <text>", "keydown
+<selector> <key>", "submit <selector>", "focus <selector>", "blur <selector>",
+"check <selector>" or "uncheck <selector>".
+
