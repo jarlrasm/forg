@@ -76,7 +76,7 @@ WasmLib = module where [
     StructT [Wasm.field (Wasm.refOf tImpl), Wasm.field I32, Wasm.field (Wasm.refOf tEnv)],
     ArrayT (Wasm.mutField I32),
     StructT [Wasm.field I32, Wasm.field (Wasm.refOf tLimbs)],
-    StructT [Wasm.mutField I32, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tNodeList), Wasm.field I32, Wasm.field (Wasm.refNull tEnv), Wasm.mutField a, Wasm.mutField I32, Wasm.mutField I64, Wasm.mutField (Wasm.refNull tCallInfo), Wasm.field I32, Wasm.field I32],
+    StructT [Wasm.mutField I32, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tNodeList), Wasm.field I32, Wasm.field (Wasm.refNull tEnv), Wasm.mutField a, Wasm.mutField I32, Wasm.mutField I64, Wasm.mutField (Wasm.refNull tCallInfo), Wasm.field I32, Wasm.field I32, Wasm.mutField I64, Wasm.mutField I64],
     StructT [Wasm.field (Wasm.refNull tNode), Wasm.mutField (Wasm.refNull tNodeList)],
     StructT [Wasm.field I32, Wasm.mutField a, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tCleanups), Wasm.mutField (Wasm.refNull tNode)],
     StructT [Wasm.field a, Wasm.field (Wasm.refNull tCleanups)],

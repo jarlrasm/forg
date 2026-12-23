@@ -675,7 +675,9 @@ WasmCodegen = module where [
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = Wasm.refNull WasmLib.tNode, globalMutable = True, init = [RefNull (Idx WasmLib.tNode)] } :: Wasm.Global),
-    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I64, globalMutable = True, init = [I64Const 0] } :: Wasm.Global),
+    ({ globalType = WasmLib.str, globalMutable = True, init = [RefNull (Idx tStr)] } :: Wasm.Global)
   ];
 
   private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);
@@ -684,17 +686,17 @@ WasmCodegen = module where [
 
   Host = type | Blocking | Page | Node;
 
-  compile p::Core.Program = compileWith False p;
+  compile p::Core.Program = compileWith "" p;
 
-  compileWith dumpGraph::Bool p::Core.Program = compileFor Blocking dumpGraph False Wit.noUsage p;
+  compileWith dumpGraph::String p::Core.Program = compileFor Blocking dumpGraph False Wit.noUsage p;
 
-  compilePage dumpGraph::Bool p::Core.Program = compileFor Page dumpGraph False Wit.noUsage p;
+  compilePage dumpGraph::String p::Core.Program = compileFor Page dumpGraph False Wit.noUsage p;
 
-  compileNode dumpGraph::Bool p::Core.Program = compileFor Node dumpGraph False Wit.noUsage p;
+  compileNode dumpGraph::String p::Core.Program = compileFor Node dumpGraph False Wit.noUsage p;
 
-  compileModule dumpGraph::Bool memoryImport::Bool wit::Wit.Usage p::Core.Program = compileFor Blocking dumpGraph memoryImport wit p;
+  compileModule dumpGraph::String memoryImport::Bool wit::Wit.Usage p::Core.Program = compileFor Blocking dumpGraph memoryImport wit p;
 
-  private compileFor host::Host dumpGraph::Bool memoryImport::Bool wit::Wit.Usage whole::Core.Program =
+  private compileFor host::Host dumpGraph::String memoryImport::Bool wit::Wit.Usage whole::Core.Program =
     let fromMain = Core.reachable "main" whole in
     let kept = List.foldl (e::Wit.Exported acc -> Set.union (Core.reachable e.exportedName whole) acc) fromMain wit.usageExports in
     let p = { whole | globals = List.filter (g::Core.Global -> Set.member g.globalName kept) whole.globals } in
@@ -729,7 +731,7 @@ WasmCodegen = module where [
   private resolveDef d::Def rest::List<Def> r::Resolved acc::List<Def> =
     match r.cg [ c -> resolveDefs rest c (List.cons { d | defBody = r.instrs } acc) ];
 
-  private finish host::Host dumpGraph::Bool memoryImport::Bool p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
+  private finish host::Host dumpGraph::String memoryImport::Bool p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
     let page = host == Page in
     let driven = host != Blocking in
     let runtimeDefs = resolveDefs (WasmRuntime.definitions ++ WasmDom.definitions) s1 [] in
@@ -751,17 +753,18 @@ WasmCodegen = module where [
                 ClosureInit index -> get |> andThen (s::Cg -> refFunc index |> map (r ->
                   [r, RefNull (Idx tEnv), StructNew tClosure, GlobalSet (Util.withDefault 0 (Map.get pi.first.globalName s.globalNames))]))
               ]) (Util.zip p.globals bodies)
-            |> andThen (globalInit -> newGlobal I32 [I32Const 0] |> andThen (initDone -> get |> andThen (s::Cg ->
+            |> andThen (globalInit -> (if String.endsWith ".json" dumpGraph then str dumpGraph else ret []) |> andThen (fileName -> newGlobal I32 [I32Const 0] |> andThen (initDone -> get |> andThen (s::Cg ->
               let initBody = [GlobalGet initDone, If NoResult [Return] [], I32Const 1, GlobalSet initDone]
                 ++ WasmRuntime.init ++ builtinInit ++ Util.concatMap (i -> i) (List.reverse s.constantInits) ++ globalInit
-                ++ (if dumpGraph then [I32Const 1, GlobalSet WasmRuntime.graphOn] else [])
+                ++ (if dumpGraph != "" then [I32Const 1, GlobalSet WasmRuntime.graphOn] else [])
+                ++ (if fileName == [] then [] else fileName ++ [GlobalSet WasmRuntime.graphFile, Call WasmRuntime.now, GlobalSet WasmRuntime.graphStart])
                 ++ (if driven then [I32Const 1, GlobalSet WasmRuntime.trackEval, I32Const 1, GlobalSet WasmRuntime.hostDriven] else []) in
               storeBody s.initFn (Util.pair [] initBody) |> next (ret (
                 [Call s.initFn] ++ (match Map.get "main" s.globalNames [
                   Just mainGlobal -> [GlobalGet mainGlobal, Call WasmRuntime.freshWorld, Call WasmRuntime.apply]
                     ++ (if driven then [Call WasmRuntime.pageSetup] else [Call WasmRuntime.runWorld, Call WasmRuntime.dumpGraph]);
                   Nothing -> []
-                ]))))))) in
+                ])))))))) in
     match run initCode s2 [
       Out code s3 ->
         let runtimeBodies = List.foldl (d::Def acc -> Map.insert d.defIndex d acc) Map.empty runtimeDefs.first in

@@ -2723,7 +2723,7 @@ JavaScript calls.
   read with `lib/Json`. The timeline has one row per node, sorted by start, with a bar placed with `style` (there is
   no SVG yet); the layers view puts each node one layer after its deepest dependency. Its pure parts have
   compile-time tests, and `tests/graph/viewer.events` drives it in the fake DOM of the browser tests.
-- **Not yet:** a static graph from the program without running it, drawn edges, and times on wasm. Only
+- **Not yet:** a static graph from the program without running it, and drawn edges. Only
   `main` writes the dump; a library called from C# or JavaScript does not.
 - **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.
 
@@ -2736,11 +2736,18 @@ JavaScript calls.
   that runs between the call and the new node can change the label. With the flag, `newNode` keeps a list of the
   nodes and `addDep` a list of the edges (before it skips a dependency that is done, so the edges are the same as on
   .NET). Joins and continuations get the call of their World. `graph.dump` writes the blocks.
+- **JSON with times:** `forgc build --target wasm --dump-graph=<file>.json` (also with `forgc run`, `--component` and
+  `--p3`) writes the graph in the JSON format of .NET to that file when `main` is done, instead of the text. With it, a
+  node has two more fields: the time it became ready to run (`enqueue`, when its dependencies are done) and the time it
+  completed or failed (`complete`, `failNode`), in nanoseconds since the program started, from `clock_time_get`.
+  They are written in milliseconds with three decimals; a node without a time has `null`. The file is written with
+  `File.writeText`, so the program needs the folder (`--dir .` on wasmtime). Without a file nothing is timed.
 - **Differences from .NET:** wasm also shows its continuation nodes and a last barrier for `main`, and lists the
-  dependencies of a barrier in another order. There are no times on wasm yet, and only `forgc` has the dump, not the
-  F# wasm backend.
+  dependencies of a barrier in another order. Only `forgc` has the dump, not the F# wasm backend.
 - **Tests:** `GraphParity` builds `parallel`, `barrier`, `wait` and `continuations` for .NET and for wasm, and checks
   that for every effect the effects it waits for (through barriers and joins) are the same on .NET, wasmtime and Node.
+  The JSON of `tests/programs/parallel` is checked on wasmtime and Node as on .NET: the sleeps overlap, last at least
+  400 ms, and the print starts after them.
 
 ### Packages from git, the lock file and signing (milestone 6)
 - **Sources:** `deps` takes `git "<address>" "<tag or commit>"` and `url "<address>" "<sha256>"` (a zip archive) next

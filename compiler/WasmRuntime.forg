@@ -26,7 +26,7 @@ WasmRuntime = module where [
   inEof = 6; acc = 7; accLen = 8; accStarted = 9; lineOut = 10; inBlocking = 11;
   readyHead = 12; readyTail = 13; waitHead = 14; waitTail = 15; sleeps = 16; epoch = 17; loopActive = 18; awaiting = 19; callCount = 20;
   graphOn = 21; nodeCount = 22; graphNodes = 23; graphEdges = 24;
-  evalStack = 25; evalDepth = 26; trackEval = 27; stepBase = 28; mainBarrier = 29; jsPending = 30; mainReported = 31; currentNode = 32; hostDriven = 33;
+  evalStack = 25; evalDepth = 26; trackEval = 27; stepBase = 28; mainBarrier = 29; jsPending = 30; mainReported = 31; currentNode = 32; hostDriven = 33; graphStart = 34; graphFile = 35;
 
   kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6; kCancel = 7; kTimeout = 8; kTimer = 9; kReadBytes = 10;
 
@@ -247,6 +247,10 @@ WasmRuntime = module where [
     fnDecl "dumpGraph" "graph.dump" [] [],
     fnDecl "nodeText" "graph.nodeText" [(refNull tNode)] [str],
     fnDecl "depsText" "graph.depsText" [I32] [str],
+    fnDecl "dumpJson" "graph.dumpJson" [] [],
+    fnDecl "depsJson" "graph.depsJson" [I32] [str],
+    fnDecl "msText" "graph.msText" [I64] [str],
+    fnDecl "jsonText" "graph.jsonText" [str] [str],
     fnDecl "nodeLabel" "graph.nodeLabel" [(refNull tNode)] [str],
     fnDecl "callText" "graph.callText" [(refNull tCallInfo)] [str],
     fnDecl "freshWorld" "freshWorld" [] [(refNull tWorld)],
@@ -489,6 +493,10 @@ WasmRuntime = module where [
   runWorld = fnIndex "runWorld";
   dumpGraph = fnIndex "dumpGraph";
   nodeText = fnIndex "nodeText";
+  dumpJson = fnIndex "dumpJson";
+  depsJson = fnIndex "depsJson";
+  msText = fnIndex "msText";
+  jsonText = fnIndex "jsonText";
   depsText = fnIndex "depsText";
   nodeLabel = fnIndex "nodeLabel";
   callText = fnIndex "callText";
@@ -676,8 +684,29 @@ WasmRuntime = module where [
 
   private appended text::String = [(Seq (strI text)), (Call concat2)];
 
+  private stamp field::Int = [(GlobalGet graphFile), RefIsNull, I32Eqz, (L 0), (nodeField field), (I64Const 0), I64LtS, I32And, (If NoResult [(L 0), (Call now), (GlobalGet graphStart), I64Sub, (StructSet tNode field)] [])];
+
+  private piece code::List<Instr> = code ++ [(L 5), (Call cons), (S 5)];
+
+  private text t::String = piece [(Seq (strI t))];
+
+  private jsonCallHeader =
+    [(L 6), (If NoResult (text ",") [])] ++ text "\n  \{\"id\": " ++ piece ([(L 0)] ++ number) ++ text ", \"label\": "
+      ++ piece [(L 3), (nodeField 8), (Call callText), (Call jsonText)] ++ text ", \"nodes\": [" ++ [(I32Const 1), (S 6)];
+
+  private jsonNode =
+    text "\n    \{\"id\": " ++ piece ([(L 3), (nodeField 9)] ++ number) ++ text ", \"label\": " ++ piece [(L 3), (Call nodeLabel), (Call jsonText)]
+      ++ text ", \"deps\": [" ++ piece [(L 3), (nodeField 9), (Call depsJson)] ++ text "], \"start\": "
+      ++ [(L 3), (nodeField 11), (S 7), (L 3), (nodeField 12), (S 8), (L 8), (I64Const 0), I64GeS, (L 7), (L 8), I64GtS, I32And, (If NoResult [(L 8), (S 7)] [])]
+      ++ piece [(L 7), (Call msText)] ++ text ", \"end\": " ++ piece [(L 8), (Call msText)] ++ text "}";
+
+  private put value::List<Instr> = [(L 3), (L 4)] ++ value ++ [(ArraySet tStr), (L 4), (I32Const 1), I32Add, (S 4)];
+
+  private hexDigit value::List<Instr> = value ++ [(S 6), (L 6), (I32Const 10), I32LtS, (If (Result I32) [(L 6), (I32Const 48), I32Add] [(L 6), (I32Const 87), I32Add])];
+
   definitions = [
     def dumpGraph [I32, (refNull tNodeList), (refNull tNodeList), (refNull tNode), I32] ([(GlobalGet graphOn), I32Eqz, (If NoResult [Return] []),
+      (GlobalGet graphFile), RefIsNull, I32Eqz, (If NoResult [(Call dumpJson), Return] []),
       (GlobalGet graphNodes), (S 2), (RefNull (Idx tNodeList)), (S 1)]
       ++ [forEach 2 ((item 2) ++ [(L 1), (StructNew tNodeList), (S 1)])]
       ++ [(I32Const 2), (Seq (strI "-- effect graph --\n")), (Call writeStr), (I32Const 1), (S 0)]
@@ -687,6 +716,37 @@ WasmRuntime = module where [
             [(L 4), I32Eqz, (If NoResult ([(I32Const 2), (Seq (strI "-- call #")), (L 0)] ++ number ++ [(Call concat2)] ++ appended " " ++ [(L 3), (nodeField 8), (Call callText), (Call concat2)] ++ appended " --\n" ++ [(Call writeStr), (I32Const 1), (S 4)]) [])]
             ++ [(I32Const 2), (L 3), (Call nodeText), (Call writeStr)]) [])])])]
         ++ [(L 0), (I32Const 1), I32Add, (S 0)])]),
+    def dumpJson [I32, (refNull tNodeList), (refNull tNodeList), (refNull tNode), I32, anyref, I32, I64, I64, anyref] ([(GlobalGet graphNodes), (S 2), (RefNull (Idx tNodeList)), (S 1)]
+      ++ [forEach 2 ((item 2) ++ [(L 1), (StructNew tNodeList), (S 1)])]
+      ++ [(Call nil), (S 5)] ++ text "\{\"calls\": [" ++ [(I32Const 0), (S 6), (I32Const 1), (S 0)]
+      ++ [whileLoop [(L 0), (GlobalGet callCount), I32LeS] ([(I32Const 0), (S 4), (L 1), (S 2)]
+        ++ [forEach 2 ((item 2) ++ [(S 3), (L 3), (nodeField 8), RefIsNull, (L 3), (nodeField 10), (I32Const codeStart), I32Eq, I32Or,
+          (If NoResult [] [(L 3), (nodeField 8), (StructGet tCallInfo 0), (L 0), I32Eq, (If NoResult (
+            [(L 4), I32Eqz, (If NoResult jsonCallHeader (text ","))] ++ jsonNode ++ [(L 4), (I32Const 1), I32Add, (S 4)]) [])])])]
+        ++ [(L 4), (If NoResult (text "\n  ]}") [])]
+        ++ [(L 0), (I32Const 1), I32Add, (S 0)])]
+      ++ text "\n]}\n"
+      ++ [(Call nil), (S 9), (whileLoop [(L 5), forceI, (Tee 5), tagOf0, tagOf1, (I32Const 1), I32Eq] [(L 5), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv), (L 9), (Call cons), (S 9), (L 5), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 5)])]
+      ++ [(GlobalGet graphFile), (Seq (strI "")), (L 9), (ArrayNewFixed tEnv 2), (Call (impl "String.join")), (Call writeFile)]),
+    def depsJson [(refNull tEdge), str, I32, str] ([(GlobalGet graphEdges), (S 1), (Seq (strI "")), (S 2), (I32Const 0), (S 3)]
+      ++ [whileLoop [(L 1), RefIsNull, I32Eqz] [(L 1), (StructGet tEdge 0), (L 0), I32Eq,
+        (If NoResult ([(L 1), (StructGet tEdge 1)] ++ number ++ [(S 4), (L 3),
+          (If NoResult ([(L 4)] ++ appended ", " ++ [(L 2), (Call concat2), (S 2)]) [(L 4), (S 2)]), (I32Const 1), (S 3)]) []),
+        (L 1), (StructGet tEdge 2), (S 1)]]
+      ++ [(L 2)]),
+    def msText [I64, I64] [(L 0), (I64Const 0), I64LtS, (If NoResult [(Seq (strI "null")), Return] []),
+      (L 0), (I64Const 1000), I64DivU, (S 1), (L 1), (I64Const 1000), I64RemU, (S 2),
+      (L 1), (I64Const 1000), I64DivU, (Call mkInt), (Call bigShow), (Seq (strI ".")), (Call concat2),
+      (L 2), (I64Const 100), I64LtS, (If (Result str) [(Seq (strI "0"))] [(Seq (strI ""))]), (Call concat2),
+      (L 2), (I64Const 10), I64LtS, (If (Result str) [(Seq (strI "0"))] [(Seq (strI ""))]), (Call concat2),
+      (L 2), (Call mkInt), (Call bigShow), (Call concat2)],
+    def jsonText [I32, I32, (refNull tStr), I32, I32, I32] ([(L 0), ArrayLen, (S 1), (L 1), (I32Const 6), I32Mul, (I32Const 2), I32Add, (ArrayNewDefault tStr), (S 3), (I32Const 0), (S 4)]
+      ++ put [(I32Const 34)] ++ [(I32Const 0), (S 2)]
+      ++ [whileLoop [(L 2), (L 1), I32LtS] ([(L 0), (L 2), (ArrayGetU tStr), (S 5), (L 5), (I32Const 34), I32Eq, (L 5), (I32Const 92), I32Eq, I32Or,
+        (If NoResult (put [(I32Const 92)] ++ put [(L 5)]) [(L 5), (I32Const 32), I32LtS,
+          (If NoResult (put [(I32Const 92)] ++ put [(I32Const 117)] ++ put [(I32Const 48)] ++ put [(I32Const 48)] ++ put (hexDigit [(L 5), (I32Const 4), I32ShrU]) ++ put (hexDigit [(L 5), (I32Const 15), I32And])) (put [(L 5)]))]),
+        (L 2), (I32Const 1), I32Add, (S 2)])]
+      ++ put [(I32Const 34)] ++ [(L 3), (I32Const 0), (L 4), (Call substr)]),
     def nodeText [] ([(Seq (strI "#")), (L 0), (nodeField 9)] ++ number ++ [(Call concat2)] ++ appended " " ++ [(L 0), (Call nodeLabel), (Call concat2), (L 0), (nodeField 9), (Call depsText), (Call concat2)] ++ appended "\n"),
     def depsText [(refNull tEdge), str, I32, str] ([(GlobalGet graphEdges), (S 1), (Seq (strI "")), (S 2), (I32Const 0), (S 3)]
       ++ [whileLoop [(L 1), RefIsNull, I32Eqz] [(L 1), (StructGet tEdge 0), (L 0), I32Eq,
@@ -755,7 +815,7 @@ WasmRuntime = module where [
     def thenOp [] ([(L 0), forceI, (S 0), (L 0), (RefTest (Idx tWorld)), (If (Result anyref) [(L 1), (L 0), (RefCast (Idx tWorld)), (Call worldBar), (Call apply)] [(RefFunc thenCode), (L 0), (L 1), (Call env2), (StructNew tClosure)])]),
     def thenCode [] [(L 0), (I32Const 1), (ArrayGet tEnv), (L 0), (I32Const 0), (ArrayGet tEnv), (L 1), (Call apply), (Call worldOf), (Call worldBar), (Call apply)],
     def newNode [(refNull tNode)] [(I32Const 0), (I32Const 0), (RefNull (Idx tNodeList)), (L 0), (I32Const 100), I32RemU, (L 1), (RefNull Any), (I32Const 0), (I64Const 0), (RefNull (Idx tCallInfo)),
-      (GlobalGet nodeCount), (I32Const 1), I32Add, (GlobalSet nodeCount), (GlobalGet nodeCount), (L 0), (I32Const 100), I32DivU, (StructNew tNode), (S 2),
+      (GlobalGet nodeCount), (I32Const 1), I32Add, (GlobalSet nodeCount), (GlobalGet nodeCount), (L 0), (I32Const 100), I32DivU, (I64Const (-1)), (I64Const (-1)), (StructNew tNode), (S 2),
       (GlobalGet graphOn), (If NoResult [(L 2), (GlobalGet graphNodes), (StructNew tNodeList), (GlobalSet graphNodes)] []), (L 2)],
     def newCall [] [(GlobalGet callCount), (I32Const 1), I32Add, (GlobalSet callCount), (GlobalGet callCount), (RefNull Any), (I32Const 0), (RefNull (Idx tCleanups)), (RefNull (Idx tNode)), (StructNew tCallInfo)],
     def callEnded [] [(L 0), (StructGet tCallInfo 4), RefIsNull, (If (Result I32) [(I32Const 0)] [(L 0), (StructGet tCallInfo 4), (StructGet tNode 0), (I32Const 2), I32GeS])],
@@ -768,9 +828,9 @@ WasmRuntime = module where [
       (GlobalGet graphOn), (L 1), (nodeField 10), (I32Const codeStart), I32Ne, I32And,
       (If NoResult [(L 0), (nodeField 9), (L 1), (nodeField 9), (GlobalGet graphEdges), (StructNew tEdge), (GlobalSet graphEdges)] []), (L 1), (nodeField 0), (I32Const 2), I32Eq, (If NoResult [Return] []), (L 1), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(L 0), (I32Const 3), (StructSet tNode 0), (L 0), (L 1), (nodeField 5), (StructSet tNode 5), Return] []), (L 0), (L 0), (nodeField 1), (I32Const 1), I32Add, (StructSet tNode 1), (L 1), (L 0), (L 1), (nodeField 2), (StructNew tNodeList), (StructSet tNode 2)],
     def arm [] ((readyIfFree 0) ++ [(If NoResult [(L 0), (nodeField 3), (I32Const kJoin), I32Eq, (If NoResult [(L 0), (RefNull Any), (Call complete)] [(L 0), (Call enqueue)])] [])]),
-    def complete [(refNull tNodeList), (refNull tNode)] ([(L 0), (I32Const 2), (StructSet tNode 0), (L 0), (L 1), (StructSet tNode 5), (L 0), (nodeField 2), (S 2), (L 0), (RefNull (Idx tNodeList)), (StructSet tNode 2), (forEach 2 ((item 2) ++ [(S 3), (L 3), (L 3), (nodeField 1), (I32Const 1), I32Sub, (StructSet tNode 1)] ++ (readyIfFree 3) ++ [(If NoResult [(L 3), (Call enqueue)] [])]))]),
+    def complete [(refNull tNodeList), (refNull tNode)] (stamp 12 ++ [(L 0), (I32Const 2), (StructSet tNode 0), (L 0), (L 1), (StructSet tNode 5), (L 0), (nodeField 2), (S 2), (L 0), (RefNull (Idx tNodeList)), (StructSet tNode 2), (forEach 2 ((item 2) ++ [(S 3), (L 3), (L 3), (nodeField 1), (I32Const 1), I32Sub, (StructSet tNode 1)] ++ (readyIfFree 3) ++ [(If NoResult [(L 3), (Call enqueue)] [])]))]),
     def release [] ([(L 0), (L 0), (nodeField 1), (I32Const 1), I32Sub, (StructSet tNode 1)] ++ (readyIfFree 0) ++ [(If NoResult [(L 0), (Call enqueue)] [])]),
-    def enqueue [(refNull tNodeList)] (queuePush readyHead readyTail),
+    def enqueue [(refNull tNodeList)] (stamp 11 ++ queuePush readyHead readyTail),
     def dequeue [(refNull tNodeList)] (queuePop readyHead readyTail),
     def waitPush [(refNull tNodeList)] (queuePush waitHead waitTail),
     def waitPop [(refNull tNodeList)] (queuePop waitHead waitTail),
@@ -813,10 +873,10 @@ WasmRuntime = module where [
       Unreachable],
     def wakeDue [I64, (refNull tNodeList), (refNull tNodeList)] [(GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(Call now), (S 0), (GlobalGet sleeps), (S 1), (RefNull (Idx tNodeList)), (S 2), (forEach 1 ((item 1) ++ [(Call deadlineOf), (L 0), I64LeS, (If NoResult ((item 1) ++ [(Call wake)]) ((item 1) ++ [(L 2), (StructNew tNodeList), (S 2)]))])), (L 2), (GlobalSet sleeps)] [])],
     def pageTick [] [(Call wakeDue), (Call drive)],
-    def failNode [(refNull tNodeList)] [(L 0), (nodeField 0), (I32Const 2), I32GeS, (If NoResult [Return] []),
+    def failNode [(refNull tNodeList)] ([(L 0), (nodeField 0), (I32Const 2), I32GeS, (If NoResult [Return] [])] ++ stamp 12 ++ [
       (L 0), (I32Const 3), (StructSet tNode 0), (L 0), (L 1), (StructSet tNode 5),
       (L 0), (nodeField 2), (S 2), (L 0), (RefNull (Idx tNodeList)), (StructSet tNode 2),
-      (forEach 2 ((item 2) ++ [(L 1), (Call failNode)]))],
+      (forEach 2 ((item 2) ++ [(L 1), (Call failNode)]))]),
     def (fnIndex "jsScratch") [I32] [(L 0), (I32Const (scratch + 65535)), I32Add, (I32Const 16), I32ShrU, (S 1),
       (L 1), MemorySize, I32GtU, (If NoResult [(L 1), MemorySize, I32Sub, MemoryGrow, Drop] []), (I32Const scratch)],
     def (fnIndex "jsStrOut") [(refNull tStr), I32] [(L 0), (Call strOf), (S 1), (L 1), ArrayLen, (Call (fnIndex "jsScratch")), Drop,

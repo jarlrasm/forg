@@ -124,6 +124,25 @@ let private run (dll: string) (work: string) (stdin: string option) (dumpGraph: 
     if dumpGraph then psi.Environment["FORG_DUMP_GRAPH"] <- "1"
     execute psi stdin
 
+let private checkGraphJson (output: string) (file: string) =
+    Assert.Equal("done\n", output.Replace("\r\n", "\n"))
+    let graph = Text.Json.JsonDocument.Parse(File.ReadAllText file).RootElement
+    let calls = graph.GetProperty("calls").EnumerateArray() |> List.ofSeq
+    Assert.Equal("main", calls.Head.GetProperty("label").GetString())
+    let nodes = calls.Head.GetProperty("nodes").EnumerateArray() |> List.ofSeq
+    let labelled (l: string) = nodes |> List.filter (fun n -> n.GetProperty("label").GetString() = l)
+    let sleeps = labelled "Time.sleep"
+    Assert.Equal(3, sleeps.Length)
+    let starts = sleeps |> List.map (fun n -> n.GetProperty("start").GetDouble())
+    let ends = sleeps |> List.map (fun n -> n.GetProperty("end").GetDouble())
+    Assert.True(List.max starts < List.min ends, sprintf "the sleeps did not overlap: starts %A, ends %A" starts ends)
+    Assert.All(sleeps, fun n -> Assert.True(n.GetProperty("end").GetDouble() - n.GetProperty("start").GetDouble() >= 400.0))
+    let print = (labelled "Console.print").Head
+    Assert.True(print.GetProperty("start").GetDouble() >= List.max ends)
+    Assert.All(nodes, fun n -> Assert.True(n.GetProperty("start").GetDouble() <= n.GetProperty("end").GetDouble()))
+    let ids = nodes |> List.map (fun n -> n.GetProperty("id").GetInt32()) |> Set.ofList
+    Assert.All(nodes, fun n -> Assert.All(n.GetProperty("deps").EnumerateArray(), fun d -> Assert.Contains(d.GetInt32(), ids)))
+
 type Programs() =
     static member Names = sources "programs"
 
@@ -174,23 +193,7 @@ type Programs() =
 
         // assert
         Assert.Equal(0, code)
-        Assert.Equal("done\n", output.Replace("\r\n", "\n"))
-        let graph = Text.Json.JsonDocument.Parse(File.ReadAllText file).RootElement
-        let calls = graph.GetProperty("calls").EnumerateArray() |> List.ofSeq
-        Assert.Equal("main", calls.Head.GetProperty("label").GetString())
-        let nodes = calls.Head.GetProperty("nodes").EnumerateArray() |> List.ofSeq
-        let labelled (l: string) = nodes |> List.filter (fun n -> n.GetProperty("label").GetString() = l)
-        let sleeps = labelled "Time.sleep"
-        Assert.Equal(3, sleeps.Length)
-        let starts = sleeps |> List.map (fun n -> n.GetProperty("start").GetDouble())
-        let ends = sleeps |> List.map (fun n -> n.GetProperty("end").GetDouble())
-        Assert.True(List.max starts < List.min ends, sprintf "the sleeps did not overlap: starts %A, ends %A" starts ends)
-        Assert.All(sleeps, fun n -> Assert.True(n.GetProperty("end").GetDouble() - n.GetProperty("start").GetDouble() >= 400.0))
-        let print = (labelled "Console.print").Head
-        Assert.True(print.GetProperty("start").GetDouble() >= List.max ends)
-        Assert.All(nodes, fun n -> Assert.True(n.GetProperty("start").GetDouble() <= n.GetProperty("end").GetDouble()))
-        let ids = nodes |> List.map (fun n -> n.GetProperty("id").GetInt32()) |> Set.ofList
-        Assert.All(nodes, fun n -> Assert.All(n.GetProperty("deps").EnumerateArray(), fun d -> Assert.Contains(d.GetInt32(), ids)))
+        checkGraphJson output file
 
     [<Fact>]
     member _.``each callback from the host gets its own call in the effect graph``() =
@@ -1795,6 +1798,28 @@ type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
             match onHost host with
             | Some order -> Assert.Equal<string list>(expected, order)
             | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+
+    [<Theory>]
+    [<InlineData("wasmtime")>]
+    [<InlineData("node")>]
+    member _.``the effect graph as JSON on wasm has the times of the nodes``(host: string) =
+        match findExe host with
+        | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+        | Some exe ->
+            // arrange
+            let work = workDir ("graph-json-" + host)
+            let file = Path.Combine(work, "graph.json")
+            let _, buildErr, buildCode, _ = (runForgcWith "dotnet" [ "build"; Path.GetFullPath "tests/programs/parallel.forg"; "-o"; Path.Combine(work, "wasm"); "--target"; "wasm"; "--dump-graph=graph.json" ]).Value
+            Assert.True((buildCode = 0), buildErr)
+            let wasm = Directory.GetFiles(Path.Combine(work, "wasm"), "*.wasm") |> Array.exactlyOne
+            let _, args = Driver.wasmCommand host wasm
+
+            // act
+            let printed, err, code, _ = runIn work exe args ""
+
+            // assert
+            Assert.True((code = 0), err)
+            checkGraphJson printed file
 
 type CustomSyntax() =
     static member Programs =
