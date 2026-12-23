@@ -1,0 +1,5 @@
+Greeter = module where [
+  platform = "llvm";
+
+  greet name::String world::World = Console.print (greeting name) world
+]

@@ -1,0 +1,10 @@
+-- NOT ON THIS TARGET ---------------------------- tests/errors/http-on-llvm.forg
+
+The library `Http` has no implementation for llvm:
+
+3│   import Http;
+     ^^^^^^^^^^^
+
+It supports: dotnet, and wasi on node.
+
+Hint: Build for a target it supports, or leave Http out of code meant for llvm.

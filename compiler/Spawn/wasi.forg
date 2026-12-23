@@ -1,0 +1,5 @@
+Spawn = module where [
+  available = False;
+
+  run program::String _ k = k (Err "{program} cannot be started from wasm.")
+]

@@ -218,7 +218,7 @@ let serve (dir: string) (port: int) =
 let wasmCommand (host: string) (wasm: string) : string * string list =
     match host with
     | "node" -> "node", [ "--no-warnings"; System.IO.Path.ChangeExtension(wasm, ".mjs") ]
-    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--dir"; "."; wasm ]
+    | _ -> "wasmtime", [ "run"; "-W"; "gc=y,function-references=y,tail-call=y,exceptions=y"; "--dir"; "."; wasm ]
 
 let runWasm (host: string) (wasm: string) =
     let exe, args = wasmCommand host wasm

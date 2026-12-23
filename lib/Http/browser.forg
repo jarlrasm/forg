@@ -1,0 +1,17 @@
+Http = module where [
+  import js "globalThis" as PageCrypto where [
+    pure PageCrypto.get_crypto :: PageRandom;
+    PageRandom.randomUUID :: PageRandom -> String
+  ];
+
+  serveWith cfg::Config handler::Handler world::World = Console.printError "Http.serveWith: a page cannot serve HTTP." world;
+
+  randomToken k world::World =
+    PageRandom.randomUUID PageCrypto.get_crypto (r ->
+      match r [
+        Ok uuid -> k (String.replace "-" "" uuid);
+        Err e -> Console.printError "Http.randomToken: {e}"
+      ]) world;
+
+  fileStat path::String k world::World = k Nothing world
+]

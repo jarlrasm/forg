@@ -5,8 +5,8 @@
 
 Forg is a lazy, purely functional language where all side effects are described as a graph built up in a
 value of type `World`. When an entrypoint returns a `World`, the graph runs with as much parallelism as the
-dependencies allow. The language has two backends, .NET and WebAssembly, and the targets `dotnet`, `wasi` and
-`browser` (§9.1).
+dependencies allow. The language has three backends, .NET, WebAssembly and LLVM, and the targets `dotnet`, `wasi`,
+`browser` and `llvm` (§9.1).
 
 ## Contents
 1. [Core principles](#1-core-principles)
@@ -174,6 +174,10 @@ up earlier.
 
 `!` never orders effects; `wait` does that (§5.4). `!` directly on a `World` or an effect is a compile error. A value
 whose type is still open, as in `id x = x!`, is evaluated.
+
+`!` is seldom needed against the stack. A long chain of pending values, such as a counter in a record that is updated
+lazily a million times, is computed without running out of stack on every target (§15, "Collapsing lazy chains"). `!`
+is still the way to keep such a chain from holding memory.
 
 ---
 
@@ -582,7 +586,11 @@ main world::World = Http.serve 8080 handle world;
   `Http.serve` is done, so `Http.serve 8080 handle wait Console.print "stopped"` prints when the server has stopped.
 - Middleware is `Handler -> Handler`. Values such as the logged-in user are passed on as typed arguments.
   The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README. Middleware
-  for CORS, security headers, logging, cookies, Bearer and Basic auth and rate limiting, and `Config.maxBodyBytes`,
+  for CORS, security headers, logging, cookies, Bearer and Basic auth, rate limiting and optional routing with
+  parameters, 405 and HEAD (`Http.Route`), urlencoded and multipart forms (`Http.Form`), sessions in a `Ref` (`Http.Sessions`), binary bodies
+  (`Http.readBytes`, `Body | Bytes`), static files (`Http.Static`), TLS with HTTP/2 (`Config.tls`), compression
+  (`Config.compression`), streaming and server-sent events (`Http.stream`, `Http.sse`),
+  WebSockets (`Http.webSocket`, `Http.WebSocket`), and `Config.maxBodyBytes`,
   are done (README, "Middleware and limits").
 
 ---
@@ -614,6 +622,7 @@ test "greets by name" =
 ```
 
 - A failing test is a compile error. If the test is a comparison (`a == b`), the error message shows both sides.
+- Tests can be next to the code or in test modules in the folders that `tests` in the project file names (§13.1).
 - `simulate :: List<String> -> (World -> World) -> List<Event>` runs an effect against a fake World and returns
   the effects as `Event` values: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
   `PrintError`, `WriteBytes` (path and number of bytes), `Exit`, `ListFiles` and `CreateFolder`. In a simulation, `Process.args` is
@@ -906,24 +915,31 @@ modules with `grammar syntax = syntax |> Do.notation` check in 1.2 s and 120 MB 
 ### 9.1 Standard library
 A shared standard library (`Console`, `File`, `Time`, `Random` …) with an implementation per target. Http is a
 library written in forg (§7.3, §9.6).
-The targets are `dotnet`, `wasi` (WASI command) and `browser` (wasm in a web page).
+The targets are `dotnet`, `wasi` (WASI command), `browser` (wasm in a web page) and `llvm` (a native program, §15 "LLVM backend").
 
 The built-in functions are split into two clear groups (`Prelude.core` and `Prelude.targetOnly`):
 
 - **The core exists on all targets:** all pure functions (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`,
   `simulate`, `simulateValue`),
-  `Ref.*`, `Call.*` (§5.8), `Time.sleep` (`setTimeout` in the browser), `Console.print` (`console.log` in the browser) and
+  `Ref.*`, `Call.*` (§5.8), `Time.sleep` (`setTimeout` in the browser), `Time.now` and `Time.monotonic`, `Console.print` (`console.log` in the browser) and
   `Console.printError` (stderr, `console.error` in the browser). `Float.toBytes` gives the eight bytes of a floating-point number, least significant
   first. A program that only uses the core runs everywhere.
+- **Clocks:** `Time.now :: (Int -> World -> World) -> World -> World` gives the wall clock in milliseconds since
+  1970-01-01 UTC, and `Time.monotonic` a clock in milliseconds that never goes back, for durations. On wasm they are
+  WASI `clock_time_get` with the realtime and the monotonic clock (`Date.now()` for the realtime clock in a page). In
+  a simulation both clocks start at 0 and move forward with each `Time.sleep`, so `simulate` and compile-time tests do
+  not depend on the time. The F# backend for wasm does not have them.
 - **Some targets:** Using one of these on a target that lacks it gives the error `NOT ON THIS TARGET`.
 
-| Built-in | dotnet | wasi | browser |
-|---|---|---|---|
-| `Console.readLine`, `Console.lines`, `Console.readBytes`, `Console.write` | ✓ | ✓ | – |
-| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – |
-| `Process.args`, `Process.exit` | ✓ | ✓ | – |
-| `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
-| `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ |
+| Built-in | dotnet | wasi | browser | llvm |
+|---|---|---|---|---|
+| `Console.readLine`, `Console.lines` | ✓ | ✓ | – | ✓ |
+| `Console.readBytes`, `Console.write` | ✓ | ✓ | – | – |
+| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – | ✓ |
+| `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
+| `Process.run` | ✓ | – | – | ✓ |
+| `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
+| `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `Console.readBytes n` gives the next `n` bytes of stdin, fewer at the end of the input and none after it. It reads
@@ -933,7 +949,9 @@ with a newline after each, and `write` gives a `Print` event. On wasm only `forg
 gives `NOT AVAILABLE ON WASM`.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
 `Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
-a `wait`. `Dom.*` and `Html.*` only exist in the browser (§9.4).
+a `wait`. `Process.run program args` starts a program, found on the `PATH`, with the same stdout and stderr, waits for
+it and gives `Ok` with its exit code, or `Err` when it cannot start. WASI preview 1 cannot start processes. In
+`simulate` it gives the event `RunProcess program args` and `Ok 0`. `Dom.*` and `Html.*` only exist in the browser (§9.4).
 
 `forg check --target <target>` checks for a target (the default is `dotnet`). `wasm` is the same target as `wasi`,
 and `forg build/run --target wasm` checks against it. `forg build --target browser` gives a page (§9.4).
@@ -963,6 +981,10 @@ HttpClient.GetStringAsync :: HttpClient -> String
 - `Task<T>` becomes a promise in the graph.
 - Exceptions become `Result<…, DotNetError>`, also for pure functions that can throw.
 - `null` becomes `Maybe`.
+- `byte[]` becomes `Bytes` as a parameter and as a result. The array is copied both ways, because .NET may change
+  an array and a forg value never changes. A member can still be declared with `List<Int>` instead (the form from
+  before `Bytes`), and then the bytes cross as a list. Inside a list (`byte[][]`) and in the parameters of a callback,
+  `byte[]` stays `List<Int>`. Only `forgc` has this; the F# compiler maps `byte[]` to `List<Int>`.
 - .NET interfaces and WIT interfaces become signatures. WIT `resource`s and .NET classes become modules with abstract
   types.
 - Forg modules can be exported with `export`.
@@ -989,7 +1011,8 @@ import js "node:http" as NodeHttp where [
   `Result<R, String>` to a continuation, and `pure` is a pure function. If JS throws, or a `Promise` is rejected, the
   effect gives `Err` with the message. An effect without a value that fails makes the branch fail.
 - At the boundary, `String`, `Int`, `Float` and `Bool` become `string`, `number`, `number` and `boolean`. `List`
-  becomes an array, `Maybe` becomes the value or `undefined`, and a JS type is passed as it is. (`Int` is `number`
+  becomes an array, `Maybe` becomes the value or `undefined`, `Bytes` becomes a `Uint8Array` (a copy; any
+  `ArrayBuffer` or typed array, such as a `Buffer`, comes back as `Bytes`), and a JS type is passed as it is. (`Int` is `number`
   here, not `bigint` as in §9.7, because JS APIs expect numbers.)
 - `"globalThis"` is the global object, for `setTimeout`, `Math` and the like.
 
@@ -1076,12 +1099,12 @@ main world::World =
 page's message list, which runs `effects` for it too. So a click can load data and show it when it comes:
 
 ```
-effects msg send = match msg [
-  Load -> Fetch.text "/data" (r -> send (Loaded r));
+effects client msg send = match msg [
+  Load -> Client.getText client "/data" (r -> send (Loaded r));
   _ -> (w -> w)
 ];
 
-main world::World = Dom.appWith "#root" app effects world;
+main world::World = Client.start Client.defaults (client -> Dom.appWith "#root" app (effects client)) world;
 ```
 
 `view` and `update` stay pure. In `simulate` the effects run in the simulated World, so their events are in the
@@ -1137,7 +1160,7 @@ lib/Http/
   supports. The error is on the `import` line in the file that uses the library, also when it is a dependency that
   lacks the target.
 - **Without `--host`** only `<target>.forg` is used. A host-specific file (`wasi.node.forg`) requires `--host`.
-- **Escape hatches:** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+- **Escape hatches:** A target file can have an extra submodule (such as `Http.serveOnDotnet`) with things only that host
   has. A program that uses it is locked to that target.
 
 ### 9.7 Calling forg from C# and JavaScript
@@ -1231,6 +1254,8 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 - **.NET:** Runs on the thread pool.
 - **Wasm:** Async first (asynchronous WASI and JS calls via JSPI and WASI 0.3), and wasm threads for CPU parallelism
   when the host supports it.
+- **LLVM:** A native program with a C runtime, Boehm GC and GMP. The graph runs on one thread, as on wasm, and waits
+  for timers and stdin with `poll`.
 - **Lazy values:** Thunks are memoized and thread-safe.
 
 ---
@@ -1344,7 +1369,7 @@ file as it is.
 
 ## 13. Projects and packages
 
-> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `grammar` and `forgc new`. Everything else is
+> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `mains`, `grammar`, `tests` and `forgc new`. Everything else is
 > design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
@@ -1358,6 +1383,7 @@ Project = module where [
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
   grammar = "src/Grammar.forg";
+  tests   = ["tests"];
   deps = [
     git  "github.com/jarl/forg-json" "v1.2.0",
     path "../forg-util",
@@ -1373,7 +1399,17 @@ Project = module where [
 - `name` is required. `kind` is `App` and `targets` is `[DotNet]` if they are left out.
 - An app needs `main`. A library needs `modules = ["Json"]` instead, the names of the modules that others can import. The rest
   of its modules are internal, and importing one from outside is the error `INTERNAL MODULE`.
-- `targets` uses the same targets as the compiler.
+- `targets` uses the same targets as the compiler: `DotNet`, `Wasi`, `Browser` and `Llvm`.
+- `mains` gives each target a program of its own, instead of one `main` for all of them:
+
+  ```
+  mains = [on DotNet "src/Server.forg", on Browser "src/Page.forg"];
+  ```
+
+  Without `targets`, the targets are those in `mains`. With `targets`, every target needs a program, and every program
+  a target (`NO MAIN FOR TARGET`, `MAIN NOT USED`). A target has one program (`TWO MAINS FOR TARGET`), and a project
+  has `main` or `mains`, not both (`TWO KINDS OF MAIN`). The programs can import the same modules, such as an `Api`
+  module with the types they send each other, and each module is checked for every target that uses it.
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
@@ -1381,11 +1417,34 @@ Project = module where [
   next to `Forg.Runtime.dll`, and `forgc` looks for them there, so a project does not have to know where forg is.
   `--lib <folder>` names another folder. If the folder is missing, the error is `PACKAGE NOT FOUND` with a hint
   about both.
+- `tests = ["tests"]` names folders of test modules. It is optional. Each `.forg` file directly in such a folder is
+  a test module: it is compiled with the program and its compile-time tests run (§8.2), but nothing imports it.
+  - The folders are not searched below that level, so a subfolder has to be listed too (`["tests", "tests/http"]`).
+    The files are read in the order of their names. A folder that does not exist is `FOLDER NOT FOUND`, and one
+    outside the project is `OUTSIDE THE PROJECT`.
+  - Test modules are only loaded when the whole project is checked, built or run: `forgc check`, `forgc build` and
+    `forgc run` without a file. `forgc check src/Other.forg`, the language server and the other commands leave them out.
+  - A test module belongs to the project, so it is read with the project's grammar, can import its `deps` and can import
+    the internal modules of a library. An import is looked for next to the test module, then in the folder of the
+    code (the folder of `main`, or of the target's program in `mains`, for an app; the project folder for a library), then in the packages.
+  - A test module is an ordinary module: it only sees the names that are not `private`, and its name must be
+    different from the other modules (`ShapesTests`). It can import the module with `main` (`import Main;`), whose
+    names are then written `Main.greeting`.
+  - `build` leaves the code of the test modules out of the program.
+  - Only the test folders of the project being compiled are used. Those of its packages are not.
+- `testsFor = [on DotNet "tests/server", on Browser "tests/page"]` names test folders for one target only, with the
+  same rules as `tests`. With `mains`, a test of the server can use `Http` and a test of the page `Dom`, which only
+  exist on their own targets, while `tests` holds the tests every target runs, such as those of a shared module. A
+  target in `testsFor` that is not in `targets` is `TESTS NOT USED`.
 
 **How `forgc` uses it:**
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
 - `forgc check` and `forgc build` need no file. They go through all of `targets`, and `--target` picks one of them. `build` puts
   each target in a folder of its own, like `out/dotnet`. For a library, `check` checks everything in `modules`.
+  With `mains`, each target is checked and built with its own program.
+- `forgc run` runs the first target that is not `Browser`. When the project has `mains` with a page and a program on
+  another target, `run` first builds the page into `out/browser`, so a server can serve it from there, and then runs
+  the other program. A project with only a page serves it, as before.
 - `forgc check src/Other.forg` in the folder also uses the project file, so a file is always read with the same grammar and
   packages. A file outside the folder does not.
 - `-I` and `--grammar` still work, and `--grammar` replaces the grammar in the project file.
@@ -1538,14 +1597,18 @@ forg why <package>                why the package is included, and whether it is
 | `console` (the default) | `DotNet`, `Wasi` | `main` prints a greeting, and a test of the greeting |
 | `server` | `DotNet` | `deps = [forgLib]`, a router for `Http.serve`, and tests through `Http.simulate` |
 | `browser` | `Browser` | a counter with `Dom.app`, and tests of `update` and of clicks through `simulate` |
+| `web` | `DotNet`, `Browser` | `mains` with a server and its page and a shared `Api` module; the server serves `out/browser` with `Http.Static` and a count through `HttpJson`, the page loads and changes it through `Http.ClientJson`; tests for both in `testsFor` |
 | `library` | `DotNet`, `Wasi`, `Browser` | `kind = Library` with one module, named after the project (`me/my-lib` gives `MyLib`) |
 
+- Every skeleton has `tests = ["tests"]` (§13.1), and its tests are in a test module: `tests/MainTests.forg`, or
+  `tests/MyLibTests.forg` for a library.
 - The skeletons are strings in `compiler/Skeletons.forg`, not files, so `forgc new` also works on wasm, where
   `forgc` only sees the folders it is given.
 - `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
   nothing is written.
-- A server and a page in one project is not a skeleton yet: `Http` has no binary bodies or static files to send the
-  page with, a page cannot call the server, and a project has one `main`.
+- In `web`, `Server.api` takes the handler for the other paths, so its tests pass one that answers 404, and
+  `main` passes `Static.files "out/browser"`. The page takes the `Client.HttpClient` the same way. A page gets no
+  first message, so `main` loads the count before it starts `Dom.appWith`.
 
 ### 13.10 Installing and updating forg
 forg itself is distributed like a signed package, so the same checks apply to it.
@@ -1588,11 +1651,8 @@ forg itself is distributed like a signed package, so the same checks apply to it
 - **Error recovery in the parser:** `forgc` recovers at top-level definitions and inside `match`, `where`,
   `module where` blocks and the blocks of custom syntax (§15, "Parser error recovery").
 - **Libraries:** versioning follows the packages (§13.6).
-- **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md). With
-  `wasmtime serve` the component exports `wasi:http/handler.handle`, and wasmtime makes a new instance for each request,
-  so a `Ref` made in `main` (a visit counter) is not shared between requests. `Http.serve` would then be an `export`
-  with state that lives only as long as one call, or the program keeps its state in the host. That has to be decided
-  before `lib/Http/wasi.wasmtime.forg` is written. It also needs `export module` in `forgc`.
+- **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
+- **LLVM:** Http, effects that run on several threads, and a way to call C (the counterpart of `import dotnet`).
 - **Sugar for continuations:** `do Eff [ … ]` in `lib/Do.forg` (§8.3) is the library version.
   `tests/syntax/server/http.forg` is `tests/servers/http.forg` written with it and answers the same requests. It
   removes the parentheses of nested `wait`s and the `(x -> …)` of each continuation, but a handler of one line gets
@@ -2177,10 +2237,19 @@ Still different from §9.7 and §9.2:
   - On .NET the value is the class `Bytes` in `Forg.Runtime`. On wasm and in the compile-time evaluator it is a
     constructor named `<bytes>`, which cannot be written in forg, around a byte array or a list.
   - A `Bytes` value does not become a constant at compile time. It is computed when the program runs.
+  - **Slicing and text:** `Bytes.slice :: Int -> Int -> Bytes -> Bytes` (start and end are clamped like
+    `String.slice`), `Bytes.concat :: List<Bytes> -> Bytes`, `Bytes.fromString :: String -> Bytes` (UTF-8),
+    `Bytes.toString :: Bytes -> Maybe<String>` (`Nothing` when the bytes are not valid UTF-8: overlong forms,
+    surrogates and code points above U+10FFFF are invalid) and `Bytes.toStringLossy :: Bytes -> String`, which
+    replaces each maximal invalid subsequence with U+FFFD, as .NET and the WHATWG decoder do. There is no
+    `Bytes.empty`, because a builtin is a function; `Bytes.fromList []` is the empty value. base64 and hex are not
+    builtins (see `lib/Crypto`).
 - **`File.readBytes`:** `String -> (Result<Bytes, String> -> World -> World) -> World -> World`, on `dotnet` and
   `wasi`. `forgc` uses it to copy the runtime and to read .NET metadata.
 - **The F# backend for wasm** does not have `Bytes` or `File.readBytes`. So it no longer builds `forgc`;
-  the tests build `forgc.wasm` with `forgc`.
+  the tests build `forgc.wasm` with `forgc`. Since `lib/Http` has binary bodies it does not build `lib/Http` for Node
+  either. Since `lib/Http` declares its `byte[]` members as `Bytes` (§9.2), the F# compiler no longer builds it on
+  .NET either, so the server tests only build with `forgc` (`ForgcServers`, on .NET and Node).
 - **Compile-time evaluation (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
   - A lazy interpreter for Core, built as an abstract machine (CEK) where the continuation is a list of frames. So
     recursion in the program does not use the stack of `forgc`.
@@ -2274,8 +2343,8 @@ Still different from §9.7 and §9.2:
   reason user code should not make `Request` literals.
 - **`Config`** also has `address` (default `0.0.0.0`). `HttpError` is `ReadError String | InvalidBody String`.
 - **500:** A handler that never responds gives 500 with the text "The handler did not respond.". A handler that
-  crashes before it responds gives 500 from ASP.NET with an empty body. If the server cannot start, the program
-  exits with code 1.
+  crashes before it responds gives 500 from ASP.NET with an empty body, and the server prints `forg: <message>`. If
+  the server cannot start, the program exits with code 1.
 - **Paths and query:** `req.path` is URL-decoded, including `%2F`. Kestrel decodes `%25` before the rest, so
   `%252F` also becomes `/`; the library does not see the raw path, because `IHttpRequestFeature.RawTarget` requires
   a generic method. In the query, `+` is a space. `Http.simulate` decodes the same way, and the tests check both.
@@ -2287,6 +2356,77 @@ Still different from §9.7 and §9.2:
   `list`, `andThen` and `map` for `FromJson` instances. `JsonError` is `SyntaxError String | Expected String Value |
   MissingField String`. Integers are written without decimals, and `NaN` and infinity become `null`. A surrogate
   without a partner in a `\u` escape becomes U+FFFD.
+- **Streams are effects, not lazy lists:** The roadmap had `Body = … | Stream (List<Bytes>)` (§7.1). A lazy list
+  can only be filled by pure code, or by a built-in that blocks inside pure code like `Console.lines`, and the chunks
+  of a stream or the messages of a WebSocket come from effects (timers, `Ref`s, the socket). Filling a list from
+  effects would need a new built-in in every runtime. So the body is `Stream ((Bytes -> World -> World) -> World ->
+  World)`: an effect that gets a `write` effect, and the response ends when that effect is done. WebSockets take the
+  same approach: `Body | Upgrade (Socket -> World -> World)`, where `Socket` has `receive`, `send` and `close` effects.
+- **`Forg.Runtime` has `WebSocketReceiver` and `WebSocketSender`** for ASP.NET Core, because `WebSocket.ReceiveAsync`
+  writes into a buffer that the caller owns, and forg copies a `byte[]` argument (§9.7), so the buffer would never
+  come back. Programs import them with `import dotnet "Forg.Runtime"`. The F# compiler finds them because it has the
+  runtime loaded. `forgc` reads the metadata of `Forg.Runtime.dll` when a program imports that namespace: the file
+  from `--runtime`, or the one next to `forgc` itself (`AppContext.BaseDirectory`), so `forgc check` needs no
+  `--runtime`. On wasm `forgc` has no folder of its own, so it needs `--runtime` there.
+- **`lib/Crypto`** has SHA-256, HMAC-SHA256, random bytes, RS256 and ES256 checks and PBKDF2 on .NET and Node, as
+  effects that give `Result` (see `lib/Crypto/README.md`). `Forg.Runtime` has `Signatures.VerifyRs256` and
+  `VerifyEs256`, because forg cannot fill `RSAParameters` or `ECParameters`. `Http.Auth` reads Basic credentials
+  with `Crypto.fromBase64`.
+- **`Http.Client`** (`lib/Http/Client/`) sends requests on .NET and Node and has `Client.fromHandler` for tests
+  (see the Http README). On .NET it goes through `HttpExchange` and `ClientResponse` in `Forg.Runtime`, so that forg
+  does not have to map `HttpRequestMessage`, `HttpHeaders` and `HttpContent`. The forg type is `HttpClient`, so the
+  helper hands out a `ClientHandle` instead of a .NET `HttpClient`.
+- **`lib/Jwt.forg`** checks JWS tokens (RFC 7515/7519): `Jwt.parseJwks`, `Jwt.decode`, `Jwt.verify checks keys
+  token` and `Jwt.checkClaims`. The allowed algorithms are always given (`Jwt.checks` allows RS256 and ES256), and
+  `alg: none` is never accepted. HS256 needs `secret` and compares with `Crypto.constantTimeEquals`. The key is
+  picked by `kid` and key type. `exp` is required; `exp`, `nbf`, `iss` and `aud` are checked against `now` (Unix
+  milliseconds) with a skew of 60 s. `Jwt.verifyWith` takes the signature check as an argument, for compile-time tests.
+- **`Http.Oidc`** (`lib/Http/Oidc.forg`) is pure forg on top of `Http.Client`, `Http.Cookies`, `Jwt` and `Crypto`
+  (see the Http README). It is tested at compile time with `Oidc.startWith` and a fake provider, and end to end by
+  `ForgcOidc`, where the C# test runs a provider on port 18769 that signs RS256 ID tokens and checks PKCE, and the
+  forg app (`tests/servers/oidc.forg`, port 18768) runs on .NET and Node.
+- **Fixed bug: request fields outlived their request on ASP.NET Core.** `toRequest` in `lib/Http/dotnet.forg` built
+  `query`, `headers` and `path` as lazy lists of .NET calls on the `HttpRequest`. A value made from them and kept
+  past the end of the request (in a `Ref`, say) failed when it was first needed in a later request, because the
+  `HttpContext` was gone by then. A `!` on the list did not help: it evaluates only the first cell. `toRequest` now
+  copies every name and value while the request runs (`settledTexts`, `settledEntries`), and `Http.Oidc` no longer
+  needs its own `!`. Node keeps its request objects, so it never showed there. `ForgcServers` keeps a query and a
+  header from one request and reads them in the next.
+- **Fixed bug: a crashing handler on .NET printed nothing.** `serveWith` removed every ASP.NET log provider, so the
+  exception Kestrel logs before it answers 500 went nowhere. `Forg.Runtime.CrashLog` now replaces them with one
+  provider that prints `forg: <message>` for each logged error with an exception, once per distinct message (a
+  failure reaches Kestrel once for every effect branch it ended). Node already printed the same line.
+- **Layer-3 hooks are functions, not a submodule:** the plan had `Http.Dotnet.serveWith hooks`, but a nested
+  module needs a signature, and neither a signature nor a record type in a target file can name a .NET type such
+  as `WebApplicationBuilder`. So `dotnet.forg` has `Http.serveOnDotnet onBuilder onApp` and `wasi.node.forg` has
+  `Http.serveOnNode onServer`, outside `HttpSig`. There is no subtyping between .NET types, so the app hook gets the
+  `IApplicationBuilder` that `UseWebSockets` gives back. A program's own `import dotnet` shares member names with
+  the library's: declaring `UseResponseCompression` with another type than `dotnet.forg` does is a type error.
+- **Field names of records should not repeat across modules:** inference picks a record type by its fields, so a
+  library record with a field like `body` or `send` makes `resp.body` ambiguous in every module that imports it
+  (`AMBIGUOUS RECORD`). `Http.Client`'s `ClientRequest` therefore has `verb`, `url`, `sentHeaders` and `payload`,
+  `HttpClient` has `exchange`, and `Jwt` uses `jwkId`, `publicKey`, `expectIssuer` and the like.
+- **JS import names are global to the program:** an alias (`NodeCrypto`) and an opaque type (`Hash`) declared in
+  one module are the same name in every other module, and one module's member types replace another's. So each
+  library's target file uses its own prefix (`CryptoNode`, `CryptoHash`).
+- **Ranges in `Http.Static`:** Only one range is served. A request with several ranges (`bytes=0-1,5-6`) gets the
+  whole file as 200, which RFC 9110 allows, so there is no `multipart/byteranges`. A range that cannot be parsed, or
+  another unit, also gives 200. The part is `Body | FilePart path start length`, a new constructor next to
+  `FromFile`. Neither `FilePart` nor a 206 is compressed; ASP.NET Core's `ResponseCompression` also leaves responses
+  with `Content-Range` alone.
+- **`Forg.Runtime` has `ResponseCompressionSetup.Add services enableForHttps`** for `Config.compressionOverTls` on
+  ASP.NET Core. `EnableForHttps` can only be set in an options callback, and a forg `Action<T>` callback runs as its
+  own call that the host does not wait for (§9.2), so the helper calls `AddResponseCompression` with the callback
+  itself. `Forg.Runtime` has a `FrameworkReference` to `Microsoft.AspNetCore.App` for it. Compression over TLS is
+  opt-in because of BREACH; `encodingFor` allows it only when both `compression` and `compressionOverTls` are on,
+  so Node follows the same rule.
+- **HTTP dates:** `Http.httpDate` writes IMF-fixdate from Unix milliseconds, and `Http.parseHttpDate` only reads
+  IMF-fixdate. The two obsolete forms (RFC 850 and asctime) give `Nothing`, so such an `If-Modified-Since` is ignored
+  and an `If-Range` with one never matches. Dates are compared to the second.
+- **`FileStat.modified`** is Unix milliseconds on both hosts. On .NET it was `DateTime.Ticks` before, so the ETags
+  of `Http.Static` changed once.
+- **One `SendFileAsync` overload:** An import has one member per name, so `dotnet.forg` imports only the overload
+  with `offset` and `count`. `FromFile` therefore reads the length of the file with `FileInfo` before it sends it.
 - **Node:** See "JS import, JSPI and Http on Node" below.
 
 ### JS import, JSPI and Http on Node (milestone 5)
@@ -2556,7 +2696,9 @@ The milestones:
   cleanup that answers 503, and a link from the host's signal to `Call.cancel` (`HttpContext.RequestAborted` with
   `CancellationToken.Register` on ASP.NET Core, the `close` event of the response on Node). On ASP.NET Core,
   shutdown is the host's own, with `UseShutdownTimeout`. On Node, SIGTERM and SIGINT call `server.close()`, and
-  `closeAllConnections()` after `shutdownTimeout`.
+  `closeAllConnections()` after `shutdownTimeout`. The HTTP/2 server of `Config.tls` has no `closeAllConnections`, so
+  it keeps its TLS sockets (`secureConnection`) in a `Ref` and calls `destroy()` on each one instead. A socket is
+  used rather than the `session` event because HTTP/1.1 connections (`allowHTTP1`) have no HTTP/2 session.
 - **Tests:** `tests/programs/timeouts` (all targets and `forgc`), the graph and kept-World tests in `Programs`, and
   `tests/servers/http.forg` with a timed out request, an aborted request and a shutdown while a request is running,
   on ASP.NET Core and on Node.
@@ -2606,6 +2748,39 @@ JavaScript calls.
   serves with `HttpListener` through `import dotnet`, and `wasi.forg` says that `run` only works when forgc runs on
   .NET. `lib/Http` is not used here, since its bodies are text and a page needs to send `.wasm` files.
 - **Tests:** `ForgcRun` checks the arguments and the exit code of a program, and that a page is served.
+
+### `lib/HttpClient` (milestone 6)
+`lib/HttpClient` is an HTTP client for pages, .NET and Node, written in forg on top of JS import and .NET import (§9.2). Its API is in
+[lib/HttpClient/README.md](../lib/HttpClient/README.md).
+
+- **Target files:** `module.forg` has the types, the signature `HttpClientSig` and everything pure. Only `send` is
+  per target: `browser.forg` and `wasi.node.forg` call `fetch` (the same code), and `dotnet.forg` uses
+  `System.Net.Http.HttpClient`. There is nothing for wasmtime.
+- **The same requests on every host:** `sentHeaders` in `module.forg` adds `Content-Type: text/plain; charset=utf-8`
+  to a request with a body and no content type. On .NET the content type goes on the `StringContent` through
+  `MediaTypeHeaderValue.Parse`, so .NET does not add a charset of its own, and the other headers go on the request with
+  `TryAddWithoutValidation`.
+- **The status on .NET:** forg cannot turn the enum `HttpStatusCode` into an `Int`, so `send` reads
+  `HttpStatusCode.ToString "D"`, which is the number as text.
+- **No object literals in forg:** The second argument of `fetch` is built with `Object.fromEntries` from a list of
+  pairs, and the headers are put on it with `Reflect.set` as a list of pairs, which `fetch` takes as `HeadersInit`.
+  A GET or HEAD gets no `body` entry, because `fetch` refuses a body on them even when it is empty.
+- **The client is a value:** `Client` is the type of `send`. Code that fetches takes a `Client`, so compile-time
+  tests can pass `HttpClient.fake`, which answers with a pure function. `fetch` cannot run in `simulate`.
+- **Tests:** `tests/pages/httpclient.forg` clicks through a GET, a 404 and a POST with a header. `harness.mjs` answers
+  `fetch` for paths that start with `/` and prints each request, and passes other URLs to Node's own `fetch`.
+  `lib/HttpClient/module.forg` and `lib/HttpClientJson.forg` have compile-time tests with `HttpClient.fake`.
+  `ForgcClients` builds `tests/clients/httpclient.forg` for .NET and for Node, runs it against an echo server in the
+  test (`HttpListener`), and both must print `tests/clients/httpclient.out`: GET, POST with UTF-8 and a header, PUT
+  with its own content type, 404, a refused connection and JSON.
+- **Merged into `Http.Client` (milestone 7):** `lib/HttpClient` and `Http.Client` did the same job, so `lib/HttpClient`
+  and `lib/HttpClientJson.forg` are gone. `Http.Client` took over `fake`, `request`, `expectText` with `BadStatus`,
+  `describe`, the default text content type and the browser, and `Http.ClientJson` took over the JSON layer.
+  `NetworkError` is `ConnectError`, and `HttpClient.send` is a client from `Client.start`. For the browser, `lib/Http`
+  got `browser.forg` (the pure part, no server) and `Http.Client` got its own `browser.forg` with `fetch`, which always
+  follows redirects. URLs may start with `/` for pages. `harness.mjs` decodes a `Uint8Array` body before it prints
+  the request. The program in `tests/clients/httpclient.forg` is now `Fetcher`, since a module named `Client` hides
+  the library's.
 
 ### Formatter (milestone 6)
 - **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that
@@ -2833,3 +3008,137 @@ JavaScript calls.
   when the program runs; folding it at compile time would need its value back as a constant, and is not done.
 - **Tests:** `CompiledTests`: the tests of `tests/programs/dotnet.forg` pass, a failing one shows both sides, and on
   wasmtime they are not run.
+
+### Dead code removal (milestone 6)
+- `forgc build` gives every backend only the top-level definitions that `main` reaches (`Core.withoutDeadCode`,
+  through `Core.reachable`), from all modules of the program: the file, its imports and the libraries. The wasm
+  backend did this on its own before; now it happens once in `Forgc.emitFor`, so .NET, wasm and pages all get it.
+- **When:** After partial evaluation, so a definition that became a constant no longer keeps the definitions it was
+  computed from. `forgc check`, `forgc core`, the compile-time tests and `Syntax.expand` still see every definition,
+  and a module without `main` is still `NO MAIN`.
+- **Why:** Most of a library is not used by a given program. On .NET `Barrier` goes from 37 888 to 4 096 bytes and
+  `Calculator` from 105 984 to 53 760.
+- **Not yet:** Unused `let` bindings and branches inside a definition stay, and so do unused parts of the wasm runtime.
+- **Tests:** `tests/programs/deadcode` has an unused definition with a .NET import. It builds and runs on .NET,
+  wasmtime and Node, and its .NET assembly has no trace of the unused definition.
+
+### Test folders (milestone 6)
+- `tests = ["tests"]` in `Project.forg` (§13.1). `Packages.open` lists the folders of the root project only, and
+  `Forgc.runTargets` puts the files in `Workspace.testFiles` for a whole-project `check` or `build`, together with
+  `Workspace.codeFolder`.
+- `Modules.loadProgramRoot` visits the test files after the root, as if each were imported under the name of its file.
+  `places` also looks in `codeFolder` for an import from a test file.
+- A test module can import the root module. The root's names have no module prefix in the program, so in a module
+  that imports the root, the renamer drops the root's prefix from qualified names (`Main.greeting` becomes
+  `greeting`). The root itself is left alone, so a root called `Process` can still use `Process.args`.
+- `build` leaves the test modules out through the dead code removal: `main` does not reach them.
+- Every skeleton of `forgc new` has `tests = ["tests"]`, and its tests moved from the main module to a test module in
+  `tests/`.
+- `forgc run` without a file runs the test folders too, since it builds the program. With `mains`, the folder of the
+  code is the folder of the target's program.
+- **Tests:** `tests/projects/shapes/tests` (internal modules, the grammar and a package), `tests/projects/shop/tests`
+  (the main module; the test folder of the `shapes` package does not run), a build without the test code, and
+  `tests/projects/errors/` with `tests-folder-missing`, `tests-outside`, `tests-private` and `failing-test`.
+
+### LLVM backend (milestone 7)
+- `forgc build <file> --target llvm --runtime <forg_runtime.c>` writes `<Module>.ll` (textual LLVM IR) and the runtime
+  `forg_runtime.c` to the out folder, and links them with clang into the program `<Module>`:
+  `clang -O2 <Module>.ll forg_runtime.c -lgc -lgmp -lm -lpthread`. It tries `clang`, then `clang-21` down to `clang-18`.
+  `--emit-ll` stops before linking. forgc on wasmtime cannot start clang, so it prints the command instead; forgc built
+  with `--target wasm --host node` starts it through `node:child_process` and links. Without
+  clang the message says what to install: clang, libgc and libgmp (on Ubuntu `clang-21 libgc-dev libgmp-dev`).
+- **Code generator** (`compiler/LlvmCodegen.forg`): it reads the same `Core.Program` as the wasm backend and follows its
+  structure: a worklist of lambdas, thunks, direct functions and curried steps, closure conversion with
+  `Strictness.freeVars`, and the cases of a `match` as tests in order. It only compiles the globals that `main` reaches.
+  The Unicode tables of `compiler/UnicodeTables.forg` go into the module as constants.
+- **Values** are pointers. An `Int` that fits in 63 bits and a `Bool` are tagged in the pointer (lowest bit 1 for an
+  `Int`, `010` for a `Bool`); everything else is an object with a kind in its first word. Closures and thunks keep their
+  free variables in the object. Literal strings, floats, constructors without fields, closures without free variables
+  and the globals are constants in the module, so they cost nothing at run time.
+- **Tail calls:** every forg function uses the `tailcc` convention, and calls in tail position are `tail call`, which
+  LLVM guarantees for `tailcc` even when the two functions take a different number of arguments. A call through a
+  closure has one signature, `(closure, argument)`. The C runtime calls forg code through small functions in the module
+  (`forg_apply`, `forg_enter`), and forg code calls a closure made in C through `forg_ccode` and `forg_cthunk`.
+- **Runtime** (`src/Forg.Runtime.Llvm/forg_runtime.c`): C with Boehm GC (conservative, so it needs no help from the
+  generated code), GMP for big integers (with its memory in the GC heap), thunks, show, equality, lazy lists, the built-in
+  functions and the World graph. The graph and the scheduler are those of the wasm runtime: one thread, nodes that run
+  when their dependencies are done, and `poll` for timers and stdin. The program runs on a thread with a 1 GB stack.
+  `Int` follows .NET (division truncates, results are as small as possible); `Int.toFloat` and `String.toFloat` round
+  correctly; `show` on a `Float` is the shortest form that reads back, with .NET's notation.
+- **`--dump-graph`** prints the effect graph in the same text as on wasm.
+- **Target files:** a library can have `llvm.forg`. `compiler/Stdio`, `compiler/Loader` and `compiler/Spawn` have one, so
+  forgc builds itself as a native program. That forgc checks `compiler/Forgc.forg` in about 12 s with a peak of
+  1.7 GB, against 21 s and 1.1 GB on .NET (December 2026). The memory is higher because the collector does not move
+  objects.
+- **`Process.run`** (dotnet and llvm, §9.1) starts a program. forgc uses it for clang through `compiler/Spawn`, and
+  programs use it through `lib/Command`.
+- **Starting programs on Node:** `compiler/Spawn` and `lib/Command` have a `wasi.node.forg` that uses `import js`:
+  `child_process.spawn` with `stdio: "inherit"`, so the child writes straight to the same stdout and stderr, and then
+  `events.once(child, "exit")` for the exit code. A program that cannot start gives `Err` with Node's message (`spawn x
+  ENOENT`), and one stopped by a signal gives `Err` too. forgc on Node only reaches files below the folder it runs in
+  (the `.mjs` opens `.`), like forgc on wasmtime with `--dir .`.
+- **Tests:** `ForgcProcessesOnNode` runs `tests/programs/command.forg` on Node, and builds forgc for Node, which then
+  builds and links `tests/programs/barrier.forg` with clang.
+- **Tests:** `ForgcPrograms` runs every golden program natively too (a `<name>.llvm.out` replaces `<name>.out`).
+  `GraphParity` compares the order of the effects with .NET, and `Bootstrap` checks that the native forgc gives the
+  same `Forgc.ll` as forgc on .NET. They are skipped when clang is not installed.
+
+### Deviations on LLVM
+- **Not available:** `import dotnet`, `import js`, `import wit`, `Compiled.call`, the DOM, and `simulate` and
+  `simulateValue` when the program runs (compile-time tests with `simulate` work, as on wasm). `Http` has no `llvm`
+  file yet.
+- **Continuations start when the result is there**, as on wasm.
+- **One thread:** effects overlap while they wait (sleeps, stdin), but CPU work does not run in parallel.
+- **Only forgc** has the backend; the F# compiler says that the llvm target is only built by forgc.
+
+### Collapsing lazy chains (milestone 7)
+A value updated lazily at every step builds one pending computation per step, as in
+`{ s | total = mix s.total x }` in a fold: each new `total` holds the record of the step before, whose `total` is
+pending too. Forcing the last one used to recurse once per step and ran out of stack: after a few thousand steps on
+wasmtime, and after about a million on .NET. Two mechanisms now handle it, without changing what a program computes.
+
+- **Cheap values are computed at once** (`compiler/CilCodegen.forg`, `WasmCodegen.forg`, `LlvmCodegen.forg`): where
+  the code generator would make a thunk for `+`, `-`, `*`, `==`, `!=`, `<`, `<=`, `>` or `>=` whose two sides are a
+  variable, a literal or a field of a variable, it first looks at the sides when the program runs. If both are already
+  evaluated numbers, strings or booleans, the result is computed right there and no thunk is made. Otherwise the thunk
+  is made as before. `/` and `%` are not included, so an error such as division by zero never shows up earlier than
+  before. Structured values are not compared early either.
+  - Runtime helpers: `Prims.AddIfReady` … `GeIfReady` and `FieldIfReady` on .NET, `settled` and `fieldIfReady` on wasm,
+    `forg_settled` and `forg_field_if_ready` on LLVM.
+  - A lazy record counter `{ s | count = s.count + 1 }` over a million steps went from a stack overflow (5.4 s and
+    610 MB until the crash on .NET) to 0.5 s and 200 MB, and runs on wasmtime and Node too.
+- **Deep forcing restarts closer to the top** (`Thunk` in `src/Forg.Runtime/Values.cs`, `thunkEval`, `thunkRun` and
+  `thunkCatching` in `compiler/WasmRuntime.forg`, `forg_force` in `src/Forg.Runtime.Llvm/forg_runtime.c`):
+  - Each thread counts how many thunks it is evaluating inside each other. When a thunk would start at depth 10 000
+    (1 000 on wasm, whose stack is small), the evaluation stops and unwinds to the thunk at nine tenths of that depth
+    (9 000, or 900 on wasm). Every thunk on the way goes back to not evaluated, as after any interrupted evaluation. On
+    .NET the evaluation also stops when the stack is nearly full.
+  - The catching thunk then evaluates the thunk where it stopped, from its own, shallower place. That one may stop again
+    further down, and so on, until the bottom of the chain is reached. Then each value is computed on the way back, and
+    finally the catching thunk runs its own code again, which now finds the deep value ready.
+  - Nothing is computed that the program did not need: the thunk where it stopped was about to be evaluated anyway. So
+    errors and infinite loops show up exactly where they did before. The code of the thunks in the last tenth before the
+    limit runs again after a restart, so a long chain costs about one tenth more.
+  - The catcher sits near the limit, not at the top, because the outermost thunk is often the code that builds the
+    chain (the `foldl`). Restarting there would build a new chain each time. Near the limit, little code runs twice. A
+    thunk at depth 0 also catches, for threads with a small stack on .NET.
+  - **Effects:** a restart is only allowed when no effect node was made, no simulated event was recorded and no .NET
+    method was called since the attempt started, since these would happen again. Otherwise evaluation goes deeper as
+    before.
+  - **Limits:** a thunk that stops more than four times, which happens when its own code builds a new chain each time,
+    runs once more with restarts off, as before this change. More than 100 000 waiting thunks give the error "This value
+    is nested too deeply to compute (probably an infinite loop)."
+    - **Why:** with only the catching thunk limited (to 100 times), a thunk deeper down that built its own chain made
+      `forgc.wasm` restart 1.2 million times in a minute while building itself.
+  - On .NET a `catch` block runs while the frames of the exception are still on the stack, so the restart happens after
+    the `catch`, and a thunk resets itself in a `finally` rather than with `catch` and rethrow, which made each restart
+    quadratic in the depth. On wasm the restart is the exception tag 0 (`throw` and `try_table`); wasmtime now runs with
+    `-W …,exceptions=y`. On LLVM it is `setjmp`/`longjmp` with a list of the thunks being evaluated.
+- **Test:** `tests/programs/chains.forg` (input 300 000) runs a lazy record counter, a record field updated through a
+  function, a pair rebuilt in a lazy argument and a chain carried across effects, and never forces a field whose value
+  loops forever. It gives the same output on .NET, wasmtime, Node and LLVM. Before, it ran out of stack on wasmtime and
+  Node.
+- **Measured** (December 2026, a million steps of `{ s | total = mix s.total x }`): .NET 2.0 s and 335 MB (stack overflow
+  before), wasmtime 1.3 s, Node 1.0 s, LLVM 0.5 s and 260 MB. forgc building itself on .NET takes the same time as before
+  (21.6–22.2 s against 21.8–22.9 s, Release runtime). `forgc.wasm` building itself on wasmtime restarts about 24 000
+  times and takes 45–52 s against 47–50 s before, with the same peak memory.

@@ -520,10 +520,27 @@ type CallbackRule() =
         // assert
         Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
 
+let private selfSignedCertificate () =
+    let dir = workDir "http-tls"
+    use key = Security.Cryptography.RSA.Create 2048
+    let request = Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost", key, Security.Cryptography.HashAlgorithmName.SHA256, Security.Cryptography.RSASignaturePadding.Pkcs1)
+    let names = Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder()
+    names.AddDnsName "localhost"
+    request.CertificateExtensions.Add(names.Build())
+    use certificate = request.CreateSelfSigned(DateTimeOffset.Now.AddDays -1.0, DateTimeOffset.Now.AddDays 1.0)
+    let certPath, keyPath = Path.Combine(dir, "cert.pem"), Path.Combine(dir, "key.pem")
+    File.WriteAllText(certPath, certificate.ExportCertificatePem())
+    File.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem())
+    certPath, keyPath
+
 let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
     // arrange
+    let certPath, keyPath = selfSignedCertificate ()
+
     let startInfo () =
         let psi = limit (serverProcess ())
+        psi.ArgumentList.Add certPath
+        psi.ArgumentList.Add keyPath
         psi.UseShellExecute <- false
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
@@ -534,6 +551,9 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
     let printed = Collections.Generic.List<string * TimeSpan>()
     server.OutputDataReceived.Add(fun e -> if not (isNull e.Data) then lock printed (fun () -> printed.Add((e.Data.Trim(), clock.Elapsed))))
     server.BeginOutputReadLine()
+    let errors = Collections.Generic.List<string>()
+    server.ErrorDataReceived.Add(fun e -> if not (isNull e.Data) then lock errors (fun () -> errors.Add(e.Data.Trim())))
+    server.BeginErrorReadLine()
 
     try
         use client = new System.Net.Http.HttpClient()
@@ -558,6 +578,7 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let user = get "/users/42"
         let query = get "/query?a=1&b=x%20y"
         let decoded = [ "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c"; "/query?q=a+b&r=%2B&s=x%2Fy" ] |> List.map get
+        let sessions = [ get "/session"; get "/session" ]
 
         let header =
             let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
@@ -569,6 +590,10 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             r.Content <- new System.Net.Http.StringContent("hæ 😀")
             send r
 
+        let proxied = get "/proxy"
+        let proxiedHeader = get "/proxy-header"
+        let refused = get "/refused"
+
         let json (text: string) =
             let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/double")
             r.Content <- new System.Net.Http.StringContent(text)
@@ -579,12 +604,136 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             r.Content <- new System.Net.Http.StringContent(String.replicate 2000 "x")
             send r
 
+        let reversed =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/reverse")
+            r.Content <- new System.Net.Http.ByteArrayContent([| 0uy; 1uy; 128uy; 255uy; 0xC3uy |])
+            let response = client.Send r
+            int response.StatusCode, response.Content.ReadAsByteArrayAsync().Result, response.Content.Headers.ContentType.MediaType
+
+        let file = get "/static/hello.txt"
+        let _, _, fileResponse = file
+        let notModified =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/static/hello.txt")
+            r.Headers.TryAddWithoutValidation("If-None-Match", fileResponse.Headers.ETag.Tag) |> ignore
+            send r
+        let binaryFile = client.GetByteArrayAsync(url "/static/data.bin").Result
+        let fileHead = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, url "/static/hello.txt"))
+        let outside = get "/static/..%2Fhttp.forg"
+
+        let ranged (range: string) =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/static/hello.txt")
+            r.Headers.TryAddWithoutValidation("Range", range) |> ignore
+            r.Headers.Add("Accept-Encoding", "gzip, br")
+            let response = client.Send r
+            let contentRange = if isNull response.Content.Headers.ContentRange then "" else response.Content.Headers.ContentRange.ToString()
+            int response.StatusCode, contentRange, String.concat "," response.Content.Headers.ContentEncoding, response.Content.ReadAsByteArrayAsync().Result
+
+        let part = ranged "bytes=1-2"
+        let unsatisfiable = ranged "bytes=100-"
+
+        let secure (version: Version) (path: string) =
+            use handler = new System.Net.Http.SocketsHttpHandler()
+            handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            use tlsClient = new System.Net.Http.HttpClient(handler)
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://localhost:18767" + path)
+            r.Version <- version
+            r.VersionPolicy <- System.Net.Http.HttpVersionPolicy.RequestVersionExact
+            let response = tlsClient.SendAsync(r).Result
+            int response.StatusCode, response.Content.ReadAsStringAsync().Result, response.Version
+
+        let overHttp2 = secure (Version(2, 0)) "/"
+        let overHttp11 = secure (Version(1, 1)) "/static/hello.txt"
+
+        let decompressed (response: System.Net.Http.HttpResponseMessage) =
+            let raw = response.Content.ReadAsStream()
+            use decoded =
+                match Seq.tryHead response.Content.Headers.ContentEncoding with
+                | Some "gzip" -> new IO.Compression.GZipStream(raw, IO.Compression.CompressionMode.Decompress) :> Stream
+                | Some "br" -> new IO.Compression.BrotliStream(raw, IO.Compression.CompressionMode.Decompress) :> Stream
+                | _ -> raw
+            use copy = new MemoryStream()
+            decoded.CopyTo copy
+            String.concat "," response.Content.Headers.ContentEncoding, copy.ToArray()
+
+        let compressed (encoding: string) (path: string) =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path)
+            r.Headers.Add("Accept-Encoding", encoding)
+            decompressed (client.Send r)
+
+        let compressedOverTls =
+            use handler = new System.Net.Http.SocketsHttpHandler()
+            handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            use tlsClient = new System.Net.Http.HttpClient(handler)
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://localhost:18767/static/hello.txt")
+            r.Headers.Add("Accept-Encoding", "br")
+            decompressed (tlsClient.Send r)
+
+        let gzipped = compressed "gzip" "/users/42"
+        let brotli = compressed "gzip, br" "/static/hello.txt"
+        let binaryUncompressed = compressed "gzip, br" "/static/data.bin"
+
+        let events =
+            let started = Stopwatch.StartNew()
+            use response = client.GetAsync(url "/events", System.Net.Http.HttpCompletionOption.ResponseHeadersRead).Result
+            use reader = new StreamReader(response.Content.ReadAsStream())
+            let first = reader.ReadLine()
+            let firstAt = started.ElapsedMilliseconds
+            let rest = reader.ReadToEnd()
+            response.Content.Headers.ContentType.MediaType, first, firstAt, rest, started.ElapsedMilliseconds
+
+        let counted = compressed "gzip" "/count"
+
+        let webSocket =
+            use socket = new System.Net.WebSockets.ClientWebSocket()
+            socket.ConnectAsync(Uri "ws://localhost:18766/ws", Threading.CancellationToken.None).Wait()
+            let buffer = Array.zeroCreate<byte> 4096
+
+            let receive () =
+                let result = socket.ReceiveAsync(ArraySegment buffer, Threading.CancellationToken.None).Result
+                result.MessageType, Array.sub buffer 0 result.Count
+
+            let sendText (text: string) =
+                socket.SendAsync(ArraySegment(Text.Encoding.UTF8.GetBytes text), System.Net.WebSockets.WebSocketMessageType.Text, true, Threading.CancellationToken.None).Wait()
+
+            sendText "hæ"
+            let text = receive ()
+            let long = String.replicate 300 "x"
+            sendText long
+            let longEcho = receive ()
+            socket.SendAsync(ArraySegment [| 1uy; 2uy; 255uy |], System.Net.WebSockets.WebSocketMessageType.Binary, true, Threading.CancellationToken.None).Wait()
+            let binary = receive ()
+            sendText "bye"
+            let closing, _ = receive ()
+            let textType, textBytes = text
+            let _, longBytes = longEcho
+            textType, Text.Encoding.UTF8.GetString textBytes, Text.Encoding.UTF8.GetString longBytes = "echo: " + long, binary, closing
+
+        let secureWebSocket =
+            use socket = new System.Net.WebSockets.ClientWebSocket()
+            socket.Options.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            socket.ConnectAsync(Uri "wss://localhost:18767/ws", Threading.CancellationToken.None).Wait()
+            let buffer = Array.zeroCreate<byte> 4096
+            let send (data: byte[]) kind = socket.SendAsync(ArraySegment data, kind, true, Threading.CancellationToken.None).Wait()
+            send (Text.Encoding.UTF8.GetBytes "tls") System.Net.WebSockets.WebSocketMessageType.Text
+            send [| 7uy; 8uy |] System.Net.WebSockets.WebSocketMessageType.Binary
+            send (Text.Encoding.UTF8.GetBytes "bye") System.Net.WebSockets.WebSocketMessageType.Text
+            [ for _ in 1..3 ->
+                let result = socket.ReceiveAsync(ArraySegment buffer, Threading.CancellationToken.None).Result
+                result.MessageType, Array.sub buffer 0 result.Count ]
+
+        let notUpgraded = get "/ws"
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
         let silent = get "/silent"
         let crash = get "/crash"
         let afterCrash = get "/"
+        let keep =
+            use request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/keep?a=1&b=2")
+            request.Headers.Add("X-Name", "later")
+            send request
+        let kept = get "/kept"
 
         let second =
             use p = Process.Start(startInfo ())
@@ -631,8 +780,49 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal("a=1,b=x y", body query)
         Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
         Assert.Equal("Ada", body header)
+        Assert.Equal<string list>([ "session 1, id of 32"; "session 2, id of 32" ], sessions |> List.map body)
+        let _, _, firstSession = sessions.Head
+        Assert.Matches("^session=[0-9a-f]{32}; Path=/; HttpOnly; SameSite=Lax$", Seq.exactlyOne (firstSession.Headers.GetValues "Set-Cookie"))
         Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
+        Assert.Equal((200, "proxied 200: echo: via the client"), (status proxied, body proxied))
+        Assert.Equal((200, "header client, type Just \"text/plain; charset=utf-8\""), (status proxiedHeader, body proxiedHeader))
+        Assert.Equal((502, "connect error"), (status refused, body refused))
         Assert.Equal((413, "The body is larger than 1000 bytes."), (status tooLarge, body tooLarge))
+        Assert.Equal((200, [| 0xC3uy; 255uy; 128uy; 1uy; 0uy |], "application/octet-stream"), reversed)
+        Assert.Equal((200, "Hello from a file ✓\n"), (status file, body file))
+        Assert.Equal("text/plain", fileResponse.Content.Headers.ContentType.MediaType)
+        Assert.Equal(Nullable 22L, fileResponse.Content.Headers.ContentLength)
+        Assert.Equal(304, status notModified)
+        Assert.Equal<byte[]>([| 0uy; 255uy; 16uy; 128uy |], binaryFile)
+        let _, _, headResponse = fileHead
+        Assert.Equal((200, "", Nullable 22L), (status fileHead, body fileHead, headResponse.Content.Headers.ContentLength))
+        Assert.Equal(404, status outside)
+        Assert.True(fileResponse.Content.Headers.LastModified.HasValue, "a file should have Last-Modified")
+        Assert.Equal<string seq>([ "bytes" ], fileResponse.Headers.GetValues "Accept-Ranges")
+        Assert.Equal((206, "bytes 1-2/22", "", "el"B), part)
+        let unsatisfiableStatus, unsatisfiableRange, _, _ = unsatisfiable
+        Assert.Equal((416, "bytes */22"), (unsatisfiableStatus, unsatisfiableRange))
+        Assert.Equal((200, "Hei fra forg", Version(2, 0)), overHttp2)
+        Assert.Equal((200, "Hello from a file ✓\n", Version(1, 1)), overHttp11)
+        Assert.Equal(("gzip", "user 42"), (fst gzipped, Text.Encoding.UTF8.GetString(snd gzipped)))
+        Assert.Equal(("br", "Hello from a file ✓\n"), (fst brotli, Text.Encoding.UTF8.GetString(snd brotli)))
+        Assert.Equal(("", [| 0uy; 255uy; 16uy; 128uy |]), binaryUncompressed)
+        Assert.Equal(("br", "Hello from a file ✓\n"), (fst compressedOverTls, Text.Encoding.UTF8.GetString(snd compressedOverTls)))
+        let eventType, firstEvent, firstAt, restOfEvents, eventsDone = events
+        Assert.Equal(("text/event-stream", "data: one"), (eventType, firstEvent))
+        Assert.Equal("\nevent: note\nid: 2\ndata: two\ndata: lines\n\n", restOfEvents.Replace("\r", ""))
+        Assert.True(eventsDone - firstAt >= 300L, sprintf "the first event came at %d ms and the stream ended at %d ms" firstAt eventsDone)
+        Assert.Equal(("gzip", "1 2 3"), (fst counted, Text.Encoding.UTF8.GetString(snd counted)))
+        let textType, textEcho, longEchoed, binaryEcho, closing = webSocket
+        Assert.Equal((System.Net.WebSockets.WebSocketMessageType.Text, "echo: hæ", true), (textType, textEcho, longEchoed))
+        Assert.Equal((System.Net.WebSockets.WebSocketMessageType.Binary, [| 255uy; 2uy; 1uy |]), binaryEcho)
+        Assert.Equal(System.Net.WebSockets.WebSocketMessageType.Close, closing)
+        Assert.Equal<(System.Net.WebSockets.WebSocketMessageType * byte[]) list>(
+            [ System.Net.WebSockets.WebSocketMessageType.Text, Text.Encoding.UTF8.GetBytes "echo: tls"
+              System.Net.WebSockets.WebSocketMessageType.Binary, [| 8uy; 7uy |]
+              System.Net.WebSockets.WebSocketMessageType.Close, [||] ],
+            secureWebSocket)
+        Assert.Equal((426, "Upgrade Required"), (status notUpgraded, body notUpgraded))
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
@@ -641,7 +831,10 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal(404, status missing)
         Assert.Equal((500, "The handler did not respond."), (status silent, body silent))
         Assert.Equal(500, status crash)
+        Assert.Contains("forg: This value depends on itself (an infinite loop).", lock errors (fun () -> List.ofSeq errors))
         Assert.Equal(200, status afterCrash)
+        Assert.Equal((200, "kept"), (status keep, body keep))
+        Assert.Equal((200, "1,2 Just \"later\""), (status kept, body kept))
         let exited, code, err = second
         Assert.True(exited, "a second server on the same port should stop")
         Assert.NotEqual(0, code)
@@ -741,42 +934,6 @@ type Browser(output: Xunit.Abstractions.ITestOutputHelper) =
 
 [<Xunit.Collection("Http servers on port 18766")>]
 type Servers() =
-    [<Fact>]
-    member _.``lib/Http serves real requests on ASP.NET Core``() =
-        let file = httpServerSource
-        let work = workDir "http-server"
-
-        let dll =
-            match Driver.build (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
-            | Ok(dll, _) -> dll
-            | Error ds -> failwithf "http.forg did not compile:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
-
-        exerciseHttpServer (fun () ->
-            let psi = ProcessStartInfo("dotnet")
-            psi.ArgumentList.Add dll
-            psi)
-
-    [<Fact>]
-    member _.``lib/Http serves the same requests on Node``() =
-        let file = httpServerSource
-        let work = workDir "http-server-node"
-
-        let wasm =
-            match Driver.buildWasmOn (Some "node") (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
-            | Ok(wasm, _) -> wasm
-            | Error ds -> failwithf "http.forg did not compile for Node:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
-
-        match findExe "node" with
-        | None -> ()
-        | Some node ->
-            exerciseHttpServer (fun () ->
-                let psi = ProcessStartInfo(node)
-
-                for a in snd (Driver.wasmCommand "node" wasm) do
-                    psi.ArgumentList.Add a
-
-                psi)
-
     [<Fact>]
     member _.``a nullable callback argument becomes a Maybe``() =
         // arrange
@@ -1072,7 +1229,15 @@ type SelfHostedCore() =
     member _.``forgc lowers to the same core program with the same strictness as the F# compiler``(file: string) =
         sameAsFSharp [ "core"; file; "-I"; "lib"; "--strict" ]
 
-type Bootstrap() =
+let private llvmRuntime = Path.Combine(repoRoot, "src", "Forg.Runtime.Llvm", "forg_runtime.c")
+
+let private llvmProgram (out: string) =
+    Directory.GetFiles(out, "*.ll")
+    |> Array.tryExactlyOne
+    |> Option.map (fun ll -> Path.ChangeExtension(ll, null))
+    |> Option.filter File.Exists
+
+type Bootstrap(output: Xunit.Abstractions.ITestOutputHelper) =
     [<Fact>]
     member _.``forgc compiled by itself on wasm reaches a fixpoint``() =
         match findExe "wasmtime" with
@@ -1127,6 +1292,28 @@ type Bootstrap() =
         let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.dll"))
         Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
+    [<Fact>]
+    member _.``forgc compiled by itself natively reaches a fixpoint``() =
+        // arrange
+        let stage2 = workDir "bootstrap-llvm-stage2"
+        let stage3 = workDir "bootstrap-llvm-stage3"
+        let _, err2, code2, _ =
+            runIn repoRoot "dotnet" [ forgcDll.Force(); "build"; forgcSource; "-I"; "lib"; "-o"; stage2; "--target"; "llvm"; "--runtime"; llvmRuntime ] ""
+        Assert.True((code2 = 0), err2)
+
+        match llvmProgram stage2 with
+        | None -> output.WriteLine "clang is not installed; skipped."
+        | Some native ->
+            // act
+            let _, err3, code3, _ =
+                runIn repoRoot native [ "build"; forgcSource; "-I"; "lib"; "-o"; stage3; "--target"; "llvm"; "--runtime"; llvmRuntime; "--emit-ll" ] ""
+
+            // assert
+            Assert.True((code3 = 0), err3)
+            let stage2Text = File.ReadAllText(Path.Combine(stage2, "Forgc.ll"))
+            let stage3Text = File.ReadAllText(Path.Combine(stage3, "Forgc.ll"))
+            Assert.True((stage2Text = stage3Text), "The native forgc gives a different Forgc.ll than forgc on .NET.")
+
 type ForgcErrors() =
     static member Files =
         Array.append (Directory.GetFiles("tests/errors", "*.forg")) (Directory.GetFiles("tests/wit/errors", "*.forg"))
@@ -1149,13 +1336,13 @@ type ForgcErrors() =
         let withoutSummary = lines |> Array.filter (fun l -> not (l.StartsWith "Found ")) |> String.concat "\n"
         Assert.Equal(expected, normalize withoutSummary)
 
-type ForgcPrograms() =
+type ForgcPrograms(output: Xunit.Abstractions.ITestOutputHelper) =
     static member Cases =
         Directory.GetFiles("tests/programs", "*.forg")
         |> Array.sort
         |> Array.collect (fun f ->
             let file = f.Replace('\\', '/')
-            [| [| box file; box "dotnet" |]; [| box file; box "wasmtime" |]; [| box file; box "node" |] |])
+            [| [| box file; box "dotnet" |]; [| box file; box "wasmtime" |]; [| box file; box "node" |]; [| box file; box "llvm" |] |])
 
     [<Theory>]
     [<MemberData("Cases")>]
@@ -1163,30 +1350,69 @@ type ForgcPrograms() =
         // arrange
         let name = Path.GetFileNameWithoutExtension file
         let out = workDir ("forgc-program-" + name + "-" + host)
-        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm" ]
+        let target =
+            match host with
+            | "dotnet" -> [ "--runtime"; runtimeDll ]
+            | "llvm" -> [ "--target"; "llvm"; "--runtime"; llvmRuntime ]
+            | _ -> [ "--target"; "wasm" ]
         let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
-        let notOnWasm = host <> "dotnet" && err.Contains "NOT AVAILABLE ON WASM"
-        Assert.True((code = 0 || notOnWasm), err)
+        let notAvailable =
+            host <> "dotnet"
+            && (err.Contains "NOT ON THIS TARGET" || err.Contains "NOT AVAILABLE ON WASM" || (host = "llvm" && err.Contains "NOT AVAILABLE ON LLVM"))
+        Assert.True((code = 0 || notAvailable), err)
         let input = Path.ChangeExtension(file, ".in")
         let stdin = if File.Exists input then Some(File.ReadAllText input) else None
 
         let runBuilt () =
-            if host = "dotnet" then
+            match host with
+            | "dotnet" ->
                 let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
                 let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] (defaultArg stdin "")
                 Some(output, runErr, runCode)
-            else
-                runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
+            | "llvm" ->
+                match llvmProgram out with
+                | Some program ->
+                    let output, runErr, runCode, _ = runIn out program [] (defaultArg stdin "")
+                    Some(output, runErr, runCode)
+                | None ->
+                    output.WriteLine "clang is not installed; skipped."
+                    None
+            | _ -> runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
 
         // act
-        match (if notOnWasm then None else runBuilt ()) with
+        match (if notAvailable then None else runBuilt ()) with
         | None -> ()
         | Some(output, runErr, runCode) ->
             // assert
             Assert.True((runCode = 0), runErr)
-            let wasiGolden = Path.ChangeExtension(file, ".wasi.out")
-            let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
+            let specific = Path.ChangeExtension(file, (if host = "llvm" then ".llvm.out" else ".wasi.out"))
+            let golden = if host <> "dotnet" && File.Exists specific then specific else Path.ChangeExtension(file, ".out")
             Assert.Equal(normalize (File.ReadAllText golden), normalize output)
+
+    [<Fact>]
+    member _.``forgc leaves out definitions that main does not reach``() =
+        // arrange
+        let out = workDir "forgc-dead-code-dotnet"
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/programs/deadcode.forg"; "-I"; "lib"; "-o"; out; "--runtime"; runtimeDll ]).Value
+
+        // assert
+        Assert.True((code = 0), err)
+        let names = Text.Encoding.ASCII.GetString(File.ReadAllBytes(Path.Combine(out, "DeadCode.dll")))
+        Assert.Contains("G_main", names)
+        Assert.DoesNotContain("homeFolder", names)
+
+    [<Fact>]
+    member _.``an unused definition that wasm cannot run does not stop a wasm build``() =
+        // arrange
+        let out = workDir "forgc-dead-code-wasm"
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/programs/deadcode.forg"; "-I"; "lib"; "-o"; out; "--target"; "wasm" ]).Value
+
+        // assert
+        Assert.True((code = 0), err)
 
 let private forgcPage (file: string) (name: string) =
     let out = workDir ("forgc-page-" + name)
@@ -1310,6 +1536,72 @@ type ForgcServers() =
                 psi)
 
     [<Fact>]
+    member _.``lib/Http on Node closes open TLS connections after shutdownTimeout``() =
+        let out = build "forgc-http-server-node-h2" [ "--target"; "wasm"; "--host"; "node" ]
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            // arrange
+            let certPath, keyPath = selfSignedCertificate ()
+            let psi = ProcessStartInfo(node)
+
+            for a in [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne; certPath; keyPath ] do
+                psi.ArgumentList.Add a
+
+            psi.UseShellExecute <- false
+            psi.RedirectStandardOutput <- true
+            psi.RedirectStandardError <- true
+            use server = Process.Start(limit psi)
+            let output = server.StandardOutput.ReadToEndAsync()
+            let errors = server.StandardError.ReadToEndAsync()
+
+            try
+                use handler = new System.Net.Http.SocketsHttpHandler()
+                handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+                use client = new System.Net.Http.HttpClient(handler)
+                client.Timeout <- Threading.Timeout.InfiniteTimeSpan
+
+                let overTls (version: Version) (path: string) =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://localhost:18767" + path)
+                    r.Version <- version
+                    r.VersionPolicy <- System.Net.Http.HttpVersionPolicy.RequestVersionExact
+                    client.SendAsync r
+
+                let rec first attempts =
+                    try
+                        (overTls (Version(2, 0)) "/").Result.Version
+                    with _ when attempts > 0 ->
+                        Threading.Thread.Sleep 200
+                        first (attempts - 1)
+
+                let version = first 50
+                let held = [ overTls (Version(2, 0)) "/hold"; overTls (Version(1, 1)) "/hold" ]
+                Threading.Thread.Sleep 300
+
+                // act
+                let clock = Stopwatch.StartNew()
+                Process.Start("kill", [ "-TERM"; string server.Id ]).WaitForExit()
+                let stopped = server.WaitForExit 9000
+                let stoppedAfter = clock.Elapsed
+                let closed (request: Threading.Tasks.Task<System.Net.Http.HttpResponseMessage>) =
+                    try
+                        request.Wait 2000 |> ignore
+                        request.IsFaulted
+                    with _ ->
+                        true
+
+                // assert
+                Assert.Equal(Version(2, 0), version)
+                Assert.True(stopped, "the server should stop within 9 s of SIGTERM")
+                Assert.Equal("", errors.Result)
+                Assert.True(stoppedAfter.TotalMilliseconds >= 4500.0, sprintf "the server stopped after %.0f ms, before shutdownTimeout" stoppedAfter.TotalMilliseconds)
+                Assert.Equal<bool list>([ true; true ], held |> List.map closed)
+                Assert.Equal("stopped", output.Result.Trim())
+            finally
+                server.Kill()
+
+    [<Fact>]
     member _.``JavaScript imports built by forgc print the golden output on Node``() =
         // arrange
         let out = workDir "forgc-jsimport"
@@ -1325,6 +1617,415 @@ type ForgcServers() =
             // assert
             Assert.True((runCode = 0), runErr)
             Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
+
+type ForgcProcessesOnNode(output: Xunit.Abstractions.ITestOutputHelper) =
+    [<Fact>]
+    member _.``lib/Command built by forgc runs programs on Node``() =
+        // arrange
+        let out = workDir "forgc-command-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/programs/command.forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let printed, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+
+            // assert
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText "tests/programs/command.out"), normalize printed)
+
+    [<Fact>]
+    member _.``forgc on Node links a native program with clang``() =
+        // arrange
+        let compiler = workDir "forgc-on-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; forgcSource; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; compiler ]).Value
+        Assert.True((code = 0), err)
+        let out = workDir "forgc-on-node-llvm"
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let root = Path.GetPathRoot repoRoot
+            let fromRoot (path: string) = Path.GetRelativePath(root, path)
+
+            let _, buildErr, buildCode, _ =
+                runIn root node [ "--no-warnings"; Path.Combine(compiler, "Forgc.mjs"); "build"; fromRoot (Path.Combine(dir "programs", "barrier.forg"))
+                                  "-I"; fromRoot (Path.Combine(repoRoot, "lib")); "-o"; fromRoot out; "--target"; "llvm"; "--runtime"; fromRoot llvmRuntime ] ""
+
+            // assert
+            Assert.True((buildCode = 0), buildErr)
+
+            match llvmProgram out with
+            | None -> output.WriteLine "clang is not installed; skipped."
+            | Some native ->
+                let printed, runErr, runCode, _ = runIn out native [] ""
+                Assert.True((runCode = 0), runErr)
+                Assert.Equal(normalize (File.ReadAllText "tests/programs/barrier.out"), normalize printed)
+
+let private echoServer (port: int) =
+    let listener = new Net.HttpListener()
+    listener.Prefixes.Add(sprintf "http://127.0.0.1:%d/" port)
+    listener.Start()
+
+    let answer (ctx: Net.HttpListenerContext) =
+        let req = ctx.Request
+        use reader = new StreamReader(req.InputStream, Text.Encoding.UTF8)
+        let body = reader.ReadToEnd()
+        let shown (name: string) = match req.Headers[name] with null -> "-" | v -> v
+        let path = req.Url.AbsolutePath
+
+        let status, text =
+            match path with
+            | "/missing" -> 404, "not here"
+            | "/double" -> 200, Text.Json.JsonSerializer.Serialize(Text.Json.JsonSerializer.Deserialize<int[]> body |> Array.map (fun n -> n * 2))
+            | _ -> 200, sprintf "%s %s body=%s x-name=%s content-type=%s" req.HttpMethod path body (shown "X-Name") (shown "Content-Type")
+
+        let bytes = Text.Encoding.UTF8.GetBytes text
+        ctx.Response.StatusCode <- status
+        ctx.Response.ContentLength64 <- int64 bytes.Length
+        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length)
+        ctx.Response.Close()
+
+    let serve () =
+        try
+            while listener.IsListening do
+                answer (listener.GetContext())
+        with _ -> ()
+
+    Threading.Thread(serve, IsBackground = true).Start()
+
+    { new IDisposable with
+        member _.Dispose() = listener.Stop() }
+
+type ForgcClients() =
+    static member Hosts = [ [| box "dotnet" |]; [| box "node" |] ]
+
+    [<Theory>]
+    [<MemberData("Hosts")>]
+    member _.``Http.Client built by forgc sends real requests``(host: string) =
+        // arrange
+        let out = workDir ("forgc-http-client-" + host)
+        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm"; "--host"; "node" ]
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; "tests/clients/httpclient.forg"; "-I"; "lib"; "-o"; out ] @ target)).Value
+        Assert.True((code = 0), err)
+        let port = if host = "dotnet" then 18796 else 18797
+        use _server = echoServer port
+        let url = sprintf "http://127.0.0.1:%d" port
+
+        let run =
+            if host = "dotnet" then Some(runIn out "dotnet" [ Path.Combine(out, "Fetcher.dll"); url ] "")
+            else findExe "node" |> Option.map (fun node -> runIn out node [ "--no-warnings"; Path.Combine(out, "Fetcher.mjs"); url ] "")
+
+        match run with
+        | None -> ()
+        | Some(output, runErr, runCode, _) ->
+            // assert
+            Assert.True((runCode = 0), runErr)
+            golden (Path.GetFullPath "tests/clients/httpclient.out") output
+
+type ForgcInterop() =
+    let onDotnet (name: string) =
+        let out = workDir ("forgc-interop-" + name + "-dotnet")
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/" + name + ".forg"; "-I"; "lib"; "--runtime"; runtimeDll; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+        Assert.True((runCode = 0), runErr)
+        output
+
+    let onNode (name: string) =
+        let out = workDir ("forgc-interop-" + name + "-node")
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/" + name + ".forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        findExe "node"
+        |> Option.map (fun node ->
+            let output, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+            Assert.True((runCode = 0), runErr)
+            output)
+
+    [<Fact>]
+    member _.``Jwt checks tokens, keys and claims on .NET``() =
+        // act
+        let output = onDotnet "jwt"
+
+        // assert
+        Assert.Equal(normalize (File.ReadAllText "tests/interop/jwt.out"), normalize output)
+
+    [<Fact>]
+    member _.``Jwt checks tokens, keys and claims on Node``() =
+        // act
+        match onNode "jwt" with
+        | None -> ()
+        | Some output ->
+            // assert
+            Assert.Equal(normalize (File.ReadAllText "tests/interop/jwt.out"), normalize output)
+
+    [<Fact>]
+    member _.``Crypto gives the same hashes, signature checks and password hashes on .NET``() =
+        // act
+        let output = onDotnet "crypto"
+
+        // assert
+        Assert.Equal(normalize (File.ReadAllText "tests/interop/crypto.out"), normalize output)
+
+    [<Fact>]
+    member _.``Crypto gives the same hashes, signature checks and password hashes on Node``() =
+        // act
+        match onNode "crypto" with
+        | None -> ()
+        | Some output ->
+            // assert
+            Assert.Equal(normalize (File.ReadAllText "tests/interop/crypto.out"), normalize output)
+
+    [<Fact>]
+    member _.``Bytes cross the .NET boundary as byte arrays``() =
+        // arrange
+        let out = workDir "forgc-interop-bytes-dotnet"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/bytes.dotnet.forg"; "-I"; "lib"; "--runtime"; runtimeDll; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+
+        // act
+        let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+
+        // assert
+        Assert.True((runCode = 0), runErr)
+        Assert.Equal(normalize (File.ReadAllText "tests/interop/bytes.dotnet.out"), normalize output)
+
+    [<Fact>]
+    member _.``Bytes cross the JavaScript boundary as Uint8Arrays``() =
+        // arrange
+        let out = workDir "forgc-interop-bytes-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/bytes.node.forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            // act
+            let output, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+
+            // assert
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText "tests/interop/bytes.node.out"), normalize output)
+
+/// A small OpenID provider on port 18769 that signs ID tokens with a key of its own.
+let private runProvider (stop: Threading.CancellationToken) =
+    let rsa = Security.Cryptography.RSA.Create 2048
+    let parameters = rsa.ExportParameters false
+    let b64 (bytes: byte[]) = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    let issuer = "http://localhost:18769"
+    let pending = Collections.Concurrent.ConcurrentDictionary<string, string * string * string>()
+    let listener = new Net.HttpListener()
+    listener.Prefixes.Add(issuer + "/")
+    listener.Start()
+
+    let sign (claims: string) =
+        let input = b64 (Text.Encoding.UTF8.GetBytes """{"alg":"RS256","kid":"k1","typ":"JWT"}""") + "." + b64 (Text.Encoding.UTF8.GetBytes claims)
+        let signature = rsa.SignData(Text.Encoding.UTF8.GetBytes input, Security.Cryptography.HashAlgorithmName.SHA256, Security.Cryptography.RSASignaturePadding.Pkcs1)
+        input + "." + b64 signature
+
+    let answer (ctx: Net.HttpListenerContext) (status: int) (body: string) =
+        ctx.Response.StatusCode <- status
+        ctx.Response.ContentType <- "application/json"
+        let bytes = Text.Encoding.UTF8.GetBytes body
+        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length)
+        ctx.Response.Close()
+
+    let handle (ctx: Net.HttpListenerContext) =
+        let q = ctx.Request.QueryString
+        match ctx.Request.Url.AbsolutePath with
+        | "/.well-known/openid-configuration" ->
+            answer ctx 200 (sprintf """{"issuer":"%s","authorization_endpoint":"%s/authorize","token_endpoint":"%s/token","jwks_uri":"%s/jwks"}""" issuer issuer issuer issuer)
+        | "/jwks" ->
+            answer ctx 200 (sprintf """{"keys":[{"kty":"RSA","kid":"k1","use":"sig","n":"%s","e":"%s"}]}""" (b64 parameters.Modulus) (b64 parameters.Exponent))
+        | "/authorize" ->
+            let code = Guid.NewGuid().ToString "N"
+            pending[code] <- (q["nonce"], q["code_challenge"], q["client_id"])
+            ctx.Response.StatusCode <- 302
+            ctx.Response.RedirectLocation <- sprintf "%s?code=%s&state=%s" q["redirect_uri"] code (Uri.EscapeDataString q["state"])
+            ctx.Response.Close()
+        | "/token" ->
+            use reader = new IO.StreamReader(ctx.Request.InputStream)
+            let form = Web.HttpUtility.ParseQueryString(reader.ReadToEnd())
+            match pending.TryRemove form["code"] with
+            | true, (nonce, challenge, clientId) when
+                b64 (Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes form["code_verifier"])) = challenge
+                && form["client_secret"] = "app-secret" && clientId = "forg-app" ->
+                let exp = DateTimeOffset.UtcNow.AddMinutes(5.0).ToUnixTimeSeconds()
+                let claims = sprintf """{"iss":"%s","aud":"forg-app","sub":"ada","email":"ada@example.com","exp":%d,"nonce":"%s"}""" issuer exp nonce
+                answer ctx 200 (sprintf """{"access_token":"x","token_type":"Bearer","id_token":"%s"}""" (sign claims))
+            | _ -> answer ctx 400 """{"error":"invalid_grant"}"""
+        | _ -> answer ctx 404 "{}"
+
+    let loop =
+        Threading.Tasks.Task.Run(fun () ->
+            while not stop.IsCancellationRequested do
+                try
+                    handle (listener.GetContext())
+                with _ ->
+                    ())
+
+    stop.Register(fun () -> listener.Stop()) |> ignore
+    loop
+
+let private exerciseOidc (serverProcess: unit -> ProcessStartInfo) =
+    // arrange
+    use stop = new Threading.CancellationTokenSource()
+    let provider = runProvider stop.Token
+    let psi = limit (serverProcess ())
+    psi.ArgumentList.Add "http://localhost:18769"
+    psi.UseShellExecute <- false
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    use server = Process.Start psi
+    let errors = server.StandardError.ReadToEndAsync()
+
+    try
+        use handler = new Net.Http.HttpClientHandler(CookieContainer = Net.CookieContainer(), AllowAutoRedirect = true)
+        use client = new Net.Http.HttpClient(handler)
+
+        let rec first attempts =
+            try
+                client.GetAsync("http://localhost:18768/me").Result
+            with _ when attempts > 0 ->
+                Threading.Thread.Sleep 200
+                first (attempts - 1)
+
+        // act
+        let me = first 50
+        let again = client.GetAsync("http://localhost:18768/me").Result
+        let noRedirects = new Net.Http.HttpClient(new Net.Http.HttpClientHandler(AllowAutoRedirect = false))
+        let stranger = noRedirects.GetAsync("http://localhost:18768/me").Result
+        let forged = noRedirects.GetAsync("http://localhost:18768/callback?code=x&state=y").Result
+
+        // assert
+        Assert.False(server.HasExited, "the server stopped")
+        Assert.Equal((200, "hello ada ada@example.com"), (int me.StatusCode, me.Content.ReadAsStringAsync().Result))
+        Assert.Equal("http://localhost:18768/me", string me.RequestMessage.RequestUri)
+        Assert.Equal((200, "hello ada ada@example.com"), (int again.StatusCode, again.Content.ReadAsStringAsync().Result))
+        Assert.Equal(302, int stranger.StatusCode)
+        Assert.StartsWith("http://localhost:18769/authorize?response_type=code&client_id=forg-app", string stranger.Headers.Location)
+        Assert.Contains("code_challenge_method=S256", string stranger.Headers.Location)
+        Assert.Equal(400, int forged.StatusCode)
+    finally
+        server.Kill()
+        stop.Cancel()
+        provider.Wait 2000 |> ignore
+        errors.Wait 2000 |> ignore
+
+[<Xunit.Collection("OpenID on ports 18768 and 18769")>]
+type ForgcOidc() =
+    let build (work: string) (args: string list) =
+        let out = workDir work
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; "tests/servers/oidc.forg"; "-I"; "lib"; "-o"; out ] @ args)).Value
+        Assert.True((code = 0), err)
+        out
+
+    [<Fact>]
+    member _.``Http.Oidc logs in against a provider on ASP.NET Core``() =
+        let out = build "forgc-oidc-dotnet" [ "--runtime"; runtimeDll ]
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+
+        exerciseOidc (fun () ->
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add dll
+            psi)
+
+    [<Fact>]
+    member _.``Http.Oidc logs in against a provider on Node``() =
+        let out = build "forgc-oidc-node" [ "--target"; "wasm"; "--host"; "node" ]
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            exerciseOidc (fun () ->
+                let psi = ProcessStartInfo(node)
+                psi.ArgumentList.Add "--no-warnings"
+                psi.ArgumentList.Add(Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne)
+                psi)
+
+let private withHookServer (psi: ProcessStartInfo) (check: Net.Http.HttpClient -> unit) =
+    let started = limit psi
+    started.UseShellExecute <- false
+    started.RedirectStandardOutput <- true
+    started.RedirectStandardError <- true
+    use server = Process.Start started
+    let output = server.StandardOutput.ReadToEndAsync()
+
+    try
+        use client = new Net.Http.HttpClient()
+
+        let rec ready attempts =
+            try
+                client.GetAsync("http://localhost:18771/").Result |> ignore
+            with _ when attempts > 0 ->
+                Threading.Thread.Sleep 200
+                ready (attempts - 1)
+
+        ready 50
+        check client
+    finally
+        server.Kill()
+        output.Wait 2000 |> ignore
+
+    output.Result
+
+[<Xunit.Collection("Layer 3 hooks on port 18771")>]
+type ForgcHooks() =
+    let build (file: string) (work: string) (args: string list) =
+        let out = workDir work
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ args)).Value
+        Assert.True((code = 0), err)
+        out
+
+    [<Fact>]
+    member _.``Http.serveOnDotnet runs the builder and app hooks``() =
+        // arrange
+        let out = build "tests/servers/hooks.dotnet.forg" "forgc-hooks-dotnet" [ "--runtime"; runtimeDll ]
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add dll
+        let mutable body = ""
+
+        // act
+        let output = withHookServer psi (fun client -> body <- client.GetStringAsync("http://localhost:18771/base/x/y").Result)
+
+        // assert
+        Assert.Equal("path x/y", body)
+        Assert.Equal<string list>([ "builder hook"; "app hook" ], output.Split('\n', StringSplitOptions.RemoveEmptyEntries) |> Array.map (fun l -> l.Trim()) |> List.ofArray)
+
+    [<Fact>]
+    member _.``Http.serveOnNode runs the server hook``() =
+        // arrange
+        let out = build "tests/servers/hooks.node.forg" "forgc-hooks-node" [ "--target"; "wasm"; "--host"; "node" ]
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            let psi = ProcessStartInfo(node)
+            psi.ArgumentList.Add "--no-warnings"
+            psi.ArgumentList.Add(Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne)
+            let mutable plain = ""
+            let mutable crowded = 0
+
+            // act
+            let output =
+                withHookServer psi (fun client ->
+                    plain <- client.GetStringAsync("http://localhost:18771/").Result
+                    let r = new Net.Http.HttpRequestMessage(Net.Http.HttpMethod.Get, "http://localhost:18771/")
+                    for i in 1..8 do
+                        r.Headers.Add(sprintf "X-Extra-%d" i, "1")
+                    crowded <- int (client.Send r).StatusCode)
+
+            // assert
+            Assert.Equal("headers 1", plain)
+            Assert.Equal(431, crowded)
+            Assert.Equal("server hook", output.Trim())
 
 type ForgcRun() =
     [<Fact>]
@@ -1881,6 +2582,39 @@ type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.True((code = 0), err)
             checkGraphJson printed file
 
+    [<Theory>]
+    [<InlineData("parallel")>]
+    [<InlineData("barrier")>]
+    [<InlineData("wait")>]
+    [<InlineData("continuations")>]
+    member _.``the effect graph on llvm orders the effects as on .NET``(name: string) =
+        // arrange
+        let work = workDir ("graph-parity-llvm-" + name)
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let _, buildErr, buildCode, _ = (runForgcWith "dotnet" [ "build"; file; "-o"; Path.Combine(work, "net"); "--runtime"; runtimeDll ]).Value
+        Assert.True((buildCode = 0), buildErr)
+        let native = Path.Combine(work, "native")
+        let _, nativeErr, nativeCode, _ =
+            (runForgcWith "dotnet" [ "build"; file; "-o"; native; "--target"; "llvm"; "--runtime"; llvmRuntime; "--dump-graph" ]).Value
+        Assert.True((nativeCode = 0), nativeErr)
+        let dll = Directory.GetFiles(Path.Combine(work, "net"), "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add dll
+        psi.WorkingDirectory <- work
+        psi.Environment["FORG_DUMP_GRAPH"] <- "1"
+
+        // act
+        let _, netGraph, netCode, _ = execute psi None
+        let nativeGraph = llvmProgram native |> Option.map (fun program -> runIn work program [] "")
+
+        // assert
+        Assert.Equal(0, netCode)
+        match nativeGraph with
+        | Some(_, graph, code, _) ->
+            Assert.Equal(0, code)
+            Assert.Equal<string list>(effectOrder netGraph, effectOrder graph)
+        | None -> output.WriteLine "clang is not installed; skipped."
+
 type CustomSyntax() =
     static member Programs =
         syntaxFiles "tests/syntax"
@@ -2057,7 +2791,29 @@ type Projects() =
         let output = succeeds (Path.Combine(folder, "shop")) [ "check" ]
 
         // assert
-        Assert.Equal("No errors in src/Main.forg for dotnet. 2 tests passed.\nNo errors in src/Main.forg for wasi. 2 tests passed.\n", normalize output)
+        Assert.Equal("No errors in src/Main.forg for dotnet. 3 tests passed.\nNo errors in src/Main.forg for wasi. 3 tests passed.\n", normalize output)
+
+    [<Fact>]
+    member _.``check with mains checks each program for its own target``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "mains")) [ "check" ]
+
+        // assert
+        Assert.Contains("No errors in src/Server.forg for dotnet.", output)
+        Assert.Contains("No errors in src/Page.forg for browser. 1 test passed.", output)
+
+    [<Fact>]
+    member _.``build with mains writes each program to the folder of its target``() =
+        // arrange
+        let out = workDir "project-mains"
+
+        // act
+        succeeds (Path.Combine(folder, "mains")) [ "build"; "-o"; out; "--runtime"; runtimeDll ] |> ignore
+
+        // assert
+        Assert.True(File.Exists(Path.Combine(out, "dotnet", "Server.dll")))
+        Assert.True(File.Exists(Path.Combine(out, "browser", "Page.wasm")))
+        Assert.True(File.Exists(Path.Combine(out, "browser", "index.html")))
 
     [<Fact>]
     member _.``a file in the project is read with the project file``() =
@@ -2081,7 +2837,32 @@ type Projects() =
         let output = succeeds (Path.Combine(folder, "shapes")) [ "check"; "--target"; "dotnet" ]
 
         // assert
-        Assert.Contains("No errors in test/shapes. 1 test passed.", output)
+        Assert.Contains("No errors in test/shapes. 3 tests passed.", output)
+
+    [<Fact>]
+    member _.``the test folders run only when the whole project is checked``() =
+        // act
+        let whole = succeeds (Path.Combine(folder, "shop")) [ "check"; "--target"; "dotnet" ]
+        let one = succeeds (Path.Combine(folder, "shop")) [ "check"; "src/Main.forg"; "--target"; "dotnet" ]
+
+        // assert
+        Assert.Contains("3 tests passed.", whole)
+        Assert.Contains("2 tests passed.", one)
+
+    [<Fact>]
+    member _.``a build leaves out the code of the test folders``() =
+        // arrange
+        let out = workDir "project-shop-without-tests"
+
+        // act
+        succeeds (Path.Combine(folder, "shop")) [ "build"; "-o"; out; "--runtime"; runtimeDll ] |> ignore
+
+        // assert
+        let built = [ Path.Combine(out, "dotnet", "Main.dll"); Path.Combine(out, "wasi", "Main.wasm") ]
+        for file in built do
+            let text = Text.Encoding.Latin1.GetString(File.ReadAllBytes file)
+            Assert.DoesNotContain("receipt", text)
+            Assert.DoesNotContain("MainTests", text)
 
     [<Fact>]
     member _.``each package is read with its own grammar on every target``() =
@@ -2109,6 +2890,7 @@ type Projects() =
     [<InlineData("wasmtime", "browser", "No errors in src/Main.forg. 2 tests passed.")>]
     [<InlineData("dotnet", "library", "No errors in me/hello for dotnet. 1 test passed.")>]
     [<InlineData("wasmtime", "library", "No errors in me/hello for browser. 1 test passed.")>]
+    [<InlineData("dotnet", "web", "No errors in src/Page.forg for browser.")>]
     member _.``a new project from a skeleton checks without errors``(host: string, skeleton: string, expected: string) =
         // arrange
         let out = workDir ("project-new-" + skeleton + "-" + host)
@@ -2124,6 +2906,7 @@ type Projects() =
             // assert
             Assert.True((code = 0), err)
             Assert.Contains(expected, normalize output)
+            Assert.NotEmpty(Directory.GetFiles(Path.Combine(out, "hello", "tests"), "*.forg"))
 
     [<Fact>]
     member _.``new without a skeleton makes a console program that runs``() =
@@ -2156,6 +2939,52 @@ type Projects() =
         // assert
         Assert.True((code = 0), err)
         Assert.True(File.Exists(Path.Combine(out, "web", "out", "dotnet", "Main.dll")))
+
+    [<Fact>]
+    member _.``the web skeleton serves its page and its api``() =
+        // arrange
+        let out = workDir "project-new-web-serve"
+        let runtime = Path.Combine(out, "forgc", "Forg.Runtime.dll")
+        Directory.CreateDirectory(Path.GetDirectoryName runtime) |> ignore
+        File.Copy(runtimeDll, runtime)
+        copyFolder (Path.Combine(repoRoot, "lib")) (Path.Combine(out, "forgc", "lib"))
+        succeeds out [ "new"; "web"; "me/web" ] |> ignore
+        let project = Path.Combine(out, "web")
+        let serverFile = Path.Combine(project, "src", "Server.forg")
+        File.WriteAllText(serverFile, File.ReadAllText(serverFile).Replace("8080", "18799"))
+        succeeds project [ "build"; "--runtime"; runtime ] |> ignore
+        let psi = limit (ProcessStartInfo("dotnet"))
+        psi.ArgumentList.Add(Path.Combine(project, "out", "dotnet", "Server.dll"))
+        psi.WorkingDirectory <- project
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        use server = Process.Start psi
+
+        try
+            use client = new System.Net.Http.HttpClient()
+            let url (path: string) = "http://localhost:18799" + path
+
+            let rec first attempts =
+                try
+                    client.GetAsync(url "/").Result
+                with _ when attempts > 0 ->
+                    Threading.Thread.Sleep 200
+                    first (attempts - 1)
+
+            // act
+            let page = first 50
+            let wasm = client.GetAsync(url "/Page.wasm").Result
+            let posted = client.PostAsync(url "/api/count", new System.Net.Http.StringContent("2")).Result.Content.ReadAsStringAsync().Result
+            let count = client.GetStringAsync(url "/api/count").Result
+
+            // assert
+            Assert.Equal(200, int page.StatusCode)
+            Assert.Contains("Page.mjs", page.Content.ReadAsStringAsync().Result)
+            Assert.Equal("application/wasm", string wasm.Content.Headers.ContentType)
+            Assert.Equal("2", posted)
+            Assert.Equal("2", count)
+        finally
+            server.Kill true
 
     [<Fact>]
     member _.``forgLib without the libraries names the folder it looked in``() =
@@ -2394,7 +3223,7 @@ let private wasmtimeInvoke (wasm: string) (call: string) =
     |> Option.map (fun exe ->
         let psi = ProcessStartInfo(exe)
 
-        for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--invoke"; call; wasm ] do
+        for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y,exceptions=y"; "--invoke"; call; wasm ] do
             psi.ArgumentList.Add a
 
         let out, err, code, _ = execute psi None

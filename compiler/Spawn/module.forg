@@ -1,0 +1,6 @@
+Spawn = module where [
+  SpawnSig = sig where [
+    available :: Bool;
+    run :: String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World
+  ]
+]

@@ -29,7 +29,7 @@ Options for all commands:
   --host <host>                           the host a wasm program runs on; picks library files like wasi.node.forg
 
 Run a built program with: dotnet <dir>/<Module>.dll
-                      or: wasmtime run -W gc=y,function-references=y,tail-call=y --dir . <dir>/<Module>.wasm
+                      or: wasmtime run -W gc=y,function-references=y,tail-call=y,exceptions=y --dir . <dir>/<Module>.wasm
                       or: node <dir>/<Module>.mjs
                       or (browser): serve <dir> over http and open index.html
 """
@@ -64,7 +64,7 @@ let private targetOption (rest: string list) : Result<Prelude.Target, string> =
     | Some name ->
         match Prelude.Target.Parse name with
         | Some t -> Ok t
-        | None -> Error(sprintf "forg: I do not know the target %s. The targets are: dotnet, wasm (or wasi) and browser." name)
+        | None -> Error(sprintf "forg: I do not know the target %s. The targets are: dotnet, wasm (or wasi), browser and llvm." name)
 
 let rec private hostOption (rest: string list) =
     match rest with
@@ -172,12 +172,16 @@ let main argv =
             eprintfn "%s" message
             1
         | _, None -> 1
+        | Ok Prelude.Llvm, Some _ ->
+            eprintfn "forg: the llvm target is only built by forgc."
+            1
         | Ok target, Some source ->
             let build =
                 match target with
                 | Prelude.Wasi -> Driver.buildWasmOn (hostOption rest)
                 | Prelude.Browser -> Driver.buildBrowser
-                | Prelude.DotNet -> Driver.build
+                | Prelude.DotNet
+                | Prelude.Llvm -> Driver.build
 
             let rec providers =
                 function

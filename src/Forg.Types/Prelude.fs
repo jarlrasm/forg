@@ -4,14 +4,16 @@ type Target =
     | DotNet
     | Wasi
     | Browser
+    | Llvm
 
     member t.Name =
         match t with
         | DotNet -> "dotnet"
         | Wasi -> "wasi"
         | Browser -> "browser"
+        | Llvm -> "llvm"
 
-    static member All = [ DotNet; Wasi; Browser ]
+    static member All = [ DotNet; Wasi; Browser; Llvm ]
 
     static member Parse(name: string) =
         if name = "wasm" then Some Wasi else Target.All |> List.tryFind (fun t -> t.Name = name)
@@ -21,6 +23,8 @@ let core =
       "Console.print", "String -> World -> World"
       "Console.printError", "String -> World -> World"
       "Time.sleep", "Int -> World -> World"
+      "Time.now", "(Int -> World -> World) -> World -> World"
+      "Time.monotonic", "(Int -> World -> World) -> World -> World"
       "Ref.new", "a -> (Ref<a> -> World -> World) -> World -> World"
       "Ref.read", "Ref<a> -> (a -> World -> World) -> World -> World"
       "Ref.write", "Ref<a> -> a -> World -> World"
@@ -57,6 +61,11 @@ let core =
       "Bytes.get", "Int -> Bytes -> Int"
       "Bytes.toList", "Bytes -> List<Int>"
       "Bytes.fromList", "List<Int> -> Bytes"
+      "Bytes.slice", "Int -> Int -> Bytes -> Bytes"
+      "Bytes.concat", "List<Bytes> -> Bytes"
+      "Bytes.fromString", "String -> Bytes"
+      "Bytes.toString", "Bytes -> Maybe<String>"
+      "Bytes.toStringLossy", "Bytes -> String"
       "Float.toBytes", "Float -> List<Int>"
       "Char.isDigit", "Int -> Bool"
       "Char.isAlpha", "Int -> Bool"
@@ -84,16 +93,17 @@ let htmlElements =
       "header"; "footer"; "form"; "strong"; "em" ]
 
 let targetOnly =
-    let stdin = [ DotNet; Wasi ]
-    let stdout = [ DotNet; Wasi ]
-    let files = [ DotNet; Wasi ]
-    let processes = [ DotNet; Wasi ]
+    let stdin = [ DotNet; Wasi; Llvm ]
+    let files = [ DotNet; Wasi; Llvm ]
+    let processes = [ DotNet; Wasi; Llvm ]
+    let spawn = [ DotNet; Llvm ]
+    let streams = [ DotNet; Wasi ]
     let dom = [ Browser ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
-      "Console.readBytes", "Int -> (Bytes -> World -> World) -> World -> World", stdin
-      "Console.write", "String -> World -> World", stdout
+      "Console.readBytes", "Int -> (Bytes -> World -> World) -> World -> World", streams
+      "Console.write", "String -> World -> World", streams
       "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
       "Compiled.call", "List<Int> -> String -> String -> Int -> (Result<String, String> -> World -> World) -> World -> World", [ DotNet ]
       "File.readBytes", "String -> (Result<Bytes, String> -> World -> World) -> World -> World", files
@@ -103,6 +113,7 @@ let targetOnly =
       "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
       "Process.exit", "Int -> World -> World", processes
+      "Process.run", "String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World", spawn
       "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
       "Dom.appWith", "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", dom
       "Dom.render", "List<Html<msg>> -> App<msg>", dom

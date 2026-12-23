@@ -1,0 +1,7 @@
+Command = module where [
+  CommandSig = sig where [
+    run :: String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World
+  ];
+
+  succeeded r = match r [ Ok 0 -> True; _ -> False ]
+]

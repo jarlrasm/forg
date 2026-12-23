@@ -5,7 +5,7 @@ Skeletons = module where [
 
   Skeleton = type name::String, summary::String, files::(String -> List<File>), next::String;
 
-  all = [console, server, browser, library];
+  all = [console, server, browser, web, library];
 
   named name::String = Util.find (s::Skeleton -> s.name == name) all;
 
@@ -25,18 +25,25 @@ Skeletons = module where [
   private projectFile project::String settings::List<String> =
     file "Project.forg" (["Project = module where [", "  name    = \"{project}\";", "  version = \"0.1.0\";"] ++ settings ++ ["]"]);
 
+  private testFolders = "  tests   = [\"tests\"]";
+
   private console = ({
     name = "console",
     summary = "a program for the terminal, on .NET and WASI",
     files = project -> [
-      projectFile project ["  kind    = App;", "  targets = [DotNet, Wasi];", "  main    = \"src/Main.forg\""],
+      projectFile project ["  kind    = App;", "  targets = [DotNet, Wasi];", "  main    = \"src/Main.forg\";", testFolders],
       file "src/Main.forg" [
         "Main = module where [",
         "  greeting name::String = \"Hello, \{name}!\";",
         "",
-        "  test \"greets by name\" = greeting \"Ada\" == \"Hello, Ada!\";",
-        "",
         "  main world::World = Console.print (greeting \"world\") world",
+        "]"
+      ],
+      file "tests/MainTests.forg" [
+        "MainTests = module where [",
+        "  import Main;",
+        "",
+        "  test \"greets by name\" = Main.greeting \"Ada\" == \"Hello, Ada!\"",
         "]"
       ]
     ],
@@ -47,7 +54,7 @@ Skeletons = module where [
     name = "server",
     summary = "an HTTP server on .NET, with lib/Http",
     files = project -> [
-      projectFile project ["  kind    = App;", "  targets = [DotNet];", "  main    = \"src/Main.forg\";", "  deps    = [forgLib]"],
+      projectFile project ["  kind    = App;", "  targets = [DotNet];", "  main    = \"src/Main.forg\";", "  tests   = [\"tests\"];", "  deps    = [forgLib]"],
       file "src/Main.forg" [
         "Main = module where [",
         "  import Http;",
@@ -61,13 +68,19 @@ Skeletons = module where [
         "",
         "  handler = Http.pureHandler answer;",
         "",
-        "  test \"the root answers\" = (Http.simulate [] handler (Http.get \"/\")).status == 200;",
-        "",
-        "  test \"greets by name\" = (Http.simulate [] handler (Http.get \"/hello/Ada\")).body == Http.Text \"Hello, Ada!\";",
-        "",
-        "  test \"other paths are not found\" = (Http.simulate [] handler (Http.get \"/nothing\")).status == 404;",
-        "",
         "  main world::World = Console.print \"Listening on http://localhost:8080\" world wait Http.serve 8080 handler",
+        "]"
+      ],
+      file "tests/MainTests.forg" [
+        "MainTests = module where [",
+        "  import Http;",
+        "  import Main;",
+        "",
+        "  test \"the root answers\" = (Http.simulate [] Main.handler (Http.get \"/\")).status == 200;",
+        "",
+        "  test \"greets by name\" = (Http.simulate [] Main.handler (Http.get \"/hello/Ada\")).body == Http.Text \"Hello, Ada!\";",
+        "",
+        "  test \"other paths are not found\" = (Http.simulate [] Main.handler (Http.get \"/nothing\")).status == 404",
         "]"
       ]
     ],
@@ -78,7 +91,7 @@ Skeletons = module where [
     name = "browser",
     summary = "a web page with Dom.app, in WebAssembly",
     files = project -> [
-      projectFile project ["  kind    = App;", "  targets = [Browser];", "  main    = \"src/Main.forg\""],
+      projectFile project ["  kind    = App;", "  targets = [Browser];", "  main    = \"src/Main.forg\";", testFolders],
       file "src/Main.forg" [
         "Main = module where [",
         "  Msg = type | Increment | Decrement;",
@@ -98,16 +111,149 @@ Skeletons = module where [
         "",
         "  app msgs::List<Msg> = Dom.render (List.scan update 0 msgs |> List.map view);",
         "",
-        "  test \"increment adds one\" = update Increment 1 == 2;",
+        "  main world::World = Dom.app \"#root\" app world",
+        "]"
+      ],
+      file "tests/MainTests.forg" [
+        "MainTests = module where [",
+        "  import Main;",
+        "",
+        "  test \"increment adds one\" = Main.update Main.Increment 1 == 2;",
         "",
         "  test \"clicks change the count\" =",
-        "    List.length (simulate [\"click #increment\", \"click #increment\"] (Dom.app \"#root\" app)) == 3;",
-        "",
-        "  main world::World = Dom.app \"#root\" app world",
+        "    List.length (simulate [\"click #increment\", \"click #increment\"] (Dom.app \"#root\" Main.app)) == 3",
         "]"
       ]
     ],
     next = "Check it with `forgc check` in that folder, and serve the page on localhost with `forgc run`."
+  } :: Skeleton);
+
+  private web = ({
+    name = "web",
+    summary = "a server on .NET and its page in the browser, with a shared Api module",
+    files = project -> [
+      projectFile project [
+        "  kind    = App;",
+        "  mains   = [on DotNet \"src/Server.forg\", on Browser \"src/Page.forg\"];",
+        testFolders ++ ";",
+        "  testsFor = [on DotNet \"tests/server\", on Browser \"tests/page\"];",
+        "  deps    = [forgLib]"
+      ],
+      file "src/Api.forg" [
+        "Api = module where [",
+        "  countPath = \"/api/count\";",
+        "",
+        "  add count::Int by::Int = count + by",
+        "]"
+      ],
+      file "src/Server.forg" [
+        "Server = module where [",
+        "  import Http;",
+        "  import HttpJson;",
+        "  import Http.Static;",
+        "  import Api;",
+        "",
+        "  api counter next::Http.Handler req::Http.Request respond =",
+        "    match List.cons req.method req.path [",
+        "      [\"GET\", \"api\", \"count\"] -> Ref.read counter (n::Int -> respond (HttpJson.ok 200 n));",
+        "      [\"POST\", \"api\", \"count\"] -> HttpJson.read req (r::Result<Int, Http.HttpError> ->",
+        "        match r [",
+        "          Ok by -> Ref.modify counter (n -> Api.add n by) (n::Int -> respond (HttpJson.ok 200 n));",
+        "          Err e -> respond (Http.text 400 \"\{e}\")",
+        "        ]);",
+        "      _ -> next req respond",
+        "    ];",
+        "",
+        "  notFound = Http.pureHandler (req -> Http.notFound);",
+        "",
+        "  main world::World =",
+        "    Ref.new 0 (counter ->",
+        "      Console.print \"Listening on http://localhost:8080\" wait Http.serve 8080 (api counter (Static.files \"out/browser\" notFound))) world",
+        "]"
+      ],
+      file "src/Page.forg" [
+        "Page = module where [",
+        "  import Http.Client;",
+        "  import Http.ClientJson;",
+        "  import Api;",
+        "",
+        "  Msg = type | Increment | Got (Result<Int, Client.ClientError>);",
+        "",
+        "  State = type count::Int, status::String;",
+        "",
+        "  update msg::Msg state::State =",
+        "    match msg [",
+        "      Increment -> \{ state | status = \"saving\" };",
+        "      Got r -> answered r state",
+        "    ];",
+        "",
+        "  answered r::Result<Int, Client.ClientError> state::State =",
+        "    match r [",
+        "      Ok n -> \{ count = n, status = \"\" };",
+        "      Err e -> \{ state | status = Client.describe e }",
+        "    ];",
+        "",
+        "  view state::State =",
+        "    Html.div [] [",
+        "      Html.h1 [] [Html.text \"Count: \{state.count}\"],",
+        "      Html.button [Html.id \"increment\", Html.onClick Increment] [Html.text \"+1\"],",
+        "      Html.p [Html.id \"status\"] [Html.text state.status]",
+        "    ];",
+        "",
+        "  effects client::Client.HttpClient msg::Msg send =",
+        "    match msg [",
+        "      Increment -> ClientJson.post client Api.countPath 1 (r::Result<Int, Client.ClientError> -> send (Got r));",
+        "      Got _ -> (w -> w)",
+        "    ];",
+        "",
+        "  app start::State msgs::List<Msg> = Dom.render (List.scan update start msgs |> List.map view);",
+        "",
+        "  starting client::Client.HttpClient k =",
+        "    ClientJson.get client Api.countPath (r::Result<Int, Client.ClientError> -> k (answered r \{ count = 0, status = \"\" }));",
+        "",
+        "  main world::World =",
+        "    Client.start Client.defaults (client -> starting client (start -> Dom.appWith \"#root\" (app start) (effects client))) world",
+        "]"
+      ],
+      file "tests/ApiTests.forg" [
+        "ApiTests = module where [",
+        "  import Api;",
+        "",
+        "  test \"add adds\" = Api.add 40 2 == 42",
+        "]"
+      ],
+      file "tests/server/ServerTests.forg" [
+        "ServerTests = module where [",
+        "  import Http;",
+        "  import Server;",
+        "",
+        "  withCounter req respond = Ref.new 5 (counter -> Server.api counter Server.notFound req respond);",
+        "",
+        "  test \"the count is read\" = (Http.simulate [] withCounter (Http.get \"/api/count\")).body == Http.Text \"5\";",
+        "",
+        "  test \"a post adds to the count\" = (Http.simulate [] withCounter (Http.post \"/api/count\" \"2\")).body == Http.Text \"7\";",
+        "",
+        "  test \"other paths are not found\" = (Http.simulate [] withCounter (Http.get \"/nothing\")).status == 404",
+        "]"
+      ],
+      file "tests/page/PageTests.forg" [
+        "PageTests = module where [",
+        "  import Http;",
+        "  import Http.Client;",
+        "  import Page;",
+        "",
+        "  server req::Http.Request = Http.text 200 \"8\";",
+        "",
+        "  test \"a click shows the count from the server\" =",
+        "    List.head (List.reverse (simulate [\"click #increment\"] (Dom.appWith \"#root\" (Page.app \{ count = 7, status = \"\" }) (Page.effects (Client.fake server)))))",
+        "      == Just (Render \"<div><h1>Count: 8</h1><button id=\\\"increment\\\">+1</button><p id=\\\"status\\\"></p></div>\");",
+        "",
+        "  test \"an error is shown\" =",
+        "    (Page.answered (Err (Client.BadStatus 500 \"down\")) \{ count = 3, status = \"\" }).status == \"The server answered 500: down\"",
+        "]"
+      ]
+    ],
+    next = "Check it with `forgc check` in that folder, and start the server with its page with `forgc run`."
   } :: Skeleton);
 
   private library = ({
@@ -115,12 +261,17 @@ Skeletons = module where [
     summary = "a library that other projects use with `path` in `deps`",
     files = project ->
       let m = moduleName project in [
-        projectFile project ["  kind    = Library;", "  targets = [DotNet, Wasi, Browser];", "  modules = [\"{m}\"]"],
+        projectFile project ["  kind    = Library;", "  targets = [DotNet, Wasi, Browser];", "  modules = [\"{m}\"];", testFolders],
         file "{m}.forg" [
           "{m} = module where [",
-          "  twice n::Int = n * 2;",
+          "  twice n::Int = n * 2",
+          "]"
+        ],
+        file "tests/{m}Tests.forg" [
+          "{m}Tests = module where [",
+          "  import {m};",
           "",
-          "  test \"twice doubles\" = twice 21 == 42",
+          "  test \"twice doubles\" = {m}.twice 21 == 42",
           "]"
         ]
       ],
@@ -130,5 +281,8 @@ Skeletons = module where [
   test "module names come from the last part of the project name" = moduleName "me/my-fine_lib" == "MyFineLib";
 
   test "every skeleton has a project file" =
-    Util.all (s::Skeleton -> Util.any (f::File -> f.path == "Project.forg") (s.files "me/x")) all
+    Util.all (s::Skeleton -> Util.any (f::File -> f.path == "Project.forg") (s.files "me/x")) all;
+
+  test "every skeleton has its tests in a test folder" =
+    Util.all (s::Skeleton -> Util.any (f::File -> String.startsWith "tests/" f.path) (s.files "me/x")) all
 ]

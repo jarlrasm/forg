@@ -1,0 +1,28 @@
+OidcServer = module where [
+  import Http;
+  import Http.Client;
+  import Http.Oidc;
+  import Jwt;
+
+  handle oidc::Oidc.OidcClient req::Http.Request respond =
+    match req.path [
+      ["callback"] -> Oidc.callback oidc req respond;
+      ["logout"] -> Oidc.logout oidc req respond;
+      ["me"] -> Oidc.require oidc (c::Jwt.Claims -> Http.pureHandler (q::Http.Request -> Http.text 200 "hello {c.subject} {describe (Oidc.email c)}")) req respond;
+      _ -> respond Http.notFound
+    ];
+
+  describe m = match m [ Just t -> t; Nothing -> "-" ];
+
+  main world::World =
+    Process.args (args ->
+      match List.reverse args [
+        [issuer, ..._] ->
+          Client.start Client.defaults (client ->
+            Oidc.start client (Oidc.config issuer "forg-app" "app-secret" "http://localhost:18768/callback") (r -> match r [
+              Ok oidc -> Http.serveWith { Http.defaults | port = 18768, shutdownTimeout = 1000 } (handle oidc);
+              Err e -> Console.printError e wait Process.exit 1
+            ]));
+        [] -> Console.printError "Give the issuer URL." wait Process.exit 1
+      ]) world
+]

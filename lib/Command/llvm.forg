@@ -1,0 +1,3 @@
+Command = module where [
+  run program::String args::List<String> k world::World = Process.run program args k world
+]

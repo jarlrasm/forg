@@ -1,15 +1,19 @@
 RateLimit = module where [
   import Http;
 
-  start limit::Int window::Int keyOf k world::World =
-    Ref.new Map.empty (counts -> k (perKey counts limit keyOf) also resetEvery window counts) world;
+  Store = type countHit::(String -> (Int -> World -> World) -> World -> World);
+
+  start limit::Int window::Int keyOf k world::World = memoryStore window (store -> k (limitWith store limit keyOf)) world;
+
+  memoryStore window::Int k world::World =
+    Ref.new Map.empty (counts -> k (inMemory counts) also resetEvery window counts) world;
+
+  inMemory counts = ({ countHit = key -> k -> Ref.modify counts (m -> Map.insert key (count key m + 1) m) (m -> k (count key m)) } :: Store);
 
   private resetEvery window::Int counts = Time.sleep window wait Ref.write counts Map.empty wait resetEvery window counts;
 
-  perKey counts limit::Int keyOf handler::Http.Handler req::Http.Request respond world::World =
-    let key = keyOf req in
-    Ref.modify counts (m -> Map.insert key (count key m + 1) m) (m ->
-      if count key m > limit then respond (Http.text 429 "Too Many Requests") else handler req respond) world;
+  limitWith store::Store limit::Int keyOf handler::Http.Handler req::Http.Request respond world::World =
+    store.countHit (keyOf req) (n -> if n > limit then respond (Http.text 429 "Too Many Requests") else handler req respond) world;
 
   private count key::String m = match Map.get key m [ Just n -> n; Nothing -> 0 ];
 
@@ -17,8 +21,15 @@ RateLimit = module where [
 
   private statuses = simulateValue [] (done ->
     Ref.new Map.empty (counts ->
-      let limited = perKey counts 2 (r::Http.Request -> "all") (Http.pureHandler (r::Http.Request -> Http.text 200 "ok")) in
+      let limited = limitWith (inMemory counts) 2 (r::Http.Request -> "all") (Http.pureHandler (r::Http.Request -> Http.text 200 "ok")) in
       limited (Http.get "/") (a -> limited (Http.get "/") (b -> limited (Http.get "/") (c -> done [a.status, b.status, c.status])))));
 
-  test "the third request in a window is limited" = statuses == Just [200, 200, 429]
+  test "the third request in a window is limited" = statuses == Just [200, 200, 429];
+
+  private fixedStore n::Int = ({ countHit = key -> k -> k n } :: Store);
+
+  test "any store can count" =
+    [(Http.simulate [] (limitWith (fixedStore 1) 1 (r::Http.Request -> "x") (Http.pureHandler (r::Http.Request -> Http.text 200 "ok"))) (Http.get "/")).status,
+     (Http.simulate [] (limitWith (fixedStore 2) 1 (r::Http.Request -> "x") (Http.pureHandler (r::Http.Request -> Http.text 200 "ok"))) (Http.get "/")).status]
+      == [200, 429]
 ]

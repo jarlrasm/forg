@@ -1,0 +1,5 @@
+base64: aGnDpg==
+from base64: [104, 105]
+utf8: [195, 166] hæ
+sha256: 32 [186, 120, 22, 191]
+as a list: 01-AB-FF

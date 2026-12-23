@@ -1,0 +1,5 @@
+Project = module where [
+  name  = "test/mains";
+  mains = [on DotNet "src/Server.forg", on Browser "src/Page.forg"];
+  deps  = [path "../../../lib"]
+]

@@ -1,0 +1,10 @@
+-- TESTS NOT USED -------------------------------------------------- Project.forg
+
+There are tests for browser in `testsFor`, but browser is not in `targets`:
+
+4│   testsFor = [on Browser "tests"]
+                ^^^^^^^^^^^^^^^^^^^^
+
+Hint: Add `Browser` to `targets`, or remove its tests from `testsFor`.
+
+Found 1 error.

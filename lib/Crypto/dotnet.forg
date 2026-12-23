@@ -1,0 +1,35 @@
+Crypto = module where [
+  import dotnet "System.Security.Cryptography" where [
+    RandomNumberGenerator.GetBytes :: Int -> Bytes;
+    SHA256.HashData :: Bytes -> Bytes;
+    HMACSHA256.HashData :: Bytes -> Bytes -> Bytes;
+    Rfc2898DeriveBytes.Pbkdf2 :: Bytes -> Bytes -> Int -> HashAlgorithmName -> Int -> Bytes;
+    pure HashAlgorithmName.SHA256
+  ];
+  import dotnet "Forg.Runtime" where [
+    Signatures.VerifyRs256 :: Bytes -> Bytes -> Bytes -> Bytes -> Bool;
+    Signatures.VerifyEs256 :: String -> Bytes -> Bytes -> Bytes -> Bytes -> Bool
+  ];
+
+  randomBytes n::Int k world::World = RandomNumberGenerator.GetBytes n k world;
+
+  sha256 data::Bytes k world::World = SHA256.HashData data k world;
+
+  hmacSha256 key::Bytes data::Bytes k world::World = HMACSHA256.HashData key data k world;
+
+  pbkdf2 password::Bytes salt::Bytes iterations::Int length::Int k world::World =
+    Rfc2898DeriveBytes.Pbkdf2 password salt iterations HashAlgorithmName.SHA256 length k world;
+
+  verify algorithm::Algorithm key::Key data::Bytes signature::Bytes k world::World =
+    let answer = r -> match r [ Ok ok -> k ok; Err _ -> k False ] in
+    match algorithm [
+      RS256 -> match key [
+        RsaKey n e -> Signatures.VerifyRs256 n e data signature answer world;
+        _ -> k False world
+      ];
+      ES256 -> match key [
+        EcKey curve x y -> Signatures.VerifyEs256 curve x y data signature answer world;
+        _ -> k False world
+      ]
+    ]
+]

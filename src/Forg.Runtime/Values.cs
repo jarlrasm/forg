@@ -40,10 +40,104 @@ public class Thunk
         return o;
     }
 
+    private const int DeepLimit = 10_000;
+    private const int CatchDepth = DeepLimit - DeepLimit / 10;
+    private const int MostWaiting = 100_000;
+    private const int MostStops = 4;
+
+    [ThreadStatic] private static int _depth;
+    [ThreadStatic] private static long _effects;
+    [ThreadStatic] private static long _effectsAtAttempt;
+    [ThreadStatic] private static bool _restartsOff;
+
+    public static void NoteEffect() => _effects++;
+
     private object Eval()
     {
         if (Volatile.Read(ref _state) == Done) return _codeOrValue!;
+        return _depth == 0 || _depth == CatchDepth ? Catching() : Run();
+    }
+
+    private object Catching()
+    {
+        var outer = _effectsAtAttempt;
+        try
+        {
+            return Restarting();
+        }
+        finally
+        {
+            _effectsAtAttempt = outer;
+        }
+    }
+
+    private object Restarting()
+    {
+        Stack<(Thunk Thunk, int Stops)>? waiting = null;
+        var target = this;
+        var stops = 0;
+        while (true)
+        {
+            _effectsAtAttempt = _effects;
+            Thunk deeper;
+            object value;
+            try
+            {
+                value = target.Run();
+            }
+            catch (DeepForce deep)
+            {
+                deeper = deep.Thunk;
+                goto stopped;
+            }
+
+            if (waiting is null || waiting.Count == 0) return value;
+            (target, stops) = waiting.Pop();
+            continue;
+
+            stopped:
+            if (ReferenceEquals(deeper, target) && _depth > 0) throw new DeepForce(deeper);
+            if (ReferenceEquals(deeper, target) || ++stops > MostStops)
+            {
+                value = target.RunWithoutRestarts();
+                if (waiting is null || waiting.Count == 0) return value;
+                (target, stops) = waiting.Pop();
+                continue;
+            }
+
+            waiting ??= new Stack<(Thunk, int)>();
+            if (waiting.Count >= MostWaiting)
+                throw new ForgRuntimeException("This value is nested too deeply to compute (probably an infinite loop).");
+            waiting.Push((target, stops));
+            target = deeper;
+            stops = 0;
+        }
+    }
+
+    private object RunWithoutRestarts()
+    {
+        var before = _restartsOff;
+        _restartsOff = true;
+        try
+        {
+            return Run();
+        }
+        finally
+        {
+            _restartsOff = before;
+        }
+    }
+
+    private static bool TooDeep() =>
+        !_restartsOff
+        && (_depth >= DeepLimit || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        && _effects == _effectsAtAttempt;
+
+    private object Run()
+    {
+        if (Volatile.Read(ref _state) == Done) return _codeOrValue!;
         Budget.Tick?.Invoke();
+        if (TooDeep()) throw new DeepForce(this);
         var me = Environment.CurrentManagedThreadId;
         while (true)
         {
@@ -57,20 +151,28 @@ public class Thunk
         }
 
         var code = (Func<Thunk, object>)_codeOrValue!;
+        _depth++;
+        var finished = false;
         try
         {
             var result = Force(code(this));
             _codeOrValue = result;
             ReleaseEnv();
             Volatile.Write(ref _state, Done);
+            finished = true;
             return result;
         }
-        catch
+        finally
         {
-            Volatile.Write(ref _state, Pending);
-            throw;
+            _depth--;
+            if (!finished) Volatile.Write(ref _state, Pending);
         }
     }
+}
+
+internal sealed class DeepForce(Thunk thunk) : Exception
+{
+    public readonly Thunk Thunk = thunk;
 }
 
 public sealed class Thunk1(Func<Thunk, object> code, object e0) : Thunk(code)
@@ -679,6 +781,31 @@ public static class Prims
         var r = record is Thunk t && t.IsDone ? t.Value : record;
         return r is Data d ? d[index] : new Thunk2(FieldCode, record, index);
     }
+
+    public static object? FieldIfReady(object record, int index)
+    {
+        var r = record is Thunk t && t.IsDone ? t.Value : record;
+        return r is Data d ? d[index] : null;
+    }
+
+    private static object? Scalar(object? o)
+    {
+        var v = o is Thunk t ? t.IsDone ? t.Value : null : o;
+        return v is long or double or BigInteger or string or bool ? v : null;
+    }
+
+    private static object? IfReady(object? a, object? b, Func<object, object, object> op) =>
+        Scalar(a) is { } x && Scalar(b) is { } y ? op(x, y) : null;
+
+    public static object? AddIfReady(object? a, object? b) => IfReady(a, b, Add);
+    public static object? SubIfReady(object? a, object? b) => IfReady(a, b, Sub);
+    public static object? MulIfReady(object? a, object? b) => IfReady(a, b, Mul);
+    public static object? EqIfReady(object? a, object? b) => IfReady(a, b, Eq);
+    public static object? NeqIfReady(object? a, object? b) => IfReady(a, b, Neq);
+    public static object? LtIfReady(object? a, object? b) => IfReady(a, b, Lt);
+    public static object? LeIfReady(object? a, object? b) => IfReady(a, b, Le);
+    public static object? GtIfReady(object? a, object? b) => IfReady(a, b, Gt);
+    public static object? GeIfReady(object? a, object? b) => IfReady(a, b, Ge);
 
     public static object Copy(object record)
     {

@@ -1,0 +1,11 @@
+-- TWO KINDS OF MAIN ----------------------------------------------- Project.forg
+
+This project has both `main` and `mains`:
+
+4│   mains = [on DotNet "Server.forg"]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Hint: Use `main` for one program on all targets, or `mains` for one program per
+target.
+
+Found 1 error.

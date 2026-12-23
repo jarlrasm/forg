@@ -35,6 +35,7 @@ Host = module where [
   ];
   import dotnet "System" where [
     Environment.GetEnvironmentVariable :: String -> Maybe<String>;
+    pure AppContext.BaseDirectory :: String;
     Uri.get_AbsolutePath :: Uri -> String;
     pure Uri.UnescapeDataString :: String -> String
   ];
@@ -71,6 +72,8 @@ Host = module where [
       Ok True -> Directory.Delete folder True;
       _ -> w -> w
     ]) world;
+
+  ownFolder k world::World = k (Just AppContext.BaseDirectory) world;
 
   run program::String args::List<String> k world::World =
     ProcessStartInfo.new program args (ok (info ->

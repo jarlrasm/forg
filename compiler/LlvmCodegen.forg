@@ -1,0 +1,832 @@
+LlvmCodegen = module where [
+  import Util;
+  import Core exposing [ CExpr; CPat ];
+  import Strictness;
+  import Wasm;
+  import UnicodeTables;
+
+  Loc = type | Value String | Slot Int;
+
+  Job = type
+    | LambdaJob String List<Int> Int CExpr
+    | ThunkJob String List<Int> CExpr
+    | DirectJob String List<Int> CExpr
+    | CurriedJob String String Int Int
+    | BuiltinJob String String Int Int;
+
+  Direct = type directName::String, directArity::Int;
+
+  Fn = type vars::Map<Int, Loc>, lines::List<String>, temp::Int, block::String, envBase::Int;
+
+  Cg = type
+    fn::Fn,
+    functions::List<String>,
+    globals::List<String>,
+    initLines::List<String>,
+    counter::Int,
+    strings::Map<String, String>,
+    nameLists::Map<String, String>,
+    constants::Map<String, String>,
+    builtins::Map<String, String>,
+    directs::Map<String, Direct>,
+    front::List<Job>,
+    back::List<Job>,
+    failure::Maybe<Util.Pair<String, String>>;
+
+  Out<x> = type | Out x Cg;
+
+  C<x> = type | C (Cg -> Out<x>);
+
+  private run m::C<x> s::Cg = match m [ C f -> f s ];
+
+  private ret x = C (s -> Out x s);
+
+  private andThen f m::C<x> = C (s -> match run m s [ Out x s2 -> run (f x) s2 ]);
+
+  private next n::C<y> m::C<x> = andThen (_ -> n) m;
+
+  private map f m::C<x> = andThen (x -> ret (f x)) m;
+
+  private get = C (s -> Out s s);
+
+  private modify f = C (s -> Out True (f s));
+
+  private mapC f xs =
+    match xs [
+      [] -> ret [];
+      [x, ...rest] -> f x |> andThen (y -> mapC f rest |> map (ys -> List.cons y ys))
+    ];
+
+  private eachC f xs = mapC f xs |> next (ret True);
+
+  private fail message::String name::String =
+    modify (s::Cg -> match s.failure [ Nothing -> { s | failure = Just (Util.pair message name) }; _ -> s ]) |> next (ret "null");
+
+  private emit line::String = modify (s::Cg -> { s | fn = { s.fn | lines = List.cons ("  " ++ line) s.fn.lines } });
+
+  private tmp = C (s::Cg -> Out "%t{s.fn.temp}" { s | fn = { s.fn | temp = s.fn.temp + 1 } });
+
+  private newLabel = C (s::Cg -> Out "L{s.fn.temp}" { s | fn = { s.fn | temp = s.fn.temp + 1 } });
+
+  private startBlock l::String = modify (s::Cg -> { s | fn = { s.fn | lines = List.cons (l ++ ":") s.fn.lines, block = l } });
+
+  private currentBlock = get |> map (s::Cg -> s.fn.block);
+
+  private unique prefix::String = C (s::Cg -> Out "@{prefix}{s.counter}" { s | counter = s.counter + 1 });
+
+  private addGlobal text::String = modify (s::Cg -> { s | globals = List.cons text s.globals });
+
+  private addFunction text::String = modify (s::Cg -> { s | functions = List.cons text s.functions });
+
+  private enqueue job::Job = modify (s::Cg -> { s | back = List.cons job s.back });
+
+  private setVar v::Int l::Loc = modify (s::Cg -> { s | fn = { s.fn | vars = Map.insert v l s.fn.vars } });
+
+  private assign rhs::String = tmp |> andThen (t -> emit "{t} = {rhs}" |> next (ret t));
+
+  private callPtr name::String args::List<String> = assign "call ptr {name}({argList args})";
+
+  private argList args::List<String> = String.join ", " (List.map (a -> "ptr " ++ a) args);
+
+  private force op::String = callPtr "@forg_force" [op];
+
+  private offsetPtr op::String offset::Int =
+    if offset == 0 then ret op else assign "getelementptr inbounds i8, ptr {op}, i64 {offset}";
+
+  private loadAt op::String offset::Int = offsetPtr op offset |> andThen (p -> assign "load ptr, ptr {p}");
+
+  private storeAt op::String offset::Int x::String = offsetPtr op offset |> andThen (p -> emit "store ptr {x}, ptr {p}");
+
+  private hexDigit n::Int = String.slice n (n + 1) "0123456789ABCDEF";
+
+  private hexByte n::Int = hexDigit (Util.divide n 16) ++ hexDigit (Util.floorMod n 16);
+
+  private escapeByte b::Int =
+    if b >= 32 && b < 127 && b != 34 && b != 92 then String.fromCodePoints [b] else "\\" ++ hexByte b;
+
+  private cString bytes::List<Int> = "c\"" ++ String.join "" (List.map escapeByte bytes) ++ "\"";
+
+  private kindStr = 1;
+  private kindData = 2;
+  private kindClosure = 3;
+  private kindThunk = 4;
+  private kindFloat = 5;
+  private kindEnv = 7;
+
+  private closureEnv = 16;
+  private thunkEnv = 32;
+  private dataFields = 32;
+
+  private str text::String =
+    get |> andThen (s::Cg ->
+      match Map.get text s.strings [
+        Just g -> ret g;
+        Nothing -> unique "s" |> andThen (g ->
+          let bytes = Wasm.utf8 text in
+          let n = List.length bytes in
+          addGlobal "{g} = private unnamed_addr constant \{ i32, i32, i64, [{n + 1} x i8] } \{ i32 {kindStr}, i32 {String.length text}, i64 {n}, [{n + 1} x i8] {cString (bytes ++ [0])} }, align 8"
+            |> next (modify (x::Cg -> { x | strings = Map.insert text g x.strings })) |> next (ret g))
+      ]);
+
+  private nameList names =
+    match names [
+      Nothing -> ret "null";
+      Just ns ->
+        let key = String.join "\n" ns in
+        get |> andThen (s::Cg ->
+          match Map.get key s.nameLists [
+            Just g -> ret g;
+            Nothing -> mapC str ns |> andThen (gs -> unique "n" |> andThen (g ->
+              let k = List.length gs in
+              addGlobal "{g} = private unnamed_addr constant \{ i32, i32, i64, [{k} x ptr] } \{ i32 {kindEnv}, i32 0, i64 {k}, [{k} x ptr] [{argList gs}] }, align 8"
+                |> next (modify (x::Cg -> { x | nameLists = Map.insert key g x.nameLists })) |> next (ret g)))
+          ])
+    ];
+
+  private constant key::String make::C<String> =
+    get |> andThen (s::Cg ->
+      match Map.get key s.constants [
+        Just g -> ret g;
+        Nothing -> make |> andThen (g -> modify (x::Cg -> { x | constants = Map.insert key g x.constants }) |> next (ret g))
+      ]);
+
+  private smallMax = 4611686018427387903;
+  private smallMin = -4611686018427387904;
+
+  private immediate n::Int = "inttoptr (i64 {n} to ptr)";
+
+  private trueOp = immediate 10;
+  private falseOp = immediate 2;
+
+  private intLit i::Int =
+    if i >= smallMin && i <= smallMax then ret (immediate (2 * i + 1))
+    else constant "I {i}" (unique "big" |> andThen (g ->
+      let digits = Wasm.utf8 "{i}" ++ [0] in
+      unique "bigtext" |> andThen (t ->
+        addGlobal "{t} = private unnamed_addr constant [{List.length digits} x i8] {cString digits}"
+          |> next (addGlobal "{g} = internal global ptr null, align 8")
+          |> next (modify (x::Cg -> { x | initLines = x.initLines ++ ["  %{String.slice 1 100 g}.v = call ptr @forg_big_lit(ptr {t})", "  store ptr %{String.slice 1 100 g}.v, ptr {g}"] }))
+          |> next (ret g))))
+      |> andThen (g -> assign "load ptr, ptr {g}");
+
+  private floatHex x::Float = "0x" ++ String.join "" (List.map hexByte (List.reverse (Float.toBytes x)));
+
+  private floatLit x::Float =
+    constant "F {floatHex x}" (unique "f" |> andThen (g ->
+      addGlobal "{g} = private unnamed_addr constant \{ i32, i32, double } \{ i32 {kindFloat}, i32 0, double {floatHex x} }, align 8" |> next (ret g)));
+
+  private nullary tag::Int n::String names =
+    constant "C {tag} {n} {Util.isJust names}" (str n |> andThen (sn -> nameList names |> andThen (cn -> unique "c" |> andThen (g ->
+      addGlobal "{g} = private unnamed_addr constant \{ i32, i32, ptr, ptr, i64 } \{ i32 {kindData}, i32 {tag}, ptr {sn}, ptr {cn}, i64 0 }, align 8" |> next (ret g)))));
+
+  private globalSymbol n::String = "@\"g.{n}\"";
+
+  private loadVar v::Int =
+    get |> andThen (s::Cg -> match Map.get v s.fn.vars [
+      Just (Value op) -> ret op;
+      Just (Slot i) -> loadAt "%self" (s.fn.envBase + 8 * i);
+      Nothing -> ret "null"
+    ]);
+
+  private fillEnv obj::String base::Int vars::List<Int> =
+    eachC (iv::Util.Pair<Int, Int> -> loadVar iv.second |> andThen (x -> storeAt obj (base + 8 * iv.first) x)) (Util.indexed vars);
+
+  private envVars vars::List<Int> = List.foldl (p::Util.Pair<Int, Int> acc -> Map.insert p.second (Slot p.first) acc) Map.empty (Util.indexed vars);
+
+  private primFn op =
+    match op [
+      Core.Add -> "@forg_add"; Core.Sub -> "@forg_sub"; Core.Mul -> "@forg_mul"; Core.Div -> "@forg_div";
+      Core.Mod -> "@forg_mod"; Core.Eq -> "@forg_eq"; Core.Neq -> "@forg_neq"; Core.Lt -> "@forg_lt";
+      Core.Le -> "@forg_le"; Core.Gt -> "@forg_gt"; Core.Ge -> "@forg_ge"; Core.Append -> "@forg_append";
+      Core.Merge -> "@forg_merge"; Core.Then -> "@forg_then"; Core.Fence -> "@forg_barrier"
+    ];
+
+  private forcesArgument op i::Int =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True; Core.Div -> True; Core.Mod -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      Core.Append -> i == 0;
+      _ -> False
+    ];
+
+  private expr e::CExpr =
+    match e [
+      Core.CLocal v -> loadVar v;
+      Core.CGlobal n -> ret (globalSymbol n);
+      Core.CBuiltin n -> builtinClosure n;
+      Core.CInt i -> intLit i;
+      Core.CFloat x -> floatLit x;
+      Core.CString s -> str s;
+      Core.CBool v -> ret (if v then trueOp else falseOp);
+      Core.CApp f x -> application False e (expr f |> andThen (cf -> lazy x |> andThen (cx -> applyOp cf cx)));
+      Core.CLam v body -> closureFor (Strictness.freeVars e) v body;
+      Core.CLet binds body -> letCode binds |> next (expr body);
+      Core.CCon tag n names [] -> nullary tag n names;
+      Core.CCon tag n names args ->
+        mapC lazy args |> andThen (fields -> str n |> andThen (sn -> nameList names |> andThen (cn ->
+          assign "call ptr @forg_alloc_data(i32 {tag}, ptr {sn}, ptr {cn}, i64 {List.length args})" |> andThen (d ->
+            eachC (ia::Util.Pair<Int, String> -> storeAt d (dataFields + 8 * ia.first) ia.second) (Util.indexed fields) |> next (ret d)))));
+      Core.CPrim op args ->
+        mapC (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args)
+          |> andThen (ops -> callPtr (primFn op) ops);
+      Core.CIf c t f -> ifValue c t f;
+      Core.CMatch s cases -> matchValue s cases;
+      Core.CField r i -> expr r |> andThen (cr -> assign "call ptr @forg_field(ptr {cr}, i64 {i})");
+      Core.CForce x -> expr x |> andThen force;
+      Core.CUpdate r sets ->
+        expr r |> andThen (cr -> foldUpdates cr sets);
+      Core.CConcat parts -> mapC piece parts |> andThen concatOps
+    ];
+
+  private foldUpdates record::String sets::List<Core.FieldSet> =
+    match sets [
+      [] -> ret record;
+      [u, ...rest] -> lazy u.setValue |> andThen (v -> assign "call ptr @forg_update(ptr {record}, i64 {u.setIndex}, ptr {v})") |> andThen (r -> foldUpdates r rest)
+    ];
+
+  private piece p =
+    match p [
+      Core.PText s -> str s;
+      Core.PExpr x -> expr x |> andThen (cx -> callPtr "@forg_show_interp" [cx])
+    ];
+
+  private concatOps ops::List<String> =
+    match ops [
+      [] -> str "";
+      [one] -> ret one;
+      [a, b, ...rest] -> callPtr "@forg_concat2" [a, b] |> andThen (c -> concatOps (List.cons c rest))
+    ];
+
+  private applyOp f::String x::String =
+    force f |> andThen (g -> loadAt g 8 |> andThen (code -> assign "call tailcc ptr {code}(ptr {g}, ptr {x})"));
+
+  private tailApplyOp f::String x::String =
+    force f |> andThen (g -> loadAt g 8 |> andThen (code -> assign "tail call tailcc ptr {code}(ptr {g}, ptr {x})" |> andThen returnOp));
+
+  private returnOp op::String = emit "ret ptr {op}" |> next (ret "");
+
+  private strict e::CExpr =
+    match e [
+      Core.CInt _ -> expr e; Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e;
+      _ -> expr e |> andThen force
+    ];
+
+  private lazy e::CExpr =
+    match e [
+      Core.CLocal _ -> expr e; Core.CGlobal _ -> expr e; Core.CBuiltin _ -> expr e; Core.CInt _ -> expr e;
+      Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e; Core.CLam _ _ -> expr e;
+      Core.CCon _ _ _ _ -> expr e;
+      Core.CForce _ -> expr e;
+      Core.CPrim op [x, y] -> if cheap op && peekable x && peekable y then early op x y e else delayed e;
+      _ -> delayed e
+    ];
+
+  private cheap op =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      _ -> False
+    ];
+
+  private peekable e::CExpr =
+    match e [
+      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CInt _ -> True; Core.CFloat _ -> True;
+      Core.CString _ -> True; Core.CBool _ -> True;
+      Core.CField (Core.CLocal _) _ -> True;
+      Core.CField (Core.CGlobal _) _ -> True;
+      _ -> False
+    ];
+
+  private peek e::CExpr =
+    match e [
+      Core.CField r i -> expr r |> andThen (cr -> assign "call ptr @forg_field_if_ready(ptr {cr}, i64 {i})") |> andThen (f -> callPtr "@forg_settled" [f]);
+      _ -> expr e |> andThen (v -> callPtr "@forg_settled" [v])
+    ];
+
+  private early op x::CExpr y::CExpr e::CExpr =
+    peek x |> andThen (l -> peek y |> andThen (r ->
+      assign "icmp ne ptr {l}, null" |> andThen (lr -> assign "icmp ne ptr {r}, null" |> andThen (rr ->
+        assign "and i1 {lr}, {rr}" |> andThen (both -> branches both (callPtr (primFn op) [l, r]) (delayed e) "ptr")))));
+
+  private delayed e::CExpr =
+    let free = Strictness.freeVars e in
+    thunkFn free e |> andThen (code -> newThunk code free);
+
+  private newThunk code::String free::List<Int> =
+    assign "call ptr @forg_alloc_thunk(ptr {code}, i64 {List.length free})" |> andThen (t -> fillEnv t thunkEnv free |> next (ret t));
+
+  private closureFor free::List<Int> param::Int body::CExpr =
+    lambdaFn free param body |> andThen (code ->
+      match free [
+        [] -> staticClosure code;
+        _ -> assign "call ptr @forg_alloc_closure(ptr {code}, i64 {List.length free})" |> andThen (c -> fillEnv c closureEnv free |> next (ret c))
+      ]);
+
+  private staticClosure code::String =
+    constant "K {code}" (unique "k" |> andThen (g ->
+      addGlobal "{g} = private unnamed_addr constant \{ i32, i32, ptr } \{ i32 {kindClosure}, i32 0, ptr {code} }, align 8" |> next (ret g)));
+
+  private condition e::CExpr =
+    match e [
+      Core.CBool v -> ret (if v then "true" else "false");
+      Core.CPrim op [x, y] -> match comparison op [
+        Just check -> strict x |> andThen (cx -> strict y |> andThen (cy -> compareOps check cx cy));
+        Nothing -> truth e
+      ];
+      Core.CIf c t f -> condition c |> andThen (cc -> branches cc (condition t) (condition f) "i1");
+      _ -> truth e
+    ];
+
+  private truth e::CExpr = expr e |> andThen force |> andThen (v -> assign "icmp eq ptr {v}, {trueOp}");
+
+  CmpCheck = type checkFn::String, checkCmp::String;
+
+  private comparison op =
+    match op [
+      Core.Eq -> Just ({ checkFn = "@forg_equal", checkCmp = "ne" } :: CmpCheck);
+      Core.Neq -> Just ({ checkFn = "@forg_equal", checkCmp = "eq" } :: CmpCheck);
+      Core.Lt -> Just ({ checkFn = "@forg_compare", checkCmp = "slt" } :: CmpCheck);
+      Core.Le -> Just ({ checkFn = "@forg_compare", checkCmp = "sle" } :: CmpCheck);
+      Core.Gt -> Just ({ checkFn = "@forg_compare", checkCmp = "sgt" } :: CmpCheck);
+      Core.Ge -> Just ({ checkFn = "@forg_compare", checkCmp = "sge" } :: CmpCheck);
+      _ -> Nothing
+    ];
+
+  private compareOps check::CmpCheck x::String y::String =
+    assign "call i32 {check.checkFn}(ptr {x}, ptr {y})" |> andThen (c -> assign "icmp {check.checkCmp} i32 {c}, 0");
+
+  private branches cond::String whenTrue::C<String> whenFalse::C<String> typ::String =
+    newLabel |> andThen (lt -> newLabel |> andThen (lf -> newLabel |> andThen (lj ->
+      emit "br i1 {cond}, label %{lt}, label %{lf}"
+        |> next (startBlock lt) |> next whenTrue |> andThen (vt -> currentBlock |> andThen (bt -> emit "br label %{lj}"
+        |> next (startBlock lf) |> next whenFalse |> andThen (vf -> currentBlock |> andThen (bf -> emit "br label %{lj}"
+        |> next (startBlock lj) |> next (assign "phi {typ} [ {vt}, %{bt} ], [ {vf}, %{bf} ]"))))))));
+
+  private ifValue c::CExpr t::CExpr f::CExpr = condition c |> andThen (cc -> branches cc (expr t) (expr f) "ptr");
+
+  private ifTail c::CExpr t::CExpr f::CExpr =
+    condition c |> andThen (cc -> newLabel |> andThen (lt -> newLabel |> andThen (lf ->
+      emit "br i1 {cc}, label %{lt}, label %{lf}" |> next (startBlock lt) |> next (tail t) |> next (startBlock lf) |> next (tail f))));
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f x -> spine f (List.cons x args);
+      f -> Util.pair f args
+    ];
+
+  private application inTail::Bool e::CExpr otherwise =
+    let sp = spine e [] in
+    match sp.first [
+      Core.CLam _ _ -> applied inTail sp.first sp.second;
+      Core.CGlobal n -> get |> andThen (s::Cg ->
+        match Map.get n s.directs [
+          Just d -> if List.length sp.second >= d.directArity then callWith inTail d.directArity "tailcc" d.directName sp.second else otherwise;
+          Nothing -> otherwise
+        ]);
+      Core.CBuiltin n ->
+        let arity = arityOf n in
+        if arity > 0 && List.length sp.second >= arity then callWith inTail arity "" (cName n) sp.second
+        else otherwise;
+      _ -> otherwise
+    ];
+
+  private callWith inTail::Bool arity::Int conv::String target::String args::List<CExpr> =
+    let rest = Util.drop arity args in
+    mapC lazy (List.take arity args) |> andThen (now ->
+      if inTail && rest == [] && conv == "tailcc" then assign "tail call tailcc ptr {target}({argList now})" |> andThen returnOp |> next (ret "")
+      else assign "call {conv} ptr {target}({argList now})" |> andThen (r ->
+        if inTail then applyRestTail r rest |> next (ret "")
+        else applyRest r rest));
+
+  private applyRest f::String rest::List<CExpr> =
+    match rest [
+      [] -> ret f;
+      [x, ...more] -> lazy x |> andThen (cx -> applyOp f cx) |> andThen (r -> applyRest r more)
+    ];
+
+  private applyRestTail f::String rest::List<CExpr> =
+    match rest [
+      [] -> returnOp f;
+      [x] -> lazy x |> andThen (cx -> tailApplyOp f cx);
+      [x, ...more] -> lazy x |> andThen (cx -> applyOp f cx) |> andThen (r -> applyRestTail r more)
+    ];
+
+  private applied inTail::Bool f::CExpr args::List<CExpr> =
+    let lam = lambdas f in
+    let n = Util.min (List.length lam.first) (List.length args) in
+    let body = List.foldl (p b -> Core.CLam p b) lam.second (List.reverse (Util.drop n lam.first)) in
+    let rest = List.foldl (x acc -> Core.CApp acc x) body (Util.drop n args) in
+    eachC (pa::Util.Pair<Int, CExpr> -> lazy pa.second |> andThen (code -> setVar pa.first (Value code)))
+        (Util.zip (List.take n lam.first) (List.take n args))
+      |> next (if inTail then tail rest |> next (ret "") else expr rest);
+
+  private isForced e::CExpr = match e [ Core.CForce _ -> True; _ -> False ];
+
+  LetSlot = type slotThunk::String, slotFree::List<Int>;
+
+  private letCode binds::List<Core.Bind> =
+    mapC (b::Core.Bind ->
+        let free = Strictness.freeVars b.bindValue in
+        thunkFn free b.bindValue |> andThen (code ->
+          assign "call ptr @forg_alloc_thunk(ptr {code}, i64 {List.length free})" |> andThen (t ->
+            setVar b.bindVar (Value t) |> next (ret ({ slotThunk = t, slotFree = free } :: LetSlot)))))
+      (List.filter (b::Core.Bind -> isForced b.bindValue == False) binds)
+      |> andThen (slots -> eachC (t::LetSlot -> fillEnv t.slotThunk thunkEnv t.slotFree) slots)
+      |> next (eachC (b::Core.Bind -> expr b.bindValue |> andThen (v -> setVar b.bindVar (Value v)))
+        (List.filter (b::Core.Bind -> isForced b.bindValue) binds));
+
+  private constructed e::CExpr =
+    match e [
+      Core.CCon tag n _ args -> Just (Constructed tag n args);
+      _ ->
+        let sp = spine e [] in
+        match sp.first [
+          Core.CLam _ _ ->
+            let lam = lambdas sp.first in
+            match lam.second [
+              Core.CCon tag n _ fields ->
+                if List.length lam.first == List.length sp.second && sameLocals fields lam.first then Just (Constructed tag n sp.second) else Nothing;
+              _ -> Nothing
+            ];
+          _ -> Nothing
+        ]
+    ];
+
+  Constructed = type | Constructed Int String List<CExpr>;
+
+  private sameLocals fields::List<CExpr> params::List<Int> =
+    match fields [
+      [] -> params == [];
+      [f, ...rest] -> match params [
+        [] -> False;
+        [p, ...ps] -> match f [ Core.CLocal v -> v == p && sameLocals rest ps; _ -> False ]
+      ]
+    ];
+
+  private rebuildsScrutinee p::CPat body::CExpr =
+    match p [
+      Core.CPCon tag n subs -> match constructed body [
+        Just (Constructed tag2 n2 args) -> tag == tag2 && n == n2 && List.length subs == List.length args && Util.all rebuildsField (Util.zip subs args);
+        Nothing -> False
+      ];
+      _ -> False
+    ];
+
+  private rebuildsField sa::Util.Pair<CPat, CExpr> =
+    match sa.first [
+      Core.CPBind v -> match sa.second [ Core.CLocal w -> v == w; _ -> False ];
+      Core.CPBool b -> match sa.second [ Core.CBool c -> b == c; _ -> False ];
+      _ -> False
+    ];
+
+  Arm = type armValue::String, armBlock::String;
+
+  private matchValue s::CExpr cases::List<Core.Case> =
+    expr s |> andThen force |> andThen (v -> newLabel |> andThen (join ->
+      mapC (c::Core.Case -> newLabel |> andThen (failed ->
+          testPattern v c.casePattern failed
+            |> next ((if rebuildsScrutinee c.casePattern c.caseBody then ret v else expr c.caseBody) |> andThen (r ->
+              currentBlock |> andThen (b -> emit "br label %{join}" |> next (startBlock failed) |> next (ret ({ armValue = r, armBlock = b } :: Arm)))))))
+          cases
+        |> andThen (arms -> noBranch |> next (startBlock join)
+          |> next (assign "phi ptr {String.join ", " (List.map (a::Arm -> "[ {a.armValue}, %{a.armBlock} ]") arms)}"))));
+
+  private matchTail s::CExpr cases::List<Core.Case> =
+    expr s |> andThen force |> andThen (v ->
+      eachC (c::Core.Case -> newLabel |> andThen (failed ->
+          testPattern v c.casePattern failed
+            |> next (if rebuildsScrutinee c.casePattern c.caseBody then returnOp v else tail c.caseBody)
+            |> next (startBlock failed)))
+        cases
+      |> next noBranch |> next (ret ""));
+
+  private noBranch = str "Internal error: no branch of a match applied." |> andThen (m -> emit "call void @forg_panic_str(ptr {m})" |> next (emit "unreachable"));
+
+  private branchIf cond::String failed::String =
+    newLabel |> andThen (ok -> emit "br i1 {cond}, label %{ok}, label %{failed}" |> next (startBlock ok));
+
+  private testPattern v::String p::CPat failed::String =
+    match p [
+      Core.CPAny -> ret True;
+      Core.CPBind x -> setVar x (Value v);
+      Core.CPBool b -> assign "icmp eq ptr {v}, {if b then trueOp else falseOp}" |> andThen (c -> branchIf c failed);
+      Core.CPInt i ->
+        (if i >= smallMin && i <= smallMax then assign "icmp eq ptr {v}, {immediate (2 * i + 1)}"
+         else intLit i |> andThen (ci -> compareOps ({ checkFn = "@forg_equal", checkCmp = "ne" } :: CmpCheck) v ci))
+          |> andThen (c -> branchIf c failed);
+      Core.CPString s -> str s |> andThen (cs -> compareOps ({ checkFn = "@forg_equal", checkCmp = "ne" } :: CmpCheck) v cs) |> andThen (c -> branchIf c failed);
+      Core.CPCon tag _ args ->
+        offsetPtr v 4 |> andThen (p4 -> assign "load i32, ptr {p4}") |> andThen (t -> assign "icmp eq i32 {t}, {tag}") |> andThen (c -> branchIf c failed)
+          |> next (eachC (ip::Util.Pair<Int, CPat> ->
+            match ip.second [
+              Core.CPAny -> ret True;
+              Core.CPBind x -> loadAt v (dataFields + 8 * ip.first) |> andThen (f -> setVar x (Value f));
+              sub -> loadAt v (dataFields + 8 * ip.first) |> andThen force |> andThen (f -> testPattern f sub failed)
+            ]) (Util.indexed args))
+    ];
+
+  private tail e::CExpr =
+    match e [
+      Core.CApp f x -> application True e (expr f |> andThen (cf -> lazy x |> andThen (cx -> tailApplyOp cf cx)));
+      Core.CIf c t f -> ifTail c t f;
+      Core.CLet binds body -> letCode binds |> next (tail body);
+      Core.CMatch s cases -> matchTail s cases;
+      _ -> expr e |> andThen returnOp
+    ];
+
+  private lambdaFn free::List<Int> param::Int body::CExpr =
+    get |> andThen (s::Cg -> unique "lambda" |> andThen (name -> enqueue (LambdaJob name free param body) |> next (ret name)));
+
+  private thunkFn free::List<Int> body::CExpr =
+    get |> andThen (s::Cg -> unique "thunk" |> andThen (name -> enqueue (ThunkJob name free body) |> next (ret name)));
+
+  private withFn f::Fn header::String m::C<x> =
+    get |> andThen (s::Cg ->
+      let saved = s.fn in
+      modify (x::Cg -> { x | fn = f }) |> next m |> next (get |> andThen (after::Cg ->
+        addFunction (header ++ " \{\n" ++ String.join "\n" (List.reverse after.fn.lines) ++ "\n}")
+          |> next (modify (x::Cg -> { x | fn = saved })))));
+
+  private fnWith vars::Map<Int, Loc> base::Int = ({ vars = vars, lines = ["entry:"], temp = 0, block = "entry", envBase = base } :: Fn);
+
+  private runJob job::Job =
+    match job [
+      LambdaJob name free param body ->
+        withFn (fnWith (Map.insert param (Value "%arg") (envVars free)) closureEnv) "define internal tailcc ptr {name}(ptr %self, ptr %arg)" (tail body);
+      ThunkJob name free body ->
+        withFn (fnWith (envVars free) thunkEnv) "define internal tailcc ptr {name}(ptr %self)" (tail body);
+      DirectJob name params body ->
+        let vars = List.foldl (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Value "%p{iv.first}") acc) Map.empty (Util.indexed params) in
+        withFn (fnWith vars 0) "define internal tailcc ptr {name}({String.join ", " (List.map (iv::Util.Pair<Int, Int> -> "ptr %p{iv.first}") (Util.indexed params))})" (tail body);
+      CurriedJob owner direct arity i ->
+        withFn (fnWith Map.empty closureEnv) "define internal tailcc ptr {stepName owner i}(ptr %self, ptr %arg)" (curriedStep owner "tailcc" direct arity i);
+      BuiltinJob owner target arity i ->
+        withFn (fnWith Map.empty closureEnv) "define internal tailcc ptr {stepName owner i}(ptr %self, ptr %arg)" (curriedStep owner "" target arity i)
+    ];
+
+  private stepName owner::String i::Int = "@\"{owner}$step{i}\"";
+
+  private curriedStep owner::String conv::String target::String arity::Int i::Int =
+    mapC (j -> loadAt "%self" (closureEnv + 8 * j)) (List.range 0 (i - 2)) |> andThen (saved ->
+      if i == arity then
+        (if conv == "tailcc" then assign "tail call tailcc ptr {target}({argList (saved ++ ["%arg"])})"
+         else assign "call ptr {target}({argList (saved ++ ["%arg"])})") |> andThen returnOp
+      else assign "call ptr @forg_alloc_closure(ptr {stepName owner (i + 1)}, i64 {i})" |> andThen (c ->
+        eachC (jx::Util.Pair<Int, String> -> storeAt c (closureEnv + 8 * jx.first) jx.second) (Util.indexed (saved ++ ["%arg"])) |> next (returnOp c)));
+
+  private registerDirect g::Core.Global =
+    match (lambdas g.globalExpr).first [
+      [] -> ret True;
+      ps -> modify (s::Cg -> { s | directs = Map.insert g.globalName ({ directName = "@\"{g.globalName}$direct\"", directArity = List.length ps } :: Direct) s.directs })
+    ];
+
+  private globalInit g::Core.Global =
+    get |> andThen (s::Cg ->
+      match Map.get g.globalName s.directs [
+        Just d ->
+          let lam = lambdas g.globalExpr in
+          enqueue (DirectJob d.directName lam.first lam.second)
+            |> next (eachC (i -> enqueue (CurriedJob g.globalName d.directName d.directArity i)) (List.range 1 d.directArity))
+            |> next (addGlobal "{globalSymbol g.globalName} = internal constant \{ i32, i32, ptr } \{ i32 {kindClosure}, i32 0, ptr {stepName g.globalName 1} }, align 8");
+        Nothing -> thunkFn [] g.globalExpr |> andThen (code ->
+          addGlobal "{globalSymbol g.globalName} = internal global \{ i32, i32, ptr, ptr, i64 } \{ i32 {kindThunk}, i32 0, ptr {code}, ptr null, i64 0 }, align 8")
+      ]);
+
+  private builtinClosure n::String =
+    get |> andThen (s::Cg ->
+      match Map.get n s.builtins [
+        Just g -> ret g;
+        Nothing ->
+          if String.startsWith "interop:" n then fail "Imported .NET members (`import dotnet`) are not available on llvm." "import"
+          else if arityOf n == 0 then fail "`{n}` is not available on llvm yet." n
+          else
+            let owner = "b.{n}" in
+            let g = "@\"{owner}\"" in
+            eachC (i -> enqueue (BuiltinJob owner (cName n) (arityOf n) i)) (List.range 1 (arityOf n))
+              |> next (addGlobal "{g} = internal constant \{ i32, i32, ptr } \{ i32 {kindClosure}, i32 0, ptr {stepName owner 1} }, align 8")
+              |> next (modify (x::Cg -> { x | builtins = Map.insert n g x.builtins }))
+              |> next (ret g)
+      ]);
+
+  private cName n::String = "@forg_b_" ++ String.replace "." "_" n;
+
+  private arityOf n::String = match Util.find (p::Util.Pair<String, Int> -> p.first == n) builtins [ Just p -> p.second; Nothing -> 0 ];
+
+  builtins = [
+    Util.pair "Console.print" 2,
+    Util.pair "Console.printError" 2,
+    Util.pair "Console.readLine" 2,
+    Util.pair "Console.lines" 2,
+    Util.pair "Time.sleep" 2,
+    Util.pair "show" 1,
+    Util.pair "compare" 2,
+    Util.pair "negate" 1,
+    Util.pair "Ref.new" 3,
+    Util.pair "Ref.read" 3,
+    Util.pair "Ref.write" 3,
+    Util.pair "Ref.modify" 4,
+    Util.pair "Call.current" 2,
+    Util.pair "Call.cancel" 2,
+    Util.pair "Call.timeout" 2,
+    Util.pair "Call.onCancel" 2,
+    Util.pair "Call.label" 2,
+    Util.pair "String.length" 1,
+    Util.pair "String.trim" 1,
+    Util.pair "String.toUpper" 1,
+    Util.pair "String.toLower" 1,
+    Util.pair "String.join" 2,
+    Util.pair "String.split" 2,
+    Util.pair "String.toInt" 1,
+    Util.pair "String.fromInt" 1,
+    Util.pair "String.toFloat" 1,
+    Util.pair "String.codePoints" 1,
+    Util.pair "String.fromCodePoints" 1,
+    Util.pair "String.chars" 1,
+    Util.pair "String.slice" 3,
+    Util.pair "String.contains" 2,
+    Util.pair "String.startsWith" 2,
+    Util.pair "String.endsWith" 2,
+    Util.pair "String.indexOf" 2,
+    Util.pair "String.replace" 3,
+    Util.pair "String.repeat" 2,
+    Util.pair "Char.isDigit" 1,
+    Util.pair "Char.isAlpha" 1,
+    Util.pair "Char.isAlphaNum" 1,
+    Util.pair "Char.isSpace" 1,
+    Util.pair "Char.isUpper" 1,
+    Util.pair "Char.isLower" 1,
+    Util.pair "Int.toFloat" 1,
+    Util.pair "Float.round" 1,
+    Util.pair "Float.toBytes" 1,
+    Util.pair "Bytes.length" 1,
+    Util.pair "Bytes.get" 2,
+    Util.pair "Bytes.toList" 1,
+    Util.pair "Bytes.fromList" 1,
+    Util.pair "List.length" 1,
+    Util.pair "List.head" 1,
+    Util.pair "List.map" 2,
+    Util.pair "List.filter" 2,
+    Util.pair "List.foldl" 3,
+    Util.pair "List.range" 2,
+    Util.pair "List.repeat" 2,
+    Util.pair "List.reverse" 1,
+    Util.pair "List.take" 2,
+    Util.pair "List.sum" 1,
+    Util.pair "List.cons" 2,
+    Util.pair "List.scan" 3,
+    Util.pair "File.readText" 3,
+    Util.pair "File.readBytes" 3,
+    Util.pair "File.writeText" 3,
+    Util.pair "File.writeBytes" 3,
+    Util.pair "File.createFolder" 2,
+    Util.pair "File.list" 3,
+    Util.pair "Process.args" 2,
+    Util.pair "Process.exit" 2,
+    Util.pair "Process.run" 4
+  ];
+
+  private table name::String runs::List<Int> =
+    [ "@{name} = constant [{List.length runs} x i32] [{String.join ", " (List.map (r -> "i32 {r}") runs)}]",
+      "@{name}_count = constant i64 {List.length runs}" ];
+
+  private unicodeTables = table "forg_upper" UnicodeTables.upper ++ table "forg_lower" UnicodeTables.lower ++ table "forg_white" UnicodeTables.whiteSpace;
+
+  private drain =
+    get |> andThen (s::Cg ->
+      match s.front [
+        [job, ...rest] -> modify (x::Cg -> { x | front = rest }) |> next (runJob job) |> next drain;
+        [] -> match s.back [
+          [] -> ret True;
+          _ -> modify (x::Cg -> { x | front = List.reverse x.back, back = [] }) |> next drain
+        ]
+      ]);
+
+  Compiled = type | Compiled String | NotOnLlvm String String;
+
+  private refs e::CExpr acc::List<String> =
+    match e [
+      Core.CGlobal n -> List.cons n acc;
+      Core.CApp f x -> refs f (refs x acc);
+      Core.CLam _ body -> refs body acc;
+      Core.CLet binds body -> List.foldl (b::Core.Bind a -> refs b.bindValue a) (refs body acc) binds;
+      Core.CCon _ _ _ args -> List.foldl refs acc args;
+      Core.CPrim _ args -> List.foldl refs acc args;
+      Core.CIf c t f -> refs c (refs t (refs f acc));
+      Core.CMatch x cases -> List.foldl (c::Core.Case a -> refs c.caseBody a) (refs x acc) cases;
+      Core.CField r _ -> refs r acc;
+      Core.CUpdate r sets -> List.foldl (u::Core.FieldSet a -> refs u.setValue a) (refs r acc) sets;
+      Core.CConcat parts -> List.foldl (pc a -> match pc [ Core.PExpr x -> refs x a; Core.PText _ -> a ]) acc parts;
+      Core.CForce x -> refs x acc;
+      _ -> acc
+    ];
+
+  private reachable byName::Map<String, CExpr> todo::List<String> seen::Set<String> =
+    match todo [
+      [] -> seen;
+      [n, ...rest] ->
+        if Set.member n seen then reachable byName rest seen
+        else match Map.get n byName [
+          Just e -> reachable byName (refs e rest) (Set.insert n seen);
+          Nothing -> reachable byName rest seen
+        ]
+    ];
+
+  private used p::Core.Program =
+    let byName = List.foldl (g::Core.Global acc -> Map.insert g.globalName g.globalExpr acc) Map.empty p.globals in
+    let live = reachable byName ["main"] Set.empty in
+    List.filter (g::Core.Global -> Set.member g.globalName live) p.globals;
+
+  compile p::Core.Program = compileWith False p;
+
+  compileWith dumpGraph::Bool p::Core.Program =
+    let globals = used p in
+    let start = ({
+      fn = fnWith Map.empty 0, functions = [], globals = [], initLines = [], counter = 0, strings = Map.empty, nameLists = Map.empty,
+      constants = Map.empty, builtins = Map.empty, directs = Map.empty, front = [], back = [], failure = Nothing
+    } :: Cg) in
+    let program = eachC registerDirect globals |> next (eachC globalInit globals) |> next drain in
+    match run program start [
+      Out _ s -> match s.failure [
+        Just f -> NotOnLlvm f.first f.second;
+        Nothing -> Compiled (moduleText dumpGraph s)
+      ]
+    ];
+
+  private moduleText dumpGraph::Bool s::Cg =
+    String.join "\n" (
+      runtimeDeclarations
+        ++ unicodeTables
+        ++ List.reverse s.globals
+        ++ [""]
+        ++ List.reverse s.functions
+        ++ [glue, "define ptr @forg_program() \{", "entry:"]
+        ++ (if dumpGraph then ["  call void @forg_enable_graph()"] else [])
+        ++ s.initLines
+        ++ ["  %w = call ptr @forg_fresh_world()", "  %r = call ptr @forg_apply(ptr {globalSymbol "main"}, ptr %w)", "  ret ptr %r", "}", ""]);
+
+  private runtimeDeclarations =
+    [ "declare ptr @forg_force(ptr)",
+      "declare ptr @forg_alloc_closure(ptr, i64)",
+      "declare ptr @forg_alloc_thunk(ptr, i64)",
+      "declare ptr @forg_alloc_data(i32, ptr, ptr, i64)",
+      "declare ptr @forg_big_lit(ptr)",
+      "declare void @forg_panic_str(ptr) noreturn",
+      "declare ptr @forg_fresh_world()",
+      "declare void @forg_enable_graph()",
+      "declare i32 @forg_equal(ptr, ptr)",
+      "declare i32 @forg_compare(ptr, ptr)",
+      "declare ptr @forg_field(ptr, i64)",
+      "declare ptr @forg_field_if_ready(ptr, i64)",
+      "declare ptr @forg_settled(ptr)",
+      "declare ptr @forg_update(ptr, i64, ptr)",
+      "declare ptr @forg_show_interp(ptr)",
+      "declare ptr @forg_concat2(ptr, ptr)",
+      "declare ptr @forg_barrier(ptr)"
+    ]
+      ++ List.map (op -> "declare ptr {op}(ptr, ptr)") ["@forg_add", "@forg_sub", "@forg_mul", "@forg_div", "@forg_mod", "@forg_eq", "@forg_neq", "@forg_lt", "@forg_le", "@forg_gt", "@forg_ge", "@forg_append", "@forg_merge", "@forg_then"]
+      ++ List.map (p::Util.Pair<String, Int> -> "declare ptr {cName p.first}({String.join ", " (List.map (_ -> "ptr") (List.range 1 p.second))})") builtins
+      ++ [""];
+
+  private glue =
+    String.join "\n" [
+      "define ptr @forg_apply(ptr %f, ptr %x) \{",
+      "entry:",
+      "  %g = call ptr @forg_force(ptr %f)",
+      "  %p = getelementptr inbounds i8, ptr %g, i64 8",
+      "  %c = load ptr, ptr %p",
+      "  %r = call tailcc ptr %c(ptr %g, ptr %x)",
+      "  ret ptr %r",
+      "}",
+      "",
+      "define ptr @forg_enter(ptr %t) \{",
+      "entry:",
+      "  %p = getelementptr inbounds i8, ptr %t, i64 8",
+      "  %c = load ptr, ptr %p",
+      "  %r = call tailcc ptr %c(ptr %t)",
+      "  ret ptr %r",
+      "}",
+      "",
+      "define tailcc ptr @forg_ccode(ptr %self, ptr %x) \{",
+      "entry:",
+      "  %p = getelementptr inbounds i8, ptr %self, i64 16",
+      "  %c = load ptr, ptr %p",
+      "  %r = call ptr %c(ptr %self, ptr %x)",
+      "  ret ptr %r",
+      "}",
+      "",
+      "define tailcc ptr @forg_cthunk(ptr %self) \{",
+      "entry:",
+      "  %p = getelementptr inbounds i8, ptr %self, i64 32",
+      "  %c = load ptr, ptr %p",
+      "  %r = call ptr %c(ptr %self)",
+      "  ret ptr %r",
+      "}",
+      ""
+    ]
+]

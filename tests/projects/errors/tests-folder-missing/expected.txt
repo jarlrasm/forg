@@ -1,0 +1,12 @@
+-- FOLDER NOT FOUND ------------------------------------------------ Project.forg
+
+I cannot find this test folder:
+
+4│   tests = ["checks"]
+              ^^^^^^^^
+
+    checks
+
+Hint: The path is relative to the folder of Project.forg.
+
+Found 1 error.

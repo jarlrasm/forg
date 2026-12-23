@@ -500,12 +500,12 @@ Check = module where [
   private eventCtors = [
     sibling "Print" 1, sibling "ReadLine" 0, sibling "ReadFile" 1, sibling "WriteFile" 2, sibling "Sleep" 1, sibling "Barrier" 0,
     sibling "DotNet" 1, sibling "PrintError" 1, sibling "WriteBytes" 2, sibling "Exit" 1, sibling "ListFiles" 1, sibling "CreateFolder" 1,
-    sibling "Render" 1, sibling "Dom" 1, sibling "Cancel" 0
+    sibling "Render" 1, sibling "Dom" 1, sibling "Cancel" 0, sibling "RunProcess" 2
   ];
 
   private eventFields = [
     [Types.tString], [], [Types.tString], [Types.tString, Types.tString], [Types.tInt], [], [Types.tString], [Types.tString], [Types.tString, Types.tInt], [Types.tInt], [Types.tString], [Types.tString],
-    [Types.tString], [Types.tString], []
+    [Types.tString], [Types.tString], [], [Types.tString, Types.tList Types.tString]
   ];
 
   private isPreludeFile s::Span = String.startsWith Modules.preludePrefix s.file;
@@ -1714,6 +1714,7 @@ Check = module where [
         Types.Con "Int" [] -> ret "\"i\"";
         Types.Con "Float" [] -> ret "\"f\"";
         Types.Con "Bool" [] -> ret "\"b\"";
+        Types.Con "Bytes" [] -> ret "\"y\"";
         Types.Con "List" [x] -> describeJs span x |> Types.map (d -> "[\"l\",{d}]");
         Types.Con "Maybe" [x] -> describeJs span x |> Types.map (d -> "[\"m\",{d}]");
         Types.Con n [] -> if Set.member n s.jsTypes then ret "\"o\"" else notJsType span r;
@@ -1748,7 +1749,7 @@ Check = module where [
   private notJsType span::Span t::Type =
     Types.unifier |> Types.andThen (un ->
       fail (error "NOT A JAVASCRIPT TYPE" span "forg cannot pass this type to or from JavaScript:" [block (Types.showIn un t)]
-        (Just "Use String, Int, Float, Bool, List, Maybe, a JavaScript object type like `Server`, or a callback that ends in `World -> World`.")));
+        (Just "Use String, Int, Float, Bool, Bytes, List, Maybe, a JavaScript object type like `Server`, or a callback that ends in `World -> World`.")));
 
   private setBuiltin name::String scheme::Scheme =
     modify (x::St -> { x | builtins = Map.insert name scheme x.builtins, builtinOrder = if Map.member name x.builtins then x.builtinOrder else x.builtinOrder ++ [name] });
@@ -1768,6 +1769,7 @@ Check = module where [
       DotNet.MFloat -> ret Types.tFloat;
       DotNet.MString -> ret Types.tString;
       DotNet.MBool -> ret Types.tBool;
+      DotNet.MBytes -> ret (Types.Con "Bytes" []);
       DotNet.MList x -> netType x |> Types.map Types.tList;
       DotNet.MOpaque name full -> opaqueNet name full;
       DotNet.MMaybe x -> netType x |> Types.map Types.tMaybe;
@@ -1782,20 +1784,25 @@ Check = module where [
       [m, ...rest] -> netType m |> Types.andThen (x -> netTypes rest |> Types.map (xs -> List.cons x xs))
     ];
 
-  Typed = type typedCandidate::DotNet.Candidate, typedParams::List<Type>, typedResult::Maybe<Type>, plain::Type;
+  Typed = type typedCandidate::DotNet.Candidate, typedParams::List<Type>, typedResult::Maybe<Type>, plain::Type, listVariant::Bool;
 
   private typed c::DotNet.Candidate =
     netTypes c.mappedParams |> Types.andThen (ps ->
       (match c.mappedResult [
         Just r -> netType r |> Types.map (t -> Just (if c.isMaybe then Types.tMaybe t else t));
         Nothing -> ret Nothing
-      ]) |> Types.map (r -> ({ typedCandidate = c, typedParams = ps, typedResult = r, plain = arrowsTo ps (Util.withDefault Types.tWorld r) } :: Typed)));
+      ]) |> Types.map (r -> ({ typedCandidate = c, typedParams = ps, typedResult = r, plain = arrowsTo ps (Util.withDefault Types.tWorld r), listVariant = False } :: Typed)));
 
   private typedAll cs::List<DotNet.Candidate> =
     match cs [
       [] -> ret [];
-      [c, ...rest] -> typed c |> Types.andThen (x -> typedAll rest |> Types.map (xs -> List.cons x xs))
+      [c, ...rest] -> typedWithList c |> Types.andThen (x -> typedAll rest |> Types.map (xs -> x ++ xs))
     ];
+
+  private typedWithList c::DotNet.Candidate =
+    let listed = { c | mappedParams = List.map DotNet.asList c.mappedParams, mappedResult = match c.mappedResult [ Just r -> Just (DotNet.asList r); Nothing -> Nothing ] } in
+    if listed.mappedParams == c.mappedParams && listed.mappedResult == c.mappedResult then typed c |> Types.map (x -> [x])
+    else typed c |> Types.andThen (x -> typed listed |> Types.map (l::Typed -> [x, { l | listVariant = True }]));
 
   private arrowsTo ps::List<Type> result::Type = List.foldl (p acc -> Types.Fn p acc) result (List.reverse ps);
 
@@ -1861,7 +1868,7 @@ Check = module where [
                   [text "The ones forg can use are:", block (String.join "\n" (Util.distinct (List.map describe all)))]
                   (Just "Write one of them after `::`. For a pure function, `Result<a, String>` as the result turns exceptions into `Err`."))
               ])))));
-      Nothing -> match distinctBy describe all [
+      Nothing -> match distinctBy describe (List.filter (t::Typed -> t.listVariant == False) all) [
         [one] -> ret (Util.pair one False);
         many ->
           let first = match many [ [f, ..._] -> describe f; [] -> "" ] in

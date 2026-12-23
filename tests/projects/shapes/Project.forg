@@ -4,5 +4,6 @@ Project = module where [
   targets = [DotNet, Wasi];
   modules = ["Shapes"];
   grammar = "Grammar.forg";
+  tests   = ["tests"];
   deps    = [path "../words", path "../../../lib"]
 ]

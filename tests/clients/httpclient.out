@@ -1,0 +1,6 @@
+get: GET /hello body= x-name=- content-type=-
+post: POST /echo body=hæ 😀 x-name=Ada content-type=text/plain; charset=utf-8
+put: PUT /things/7 body=seven x-name=- content-type=application/x-seven
+missing: BadStatus 404
+refused: ConnectError
+json: Ok [2, 4, 6]

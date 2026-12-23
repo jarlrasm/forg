@@ -320,7 +320,7 @@ Component = module where [
   moduleOf types::List<CompType> imports::List<Wasm.Import> functions::List<Wasm.Function> globals::List<Wasm.Global> pages::Int memoryImport::Bool exports::List<Util.Pair<String, Int>> =
     Wasm.encode ({
       types = types, recGroupSize = 0, imports = imports, functions = functions, globals = globals,
-      memoryPages = pages, memoryImport = memoryImport, data = [], exports = exports, declared = []
+      memoryPages = pages, memoryImport = memoryImport, data = [], exports = exports, declared = [], tags = []
     } :: Wasm.Module);
 
   fn n::String t::Int locals::List<ValType> body::List<Instr> = ({ functionName = n, functionType = t, locals = locals, body = body } :: Wasm.Function);

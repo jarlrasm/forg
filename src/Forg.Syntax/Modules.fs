@@ -240,13 +240,14 @@ type Platform =
         | Some h -> p.Target + " on " + h
         | None -> p.Target
 
-let targetNames = [ "dotnet"; "wasi"; "browser" ]
+let targetNames = [ "dotnet"; "wasi"; "browser"; "llvm" ]
 
 let concretePlatforms =
     [ { Target = "dotnet"; Host = None }
       { Target = "wasi"; Host = Some "wasmtime" }
       { Target = "wasi"; Host = Some "node" }
-      { Target = "browser"; Host = None } ]
+      { Target = "browser"; Host = None }
+      { Target = "llvm"; Host = None } ]
 
 let describePlatforms (ps: Platform list) =
     let wasiHosts = ps |> List.filter (fun p -> p.Target = "wasi")

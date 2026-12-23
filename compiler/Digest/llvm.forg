@@ -1,0 +1,9 @@
+Digest = module where [
+  available = False;
+
+  sha256 _ = [];
+
+  sha512 _ = [];
+
+  randomBytes _ k = k []
+]

@@ -2,6 +2,7 @@ Host = module where [
   HostSig = sig where [
     available :: Bool;
     tempFolder :: (String -> World -> World) -> World -> World;
+    ownFolder :: (Maybe<String> -> World -> World) -> World -> World;
     run :: String -> List<String> -> (Int -> World -> World) -> World -> World;
     serve :: String -> Int -> World -> World;
     environment :: String -> (Maybe<String> -> World -> World) -> World -> World;

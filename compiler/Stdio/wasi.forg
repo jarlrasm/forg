@@ -1,0 +1,7 @@
+Stdio = module where [
+  available = True;
+
+  readBytes count::Int k = Console.readBytes count (bytes -> k (Bytes.toList bytes));
+
+  write text::String = Console.write text
+]

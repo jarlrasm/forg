@@ -1,7 +1,9 @@
 # Libraries (`lib/`)
 
-> Status: `Combinators`, `Json`, `HttpJson`, `Http`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and `HttpJson` on .NET and
-> Node. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
+> Status: `Combinators`, `Command`, `Json`, `HttpJson`, `Http`, `Crypto`, `Jwt`, `Syntax`, `Do`, `JsonRecord` and
+> `Logic` work. `Http`, `HttpJson`, `Crypto` and `Jwt` work on .NET and Node, and `Http.Client` and the pure part of
+> `Http` also in the browser. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax
+> ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
 > [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
 `lib/` holds forg libraries that are not part of the core. The core is the built-in functions: `Console`,
@@ -22,6 +24,7 @@ import Http.Auth;     # lib/Http/Auth/module.forg, the module is named Auth
 | `dotnet` | .NET exe |
 | `wasi` (alias `wasm`) | WASI command on wasmtime or Node (`--host wasmtime\|node`) |
 | `browser` | wasm in a web page |
+| `llvm` | native program built with clang |
 
 ## Simple libraries and libraries with target files
 
@@ -64,18 +67,21 @@ lib/
   It supports: dotnet, and wasi on node.
   ```
 
-- **Escape hatches.** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+- **Escape hatches.** A target file can have an extra submodule (such as `Http.serveOnDotnet`) with things only that host
   has. A program that uses it is locked to that target.
 - **Submodules** live in their own folders (`lib/Http/Auth/`) and follow the same convention. The module name is the
   last segment (`Auth`), as in §4.1b.
 
 ## The libraries
 
-| Library | dotnet | wasi (wasmtime) | wasi (node) | browser | Status |
-|---|---|---|---|---|---|
-| `Combinators` | ✓ | ✓ | ✓ | ✓ | works |
-| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | works |
-| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
-| `HttpJson` | ✓ | – | ✓ | – | works (intersection of Http and Json) |
+| Library | dotnet | wasi (wasmtime) | wasi (node) | browser | llvm | Status |
+|---|---|---|---|---|---|---|
+| `Combinators` | ✓ | ✓ | ✓ | ✓ | ✓ | works |
+| [`Command`](Command/README.md) | ✓ | – | ✓ `node:child_process` | – | ✓ | works |
+| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | ✓ no server; `Http.Client` with `fetch` | – | works |
+| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
+| [`Crypto`](Crypto/README.md) | ✓ | – | ✓ | – | – | works |
+| `Jwt` | ✓ | – | ✓ | – | – | works (intersection of Crypto and Json) |
+| `HttpJson` | ✓ | – | ✓ | – | – | works (intersection of Http and Json) |
 
 The compiler will eventually generate this table from the files and the dependencies.

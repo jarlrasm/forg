@@ -1,0 +1,6 @@
+click #hello
+wait 50
+click #missing
+wait 50
+click #send
+wait 50

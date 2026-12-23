@@ -5,11 +5,13 @@ public sealed class SimulationState(IEnumerable<string> input)
     public readonly Queue<string> Input = new(input);
     public readonly Dictionary<string, string> Files = new();
     public readonly List<object> Events = [];
+    public long Clock;
     private bool _sinceBarrier;
 
     public void Record(object? ev)
     {
         if (ev is null) return;
+        Thunk.NoteEffect();
         Events.Add(ev);
         _sinceBarrier = true;
     }
@@ -39,6 +41,8 @@ public static class Simulation
     public static object Render(string html) => Data.Of(12, "Render", [html]);
     public static object Dom(string what) => Data.Of(13, "Dom", [what]);
     public static readonly object Cancel = Data.Of(14, "Cancel", []);
+    public static object RunProcess(string program, IEnumerable<string> args) =>
+        Data.Of(15, "RunProcess", [program, Data.FromEnumerable(args.Select(a => (object)a))]);
 
     public static object Run(object input, object effect)
     {

@@ -1,7 +1,24 @@
 Http = module where [
   Header = type name::String, value::String;
 
-  Body = type | Empty | Text String;
+  Body = type | Empty | Text String | Bytes Bytes | FromFile String | FilePart String Int Int | Stream ((Bytes -> World -> World) -> World -> World) | Upgrade (Socket -> World -> World);
+
+  Message = type | TextMessage String | BinaryMessage Bytes;
+
+  Socket = type
+    receive::((Maybe<Message> -> World -> World) -> World -> World),
+    send::(Message -> World -> World),
+    close::(World -> World);
+
+  Frame = type fin::Bool, opcode::Int, payload::List<Int>;
+
+  Parsed = type | Complete Frame List<Int> | Partial | Broken Int;
+
+  Framing = type pending::List<Int>, fragments::List<Int>, fragmentOpcode::Int, closed::Bool;
+
+  Event = type event::String, data::String, id::String;
+
+  FileStat = type size::Int, modified::Int;
 
   HttpError = type | ReadError String | InvalidBody String | TooLarge Int;
 
@@ -10,7 +27,8 @@ Http = module where [
     path::List<String>,
     query::List<Header>,
     headers::List<Header>,
-    readBody::((Result<String, HttpError> -> World -> World) -> World -> World);
+    readBody::((Result<String, HttpError> -> World -> World) -> World -> World),
+    readBodyBytes::((Result<Bytes, HttpError> -> World -> World) -> World -> World);
 
   Response = type status::Int, headers::List<Header>, body::Body;
 
@@ -18,13 +36,19 @@ Http = module where [
 
   Middleware = type Handler -> Handler;
 
-  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int;
+  Tls = type | NoTls | CertFile String String;
+
+  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls, compression::Bool, compressionOverTls::Bool;
 
   HttpSig = sig where [
     serve :: Int -> Handler -> World -> World;
     serveWith :: Config -> Handler -> World -> World;
     defaults :: Config;
     readText :: Request -> (Result<String, HttpError> -> World -> World) -> World -> World;
+    readBytes :: Request -> (Result<Bytes, HttpError> -> World -> World) -> World -> World;
+    bytes :: Int -> Bytes -> Response;
+    randomToken :: (String -> World -> World) -> World -> World;
+    fileStat :: String -> (Maybe<FileStat> -> World -> World) -> World -> World;
     text :: Int -> String -> Response;
     withContentType :: String -> Response -> Response;
     withHeader :: String -> String -> Response -> Response;
@@ -36,7 +60,61 @@ Http = module where [
     post :: String -> String -> Request
   ];
 
-  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000, maxBodyBytes = 0 } :: Config);
+  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000, maxBodyBytes = 0, tls = NoTls, compression = False, compressionOverTls = False } :: Config);
+
+  certFile cert::String key::String = CertFile cert key;
+
+  compressible resp::Response =
+    match lookup "Content-Type" resp.headers [
+      Just v -> let mediaType = String.toLower (String.trim (match String.split ";" v [ [t, ..._] -> t; [] -> "" ])) in
+        List.length (List.filter (t -> t == mediaType) compressibleTypes) > 0;
+      Nothing -> False
+    ];
+
+  private compressibleTypes = [
+    "text/plain", "text/css", "application/javascript", "text/javascript", "text/html",
+    "application/xml", "text/xml", "application/json", "text/json", "application/wasm"
+  ];
+
+  encodingFor cfg::Config req::Request resp::Response =
+    let usable = cfg.compression && (cfg.tls == NoTls || cfg.compressionOverTls) in
+    if usable == False || compressible resp == False then Nothing
+    else if resp.status == 206 then Nothing
+    else match resp.body [
+      Empty -> Nothing;
+      FilePart _ _ _ -> Nothing;
+      _ -> acceptedEncoding req
+    ];
+
+  private acceptedEncoding req::Request =
+    match header "Accept-Encoding" req [
+      Just accepted -> chooseEncoding accepted;
+      Nothing -> Nothing
+    ];
+
+  chooseEncoding accepted::String =
+    let offers = List.map offer (String.split "," accepted) in
+    let wanted = name -> List.length (List.filter (o::Header -> (o.name == name || o.name == "*") && o.value != "0") offers) > 0
+                   && List.length (List.filter (o::Header -> o.name == name && o.value == "0") offers) == 0 in
+    if wanted "br" then Just "br" else if wanted "gzip" then Just "gzip" else Nothing;
+
+  private offer part::String =
+    match String.split ";" part [
+      [] -> entry "" "0";
+      [name, ...params] -> entry (String.toLower (String.trim name)) (quality params)
+    ];
+
+  private quality params::List<String> =
+    match List.filter (p -> String.startsWith "q=" (String.trim p)) params [
+      [p, ..._] -> let q = String.trim (String.slice 2 (String.length (String.trim p)) (String.trim p)) in
+        if List.length (List.filter (c -> c != 48 && c != 46) (String.codePoints q)) == 0 then "0" else q;
+      [] -> "1"
+    ];
+
+  withEncoding encoding::String resp::Response =
+    { resp | headers = List.filter (h::Header -> sameName "Content-Length" h.name == False) resp.headers ++ [entry "Content-Encoding" encoding, entry "Vary" "Accept-Encoding"] };
+
+  scheme cfg::Config = match cfg.tls [ NoTls -> "http"; CertFile _ _ -> "https" ];
 
   cancelledResponse = text 503 "The request was cancelled before it was answered.";
 
@@ -46,8 +124,156 @@ Http = module where [
 
   readText req::Request k world::World = req.readBody k world;
 
+  readBytes req::Request k world::World = req.readBodyBytes k world;
+
   text status::Int body::String =
     ({ status = status, headers = [entry "Content-Type" "text/plain; charset=utf-8"], body = Text body } :: Response);
+
+  stream status::Int contentType::String produce =
+    ({ status = status, headers = [entry "Content-Type" contentType], body = Stream produce } :: Response);
+
+  writeText write text::String = write (Bytes.fromString text);
+
+  sse produce =
+    stream 200 "text/event-stream" (write -> produce (e::Event -> writeText write (eventText e)))
+      |> withHeader "Cache-Control" "no-cache";
+
+  event data::String = ({ event = "", data = data, id = "" } :: Event);
+
+  eventText e::Event =
+    (if e.event == "" then "" else "event: {e.event}\n")
+      ++ (if e.id == "" then "" else "id: {e.id}\n")
+      ++ String.join "" (List.map (line -> "data: {line}\n") (String.split "\n" e.data))
+      ++ "\n";
+
+  chunks resp::Response k world::World =
+    match resp.body [
+      Empty -> k [] world;
+      Text s -> k [Bytes.fromString s] world;
+      Bytes data -> k [data] world;
+      FromFile _ -> k [] world;
+      FilePart _ _ _ -> k [] world;
+      Upgrade _ -> k [] world;
+      Stream produce -> Ref.new [] (written -> produce (b -> Ref.modify written (xs -> xs ++ [b]) (_ -> w -> w)) wait Ref.read written k) world
+    ];
+
+  chunkTexts resp::Response k world::World = chunks resp (bs -> k (List.map Bytes.toStringLossy bs)) world;
+
+  webSocket session req::Request respond world::World =
+    respond ({ status = 101, headers = [], body = Upgrade session } :: Response) world;
+
+  upgradeRequired = text 426 "Upgrade Required" |> withHeader "Upgrade" "websocket";
+
+  webSocketAccept = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+  framed max::Int initial::List<Int> readMore write finish k world::World =
+    Ref.new ({ pending = initial, fragments = [], fragmentOpcode = 0, closed = False } :: Framing) (state ->
+      k ({
+        receive = done -> receiveFrame max state readMore write finish done,
+        send = message -> sendFrame state write message,
+        close = closeFrames state write finish 1000
+      } :: Socket)) world;
+
+  private receiveFrame max::Int state readMore write finish done world::World =
+    Ref.read state (s::Framing ->
+      if s.closed then done Nothing
+      else match parseFrame max s.pending [
+        Partial -> readMore (got -> match got [
+          Just more -> Ref.modify state (t::Framing -> { t | pending = t.pending ++ more }) (_ -> receiveFrame max state readMore write finish done);
+          Nothing -> Ref.modify state (t::Framing -> { t | closed = True }) (_ -> finish wait done Nothing)
+        ]);
+        Broken code -> closeFrames state write finish code wait done Nothing;
+        Complete frame rest -> Ref.modify state (t::Framing -> { t | pending = rest }) (_ -> onFrame max state readMore write finish frame done)
+      ]) world;
+
+  private onFrame max::Int state readMore write finish frame::Frame done world::World =
+    if frame.opcode == 8 then
+      closeFrames state write finish (match frame.payload [ [a, b, ..._] -> a * 256 + b; _ -> 1000 ]) world wait done Nothing
+    else if frame.opcode == 9 then
+      write (encodeFrame 10 frame.payload) world wait receiveFrame max state readMore write finish done
+    else if frame.opcode == 10 then receiveFrame max state readMore write finish done world
+    else if frame.opcode <= 2 then
+      Ref.modify state (t::Framing -> { t | fragments = t.fragments ++ frame.payload, fragmentOpcode = if frame.opcode == 0 then t.fragmentOpcode else frame.opcode }) (t::Framing ->
+        if max > 0 && List.length t.fragments > max then closeFrames state write finish 1009 wait done Nothing
+        else if frame.fin == False then receiveFrame max state readMore write finish done
+        else Ref.modify state (u::Framing -> { u | fragments = [], fragmentOpcode = 0 }) (_ ->
+          done (Just (if t.fragmentOpcode == 1 then TextMessage (utf8Text t.fragments) else BinaryMessage (Bytes.fromList t.fragments))))) world
+    else closeFrames state write finish 1002 world wait done Nothing;
+
+  private sendFrame state write message::Message world::World =
+    Ref.read state (s::Framing ->
+      if s.closed then (w -> w)
+      else match message [
+        TextMessage t -> write (encodeFrame 1 (utf8Bytes t));
+        BinaryMessage b -> write (encodeFrame 2 (Bytes.toList b))
+      ]) world;
+
+  private closeFrames state write finish code::Int world::World =
+    Ref.read state (before::Framing ->
+      if before.closed then (w -> w)
+      else Ref.modify state (s::Framing -> { s | closed = True }) (_ -> w -> w)
+        wait write (encodeFrame 8 [quot code 256, code - quot code 256 * 256])
+        wait finish) world;
+
+  parseFrame max::Int bytes::List<Int> =
+    match bytes [
+      [b0, b1, ...rest] ->
+        let fin = b0 >= 128 in
+        let flags = if fin then b0 - 128 else b0 in
+        let masked = b1 >= 128 in
+        let short = if masked then b1 - 128 else b1 in
+        if flags >= 16 || masked == False then Broken 1002
+        else match payloadLength short rest [
+          Nothing -> Partial;
+          Just (Complete lengthFrame afterLength) ->
+            let n = List.length lengthFrame.payload in
+            if max > 0 && n > max then Broken 1009
+            else match afterLength [
+              [m0, m1, m2, m3, ...body] ->
+                if List.length (List.take n body) < n then Partial
+                else Complete ({ fin = fin, opcode = flags, payload = unmask (List.take n body) [m0, m1, m2, m3] } :: Frame) (drop n body);
+              _ -> Partial
+            ];
+          Just other -> other
+        ];
+      _ -> Partial
+    ];
+
+  private payloadLength short::Int rest::List<Int> =
+    let sized = n tail -> Just (Complete ({ fin = True, opcode = 0, payload = List.repeat n 0 } :: Frame) tail) in
+    if short < 126 then sized short rest
+    else if short == 126 then match rest [ [a, b, ...tail] -> sized (a * 256 + b) tail; _ -> Nothing ]
+    else match rest [
+      [a, b, c, d, e, f, g, h, ...tail] ->
+        if a > 0 || b > 0 || c > 0 || d > 0 then Just (Broken 1009) else sized (((e * 256 + f) * 256 + g) * 256 + h) tail;
+      _ -> Nothing
+    ];
+
+  encodeFrame opcode::Int payload::List<Int> =
+    let n = List.length payload in
+    List.cons (128 + opcode) (
+      if n < 126 then List.cons n payload
+      else if n < 65536 then [126, quot n 256, n - quot n 256 * 256] ++ payload
+      else [127, 0, 0, 0, 0, quot n 16777216, quot n 65536 - quot n 16777216 * 256, quot n 256 - quot n 65536 * 256, n - quot n 256 * 256] ++ payload);
+
+  private unmask payload::List<Int> mask::List<Int> =
+    match payload [
+      [] -> [];
+      [p, ...ps] -> match mask [
+        [m, ...ms] -> List.cons (xor p m) (unmask ps (ms ++ [m]));
+        [] -> payload
+      ]
+    ];
+
+  xor a::Int b::Int =
+    if a == 0 then b
+    else if b == 0 then a
+    else xor (quot a 2) (quot b 2) * 2 + (if a - quot a 2 * 2 == b - quot b 2 * 2 then 0 else 1);
+
+  drop n::Int xs::List<Int> = if n <= 0 then xs else match xs [ [] -> []; [_, ...rest] -> drop (n - 1) rest ];
+
+  bytes status::Int data::Bytes =
+    ({ status = status, headers = [entry "Content-Type" "application/octet-stream"], body = Bytes data } :: Response);
 
   withHeader name::String v::String resp::Response = { resp | headers = resp.headers ++ [entry name v] };
 
@@ -71,13 +297,16 @@ Http = module where [
   limited cfg::Config req::Request =
     if cfg.maxBodyBytes <= 0 then req
     else match (match header "Content-Length" req [ Just v -> String.toInt v; Nothing -> Nothing ]) [
-      Just n -> if n > cfg.maxBodyBytes then { req | readBody = k -> k (Err (TooLarge cfg.maxBodyBytes)) } else checkedBody cfg.maxBodyBytes req;
+      Just n -> if n > cfg.maxBodyBytes then { req | readBody = k -> k (Err (TooLarge cfg.maxBodyBytes)), readBodyBytes = k -> k (Err (TooLarge cfg.maxBodyBytes)) } else checkedBody cfg.maxBodyBytes req;
       Nothing -> checkedBody cfg.maxBodyBytes req
     ];
 
   private checkedBody max::Int req::Request =
     { req | readBody = k -> req.readBody (r -> match r [
       Ok text -> if utf8Length text > max then k (Err (TooLarge max)) else k (Ok text);
+      Err e -> k (Err e)
+    ]), readBodyBytes = k -> req.readBodyBytes (r -> match r [
+      Ok data -> if Bytes.length data > max then k (Err (TooLarge max)) else k (Ok data);
       Err e -> k (Err e)
     ]) };
 
@@ -88,13 +317,18 @@ Http = module where [
       ReadError m -> text 400 "ReadError {m}"
     ];
 
-  utf8Length text::String = List.foldl (c n -> n + List.length (toUtf8 c)) 0 (String.codePoints text);
+  utf8Length text::String = Bytes.length (Bytes.fromString text);
 
-  utf8Text bytes::List<Int> = String.fromCodePoints (fromUtf8 bytes);
+  utf8Text bytes::List<Int> = Bytes.toStringLossy (Bytes.fromList bytes);
+
+  utf8Bytes text::String = Bytes.toList (Bytes.fromString text);
 
   get target::String = request "GET" target "";
 
   post target::String body::String = request "POST" target body;
+
+  postBytes target::String data::Bytes =
+    { request "POST" target "" | readBody = k -> k (Ok (Bytes.toStringLossy data)), readBodyBytes = k -> k (Ok data) };
 
   request method::String target::String body::String =
     let question = String.indexOf "?" target in
@@ -105,7 +339,8 @@ Http = module where [
       path = simulatedPath pathPart,
       query = parseQuery queryPart,
       headers = [],
-      readBody = k -> k (Ok body)
+      readBody = k -> k (Ok body),
+      readBodyBytes = k -> k (Ok (Bytes.fromString body))
     } :: Request);
 
   splitPath path::String = List.map decode (List.filter (s -> s != "") (String.split "/" path));
@@ -120,9 +355,19 @@ Http = module where [
         [n, ...vs] -> entry (decodeQuery n) (decodeQuery (String.join "=" vs))
       ]) (List.filter (s -> s != "") (String.split "&" query));
 
+  encodeComponent text::String = String.fromCodePoints (escapedAll (utf8Bytes text));
+
+  private escapedAll bs::List<Int> = match bs [ [] -> []; [b, ...rest] -> escapedByte b ++ escapedAll rest ];
+
+  private escapedByte b::Int =
+    if Char.isDigit b || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 then [b]
+    else [37, hexDigit (quot b 16), hexDigit (b - quot b 16 * 16)];
+
+  private hexDigit n::Int = if n < 10 then 48 + n else 55 + n;
+
   private decodeQuery text::String = decode (String.replace "+" " " text);
 
-  decode text::String = String.fromCodePoints (fromUtf8 (percent (String.codePoints text)));
+  decode text::String = utf8Text (percent (String.codePoints text));
 
   private percent cs::List<Int> =
     match cs [
@@ -147,24 +392,67 @@ Http = module where [
     else if c < 65536 then [224 + quot c 4096, 128 + low6 (quot c 64), 128 + low6 c]
     else [240 + quot c 262144, 128 + low6 (quot c 4096), 128 + low6 (quot c 64), 128 + low6 c];
 
-  private continuation b::Int = b >= 128 && b < 192;
+  httpDate ms::Int =
+    let seconds = quot (if ms < 0 then 0 else ms) 1000 in
+    let days = quot seconds 86400 in
+    let ofDay = seconds - days * 86400 in
+    let date = civilFromDays days in
+    "{weekday days}, {twoDigits date.day} {monthName date.month} {date.year} "
+      ++ "{twoDigits (quot ofDay 3600)}:{twoDigits (quot ofDay 60 - quot ofDay 3600 * 60)}:{twoDigits (ofDay - quot ofDay 60 * 60)} GMT";
 
-  private fromUtf8 bs::List<Int> =
-    match bs [
-      [] -> [];
-      [a, ...rest] ->
-        if a < 128 then List.cons a (fromUtf8 rest)
-        else if a >= 192 && a < 224 then multi (a - 192) 1 rest
-        else if a >= 224 && a < 240 then multi (a - 224) 2 rest
-        else if a >= 240 && a < 248 then multi (a - 240) 3 rest
-        else List.cons 65533 (fromUtf8 rest)
+  CivilDate = type year::Int, month::Int, day::Int;
+
+  private civilFromDays days::Int =
+    let z = days + 719468 in
+    let era = quot z 146097 in
+    let dayOfEra = z - era * 146097 in
+    let yearOfEra = quot (dayOfEra - quot dayOfEra 1460 + quot dayOfEra 36524 - quot dayOfEra 146096) 365 in
+    let dayOfYear = dayOfEra - (365 * yearOfEra + quot yearOfEra 4 - quot yearOfEra 100) in
+    let shiftedMonth = quot (5 * dayOfYear + 2) 153 in
+    let month = if shiftedMonth < 10 then shiftedMonth + 3 else shiftedMonth - 9 in
+    ({ year = yearOfEra + era * 400 + (if month <= 2 then 1 else 0), month = month, day = dayOfYear - quot (153 * shiftedMonth + 2) 5 + 1 } :: CivilDate);
+
+  private daysFromCivil date::CivilDate =
+    let year = if date.month <= 2 then date.year - 1 else date.year in
+    let era = quot year 400 in
+    let yearOfEra = year - era * 400 in
+    let dayOfYear = quot (153 * (if date.month > 2 then date.month - 3 else date.month + 9) + 2) 5 + date.day - 1 in
+    era * 146097 + yearOfEra * 365 + quot yearOfEra 4 - quot yearOfEra 100 + dayOfYear - 719468;
+
+  private weekdays = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+
+  private months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  private weekday days::Int = nameAt (days - quot days 7 * 7) weekdays;
+
+  private monthName month::Int = nameAt (month - 1) months;
+
+  private nameAt i::Int names::List<String> = match List.reverse (List.take (i + 1) names) [ [n, ..._] -> n; [] -> "" ];
+
+  private twoDigits n::Int = if n < 10 then "0{n}" else String.fromInt n;
+
+  parseHttpDate text::String =
+    match String.split " " (String.trim text) [
+      [name, day, month, year, time, "GMT"] ->
+        match ([digitsOf day, monthNumber month, digitsOf year] ++ List.map digitsOf (String.split ":" time)) [
+          [Just d, Just m, Just y, Just h, Just mi, Just s] ->
+            if String.length day == 2 && String.length year == 4 && String.endsWith "," name && d >= 1 && d <= 31 && h < 24 && mi < 60 && s < 61
+            then Just ((daysFromCivil ({ year = y, month = m, day = d } :: CivilDate) * 86400 + h * 3600 + mi * 60 + s) * 1000)
+            else Nothing;
+          _ -> Nothing
+        ];
+      _ -> Nothing
     ];
 
-  private multi start::Int count::Int bs::List<Int> =
-    if count == 0 then List.cons start (fromUtf8 bs)
-    else match bs [
-      [b, ...rest] -> if continuation b then multi (start * 64 + (b - 128)) (count - 1) rest else List.cons 65533 (fromUtf8 bs);
-      [] -> [65533]
+  wholeSeconds ms::Int = quot ms 1000 * 1000;
+
+  digitsOf text::String =
+    if text != "" && List.length (List.filter (c -> Char.isDigit c == False) (String.codePoints text)) == 0 then String.toInt text else Nothing;
+
+  private monthNumber name::String =
+    match List.filter (i -> nameAt (i - 1) months == name) (List.range 1 12) [
+      [i, ..._] -> Just i;
+      [] -> Nothing
     ];
 
   entry name::String v::String = ({ name = name, value = v } :: Header);
@@ -178,6 +466,105 @@ Http = module where [
   test "a too large Content-Length is refused before reading" =
     simulateValue [] (k -> readText (limited { defaults | maxBodyBytes = 3 } (post "/" "" |> withRequestHeader "Content-Length" "10")) k) == Just (Err (TooLarge 3));
 
+  test "a body is read as bytes" =
+    simulateValue [] (k -> readBytes (post "/" "\u{e6}") k) |> (r -> match r [ Just (Ok data) -> Bytes.toList data == [195, 166]; _ -> False ]);
+
+  test "posted bytes are read as text and as bytes" =
+    let req = postBytes "/" (Bytes.fromList [104, 105, 255]) in
+    simulateValue [] (k -> readText req k) == Just (Ok "hi\u{fffd}")
+      && (simulateValue [] (k -> readBytes req k) |> (r -> match r [ Just (Ok data) -> Bytes.length data == 3; _ -> False ]));
+
+  test "a bytes body over the limit is refused" =
+    simulateValue [] (k -> readBytes (limited { defaults | maxBodyBytes = 2 } (postBytes "/" (Bytes.fromList [1, 2, 3]))) k)
+      |> (r -> match r [ Just (Err (TooLarge 2)) -> True; _ -> False ]);
+
+  test "brotli is chosen before gzip, and q=0 refuses" =
+    List.map chooseEncoding ["gzip, deflate, br", "gzip", "br;q=0, gzip;q=0.5", "*", "identity", "gzip;q=0.0"]
+      == [Just "br", Just "gzip", Just "gzip", Just "br", Nothing, Nothing];
+
+  test "only text, json and the like are compressed, and over TLS only when compressionOverTls is on" =
+    let req = get "/" |> withRequestHeader "Accept-Encoding" "gzip" in
+    let on = { defaults | compression = True } in
+    [encodingFor on req (text 200 "x"), encodingFor on req (bytes 200 (Bytes.fromList [1])), encodingFor defaults req (text 200 "x"), encodingFor { on | tls = certFile "c" "k" } req (text 200 "x"), encodingFor { on | tls = certFile "c" "k", compressionOverTls = True } req (text 200 "x"), encodingFor { defaults | tls = certFile "c" "k", compressionOverTls = True } req (text 200 "x")]
+      == [Just "gzip", Nothing, Nothing, Nothing, Just "gzip", Nothing];
+
+  test "HTTP dates are written as IMF-fixdate" =
+    List.map httpDate [0, 784111777000, 1709251199999, 951868800000]
+      == ["Thu, 01 Jan 1970 00:00:00 GMT", "Sun, 06 Nov 1994 08:49:37 GMT", "Thu, 29 Feb 2024 23:59:59 GMT", "Wed, 01 Mar 2000 00:00:00 GMT"];
+
+  test "a written HTTP date is read back to the second" =
+    List.map (ms -> parseHttpDate (httpDate ms)) [0, 784111777000, 1709251199999, 951868800000]
+      == [Just 0, Just 784111777000, Just 1709251199000, Just 951868800000];
+
+  test "other date forms are not read" =
+    List.map parseHttpDate ["Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994", "Sun, 06 Nov 1994 08:49:37 UTC", "Sun, 06 Foo 1994 08:49:37 GMT"]
+      == [Nothing, Nothing, Nothing, Nothing];
+
+  test "an event is written as server-sent events" =
+    eventText { event "line 1\nline 2" | event = "note", id = "7" } == "event: note\nid: 7\ndata: line 1\ndata: line 2\n\n";
+
+  test "a stream gives its chunks in order" =
+    simulateValue [] (k -> chunkTexts (sse (send -> send (event "a") wait Time.sleep 10 wait send (event "b"))) k)
+      == Just ["data: a\n\n", "data: b\n\n"];
+
+  test "a server-sent event stream is not cached" =
+    header "cache-control" ({ get "/" | headers = (sse (send -> w -> w)).headers }) == Just "no-cache";
+
+  FramedRun = type written::List<List<Int>>, ended::Bool;
+
+  private framedRun chunks::List<List<Int>> session =
+    simulateValue [] (done ->
+      Ref.new chunks (input -> Ref.new [] (output -> Ref.new False (ended ->
+        framed 100 [] (k -> Ref.read input (xs -> match xs [ [c, ...rest] -> Ref.write input rest wait k (Just c); [] -> k Nothing ]))
+          (bytes -> Ref.modify output (o -> o ++ [bytes]) (_ -> w -> w))
+          (Ref.write ended True)
+          (socket -> session socket wait Ref.read output (o -> Ref.read ended (e -> done ({ written = o, ended = e } :: FramedRun))))))));
+
+  private echoOnce socket::Socket = socket.receive (m -> match m [ Just msg -> socket.send msg; Nothing -> socket.send (TextMessage "none") ]);
+
+  test "xor works bit by bit" = [xor 104 1, xor 255 15, xor 0 7] == [105, 240, 7];
+
+  test "a masked text frame is read, even split in two chunks" =
+    let run = framedRun [[129, 130, 1, 2], [3, 4, 105, 107]] echoOnce in
+    match run [
+      Just r -> r.written == [[129, 2, 104, 105]];
+      Nothing -> False
+    ];
+
+  test "a ping is answered with a pong before the next message" =
+    let run = framedRun [[137, 128, 0, 0, 0, 0, 130, 129, 0, 0, 0, 0, 7]] echoOnce in
+    match run [
+      Just r -> r.written == [[138, 0], [130, 1, 7]];
+      Nothing -> False
+    ];
+
+  test "fragments are joined" =
+    let run = framedRun [[1, 129, 0, 0, 0, 0, 104, 128, 129, 0, 0, 0, 0, 105]] echoOnce in
+    match run [
+      Just r -> r.written == [[129, 2, 104, 105]];
+      Nothing -> False
+    ];
+
+  test "closing twice sends one close frame" =
+    let run = framedRun [] (socket -> socket.close wait socket.close) in
+    match run [
+      Just r -> r.written == [[136, 2, 3, 232]];
+      Nothing -> False
+    ];
+
+  test "a close frame is answered and ends the socket" =
+    let run = framedRun [[136, 130, 0, 0, 0, 0, 3, 232]] (socket -> socket.receive (m -> if m == Nothing then (w -> w) else socket.send (TextMessage "?"))) in
+    match run [
+      Just r -> r.written == [[136, 2, 3, 232]] && r.ended;
+      Nothing -> False
+    ];
+
+  test "an unmasked frame closes with 1002, and a too large one with 1009" =
+    List.map (r -> match r [ Just x -> List.take 1 x.written; Nothing -> [] ]) [framedRun [[129, 1, 104]] echoOnce, framedRun [[130, 254, 1, 0]] echoOnce]
+      == [[[136, 2, 3, 234]], [[136, 2, 3, 241]]];
+
+  test "long payloads get a 16-bit length" = List.take 4 (encodeFrame 2 (List.repeat 300 0)) == [130, 126, 1, 44];
+
   test "paths are split and decoded" = (get "/users/%C3%A6%20b/x?q=1&r=a%2Fb").path == ["users", "\u{e6} b", "x"];
 
   test "plus is a space in queries but not in paths, like on ASP.NET" =
@@ -185,12 +572,14 @@ Http = module where [
 
   test "an encoded percent sign is decoded twice in paths, like on Kestrel" = (get "/a%252Fb").path == ["a/b"];
 
+  test "components are percent-encoded as UTF-8" = encodeComponent "a b/\u{e6}~" == "a%20b%2F%C3%A6~";
+
   test "query strings are parsed" = List.map (h::Header -> h.value) (get "/a?q=1&r=a%2Fb&s").query == ["1", "a/b", ""];
 
   test "simulate gives the response" = (simulate [] (pureHandler (r::Request -> text 200 (String.join "," r.path))) (get "/a/b")).body == Text "a,b";
 
   test "content type is replaced" =
-    header "content-type" ({ method = "GET", path = [], query = [], headers = (withContentType "application/json" (text 200 "")).headers, readBody = k -> k (Ok "") } :: Request)
+    header "content-type" ({ method = "GET", path = [], query = [], headers = (withContentType "application/json" (text 200 "")).headers, readBody = k -> k (Ok ""), readBodyBytes = k -> k (Ok (Bytes.fromList [])) } :: Request)
       == Just "application/json";
 
   private sameName a::String b::String = String.toLower a == String.toLower b;
