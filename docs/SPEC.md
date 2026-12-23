@@ -2967,8 +2967,18 @@ JavaScript calls.
   no square root to draw a slanted line. A dependency that is not in the list (a continuation) gets no edge, and an edge
   that skips a layer can cross the boxes of the layer between. Its pure parts have
   compile-time tests, and `tests/graph/viewer.events` drives it in the fake DOM of the browser tests.
-- **Not yet:** a dump from a library called from C# or JavaScript; only `main` writes one.
-- **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.
+- **From an exported module:** A module called through `Forg.Exports.<Module>` writes its graph too. `Graph` reads
+  `FORG_DUMP_GRAPH` when it is first used, not in `RunMain`, and an exported effect writes when its call has ended:
+  the JSON file is written again with every call so far, and the text form prints the calls it has not printed
+  yet, under one `-- effect graph --` heading. A callback that is still running then has the nodes it had so far.
+  The call has the name of the exported function (`-- call #2 Measure --`), from `Exports.RunNamed` and
+  `RunNamedFor`; `Run` and `RunFor` stay for the F# backend, with the label `export`. In a wasm component built with
+  `--dump-graph`, an export dumps after its effect is done (`-- call #1 measure --`); `graph.dump` goes on after the
+  last call it printed, so several exports called in one instance do not repeat each other.
+- **Not yet:** a dump from a module called from JavaScript, since Node has no layer for exports yet. `forgc run
+  --dump-graph` on .NET sets nothing; the variable `FORG_DUMP_GRAPH` does.
+- **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them. `Geometry`
+  called from .NET with a JSON dump, and its component called with `wasmtime --invoke`.
 
 ### The effect graph on wasm (milestone 6)
 - `forgc build --target wasm --dump-graph` builds a program that writes its effect graph to stderr when `main` is

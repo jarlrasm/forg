@@ -1037,6 +1037,7 @@ WasmCodegen = module where [
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
   ];
 
@@ -1553,7 +1554,14 @@ WasmCodegen = module where [
             WasmCanon.local a
               |> WasmCanon.andThen (result ->
                 let call = [GlobalGet target] ++ Util.concatMap (x -> [L x, Call WasmRuntime.apply]) args in
-                let runEffect = [Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld] in
+                let runEffect =
+                  WasmLib.strI e.exportedName
+                    ++ [
+                      Call WasmRuntime.namedWorld,
+                      Call WasmRuntime.apply,
+                      Call WasmRuntime.runWorld,
+                      Call WasmRuntime.dumpGraph
+                    ] in
                 let effectWithResult =
                   call
                     ++ [RefFunc stored.storeFn, RefNull (Idx tEnv), StructNew tClosure, Call WasmRuntime.apply]

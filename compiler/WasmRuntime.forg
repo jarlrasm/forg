@@ -83,6 +83,7 @@ WasmRuntime = module where [
   readHead = 40;
   readTail = 41;
   openReads = 42;
+  graphDumped = 43;
 
   private deepLimit = 1000;
   private catchDepth = 900;
@@ -379,6 +380,7 @@ WasmRuntime = module where [
     fnDecl "nodeLabel" "graph.nodeLabel" [refNull tNode] [str],
     fnDecl "callText" "graph.callText" [refNull tCallInfo] [str],
     fnDecl "freshWorld" "freshWorld" [] [refNull tWorld],
+    fnDecl "namedWorld" "namedWorld" [str] [refNull tWorld],
     fnDecl "newCall" "newCall" [] [refNull tCallInfo],
     fnDecl "worldFor" "worldFor" [refNull tCallInfo] [refNull tWorld],
     fnDecl "callCancel" "callCancel" [refNull tCallInfo] [],
@@ -636,6 +638,7 @@ WasmRuntime = module where [
   nodeLabel = fnIndex "nodeLabel";
   callText = fnIndex "callText";
   freshWorld = fnIndex "freshWorld";
+  namedWorld = fnIndex "namedWorld";
   newCall = fnIndex "newCall";
   worldFor = fnIndex "worldFor";
   callCancel = fnIndex "callCancel";
@@ -1240,7 +1243,15 @@ WasmRuntime = module where [
         S 1
       ]
         ++ [forEach 2 (item 2 ++ [L 1, StructNew tNodeList, S 1])]
-        ++ [I32Const 2, Seq (strI "-- effect graph --\n"), Call writeStr, I32Const 1, S 0]
+        ++ [
+          GlobalGet graphDumped,
+          I32Eqz,
+          If NoResult [I32Const 2, Seq (strI "-- effect graph --\n"), Call writeStr] [],
+          GlobalGet graphDumped,
+          I32Const 1,
+          I32Add,
+          S 0
+        ]
         ++ [
           whileLoop
             [L 0, GlobalGet callCount, I32LeS]
@@ -1286,7 +1297,9 @@ WasmRuntime = module where [
                       ]
                     ])
               ]
-              ++ [L 0, I32Const 1, I32Add, S 0])
+              ++ [L 0, I32Const 1, I32Add, S 0]),
+          GlobalGet callCount,
+          GlobalSet graphDumped
         ]),
     def
       dumpJson
@@ -3313,6 +3326,7 @@ WasmRuntime = module where [
       (joinLabelled codeStart
         ++ [S 1, L 1, I32Const 2, StructSet tNode 0, L 1, RefNull (Idx tNodeList), L 0, StructNew tWorld]),
     def freshWorld [] [Call newCall, Call worldFor],
+    def namedWorld [refNull tWorld] [Call freshWorld, S 1, L 1, StructGet tWorld 2, L 0, StructSet tCallInfo 1, L 1],
     def runWorld [refNull tNode, refNull tNode, I32] [
       L 0,
       Call worldOf,

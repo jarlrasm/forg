@@ -297,8 +297,8 @@ CilCodegen = module where [
     MemberRow "Exports.Int" (OnType "Exports") "Int" (staticSig [object] [bigInteger]),
     MemberRow "Exports.Big" (OnType "Exports") "Big" (staticSig bigInteger [[object]]),
     MemberRow "Exports.Value" (OnType "Exports") "Value" (staticSig [object] [[object]]),
-    MemberRow "Exports.Run" (OnType "Exports") "Run" (staticSig [1] [[object]]),
-    MemberRow "Exports.RunFor" (OnType "Exports") "RunFor" (staticSig [object] [[object]])
+    MemberRow "Exports.Run" (OnType "Exports") "RunNamed" (staticSig [1] [[object], [stringType]]),
+    MemberRow "Exports.RunFor" (OnType "Exports") "RunNamedFor" (staticSig [object] [[object], [stringType]])
   ];
 
   private memberKeys = List.map (r -> match r [ MemberRow k _ _ _ -> k ]) memberRefs;
@@ -1311,6 +1311,7 @@ CilCodegen = module where [
             startMethod Map.empty
               |> next (emit (Cil.ldsfld (globalField s e.exportedName)))
               |> next (each passArgument (Util.indexed e.exportedFunc.funcParams))
+              |> next (if e.isEffect then ldstr (Wit.capital e.exportedName) else ret True)
               |> next (emitAll (exportResult e))
               |> next (emit Cil.Ret)
               |> next
@@ -1327,8 +1328,8 @@ CilCodegen = module where [
 
   private exportResult e::Wit.Exported =
     match e.exportedFunc.funcResult [
-      Nothing -> if e.isEffect then [call "Exports.Run" (-1)] else [Cil.pop];
-      Just r -> List.cons (call (if e.isEffect then "Exports.RunFor" else "Exports.Value") 0) (fromForg r)
+      Nothing -> if e.isEffect then [call "Exports.Run" (-2)] else [Cil.pop];
+      Just r -> List.cons (if e.isEffect then call "Exports.RunFor" (-1) else call "Exports.Value" 0) (fromForg r)
     ];
 
   private clrType t::WType =

@@ -3938,6 +3938,59 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         Assert.Equal(box 5.0, call "Measure" [| 2.5 |])
         Assert.Equal("Ok 42", Forg.Runtime.Prims.Show(call "Parse" [| "42" |]))
 
+    [<Fact>]
+    member _.``an exported function called from .NET writes its effect graph``() =
+        // arrange
+        let out = workDir "forgc-wit-dotnet-graph"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "-o"; out; "--runtime"; runtimeDll ]).Value
+        Assert.True((code = 0), err)
+        let geometry = Reflection.Assembly.LoadFrom(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
+        let file = Path.Combine(out, "graph.json")
+
+        // act
+        Forg.Runtime.Graph.Configure file
+
+        try
+            geometry.GetMethod("Report").Invoke(null, [| box "hello" |]) |> ignore
+        finally
+            Forg.Runtime.Graph.Configure null
+
+        // assert
+        use json = Text.Json.JsonDocument.Parse(File.ReadAllText file)
+
+        let report =
+            json.RootElement.GetProperty("calls").EnumerateArray()
+            |> Seq.filter (fun c -> c.GetProperty("label").GetString() = "Report")
+            |> Seq.exactlyOne
+
+        Assert.Equal<string list>(
+            [ "Console.print" ],
+            [ for n in report.GetProperty("nodes").EnumerateArray() -> n.GetProperty("label").GetString() ]
+        )
+
+    [<Fact>]
+    member _.``an export of a component writes its effect graph``() =
+        // arrange
+        let out = workDir "forgc-wit-component-graph"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "--target"; "wasm"; "--component"; "--dump-graph"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "wasmtime" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some exe ->
+            let psi = ProcessStartInfo(exe)
+
+            for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y,exceptions=y"; "--invoke"; "measure(2.5)"; Path.Combine(out, "Geometry.wasm") ] do
+                psi.ArgumentList.Add a
+
+            // act
+            let stdout, graph, runCode, _ = execute psi None
+
+            // assert
+            Assert.True((runCode = 0), graph)
+            Assert.Equal("measuring 2.5\n5\n", normalize stdout)
+            Assert.Equal("-- effect graph --\n-- call #1 measure --\n#2 Console.print\n#3 barrier <- #2\n", normalize graph)
+
     static member Errors =
         Directory.GetFiles(Path.Combine("tests", "wit", "errors"), "*.forg")
         |> Array.sort
