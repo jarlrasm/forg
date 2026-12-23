@@ -1039,6 +1039,7 @@ WasmCodegen = module where [
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = a, globalMutable = True, init = [RefNull Any] } :: Wasm.Global),
     ({ globalType = a, globalMutable = True, init = [RefNull Any] } :: Wasm.Global)
   ];
 
@@ -1315,7 +1316,7 @@ WasmCodegen = module where [
               memoryImport = memoryImport,
               data = List.reverse s3.data,
               exports = List.cons (Util.pair "_start" start) s3.exportFns
-                ++ (if driven then WasmRuntime.hostExports else [])
+                ++ (if driven then WasmRuntime.hostExports else [Util.pair "forg_serve" WasmRuntime.serveOne])
                 ++ (if page then WasmDom.exports else []),
               declared = List.reverse s3.declared,
               tags = [WasmLib.tTag]

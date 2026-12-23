@@ -961,9 +961,16 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
 | `Process.run` | ✓ | – | – | ✓ |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
+| `Serve.requests`, `Serve.body`, `Serve.respond` (requests from the host, for `lib/Http`) | – | ✓ | – | – |
 | `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
+`Serve.*` is what `lib/Http` is built on where the host owns the listener (§15, "Requests from the host on WASI
+0.3"); programs use `Http`, not these. `Serve.requests handler` registers the function that answers a request. It
+gets an id, the method, the path with its query, and the headers as a list of names and values in turn.
+`Serve.body id` gives the request's body, and `Serve.respond id status headers body` answers. They only do something
+in a component on WASI 0.3; on other wasm hosts `Serve.requests` says on stderr that the host cannot serve. The F#
+wasm backend gives `NOT AVAILABLE ON WASM`, and the compile-time evaluator cannot run them.
 `Console.readBytes n` gives the next `n` bytes of stdin, fewer at the end of the input and none after it. It reads
 from the same input as `Console.readLine`, so the two can be mixed: a line read after some bytes starts where the bytes
 stopped. `Console.write` writes text to stdout without a newline. In a simulation `readBytes` takes the input lines
@@ -2580,6 +2587,48 @@ Still different from §9.7 and §9.2:
   from the host, all as components on WASI 0.3. Four more tests read files on WASI 0.3: a sleep of 1 ms ends while
   8 MB are read, a small file is done before a large one opened first, 40 files are read at once, and a call that
   times out stops reading.
+
+### Requests from the host on WASI 0.3 (milestone 5)
+A component built with `--target wasm --component --p3` whose program uses `Serve.requests` exports
+`wasi:http/handler@0.3.0` and runs under `wasmtime serve -S p3,cli` (`cli` because the adapter also imports the
+file system). `wasmtime serve` owns the listener, TLS and HTTP/2.
+
+- **Not through `import wit`:** the interface needs streams, futures, tuples, async functions and resources in an
+  export, none of which the WIT support has. So it is written by hand in `compiler/WasiP3.forg`, as files are: the
+  instance type of `wasi:http/types` (`httpTypesInstance`, with the whole `error-code` variant, which the result of
+  `handle` needs), the lowered functions and the stream and future builtins for its types (`httpImports`), and the
+  export.
+- **Three core modules take part.** A module of its own (`httpModule`) reads a request and sends the answer; it is
+  instantiated before the adapter. The adapter gets one more import, `http-dispatch`, and passes the operations of
+  the program on to it. A small module instantiated last (`handlerModule`) has `handle`: begin the request, run
+  `_start` the first time, call the program's `forg_serve`, end the request. A component that does not serve gets a
+  function that does nothing for `http-dispatch` (`no-http` in the dispatch module), and imports nothing from
+  `wasi:http`.
+- **From the program to the adapter** the three builtins use the channel WIT calls use: `fd_write` with a reserved
+  descriptor (`WasmLib.serveCall`), an operation, an argument and an address for the answer. So the runtime's list
+  of imports is unchanged, and on a host without the adapter the call is an ordinary failed write, which is how
+  `Serve.requests` knows that it cannot serve.
+- **One request:** `begin` reads the method, the path, the headers (`fields.copy-all`) and the whole body
+  (`request.consume-body`, read to its end) into memory. `forg_serve` builds the handler's arguments from that and
+  runs the handler as a call of its own, named `request`, with the loop exports use. `Serve.respond` makes the
+  `fields`, the `response` with a body stream, sets the status, ends the task with `task.return`, and then writes
+  the body and the trailers. If the handler finishes without answering, `end` returns the error `internal-error`,
+  which wasmtime turns into a 500.
+- **State is per instance.** `main` runs once per instance, at its first request, and a `Ref` lives as long as the
+  instance. wasmtime 52 keeps an instance for up to 128 requests (`--max-instance-reuse-count`), so state is not
+  shared by all requests of a server, and a program must not count on it.
+- **One request at a time per instance.** The runtime has one ready queue, one waitable set and one scratch area,
+  so two tasks in one instance would run each other's nodes. `begin` and `end` turn `backpressure` on and off around
+  a request, and wasmtime sends a request that comes meanwhile to another instance. Checked with two slow requests
+  at once: both are answered after the time of one.
+- **Memory:** the data of a request is released when it ends (`mark` and `release` of the allocator), unless the
+  adapter made something that has to stay during it (the file table, a file buffer, the buffer of stdin); it says
+  so with the operation `keep`, and that request releases nothing.
+- **Not yet:** the body is read whole before the handler runs and written whole, so nothing is streamed.
+  `Serve.*` has no test in the suite yet; `lib/Http` and its tests on this host come next.
+- **Run by hand:** a program with a counter, an echo of 200 kB, a slow answer, a handler that prints and one that
+  does not answer, under `wasmtime serve`; the twelve WASI 0.3 golden programs and a component with exports still
+  give their output. `tests/errors/serve-on-dotnet` has the error on a target without it.
 
 ### `before` and evaluating with `!`
 - **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the

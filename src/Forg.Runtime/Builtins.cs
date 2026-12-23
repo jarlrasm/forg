@@ -322,6 +322,17 @@ public static class Builtins
             },
             sim => Simulation.Exit(Int(code)))),
 
+        ["Serve.requests"] = Fn.Of((handler, w) => Effects.Do(w, "Serve.requests",
+            () => throw NotServed("Serve.requests"),
+            _ => null)),
+        ["Serve.body"] = Fn.Of((id, k, w) => Effects.WithResult(w, "Serve.body",
+            () => throw NotServed("Serve.body"),
+            _ => (null, Data.Err("There is no request in a simulation.")),
+            k)),
+        ["Serve.respond"] = Fn.Of((id, status, headers, body) => Fn.Of(w => Effects.Do(w, "Serve.respond",
+            () => throw NotServed("Serve.respond"),
+            _ => null))),
+
         ["Dom.app"] = Fn.Of((selector, app, w) => Effects.Do(w, "Dom.app",
             () => throw NotInBrowser("Dom.app"),
             sim =>
@@ -384,6 +395,9 @@ public static class Builtins
             return Data.Err($"Could not start {program}: {e.Message}");
         }
     }
+
+    private static ForgRuntimeException NotServed(string name) =>
+        new($"`{name}` only runs in a component served by a host (build with --target wasm --component --p3).");
 
     private static ForgRuntimeException NotInBrowser(string name) =>
         new($"`{name}` only runs in the browser (build with --target browser).");

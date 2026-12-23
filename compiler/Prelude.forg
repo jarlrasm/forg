@@ -146,6 +146,21 @@ Prelude = module where [
       targets = ["dotnet", "llvm"]
     } :: Builtin),
     ({
+      name = "Serve.requests",
+      signature = "(Int -> String -> String -> List<String> -> World -> World) -> World -> World",
+      targets = ["wasi"]
+    } :: Builtin),
+    ({
+      name = "Serve.body",
+      signature = "Int -> (Result<Bytes, String> -> World -> World) -> World -> World",
+      targets = ["wasi"]
+    } :: Builtin),
+    ({
+      name = "Serve.respond",
+      signature = "Int -> Int -> List<String> -> Bytes -> World -> World",
+      targets = ["wasi"]
+    } :: Builtin),
+    ({
       name = "Dom.app",
       signature = "String -> (List<msg> -> App<msg>) -> World -> World",
       targets = ["browser"]

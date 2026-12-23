@@ -73,6 +73,15 @@ Core = module where [
       [e, ...rest] -> globalsFrom (children e ++ rest) found
     ];
 
+  usesBuiltin name::String p::Program = mentions name (List.map (g::Global -> g.globalExpr) p.globals);
+
+  private mentions name::String pending::List<CExpr> =
+    match pending [
+      [] -> False;
+      [CBuiltin n, ...rest] -> n == name || mentions name rest;
+      [e, ...rest] -> mentions name (children e ++ rest)
+    ];
+
   reachable root::String p::Program = reachableFrom (bodiesOf p) [root] Set.empty;
 
   withoutDeadCode roots::List<String> p::Program =
