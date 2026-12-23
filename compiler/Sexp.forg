@@ -82,7 +82,8 @@ Sexp = module where [
       Ast.FExpr x -> expr x;
       Ast.FPattern q -> pattern q;
       Ast.FType t -> typeExpr t;
-      Ast.FItems items -> node "items" (List.map (i::Ast.FormItem -> node "item" (List.cons (quote i.itemOption) (List.map formPart i.itemParts))) items)
+      Ast.FItems items -> node "items" (List.map (i::Ast.FormItem -> node "item" (List.cons (quote i.itemOption) (List.map formPart i.itemParts))) items);
+      Ast.FWord w -> quote w
     ];
 
   private param p::Ast.Param =

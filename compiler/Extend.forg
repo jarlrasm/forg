@@ -339,7 +339,8 @@ Extend = module where [
       Ast.FExpr e -> [Template.Code e];
       Ast.FPattern q -> [Template.Pat q];
       Ast.FType t -> [Template.Typ t];
-      Ast.FItems items -> Util.concatMap (i::Ast.FormItem -> leaves i.itemParts) items
+      Ast.FItems items -> Util.concatMap (i::Ast.FormItem -> leaves i.itemParts) items;
+      Ast.FWord _ -> []
     ]) parts;
 
   Built<a> = type | Built a Int;

@@ -1301,7 +1301,7 @@ type Formatter() =
 
     static member Errors = syntaxFiles "tests/format/errors" |> Array.map (fun f -> [| box f |])
 
-    static member private Format(args: string list) = (runForgcWith "dotnet" ("fmt" :: args)).Value
+    static member private Format(args: string list) = (runForgcWith "dotnet" ("fmt" :: args @ [ "-I"; "lib"; "-I"; "tests/syntax" ])).Value
 
     [<Theory>]
     [<MemberData("Files")>]

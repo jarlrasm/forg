@@ -1,0 +1,12 @@
+-- WRITTEN IN A LANGUAGE ---------------------- tests/format/errors/language.forg
+
+I cannot format this file, because its grammar reads it as a language of its
+own:
+
+1│ Kin = module where [
+   ^
+
+The text of the module belongs to the language (`Syntax.language`), so only that
+language knows how it should look.
+
+Found 1 error.

@@ -326,14 +326,31 @@ Source = module where [
         else join [name p.paramName, text "::", typeAtom t]
     ];
 
-  private formParts parts::List<Ast.FormPart> = Layout.separated (text " ") (List.map formPart parts);
+  private formParts parts::List<Ast.FormPart> = join (spacedParts (isWritten parts) parts True);
 
-  private formPart p::Ast.FormPart =
+  private itemParts parts::List<Ast.FormPart> = join (spacedParts True parts True);
+
+  private spacedParts written::Bool parts::List<Ast.FormPart> first::Bool =
+    match parts [
+      [] -> [];
+      [p, ...rest] ->
+        let gap = if first || isComma p then [] else [text " "] in
+        gap ++ [formPart p (written == False || beforeBlock rest)] ++ spacedParts written rest False
+    ];
+
+  private isComma p::Ast.FormPart = match p [ Ast.FWord w -> w == ","; _ -> False ];
+
+  private beforeBlock rest::List<Ast.FormPart> = match rest [ [Ast.FItems _, ..._] -> True; [] -> False; _ -> False ];
+
+  private isWritten parts::List<Ast.FormPart> = Util.any (p -> match p [ Ast.FWord _ -> True; _ -> False ]) parts;
+
+  private formPart p::Ast.FormPart tight::Bool =
     match p [
-      Ast.FExpr x -> exprAt (at argumentStrength anywhere) x;
-      Ast.FPattern q -> patternAtom q;
+      Ast.FExpr x -> if tight then exprAt (at argumentStrength anywhere) x else expr x;
+      Ast.FPattern q -> if tight then patternAtom q else pattern q;
       Ast.FType t -> typeAtom t;
-      Ast.FItems items -> block (List.map (i::Ast.FormItem -> formParts i.itemParts) items)
+      Ast.FItems items -> block (List.map (i::Ast.FormItem -> itemParts i.itemParts) items);
+      Ast.FWord w -> text w
     ];
 
   private form word::Ast.Name parts::List<Ast.FormPart> = join [name word, text " ", formParts parts];

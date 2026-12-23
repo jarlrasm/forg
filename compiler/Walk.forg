@@ -66,7 +66,8 @@ Walk = module where [
       Ast.FExpr e -> match step e state [ Walked x after -> Walked (Ast.FExpr x) after ];
       Ast.FPattern q -> match pattern step q state [ Walked x after -> Walked (Ast.FPattern x) after ];
       Ast.FType _ -> Walked p state;
-      Ast.FItems items -> many (formItem step) Ast.FItems items state
+      Ast.FItems items -> many (formItem step) Ast.FItems items state;
+      Ast.FWord _ -> Walked p state
     ];
 
   private formItem step i::Ast.FormItem state =

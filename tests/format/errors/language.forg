@@ -1,0 +1,7 @@
+Kin = module where [
+  import Logic;
+
+  grammar _ = Logic.language;
+
+  parent "Ada" "Bo".
+]

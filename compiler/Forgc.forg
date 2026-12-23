@@ -321,7 +321,7 @@ Forgc = module where [
   private formatFiles o::Options world::World =
     match List.filter (f -> f != "") (List.cons o.file o.moreFiles) [
       [] -> stop "Pass the files to format, like `forgc fmt src/Main.forg`, or run it in a folder with a Project.forg." world;
-      files -> formatEach o (Util.contains "--check" o.flags) files [] world
+      files -> formatEach { o | target = if o.target == "" then "dotnet" else o.target, workspace = workspaceOf o.libraries Nothing } (Util.contains "--check" o.flags) files [] world
     ];
 
   private projectSources loaded::Modules.Loaded =
@@ -335,16 +335,35 @@ Forgc = module where [
       [file, ...rest] -> File.readText file (r ->
         match r [
           Err _ -> cannotFind file;
-          Ok text -> match Format.format file text [
-            Err ds -> report o (Map.insert file text Map.empty) ds;
-            Ok result ->
-              if printing then (w -> Console.print (dropNewline result) w wait formatEach o checking rest changed)
-              else if result == text then formatEach o checking rest changed
-              else if checking then (w -> Console.print file w wait formatEach o checking rest (changed ++ [file]))
-              else (w -> File.writeText file result w wait formatEach o checking rest changed)
-          ]
+          Ok text -> wordsForFormatting o file text (found ->
+            match found [
+              Err ds -> report o (Map.insert file text Map.empty) ds;
+              Ok words -> match Format.formatWith words file text [
+                Err ds -> report o (Map.insert file text Map.empty) ds;
+                Ok result ->
+                  if printing then (w -> Console.print (dropNewline result) w wait formatEach o checking rest changed)
+                  else if result == text then formatEach o checking rest changed
+                  else if checking then (w -> Console.print file w wait formatEach o checking rest (changed ++ [file]))
+                  else (w -> File.writeText file result w wait formatEach o checking rest changed)
+              ]
+            ])
         ]) world
     ];
+
+  private usesGrammar o::Options text::String =
+    String.contains "grammar" text || Util.isJust o.grammar
+      || Util.any (p::Modules.Package -> p.folder == Modules.rootFolder && Util.isJust p.packageGrammar) o.workspace.packages;
+
+  private wordsForFormatting o::Options file::String text::String k world::World =
+    if usesGrammar o text == False then k (Ok Map.empty) world
+    else Modules.formWords (extend o) preludeModules o.workspace (platformOf o) file text (result ->
+      match result [
+        Err p -> k (Err p.first);
+        Ok (Modules.FormsOf words) -> k (Ok words);
+        Ok Modules.WrittenInLanguage -> k (Err [Diagnostics.error "WRITTEN IN A LANGUAGE" (Diagnostics.span file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+          "I cannot format this file, because its grammar reads it as a language of its own:"
+          [Diagnostics.Text "The text of the module belongs to the language (`Syntax.language`), so only that language knows how it should look."] Nothing])
+      ]) world;
 
   private stop message::String world::World = Console.printError "forgc: {message}" world wait Process.exit 1;
 

@@ -6,6 +6,7 @@ Format = module where [
   import Sexp;
   import Util;
   import Walk;
+  import Shape;
   import Diagnostics exposing [ Diagnostic ];
 
   Comment = type commentLine::Int, commentColumn::Int, commentText::String;
@@ -140,17 +141,81 @@ Format = module where [
         closing rest { st | lastLine = c.commentLine, opening = False } (done ++ docs)
     ];
 
-  format file::String text::String =
-    match Parse.parseModule file text [
-      Err d -> Err [d];
+  format file::String text::String = formatWith Map.empty file text;
+
+  formatWith words::Map<String, List<String>> file::String text::String =
+    match parsedWith words file text [
+      Err ds -> Err ds;
       Ok parsed ->
-        let m = asWritten text parsed in
+        let m = withWords words (asWritten text parsed) in
         let found = scan text in
         let written = arranged file m found in
         match written [
           Err ds -> Err ds;
-          Ok result -> verified file parsed found result
+          Ok result -> verified words file parsed found result
         ]
+    ];
+
+  private parsedWith words::Map<String, List<String>> file::String text::String =
+    if Map.isEmpty words then (match Parse.parseModule file text [ Err d -> Err [d]; Ok m -> Ok m ])
+    else Parse.parseModuleWithAll words file text;
+
+  withWords words::Map<String, List<String>> m::Ast.Module =
+    if Map.isEmpty words then m
+    else
+      let visit = e::Ast.Expr _ -> Walk.Walked (match e [
+        Ast.EForm word parts sp -> match Map.get word.text words [
+          Just tokens -> let form = Shape.readForm tokens in match form.kind [
+            Shape.Operator _ _ -> match parts [ [Ast.FExpr l, Ast.FExpr r] -> Ast.EBinOp word l r sp; _ -> e ];
+            _ -> Ast.EForm word (arrange form.shapes parts) sp
+          ];
+          Nothing -> e
+        ];
+        _ -> e
+      ]) True in
+      let decl = d -> match d [
+        Ast.DForm word parts sp -> match Map.get word.text words [
+          Just tokens -> Ast.DForm word (arrange (Shape.readForm tokens).shapes parts) sp;
+          Nothing -> d
+        ];
+        _ -> d
+      ] in
+      match Walk.decls (Walk.everywhere visit) m.decls True [ Walk.Walked ds _ -> { m | decls = List.map decl ds } ];
+
+  arrange shapes::List<Shape.Shape> parts::List<Ast.FormPart> =
+    match shapes [
+      [] -> parts;
+      [Shape.Word w, ...rest] -> List.cons (Ast.FWord w) (arrange rest parts);
+      [Shape.Block options, ...rest] -> match parts [
+        [Ast.FItems items, ...more] -> List.cons (Ast.FItems (List.map (i::Ast.FormItem -> { i | itemParts = arrange (optionShapes options i.itemOption) i.itemParts }) items)) (arrange rest more);
+        _ -> parts
+      ];
+      [Shape.Commas inner, ...rest] -> match parts [
+        [Ast.FItems items, ...more] -> separatedByCommas (List.map (i::Ast.FormItem -> arrange inner i.itemParts) items) ++ arrange rest more;
+        _ -> parts
+      ];
+      [Shape.Optional inner, ...rest] -> match parts [
+        [Ast.FItems [], ...more] -> arrange rest more;
+        [Ast.FItems [i, ..._], ...more] -> arrange inner i.itemParts ++ arrange rest more;
+        _ -> parts
+      ];
+      [_, ...rest] -> match parts [
+        [p, ...more] -> List.cons p (arrange rest more);
+        [] -> []
+      ]
+    ];
+
+  private optionShapes options::List<Shape.Option> n::String =
+    match List.filter (o::Shape.Option -> o.optionName == n) options [
+      [o, ..._] -> o.optionShapes;
+      [] -> []
+    ];
+
+  private separatedByCommas groups::List<List<Ast.FormPart>> =
+    match groups [
+      [] -> [];
+      [g] -> g;
+      [g, ...rest] -> g ++ [Ast.FWord ","] ++ separatedByCommas rest
     ];
 
   asWritten text::String m::Ast.Module =
@@ -201,9 +266,9 @@ Format = module where [
       [Diagnostics.Text "I keep comments between declarations, match arms, list items, record fields and constructors, and at the end of their lines."]
       (Just "Move the comment to its own line before the declaration or arm it is about.");
 
-  private verified file::String m::Ast.Module found::Scanned result::String =
-    match Parse.parseModule file result [
-      Err d -> Err [broken file "the formatted file does not parse: {d.intro}"];
+  private verified words::Map<String, List<String>> file::String m::Ast.Module found::Scanned result::String =
+    match parsedWith words file result [
+      Err ds -> Err [broken file "the formatted file does not parse: {Util.withDefault "" (List.head (List.map (d::Diagnostic -> d.intro) ds))}"];
       Ok again ->
         if withoutSpans (Sexp.moduleText file again) != withoutSpans (Sexp.moduleText file m) then Err [broken file "the formatted file means something else"]
         else if commentTexts (scan result) != commentTexts found then Err [broken file "the formatted file has other comments"]

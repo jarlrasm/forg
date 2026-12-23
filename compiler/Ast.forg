@@ -42,7 +42,7 @@ Ast = module where [
     | ESplice Expr Span
     | EForm Name List<FormPart> Span;
 
-  FormPart = type | FExpr Expr | FPattern Pattern | FType TypeExpr | FItems List<FormItem>;
+  FormPart = type | FExpr Expr | FPattern Pattern | FType TypeExpr | FItems List<FormItem> | FWord String;
 
   FormItem = type itemOption::String, itemParts::List<FormPart>;
 

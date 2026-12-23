@@ -1,0 +1,25 @@
+Forms = module where [
+  import Do;
+  import Query;
+  import Symbols;
+
+  grammar syntax = syntax |> Do.notation |> Query.from |> Symbols.orElse;
+
+  User = type | User String Int;
+
+  users = [User "Ada" 36, User "Bo" 12];
+
+  counted start::Int =
+    do Eff [
+      counter <- Ref.new start;
+      Console.print "counting from {start}";
+      after <- Ref.modify counter (n -> n + 1);
+      give after * 2
+    ];
+
+  adults limit::Int = from User name age in users where age > limit select name, "{age}";
+
+  first = Nothing <|> Just 2;
+
+  main world::World = world |> (do Eff [ n <- counted 4; Console.print "{n} {adults 20} {first}" ])
+]

@@ -547,7 +547,10 @@ Modules = module where [
     sources::Map<String, String>,
     support::Support,
     owners::Map<String, String>,
-    formUses::List<FormUse>;
+    formUses::List<FormUse>,
+    wordsOfFiles::Map<String, FileWords>;
+
+  FileWords = type | FormsOf Map<String, List<String>> | WrittenInLanguage;
 
   FormUse = type useSpan::Span, useWord::String;
 
@@ -577,6 +580,13 @@ Modules = module where [
       ])) world;
 
   Root = type rootEnv::Env, rootModule::Ast.Module, rootState::LoadState;
+
+  formWords extend::Extend prelude::List<ModuleText> workspace::Workspace platform::Platform file::String source::String k world::World =
+    readRoot (env prelude extend workspace platform) file source (result ->
+      k (match result [
+        Err failed -> Err failed;
+        Ok root -> Ok (Util.withDefault (FormsOf Map.empty) (Map.get file root.rootState.wordsOfFiles))
+      ])) world;
 
   private readRoot plain::Env file::String source::String k world::World =
     withGrammars plain plain.workspace.packages (result ->
@@ -664,7 +674,7 @@ Modules = module where [
 
   private preludeState prelude::List<ModuleText> =
     List.foldl loadPrelude
-      ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFilesOf prelude, support = emptySupport, owners = Map.empty, formUses = [] } :: LoadState)
+      ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFilesOf prelude, support = emptySupport, owners = Map.empty, formUses = [], wordsOfFiles = Map.empty } :: LoadState)
       prelude;
 
   private loadRoot e::Env file::String root::Ast.Module stack::List<String> st::LoadState k world::World =
@@ -707,7 +717,7 @@ Modules = module where [
             } :: Body) (result ->
             match result [
               Err ds -> k Nothing { st | problems = st.problems ++ ds };
-              Ok ds -> k (Just { found.foreignHead | decls = List.filter (d -> isGrammar d == False) found.foreignHead.decls ++ ds }) st
+              Ok ds -> k (Just { found.foreignHead | decls = List.filter (d -> isGrammar d == False) found.foreignHead.decls ++ ds }) { st | wordsOfFiles = Map.insert file WrittenInLanguage st.wordsOfFiles }
             ]) world
         ]
     ];
@@ -720,7 +730,7 @@ Modules = module where [
       Err ds -> k Nothing { st | problems = st.problems ++ ds } world;
       Ok m -> match extension.expand { m | decls = List.filter (d -> isGrammar d == False) m.decls } [
         Err ds -> k Nothing { st | problems = st.problems ++ ds } world;
-        Ok expanded -> k (Just expanded) { st | formUses = st.formUses ++ formUsesIn m.decls } world
+        Ok expanded -> k (Just expanded) { st | formUses = st.formUses ++ formUsesIn m.decls, wordsOfFiles = Map.insert file (FormsOf extension.words) st.wordsOfFiles } world
       ]
     ];
 
