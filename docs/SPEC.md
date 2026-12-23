@@ -2161,8 +2161,9 @@ Still different from §9.7 and §9.2:
   - The runtime binds the member with a spec string that `Interop.cs` reads. The types are written there with
     simple assembly names (`System.Math, System.Private.CoreLib`), which `Type.GetType` accepts.
   - `simulateValue` now also exists in the evaluator in `forgc`, so the tests in `lib/Http` run at compile time.
-  - **At compile time** `forgc` cannot call .NET. A global that needs it is computed when the program runs. A
-    test that needs it is not run, and `forgc` gives the warning `TEST NOT RUN`.
+  - **At compile time** the evaluator of `forgc` cannot call .NET. A global that needs it is computed when the program
+    runs. A test that needs it runs as compiled code (see "Tests that call .NET" below), and on wasm, where `forgc`
+    cannot load code, it is not run and `forgc` gives the warning `TEST NOT RUN`.
   - The wasm runtime now resolves absolute paths against the preopened directories. With
     `wasmtime --dir /usr/lib/dotnet`, `forgc.wasm` can therefore read the runtime. The Node runner only opens `.`.
 - **Bootstrap on .NET:** `forgc` compiled by the F# compiler builds `forgc` (stage 2), and stage 2 builds stage 3.
@@ -2816,3 +2817,19 @@ JavaScript calls.
 - **Tests:** `GraphParity` checks for `parallel`, `barrier`, `wait`, `continuations`, `events`, `readbytes`,
   `trycatch`, `folders` and `contention` that every effect waits for the same effects as in the dump of .NET, and that
   `--json` and a program that gives up give what they should. Most of `tests/programs` give the same text as .NET.
+
+### Tests that call .NET (milestone 6)
+- A compile-time test that the evaluator cannot run because it calls .NET is run as compiled code when `forgc` runs
+  on .NET, during `check`, `build` and `run`. `forgc` compiles the program in memory with one more global per such test,
+  a function that ignores its argument and gives the test's value, and calls it with `Compiled.call`, as it does for a
+  language (§8.3). A test `a == b` also gets a global for `show a` and one for `show b`, so a failure shows both sides,
+  as in the evaluator.
+- The same limits hold as for a language: 100 000 000 function calls, and recursion that goes too deep is stopped.
+  This gives `TEST DID NOT FINISH`; an exception gives `TEST CRASHED`.
+- No real effects happen: a test gets no World, and in a `simulate` a .NET effect gives a `DotNet` event and an error
+  result.
+- `Compiled.call` finds the global in any of the `ForgProgram` types, since a large program is split into several.
+- On wasm `forgc` cannot load code, so the warning `TEST NOT RUN` stays. A global that needs .NET is still computed
+  when the program runs; folding it at compile time would need its value back as a constant, and is not done.
+- **Tests:** `CompiledTests`: the tests of `tests/programs/dotnet.forg` pass, a failing one shows both sides, and on
+  wasmtime they are not run.

@@ -2587,6 +2587,48 @@ type Signing() =
         Assert.Equal(1, lostCode)
         Assert.Contains("is not signed by its key", lostErr)
 
+type CompiledTests() =
+    [<Fact>]
+    member _.``forgc runs a test that calls .NET as compiled code``() =
+        // act
+        let output, err, code, _ = (runForgcWith "dotnet" [ "check"; Path.Combine(dir "programs", "dotnet.forg") ]).Value
+
+        // assert
+        Assert.True((code = 0), err)
+        Assert.Contains("2 tests passed.", output)
+        Assert.DoesNotContain("not run", output + err)
+
+    [<Fact>]
+    member _.``a failing test that calls .NET shows both sides``() =
+        // arrange
+        let work = workDir "compiled-test-failed"
+        let file = Path.Combine(work, "Failing.forg")
+        File.WriteAllText(file, "Failing = module where [\n  import dotnet \"System\" where [ pure Math.Max :: Int -> Int -> Int ];\n  test \"bigger\" = Math.Max 3 7 == 3\n]\n")
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "check"; file ]).Value
+
+        // assert
+        Assert.Equal(1, code)
+        Assert.Contains("TEST FAILED", err)
+        Assert.Contains("The left side is:\n\n    7\n\nAnd the right side is:\n\n    3", normalize err)
+
+    [<Fact>]
+    member _.``forgc on wasm still says that a test calling .NET was not run``() =
+        match forgcCommand "wasmtime" with
+        | None -> ()
+        | Some(exe, args) ->
+            // arrange
+            let dotnetRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof<obj>.Assembly.Location), "..", "..", ".."))
+            let withDotnet = List.take (args.Length - 1) args @ [ "--dir"; dotnetRoot; List.last args ]
+
+            // act
+            let output, err, code, _ = runIn repoRoot exe (withDotnet @ [ "check"; "tests/programs/dotnet.forg" ]) ""
+
+            // assert
+            Assert.True((code = 0), err)
+            Assert.Contains("2 tests not run.", output)
+
 type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
     static member ComponentPrograms =
         [ "barrier"; "bigint"; "calculator"; "collections"; "events"; "floats"; "json"; "multimodule"; "parallel"; "readline"; "strings"; "timeouts"; "unicode"; "wait" ]

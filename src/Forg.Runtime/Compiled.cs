@@ -23,8 +23,10 @@ public static class Compiled
         Budget.StepsLeft = limit;
         try
         {
-            var program = Assembly.Load(assembly).GetType("ForgProgram", throwOnError: true)!;
-            var function = program.GetField("G_" + global, BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+            var function = Assembly.Load(assembly).GetTypes()
+                .Where(t => t.Name.StartsWith("ForgProgram", StringComparison.Ordinal))
+                .Select(t => t.GetField("G_" + global, BindingFlags.Public | BindingFlags.Static | BindingFlags.NonPublic))
+                .First(f => f is not null)!.GetValue(null)!;
             var text = new StringBuilder();
             Encode(Fn.Call(function, input), text);
             return Data.Ok(text.ToString());
