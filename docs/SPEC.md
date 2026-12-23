@@ -3013,6 +3013,10 @@ JavaScript calls.
 - `forgc build` gives every backend only the top-level definitions that `main` reaches (`Core.withoutDeadCode`,
   through `Core.reachable`), from all modules of the program: the file, its imports and the libraries. The wasm
   backend did this on its own before; now it happens once in `Forgc.emitFor`, so .NET, wasm and pages all get it.
+- **Components:** With `--component`, the functions of the `export module` are roots too, next to `main`
+  (`Core.withoutDeadCode` takes a list of roots). The wasm backend's own filter already kept them, but when the two
+  branches were merged, `emitFor` cut them away first. The export wrappers then found no global for the function,
+  read global 0 (an `i64`) instead, and wasmtime refused the component (`export:area`, "expected anyref, found i64").
 - **When:** After partial evaluation, so a definition that became a constant no longer keeps the definitions it was
   computed from. `forgc check`, `forgc core`, the compile-time tests and `Syntax.expand` still see every definition,
   and a module without `main` is still `NO MAIN`.
