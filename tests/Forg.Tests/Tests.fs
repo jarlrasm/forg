@@ -632,6 +632,17 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let brotli = compressed "gzip, br" "/static/hello.txt"
         let binaryUncompressed = compressed "gzip, br" "/static/data.bin"
 
+        let events =
+            let started = Stopwatch.StartNew()
+            use response = client.GetAsync(url "/events", System.Net.Http.HttpCompletionOption.ResponseHeadersRead).Result
+            use reader = new StreamReader(response.Content.ReadAsStream())
+            let first = reader.ReadLine()
+            let firstAt = started.ElapsedMilliseconds
+            let rest = reader.ReadToEnd()
+            response.Content.Headers.ContentType.MediaType, first, firstAt, rest, started.ElapsedMilliseconds
+
+        let counted = compressed "gzip" "/count"
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
@@ -703,6 +714,11 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal(("gzip", "user 42"), (fst gzipped, Text.Encoding.UTF8.GetString(snd gzipped)))
         Assert.Equal(("br", "Hello from a file ✓\n"), (fst brotli, Text.Encoding.UTF8.GetString(snd brotli)))
         Assert.Equal(("", [| 0uy; 255uy; 16uy; 128uy |]), binaryUncompressed)
+        let eventType, firstEvent, firstAt, restOfEvents, eventsDone = events
+        Assert.Equal(("text/event-stream", "data: one"), (eventType, firstEvent))
+        Assert.Equal("\nevent: note\nid: 2\ndata: two\ndata: lines\n\n", restOfEvents.Replace("\r", ""))
+        Assert.True(eventsDone - firstAt >= 300L, sprintf "the first event came at %d ms and the stream ended at %d ms" firstAt eventsDone)
+        Assert.Equal(("gzip", "1 2 3"), (fst counted, Text.Encoding.UTF8.GetString(snd counted)))
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)

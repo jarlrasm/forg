@@ -250,7 +250,26 @@ files. Over TLS nothing is compressed on either host, which is ASP.NET Core's de
 on there needs an options callback, and such a callback runs as its own call that the host does not wait for.
 `Http.chooseEncoding` and `Http.encodingFor` are the shared rules.
 
-**Still open:** streaming and WebSockets.
+**Streaming:** `Http.stream status contentType (write -> …)` answers with a body that is written while the
+effect runs. `write` takes `Bytes` (`Http.writeText write text` for text), each chunk is flushed at once, and the
+response ends when the effect is done. `Http.sse (send -> …)` is a `text/event-stream` with `Cache-Control:
+no-cache`, and `send` takes an `Event` (`Http.event data`, with optional `event` and `id`; a `data` with newlines
+becomes several `data:` lines). A stream is a request like any other, so `Config.timeout` and a client that
+disconnects cancel it; a server with long-lived streams uses `timeout = 0`. A compressible stream type is compressed
+and flushed per chunk on both hosts. `Http.chunks resp k` and `Http.chunkTexts` run a body in a simulation and give
+what it wrote, for tests.
+
+```
+["GET", "ticks"] -> respond (Http.sse (send -> tick send 1));
+
+tick send n::Int = send (Http.event "{n}") wait Time.sleep 1000 wait tick send (n + 1);
+```
+
+The README first sketched streams as lazy lists (`Stream (List<Bytes>)`). A lazy list can only be filled by pure code,
+or by a built-in that blocks inside pure code (like `Console.lines`), and events such as timers and `Ref` changes are
+effects. So the body is an effect that gets `write`, which needs nothing new in the core.
+
+**Still open:** WebSockets.
 
 **Deferred: OIDC.** `Http.Oidc` needs three things forg does not have yet: an HTTP client for discovery, the token
 exchange and the provider's keys (JWKS); a `Crypto` module that checks RS256 and ES256 signatures on the ID token;
@@ -321,7 +340,7 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 | Compression | 2 | `Config.compression` | the host's own, for performance |
 | Limits | 2 | `Config.maxBodyBytes` | enforced by the host and `readText` |
 | Static files | 2 | `Http.Static.files :: Path -> Middleware` | portable API, implementation per target (sendfile, ETag) |
-| Streaming and SSE | core | `Body = … \| Stream (List<Bytes>)` | a lazy list is a stream (SPEC §7.1) |
+| Streaming and SSE | core | `Body = … \| Stream ((Bytes -> Effect) -> Effect)`, `Http.sse` | the body gets a `write` effect, not a lazy list (see "Streaming") |
 | Binary bodies | core | `Body = … \| Bytes Bytes`, `Http.readBytes` | needs a `Bytes` type in the core |
 | WebSockets | core | `Http.webSocket :: (List<Message> -> (Message -> Effect) -> Effect) -> Handler` | incoming messages as a lazy list |
 | Config and secrets | – | `Env.get` | general standard library, not Http |

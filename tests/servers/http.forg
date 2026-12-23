@@ -27,6 +27,10 @@ HttpServer = module where [
       ["GET", "session"] -> Sessions.use store (session::Sessions.Session<Int> r::Http.Request answer ->
         Sessions.save store session (session.value + 1)
           wait answer (Http.text 200 "session {session.value + 1}, id of {String.length session.id}")) req respond;
+      ["GET", "events"] -> respond (Http.sse (send ->
+        send (Http.event "one") wait Time.sleep 400 wait send { Http.event "two\nlines" | event = "note", id = "2" }));
+      ["GET", "count"] -> respond (Http.stream 200 "text/plain; charset=utf-8" (write ->
+        Http.writeText write "1 " wait Time.sleep 100 wait Http.writeText write "2 " wait Http.writeText write "3"));
       ["GET", "silent"] -> (w -> w);
       ["GET", "slow"] -> Call.onCancel (Console.print "cancelled slow") wait (Time.sleep 3000 wait Console.print "slow finished" wait respond (Http.text 200 "slow"));
       ["GET", "pause"] -> Time.sleep 800 wait respond (Http.text 200 "paused");
@@ -56,6 +60,10 @@ HttpServer = module where [
       Http.Bytes data -> Bytes.toList data == [7, 255, 0];
       _ -> False
     ];
+
+  test "events are streamed" =
+    simulateValue [] (k -> Http.chunkTexts (Http.simulate [] withVisits (Http.get "/events")) k)
+      == Just ["data: one\n\n", "event: note\nid: 2\ndata: two\ndata: lines\n\n"];
 
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 

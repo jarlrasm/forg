@@ -581,7 +581,7 @@ main world::World = Http.serve 8080 handle world;
   for CORS, security headers, logging, cookies, Bearer and Basic auth, rate limiting and optional routing with
   parameters, 405 and HEAD (`Http.Route`), urlencoded and multipart forms (`Http.Form`), sessions in a `Ref` (`Http.Sessions`), binary bodies
   (`Http.readBytes`, `Body | Bytes`), static files (`Http.Static`), TLS with HTTP/2 (`Config.tls`), compression
-  (`Config.compression`), and `Config.maxBodyBytes`,
+  (`Config.compression`), streaming and server-sent events (`Http.stream`, `Http.sse`), and `Config.maxBodyBytes`,
   are done (README, "Middleware and limits").
 
 ---
@@ -2146,6 +2146,12 @@ Still different from §9.7 and §9.2:
   `list`, `andThen` and `map` for `FromJson` instances. `JsonError` is `SyntaxError String | Expected String Value |
   MissingField String`. Integers are written without decimals, and `NaN` and infinity become `null`. A surrogate
   without a partner in a `\u` escape becomes U+FFFD.
+- **Streams are effects, not lazy lists:** The roadmap had `Body = … | Stream (List<Bytes>)` (§7.1). A lazy list
+  can only be filled by pure code, or by a built-in that blocks inside pure code like `Console.lines`, and the chunks
+  of a stream or the messages of a WebSocket come from effects (timers, `Ref`s, the socket). Filling a list from
+  effects would need a new built-in in every runtime. So the body is `Stream ((Bytes -> World -> World) -> World ->
+  World)`: an effect that gets a `write` effect, and the response ends when that effect is done. WebSockets take the
+  same approach.
 - **Node:** See "JS import, JSPI and Http on Node" below.
 
 ### JS import, JSPI and Http on Node (milestone 5)

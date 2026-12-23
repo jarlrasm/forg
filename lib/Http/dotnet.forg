@@ -63,6 +63,7 @@ Http = module where [
     Stream.CopyToAsync :: Stream -> MemoryStream -> World;
     MemoryStream.ToArray :: MemoryStream -> List<Int>;
     Stream.WriteAsync :: Stream -> List<Int> -> Int -> Int -> World;
+    Stream.FlushAsync :: Stream -> World;
     FileInfo.new :: String -> FileInfo;
     pure FileInfo.Exists :: FileInfo -> Bool;
     pure FileInfo.Length :: FileInfo -> Int;
@@ -177,6 +178,7 @@ Http = module where [
     match body [
       Empty -> -1;
       FromFile _ -> -1;
+      Stream _ -> -1;
       Text s -> Encoding.GetByteCount Encoding.UTF8 s;
       Bytes data -> Bytes.length data
     ];
@@ -186,7 +188,10 @@ Http = module where [
       Empty -> world;
       Text s -> HttpResponseWritingExtensions.WriteAsync response s CancellationToken.None world;
       Bytes data -> Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList data) 0 (Bytes.length data) world;
-      FromFile path -> SendFileResponseExtensions.SendFileAsync response path CancellationToken.None world
+      FromFile path -> SendFileResponseExtensions.SendFileAsync response path CancellationToken.None world;
+      Stream produce -> produce (chunk ->
+        Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList chunk) 0 (Bytes.length chunk)
+          wait Stream.FlushAsync (HttpResponse.Body response)) world
     ];
 
   private writeHeaders target hs::List<Header> world::World =

@@ -64,7 +64,11 @@ Http = module where [
     NodeZlib.gzipSync :: Buffer -> Buffer;
     NodeZlib.brotliCompressSync :: Buffer -> ZlibOptions -> Buffer;
     NodeZlib.createGzip :: ReadStream;
-    NodeZlib.createBrotliCompress :: ZlibOptions -> ReadStream
+    NodeZlib.createBrotliCompress :: ZlibOptions -> ReadStream;
+    ReadStream.pipe :: ReadStream -> ServerResponse -> ServerResponse;
+    ReadStream.write :: ReadStream -> Buffer -> Bool;
+    ReadStream.flush :: ReadStream -> World;
+    ReadStream.end :: ReadStream -> World
   ];
   import js "node:buffer" as NodeBuffer where [
     pure NodeBuffer.get_Buffer :: BufferClass;
@@ -182,10 +186,19 @@ Http = module where [
         Nothing -> writeBuffer res (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world;
         Just e -> writeCompressed res e (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world
       ];
+      Stream produce -> match encoding [
+        Nothing -> produce (chunk -> ServerResponse.write res (bufferOf chunk)) world wait ServerResponse.end res "";
+        Just _ -> compressor encoding (orEnd res (through ->
+          ReadStream.pipe through res (_ ->
+            produce (chunk -> ReadStream.write through (bufferOf chunk) (_ -> ReadStream.flush through))
+              wait ReadStream.end through))) world
+      ];
       FromFile path -> NodeFs.createReadStream path (orEnd res (stream ->
         compressor encoding (orEnd res (through ->
           NodeStreams.pipeline stream through res (_ -> w -> w))))) world
     ];
+
+  private bufferOf data::Bytes = BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data);
 
   private writeBuffer res buffer world::World =
     ServerResponse.appendHeader res "Content-Length" (String.fromInt (Buffer.get_length buffer)) world
