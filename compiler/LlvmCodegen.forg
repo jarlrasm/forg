@@ -277,8 +277,36 @@ LlvmCodegen = module where [
       Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e; Core.CLam _ _ -> expr e;
       Core.CCon _ _ _ _ -> expr e;
       Core.CForce _ -> expr e;
+      Core.CPrim op [x, y] -> if cheap op && peekable x && peekable y then early op x y e else delayed e;
       _ -> delayed e
     ];
+
+  private cheap op =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      _ -> False
+    ];
+
+  private peekable e::CExpr =
+    match e [
+      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CInt _ -> True; Core.CFloat _ -> True;
+      Core.CString _ -> True; Core.CBool _ -> True;
+      Core.CField (Core.CLocal _) _ -> True;
+      Core.CField (Core.CGlobal _) _ -> True;
+      _ -> False
+    ];
+
+  private peek e::CExpr =
+    match e [
+      Core.CField r i -> expr r |> andThen (cr -> assign "call ptr @forg_field_if_ready(ptr {cr}, i64 {i})") |> andThen (f -> callPtr "@forg_settled" [f]);
+      _ -> expr e |> andThen (v -> callPtr "@forg_settled" [v])
+    ];
+
+  private early op x::CExpr y::CExpr e::CExpr =
+    peek x |> andThen (l -> peek y |> andThen (r ->
+      assign "icmp ne ptr {l}, null" |> andThen (lr -> assign "icmp ne ptr {r}, null" |> andThen (rr ->
+        assign "and i1 {lr}, {rr}" |> andThen (both -> branches both (callPtr (primFn op) [l, r]) (delayed e) "ptr")))));
 
   private delayed e::CExpr =
     let free = Strictness.freeVars e in
@@ -754,6 +782,8 @@ LlvmCodegen = module where [
       "declare i32 @forg_equal(ptr, ptr)",
       "declare i32 @forg_compare(ptr, ptr)",
       "declare ptr @forg_field(ptr, i64)",
+      "declare ptr @forg_field_if_ready(ptr, i64)",
+      "declare ptr @forg_settled(ptr)",
       "declare ptr @forg_update(ptr, i64, ptr)",
       "declare ptr @forg_show_interp(ptr)",
       "declare ptr @forg_concat2(ptr, ptr)",

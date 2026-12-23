@@ -10,6 +10,7 @@ public sealed class SimulationState(IEnumerable<string> input)
     public void Record(object? ev)
     {
         if (ev is null) return;
+        Thunk.NoteEffect();
         Events.Add(ev);
         _sinceBarrier = true;
     }

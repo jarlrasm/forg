@@ -13,6 +13,7 @@ public sealed class Node
 
     public Node(string label, Task task)
     {
+        Thunk.NoteEffect();
         Id = Interlocked.Increment(ref _nextId);
         Label = label;
         Task = task;

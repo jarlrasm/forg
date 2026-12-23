@@ -649,7 +649,7 @@ Forgc = module where [
     else if o.target == "llvm" then Host.run base o.moreFiles Process.exit
     else if o.target == "wasi" then
       (if o.host == Just "node" then Host.run "node" (["--no-warnings", base ++ ".mjs"] ++ o.moreFiles) Process.exit
-      else Host.run "wasmtime" (["run", "-W", "gc=y,function-references=y,tail-call=y", "--dir", ".", base ++ ".wasm"] ++ o.moreFiles) Process.exit)
+      else Host.run "wasmtime" (["run", "-W", "gc=y,function-references=y,tail-call=y,exceptions=y", "--dir", ".", base ++ ".wasm"] ++ o.moreFiles) Process.exit)
     else Host.run "dotnet" ([base ++ ".dll"] ++ o.moreFiles) Process.exit;
 
   private emitDotnet o::Options program::Core.Program frameworks::List<String> =

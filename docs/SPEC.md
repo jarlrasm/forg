@@ -175,6 +175,10 @@ up earlier.
 `!` never orders effects; `wait` does that (§5.4). `!` directly on a `World` or an effect is a compile error. A value
 whose type is still open, as in `id x = x!`, is evaluated.
 
+`!` is seldom needed against the stack. A long chain of pending values, such as a counter in a record that is updated
+lazily a million times, is computed without running out of stack on every target (§15, "Collapsing lazy chains"). `!`
+is still the way to keep such a chain from holding memory.
+
 ---
 
 ## 3. Types
@@ -2728,3 +2732,55 @@ JavaScript calls.
 - **Continuations start when the result is there**, as on wasm.
 - **One thread:** effects overlap while they wait (sleeps, stdin), but CPU work does not run in parallel.
 - **Only forgc** has the backend; the F# compiler says that the llvm target is only built by forgc.
+
+### Collapsing lazy chains (milestone 7)
+A value updated lazily at every step builds one pending computation per step, as in
+`{ s | total = mix s.total x }` in a fold: each new `total` holds the record of the step before, whose `total` is
+pending too. Forcing the last one used to recurse once per step and ran out of stack: after a few thousand steps on
+wasmtime, and after about a million on .NET. Two mechanisms now handle it, without changing what a program computes.
+
+- **Cheap values are computed at once** (`compiler/CilCodegen.forg`, `WasmCodegen.forg`, `LlvmCodegen.forg`): where
+  the code generator would make a thunk for `+`, `-`, `*`, `==`, `!=`, `<`, `<=`, `>` or `>=` whose two sides are a
+  variable, a literal or a field of a variable, it first looks at the sides when the program runs. If both are already
+  evaluated numbers, strings or booleans, the result is computed right there and no thunk is made. Otherwise the thunk
+  is made as before. `/` and `%` are not included, so an error such as division by zero never shows up earlier than
+  before. Structured values are not compared early either.
+  - Runtime helpers: `Prims.AddIfReady` … `GeIfReady` and `FieldIfReady` on .NET, `settled` and `fieldIfReady` on wasm,
+    `forg_settled` and `forg_field_if_ready` on LLVM.
+  - A lazy record counter `{ s | count = s.count + 1 }` over a million steps went from a stack overflow (5.4 s and
+    610 MB until the crash on .NET) to 0.5 s and 200 MB, and runs on wasmtime and Node too.
+- **Deep forcing restarts closer to the top** (`Thunk` in `src/Forg.Runtime/Values.cs`, `thunkEval`, `thunkRun` and
+  `thunkCatching` in `compiler/WasmRuntime.forg`, `forg_force` in `src/Forg.Runtime.Llvm/forg_runtime.c`):
+  - Each thread counts how many thunks it is evaluating inside each other. When a thunk would start at depth 10 000
+    (1 000 on wasm, whose stack is small), the evaluation stops and unwinds to the thunk at nine tenths of that depth
+    (9 000, or 900 on wasm). Every thunk on the way goes back to not evaluated, as after any interrupted evaluation. On
+    .NET the evaluation also stops when the stack is nearly full.
+  - The catching thunk then evaluates the thunk where it stopped, from its own, shallower place. That one may stop again
+    further down, and so on, until the bottom of the chain is reached. Then each value is computed on the way back, and
+    finally the catching thunk runs its own code again, which now finds the deep value ready.
+  - Nothing is computed that the program did not need: the thunk where it stopped was about to be evaluated anyway. So
+    errors and infinite loops show up exactly where they did before. The code of the thunks in the last tenth before the
+    limit runs again after a restart, so a long chain costs about one tenth more.
+  - The catcher sits near the limit, not at the top, because the outermost thunk is often the code that builds the
+    chain (the `foldl`). Restarting there would build a new chain each time. Near the limit, little code runs twice. A
+    thunk at depth 0 also catches, for threads with a small stack on .NET.
+  - **Effects:** a restart is only allowed when no effect node was made, no simulated event was recorded and no .NET
+    method was called since the attempt started, since these would happen again. Otherwise evaluation goes deeper as
+    before.
+  - **Limits:** a thunk that stops more than four times, which happens when its own code builds a new chain each time,
+    runs once more with restarts off, as before this change. More than 100 000 waiting thunks give the error "This value
+    is nested too deeply to compute (probably an infinite loop)."
+    - **Why:** with only the catching thunk limited (to 100 times), a thunk deeper down that built its own chain made
+      `forgc.wasm` restart 1.2 million times in a minute while building itself.
+  - On .NET a `catch` block runs while the frames of the exception are still on the stack, so the restart happens after
+    the `catch`, and a thunk resets itself in a `finally` rather than with `catch` and rethrow, which made each restart
+    quadratic in the depth. On wasm the restart is the exception tag 0 (`throw` and `try_table`); wasmtime now runs with
+    `-W …,exceptions=y`. On LLVM it is `setjmp`/`longjmp` with a list of the thunks being evaluated.
+- **Test:** `tests/programs/chains.forg` (input 300 000) runs a lazy record counter, a record field updated through a
+  function, a pair rebuilt in a lazy argument and a chain carried across effects, and never forces a field whose value
+  loops forever. It gives the same output on .NET, wasmtime, Node and LLVM. Before, it ran out of stack on wasmtime and
+  Node.
+- **Measured** (December 2026, a million steps of `{ s | total = mix s.total x }`): .NET 2.0 s and 335 MB (stack overflow
+  before), wasmtime 1.3 s, Node 1.0 s, LLVM 0.5 s and 260 MB. forgc building itself on .NET takes the same time as before
+  (21.6–22.2 s against 21.8–22.9 s, Release runtime). `forgc.wasm` building itself on wasmtime restarts about 24 000
+  times and takes 45–52 s against 47–50 s before, with the same peak memory.

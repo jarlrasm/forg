@@ -1,0 +1,31 @@
+Chains = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  Counter = type count::Int, total::Int, spare::Int;
+
+  run n = Console.print "counted {(counted n).count} {(counted n).total}" wait Console.print "mixed {mixed n}"
+    wait Console.print "paired {paired n}" wait logged n 0;
+
+  start = { count = 0, total = 0, spare = forever 0 };
+
+  counted n::Int = List.foldl (x s::Counter -> { s | count = s.count + 1, total = s.total + x, spare = s.spare + 1 }) start (List.range 1 n);
+
+  mixed n::Int = (List.foldl (x s::Counter -> { s | total = mix s.total x, spare = mix s.spare x }) start (List.range 1 n)).total;
+
+  mix a::Int x::Int = if x > 0 then a + 2 * x else a;
+
+  forever n::Int = forever (n + 1);
+
+  Pair = type | Pair Int Int;
+
+  paired n::Int = go (List.range 1 n) (Pair 0 0) where [
+    go xs p = match xs [ [] -> show p; [x, ...rest] -> go rest (match p [ Pair a b -> Pair (a + 1) (b + x) ]) ]
+  ];
+
+  logged k::Int total::Int =
+    if k == 0 then Console.print "logged {total}"
+    else if k % 100000 == Ok 0 then Console.print "at {k}" wait logged (k - 1) (mix total k)
+    else logged (k - 1) (mix total k)
+]

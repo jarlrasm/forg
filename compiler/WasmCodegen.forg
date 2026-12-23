@@ -474,8 +474,37 @@ WasmCodegen = module where [
       Core.CForce _ -> expr e;
       Core.CField (Core.CLocal _) i -> lazyField e i;
       Core.CField (Core.CGlobal _) i -> lazyField e i;
+      Core.CPrim op [x, y] -> if cheap op && peekable x && peekable y then early op x y e else delayed e;
       _ -> delayed e
     ];
+
+  private cheap op =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      _ -> False
+    ];
+
+  private peekable e::CExpr =
+    match e [
+      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CInt _ -> True; Core.CFloat _ -> True;
+      Core.CString _ -> True; Core.CBool _ -> True;
+      Core.CField (Core.CLocal _) _ -> True;
+      Core.CField (Core.CGlobal _) _ -> True;
+      _ -> False
+    ];
+
+  private peek e::CExpr =
+    match e [
+      Core.CField r i -> expr r |> map (cr -> cr ++ [I32Const i, Call WasmRuntime.fieldIfReady, Call WasmRuntime.settled]);
+      _ -> expr e |> map (ce -> ce ++ [Call WasmRuntime.settled])
+    ];
+
+  private early op x::CExpr y::CExpr e::CExpr =
+    peek x |> andThen (cx -> peek y |> andThen (cy -> delayed e |> andThen (later -> newLocal a |> andThen (l -> newLocal a |> map (r ->
+      cx ++ [LocalSet l] ++ cy ++ [LocalSet r,
+        LocalGet l, RefIsNull, LocalGet r, RefIsNull, I32Or,
+        If (Result a) later [LocalGet l, LocalGet r, Call (primFn op)]])))));
 
   private delayed e::CExpr =
     let free = Strictness.freeVars e in
@@ -667,6 +696,9 @@ WasmCodegen = module where [
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = Wasm.refNull WasmLib.tNode, globalMutable = True, init = [RefNull (Idx WasmLib.tNode)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
   ];
 
@@ -774,7 +806,8 @@ WasmCodegen = module where [
           memoryPages = WasmLib.memoryPages,
           data = List.reverse s3.data,
           exports = [Util.pair "_start" start] ++ (if driven then WasmRuntime.hostExports else []) ++ (if page then WasmDom.exports else []),
-          declared = List.reverse s3.declared
+          declared = List.reverse s3.declared,
+          tags = [WasmLib.tTag]
         } :: Wasm.Module)) s3.jsSpecs
     ];
 

@@ -2,7 +2,7 @@ WasmRuntime = module where [
   import Util;
   import Prelude;
   import UnicodeTables;
-  import Wasm exposing [ ValType; Instr; HeapType; BlockType ];
+  import Wasm exposing [ ValType; Instr; HeapType; BlockType; Catch ];
   import WasmLib exposing [ Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1; nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl; tPartial; tLimbs; tBig; tNode; tNodeList; tCallInfo; tCleanups; tEdge; outBuf; inBuf; fileBuf; bufSize; errnoAgain; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; pageDecl; declVar; externref ];
   import Wasm exposing [ anyref; refNull; refOf ];
 
@@ -27,6 +27,21 @@ WasmRuntime = module where [
   readyHead = 12; readyTail = 13; waitHead = 14; waitTail = 15; sleeps = 16; epoch = 17; loopActive = 18; awaiting = 19; callCount = 20;
   graphOn = 21; nodeCount = 22; graphNodes = 23; graphEdges = 24;
   evalStack = 25; evalDepth = 26; trackEval = 27; stepBase = 28; mainBarrier = 29; jsPending = 30; mainReported = 31; currentNode = 32; hostDriven = 33;
+  forceDepth = 34; effectsAtAttempt = 35; restartsOff = 36;
+
+  private deepLimit = 1000;
+  private catchDepth = 900;
+  private mostStops = 4;
+  private mostWaiting = 100000;
+  private deepTag = 0;
+
+  private resumeWaiting loopDepth::Int = [
+    (L 2), I32Eqz, (If NoResult [(L 5), (GlobalSet effectsAtAttempt), (L 6), Return] []),
+    (L 2), (I32Const 2), I32Sub, (S 2),
+    (L 1), (L 2), (ArrayGet tEnv), (S 3),
+    (L 1), (L 2), (I32Const 1), I32Add, (ArrayGet tEnv), (RefCast I31), I31GetU, (S 4),
+    (Br loopDepth)
+  ];
 
   kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6; kCancel = 7; kTimeout = 8; kTimer = 9;
 
@@ -169,6 +184,8 @@ WasmRuntime = module where [
     pageDecl "pagePlace" "dom" "place" [externref, externref, externref] [],
     fnDecl "force" "force" [a] [a],
     fnDecl "thunkEval" "thunkEval" [a] [a],
+    fnDecl "thunkRun" "thunkRun" [a] [a],
+    fnDecl "thunkCatching" "thunkCatching" [a] [a],
     fnDecl "apply" "apply" [a, a] [a],
     fnDecl "panic" "panic" [str] [],
     fnDecl "fatal" "fatal" [str] [],
@@ -210,6 +227,9 @@ WasmRuntime = module where [
     fnDecl "appendList" "appendList" [a, a] [a],
     typedDecl "appendT" "appendT" tThunkCode,
     fnDecl "field" "field" [a, I32] [a],
+    fnDecl "doneValue" "doneValue" [a] [a],
+    fnDecl "settled" "settled" [a] [a],
+    fnDecl "fieldIfReady" "fieldIfReady" [a, I32] [a],
     fnDecl "update" "update" [a, I32, a] [a],
     fnDecl "showInt" "showInt" [I64] [(refOf tStr)],
     fnDecl "showString" "showString" [str] [(refOf tStr)],
@@ -416,6 +436,9 @@ WasmRuntime = module where [
   fdReaddir = fnIndex "fdReaddir";
   fdWrite = fnIndex "fdWrite";
   field = fnIndex "field";
+  doneValue = fnIndex "doneValue";
+  settled = fnIndex "settled";
+  fieldIfReady = fnIndex "fieldIfReady";
   filterList = fnIndex "filterList";
   filterT = fnIndex "filterT";
   find = fnIndex "find";
@@ -528,6 +551,8 @@ WasmRuntime = module where [
   thenCode = fnIndex "thenCode";
   thenOp = fnIndex "thenOp";
   thunkEval = fnIndex "thunkEval";
+  thunkRun = fnIndex "thunkRun";
+  thunkCatching = fnIndex "thunkCatching";
   evalPush = fnIndex "evalPush";
   pageSetup = fnIndex "pageSetup";
   drive = fnIndex "drive";
@@ -689,7 +714,59 @@ WasmRuntime = module where [
     def callText [] [(L 0), (StructGet tCallInfo 1), RefIsNull, (If (Result str) [(Seq (strI "main"))] [(L 0), (StructGet tCallInfo 1), (Call strOf)])],
 
     def force [] [(L 0), (RefTest (Idx tThunk)), (If (Result anyref) [(L 0), (Call thunkEval)] [(L 0)])],
-    def thunkEval [(refNull tThunk), anyref] ([(L 0), (RefCast (Idx tThunk)), (S 1), (L 1), (StructGet tThunk 0), (I32Const 2), I32Eq, (If NoResult [(L 1), (StructGet tThunk 3), Return] []), (L 1), (StructGet tThunk 0), (I32Const 1), I32Eq, (If NoResult (panicWith "This value depends on itself (an infinite loop).") []), (L 1), (I32Const 1), (StructSet tThunk 0), (GlobalGet trackEval), (If NoResult [(L 1), (Call evalPush)] []), (L 1), (StructGet tThunk 2), (L 1), (StructGet tThunk 1), (CallRef tThunkCode), (Call force), (S 2), (L 1), (L 2), (StructSet tThunk 3), (L 1), (I32Const 2), (StructSet tThunk 0), (GlobalGet trackEval), (If NoResult [(GlobalGet evalDepth), (I32Const 1), I32Sub, (GlobalSet evalDepth)] []), (L 1), (RefNull (Idx tThunkCode)), (StructSet tThunk 1), (L 1), (RefNull (Idx tEnv)), (StructSet tThunk 2), (L 2)]),
+    def thunkEval [(refNull tThunk)] [
+      (L 0), (RefCast (Idx tThunk)), (S 1),
+      (L 1), (StructGet tThunk 0), (I32Const 2), I32Eq, (If NoResult [(L 1), (StructGet tThunk 3), Return] []),
+      (GlobalGet forceDepth), I32Eqz, (GlobalGet forceDepth), (I32Const catchDepth), I32Eq, I32Or,
+      (If NoResult [(L 0), (ReturnCall thunkCatching)] []),
+      (L 0), (ReturnCall thunkRun)
+    ],
+    def thunkRun [(refNull tThunk), anyref, anyref] ([
+      (L 0), (RefCast (Idx tThunk)), (S 1),
+      (L 1), (StructGet tThunk 0), (I32Const 2), I32Eq, (If NoResult [(L 1), (StructGet tThunk 3), Return] []),
+      (GlobalGet restartsOff), I32Eqz, (GlobalGet forceDepth), (I32Const deepLimit), I32GeU, I32And,
+      (GlobalGet nodeCount), (GlobalGet effectsAtAttempt), I32Eq, I32And,
+      (If NoResult [(L 0), (Throw deepTag)] []),
+      (L 1), (StructGet tThunk 0), (I32Const 1), I32Eq, (If NoResult (panicWith "This value depends on itself (an infinite loop).") []),
+      (L 1), (I32Const 1), (StructSet tThunk 0),
+      (GlobalGet trackEval), (If NoResult [(L 1), (Call evalPush)] []),
+      (GlobalGet forceDepth), (I32Const 1), I32Add, (GlobalSet forceDepth),
+      (Block (Result anyref) [
+        (TryTable (Result anyref) [CatchTag deepTag 0] [(L 1), (StructGet tThunk 2), (L 1), (StructGet tThunk 1), (CallRef tThunkCode), (Call force)]),
+        (S 2), (L 1), (L 2), (StructSet tThunk 3), (L 1), (I32Const 2), (StructSet tThunk 0),
+        (GlobalGet trackEval), (If NoResult [(GlobalGet evalDepth), (I32Const 1), I32Sub, (GlobalSet evalDepth)] []),
+        (GlobalGet forceDepth), (I32Const 1), I32Sub, (GlobalSet forceDepth),
+        (L 1), (RefNull (Idx tThunkCode)), (StructSet tThunk 1), (L 1), (RefNull (Idx tEnv)), (StructSet tThunk 2), (L 2), Return
+      ]),
+      (S 3), (L 1), (I32Const 0), (StructSet tThunk 0),
+      (GlobalGet trackEval), (If NoResult [(GlobalGet evalDepth), (I32Const 1), I32Sub, (GlobalSet evalDepth)] []),
+      (GlobalGet forceDepth), (I32Const 1), I32Sub, (GlobalSet forceDepth),
+      (L 3), (Throw deepTag)
+    ]),
+    def thunkCatching [(refNull tEnv), I32, anyref, I32, I32, anyref, anyref, I32, (refNull tEnv)] [
+      (GlobalGet effectsAtAttempt), (S 5), (L 0), (S 3),
+      (Loop NoResult [
+        (GlobalGet nodeCount), (GlobalSet effectsAtAttempt),
+        (Block (Result anyref) ([
+          (TryTable (Result anyref) [CatchTag deepTag 0] [(L 3), (Call thunkRun)]),
+          (S 6)] ++ resumeWaiting 1)),
+        (S 7),
+        (L 7), (RefCast Eq), (L 3), (RefCast Eq), RefEq, (If NoResult [(L 5), (GlobalSet effectsAtAttempt), (L 7), (Throw deepTag)] []),
+        (L 4), (I32Const 1), I32Add, (Tee 4), (I32Const mostStops), I32GtU,
+        (If NoResult ([
+          (GlobalGet restartsOff), (S 8), (I32Const 1), (GlobalSet restartsOff), (L 3), (Call thunkRun), (S 6),
+          (L 8), (GlobalSet restartsOff)] ++ resumeWaiting 1) []),
+        (L 1), RefIsNull, (If NoResult [(I32Const 32), (ArrayNewDefault tEnv), (S 1)] []),
+        (L 2), (L 1), ArrayLen, I32Eq,
+        (If NoResult ([(L 2), (I32Const mostWaiting), I32GeU, (If NoResult (panicWith "This value is nested too deeply to compute (probably an infinite loop).") [])]
+          ++ [(L 2), (I32Const 2), I32Mul, (ArrayNewDefault tEnv), (S 9), (L 9), (I32Const 0), (L 1), (I32Const 0), (L 2), (ArrayCopy tEnv tEnv), (L 9), (S 1)]) []),
+        (L 1), (L 2), (L 3), (ArraySet tEnv), (L 1), (L 2), (I32Const 1), I32Add, (L 4), RefI31, (ArraySet tEnv),
+        (L 2), (I32Const 2), I32Add, (S 2),
+        (L 7), (S 3), (I32Const 0), (S 4),
+        (Br 0)
+      ]),
+      Unreachable
+    ],
     def apply [(refNull tClosure)] ([(L 0), (Call force), (RefCast (Idx tClosure)), (S 2), (L 2), (StructGet tClosure 1), (L 1), (L 2), (StructGet tClosure 0), (ReturnCallRef tCode)]),
     def panic [] [(GlobalGet hostDriven), (If NoResult [(L 0), (Call (fnIndex "hostPanic")), Unreachable] []), (L 0), (Call fatal)],
     def fatal [] ([(I32Const 2), (Seq (strI "forg: ")), (Call writeStr), (I32Const 2), (L 0), (Call writeStr), (I32Const 2), (Seq (strI "\n")), (Call writeStr), (I32Const 1), (Call procExit), Unreachable]),
@@ -731,6 +808,9 @@ WasmRuntime = module where [
     def appendList [anyref] ([(L 0), forceI, (S 2), (L 2), tagOf0, tagOf1, I32Eqz, (If (Result anyref) [(L 1), forceI] ([(L 2), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv)] ++ (thunk appendT [(L 2), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (L 1), (Call env2)]) ++ [(Call cons)]))]),
     def appendT [] [(L 0), (I32Const 0), (ArrayGet tEnv), (L 0), (I32Const 1), (ArrayGet tEnv), (Call appendList)],
     def field [] [(L 0), forceI, fieldsOf0, fieldsOf1, (L 1), (ArrayGet tEnv)],
+    def doneValue [] [(L 0), (RefTest (Idx tThunk)), (If (Result anyref) [(L 0), (RefCast (Idx tThunk)), (StructGet tThunk 0), (I32Const 2), I32Eq, (If (Result anyref) [(L 0), (RefCast (Idx tThunk)), (StructGet tThunk 3)] [(L 0)])] [(L 0)])],
+    def settled [] [(L 0), (Call doneValue), (S 0), (L 0), (RefTest (Idx tInt)), (L 0), (RefTest (Idx tFloat)), I32Or, (L 0), (RefTest (Idx tBig)), I32Or, (L 0), (RefTest (Idx tStr)), I32Or, (L 0), (RefTest I31), I32Or, (If (Result anyref) [(L 0)] [(RefNull Any)])],
+    def fieldIfReady [] [(L 0), (Call doneValue), (S 0), (L 0), (RefTest (Idx tData)), (If (Result anyref) [(L 0), (RefCast (Idx tData)), (StructGet tData 2), (L 1), (ArrayGet tEnv)] [(RefNull Any)])],
     def update [(refNull tData), (refNull tEnv)] ([(L 0), forceI, (RefCast (Idx tData)), (S 3), (L 3), (StructGet tData 2), ArrayLen, (ArrayNewDefault tEnv), (S 4), (L 4), (I32Const 0), (L 3), (StructGet tData 2), (I32Const 0), (L 3), (StructGet tData 2), ArrayLen, (ArrayCopy tEnv tEnv), (L 4), (L 1), (L 2), (ArraySet tEnv), (L 3), (StructGet tData 0), (L 3), (StructGet tData 1), (L 4), (L 3), (StructGet tData 3), (StructNew tData)]),
     def showInt [(refNull tStr), I32, I32] ([(L 0), (I64Const (-9223372036854775808)), I64Eq] ++ [(If NoResult [(Seq (strI "-9223372036854775808")), Return] [])] ++ [(I32Const 20), (ArrayNewDefault tStr), (S 1), (I32Const 20), (S 2), (L 0), (I64Const 0), I64LtS, (S 3), (L 3), (If NoResult [(I64Const 0), (L 0), I64Sub, (S 0)] []), (Block NoResult [(Loop NoResult [(L 2), (I32Const 1), I32Sub, (S 2), (L 1), (L 2), (L 0), (I64Const 10), I64RemU, I32WrapI64, (I32Const 48), I32Add, (ArraySet tStr), (L 0), (I64Const 10), I64DivU, (S 0), (L 0), I64Eqz, (BrIf 1), (Br 0)])]), (L 3), (If NoResult [(L 2), (I32Const 1), I32Sub, (S 2), (L 1), (L 2), (I32Const 45), (ArraySet tStr)] []), (L 1), (L 2), (I32Const 20), (L 2), I32Sub, (Call substr)]),
     def showString [(refNull tStr), I32, I32] ([(Seq (strI "\"")), (S 1), (I32Const 0), (S 2), (whileLoop [(L 2), (L 0), ArrayLen, I32LtS] ([(L 0), (L 2), (ArrayGetU tStr), (S 3), (L 3), (I32Const 34), I32Eq, (L 3), (I32Const 92), I32Eq, I32Or, (If NoResult [(L 1), (Seq (strI "\\")), (Call concat2), (S 1)] []), (L 1), (L 0), (L 2), (I32Const 1), (Call substr), (Call concat2), (S 1), (L 2), (I32Const 1), I32Add, (S 2)])), (L 1), (Seq (strI "\"")), (Call concat2)]),

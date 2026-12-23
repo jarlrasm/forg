@@ -2544,7 +2544,7 @@ let private wasmtimeInvoke (wasm: string) (call: string) =
     |> Option.map (fun exe ->
         let psi = ProcessStartInfo(exe)
 
-        for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y"; "--invoke"; call; wasm ] do
+        for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y,exceptions=y"; "--invoke"; call; wasm ] do
             psi.ArgumentList.Add a
 
         let out, err, code, _ = execute psi None

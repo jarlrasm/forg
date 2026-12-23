@@ -9,6 +9,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -47,6 +48,7 @@ typedef struct { uint32_t kind; int32_t pad; Node *barrier; NodeList *pending; C
 
 V forg_apply(V f, V x);
 V forg_enter(V thunk);
+V forg_force(V v);
 V forg_ccode(V self, V x);
 V forg_cthunk(V self);
 
@@ -132,24 +134,122 @@ static V cthunk(V (*fn)(V self), int count) {
   return t;
 }
 
+enum { DEEP_LIMIT = 10000, CATCH_DEPTH = DEEP_LIMIT - DEEP_LIMIT / 10, MOST_STOPS = 4, MOST_WAITING = 100000 };
+
+static int64_t nodeCount;
+static int64_t forceDepth;
+static int64_t effectsAtAttempt;
+static int restartsOff;
+static Thunk **busy;
+static int64_t busyCount, busyCapacity;
+static jmp_buf *catcher;
+static Thunk *deepThunk;
+
+static void markBusy(Thunk *t) {
+  if (busyCount == busyCapacity) {
+    busyCapacity = busyCapacity == 0 ? 1024 : busyCapacity * 2;
+    Thunk **grown = GC_MALLOC(sizeof(Thunk *) * (size_t)busyCapacity);
+    if (busyCount > 0) memcpy(grown, busy, sizeof(Thunk *) * (size_t)busyCount);
+    busy = grown;
+  }
+  busy[busyCount++] = t;
+}
+
+static V settle(V r) {
+  while (!IS_IMM(r) && ((Head *)r)->kind == K_THUNK) {
+    Thunk *u = r;
+    if (u->state == 2) r = u->value;
+    else break;
+  }
+  return !IS_IMM(r) && ((Head *)r)->kind == K_THUNK ? forg_force(r) : r;
+}
+
+static V run(Thunk *t) {
+  if (t->state == 2) return t->value;
+  if (!restartsOff && forceDepth >= DEEP_LIMIT && nodeCount == effectsAtAttempt && catcher != NULL) {
+    deepThunk = t;
+    longjmp(*catcher, 1);
+  }
+  if (t->state == 1) forg_panic("This value depends on itself (an infinite loop).");
+  t->state = 1;
+  markBusy(t);
+  forceDepth++;
+  V r = settle(forg_enter(t));
+  forceDepth--;
+  busyCount--;
+  t->value = r;
+  t->state = 2;
+  t->code = NULL;
+  for (int64_t i = 0; i < t->count; i++) t->env[i] = NULL;
+  return r;
+}
+
+static V runWithoutRestarts(Thunk *t) {
+  restartsOff++;
+  V r = run(t);
+  restartsOff--;
+  return r;
+}
+
+typedef struct { Thunk *thunk; int64_t stops; } Waiting;
+
+static V catching(Thunk *first) {
+  jmp_buf here;
+  jmp_buf *outer = catcher;
+  int64_t outerAttempt = effectsAtAttempt;
+  int64_t base = busyCount;
+  int64_t depth = forceDepth;
+  Thunk *volatile target = first;
+  volatile int64_t stops = 0;
+  Waiting *volatile waiting = NULL;
+  volatile int64_t count = 0;
+  volatile int64_t capacity = 0;
+  while (1) {
+    V value;
+    effectsAtAttempt = nodeCount;
+    catcher = &here;
+    if (setjmp(here) == 0) {
+      value = run(target);
+    } else {
+      for (int64_t i = base; i < busyCount; i++) busy[i]->state = 0;
+      busyCount = base;
+      forceDepth = depth;
+      catcher = outer;
+      effectsAtAttempt = outerAttempt;
+      Thunk *deeper = deepThunk;
+      stops = stops + 1;
+      if (stops <= MOST_STOPS) {
+        if (count == capacity) {
+          if (count >= MOST_WAITING) forg_panic("This value is nested too deeply to compute (probably an infinite loop).");
+          capacity = capacity == 0 ? 16 : capacity * 2;
+          Waiting *grown = GC_MALLOC(sizeof(Waiting) * (size_t)capacity);
+          if (count > 0) memcpy(grown, waiting, sizeof(Waiting) * (size_t)count);
+          waiting = grown;
+        }
+        waiting[count].thunk = target;
+        waiting[count].stops = stops;
+        count = count + 1;
+        target = deeper;
+        stops = 0;
+        continue;
+      }
+      value = runWithoutRestarts(target);
+    }
+    if (count == 0) {
+      catcher = outer;
+      effectsAtAttempt = outerAttempt;
+      return value;
+    }
+    count = count - 1;
+    target = waiting[count].thunk;
+    stops = waiting[count].stops;
+  }
+}
+
 V forg_force(V v) {
   while (!IS_IMM(v) && ((Head *)v)->kind == K_THUNK) {
     Thunk *t = v;
-    if (t->state == 2) { v = t->value; continue; }
-    if (t->state == 1) forg_panic("This value depends on itself (an infinite loop).");
-    t->state = 1;
-    V r = forg_enter(t);
-    while (!IS_IMM(r) && ((Head *)r)->kind == K_THUNK) {
-      Thunk *u = r;
-      if (u->state == 2) r = u->value;
-      else break;
-    }
-    if (!IS_IMM(r) && ((Head *)r)->kind == K_THUNK) r = forg_force(r);
-    t->value = r;
-    t->state = 2;
-    t->code = NULL;
-    for (int64_t i = 0; i < t->count; i++) t->env[i] = NULL;
-    v = r;
+    v = t->state == 2 ? t->value : forceDepth == 0 || forceDepth == CATCH_DEPTH ? catching(t) : run(t);
   }
   return v;
 }
@@ -771,6 +871,24 @@ V forg_append(V a, V b) {
 
 V forg_field(V record, int64_t index) { return dataOf(record)->fields[index]; }
 
+static V doneValue(V v) {
+  if (v != NULL && KIND(v) == K_THUNK && ((Thunk *)v)->state == 2) return ((Thunk *)v)->value;
+  return v;
+}
+
+V forg_settled(V v) {
+  v = doneValue(v);
+  if (v == NULL) return NULL;
+  if (IS_INT(v) || IS_BOOL(v)) return v;
+  uint32_t k = KIND(v);
+  return k == K_STR || k == K_FLOAT || k == K_BIG ? v : NULL;
+}
+
+V forg_field_if_ready(V record, int64_t index) {
+  V r = doneValue(record);
+  return r != NULL && KIND(r) == K_DATA ? ((Data *)r)->fields[index] : NULL;
+}
+
 V forg_update(V record, int64_t index, V value) {
   Data *d = dataOf(record);
   Data *c = forg_alloc_data(d->tag, d->name, d->names, d->count);
@@ -783,7 +901,6 @@ static int32_t epoch;
 static int64_t callCount;
 static NodeList *readyHead, *readyTail, *waitHead, *waitTail, *sleeps;
 static int graphOn;
-static int64_t nodeCount;
 static NodeList *graphNodes;
 
 void forg_enable_graph(void) { graphOn = 1; }

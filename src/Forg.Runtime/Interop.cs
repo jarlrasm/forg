@@ -56,6 +56,7 @@ public static class Interop
         object Call(object[] forgArgs)
         {
             var self = instance ? F(forgArgs[0]) : null;
+            Thunk.NoteEffect();
             var args = new object?[toNet.Length];
             object? raw;
             try

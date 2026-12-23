@@ -234,6 +234,9 @@ CilCodegen = module where [
     MemberRow "Get" (OnType "Builtins") "Get" (staticSig [object] [[stringType]]),
     binaryPrim "Add", binaryPrim "Sub", binaryPrim "Mul", binaryPrim "Div", binaryPrim "Mod",
     binaryPrim "Eq", binaryPrim "Neq", binaryPrim "Lt", binaryPrim "Le", binaryPrim "Gt", binaryPrim "Ge", binaryPrim "Append",
+    binaryPrim "AddIfReady", binaryPrim "SubIfReady", binaryPrim "MulIfReady", binaryPrim "EqIfReady", binaryPrim "NeqIfReady",
+    binaryPrim "LtIfReady", binaryPrim "LeIfReady", binaryPrim "GtIfReady", binaryPrim "GeIfReady",
+    MemberRow "FieldIfReady" (OnType "Prims") "FieldIfReady" (staticSig [object] [[object], [int32]]),
     binaryEffect "Merge", binaryEffect "Then",
     MemberRow "Barrier" (OnType "Effects") "Barrier" (staticSig [object] [[object]]),
     MemberRow "RunMain" (OnType "Effects") "RunMain" (staticSig [int32] [[object], strings]),
@@ -743,10 +746,42 @@ CilCodegen = module where [
       Core.CForce _ -> expr e;
       Core.CField (Core.CLocal _) i -> lazyField e i;
       Core.CField (Core.CGlobal _) i -> lazyField e i;
-      _ ->
-        let free = Strictness.freeVars e in
-        thunkMethod free e |> andThen (row -> delegate row "Func2.new" |> next (newThunk free))
+      Core.CPrim op [x, y] -> if cheap op && peekable x && peekable y then early op x y e else thunked e;
+      _ -> thunked e
     ];
+
+  private thunked e::CExpr =
+    let free = Strictness.freeVars e in
+    thunkMethod free e |> andThen (row -> delegate row "Func2.new" |> next (newThunk free));
+
+  private cheap op =
+    match op [
+      Core.Add -> True; Core.Sub -> True; Core.Mul -> True;
+      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      _ -> False
+    ];
+
+  private peekable e::CExpr =
+    match e [
+      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CInt _ -> True; Core.CFloat _ -> True;
+      Core.CString _ -> True; Core.CBool _ -> True;
+      Core.CField (Core.CLocal _) _ -> True;
+      Core.CField (Core.CGlobal _) _ -> True;
+      _ -> False
+    ];
+
+  private peek e::CExpr =
+    match e [
+      Core.CField r i -> expr r |> next (emitAll [Cil.LdcI4 i, call "FieldIfReady" (-1)]);
+      _ -> expr e
+    ];
+
+  private early op x::CExpr y::CExpr e::CExpr =
+    newLabel |> andThen (ready ->
+      peek x |> next (peek y)
+        |> next (emitAll [call (primName op ++ "IfReady") (-1), Cil.dup, Cil.brtrue ready, Cil.pop])
+        |> next (thunked e)
+        |> next (emit (Cil.Label ready)));
 
   private lazyField e::CExpr i::Int =
     match e [

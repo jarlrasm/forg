@@ -109,7 +109,7 @@ dotnet out/dotnet/Main.dll
 ```
 
 ```bash
-wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/wasi/Main.wasm
+wasmtime run -W gc=y,function-references=y,tail-call=y,exceptions=y --dir . out/wasi/Main.wasm
 ```
 
 `forgc new` makes a console program, with its tests in `tests/MainTests.forg`. Give a skeleton first for another kind

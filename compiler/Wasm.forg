@@ -23,6 +23,7 @@ Wasm = module where [
     | Loop BlockType List<Instr>
     | If BlockType List<Instr> List<Instr>
     | Br Int | BrIf Int | Return
+    | Throw Int | TryTable BlockType List<Catch> List<Instr>
     | Call Int | CallRef Int | ReturnCall Int | ReturnCallRef Int
     | Drop | Select
     | LocalGet Int | LocalSet Int | LocalTee Int | GlobalGet Int | GlobalSet Int
@@ -43,6 +44,8 @@ Wasm = module where [
     | RefTest HeapType | RefTestNull HeapType | RefCast HeapType | RefCastNull HeapType
     | RefI31 | I31GetS | I31GetU | AnyConvertExtern | ExternConvertAny;
 
+  Catch = type | CatchTag Int Int;
+
   Import = type importModule::String, importName::String, importType::Int;
 
   Function = type functionName::String, functionType::Int, locals::List<ValType>, body::List<Instr>;
@@ -58,7 +61,8 @@ Wasm = module where [
     memoryPages::Int,
     data::List<List<Int>>,
     exports::List<Util.Pair<String, Int>>,
-    declared::List<Int>;
+    declared::List<Int>,
+    tags::List<Int>;
 
   anyref = Ref True Any;
   refNull t::Int = Ref True (Idx t);
@@ -140,6 +144,8 @@ Wasm = module where [
       Br d -> join (op 12) (u32 d);
       BrIf d -> join (op 13) (u32 d);
       Return -> op 15;
+      Throw t -> join (op 8) (u32 t);
+      TryTable bt catches body -> all [op 31, blockType bt, len (List.length catches), all (List.map catchClause catches), instrs body, op 11];
       Call f -> join (op 16) (u32 f);
       CallRef t -> join (op 20) (u32 t);
       ReturnCall f -> join (op 18) (u32 f);
@@ -198,6 +204,8 @@ Wasm = module where [
       RefI31 -> gc 28; I31GetS -> gc 29; I31GetU -> gc 30; AnyConvertExtern -> gc 26; ExternConvertAny -> gc 27
     ];
 
+  private catchClause c::Catch = match c [ CatchTag t l -> all [byte 0, u32 t, u32 l] ];
+
   private section id::Int content::Builder =
     let bytes = toList content in
     all [byte id, len (List.length bytes), raw bytes];
@@ -223,6 +231,7 @@ Wasm = module where [
       section 2 (all [len (List.length m.imports), all (List.map (i::Import -> all [name i.importModule, name i.importName, byte 0, u32 i.importType]) m.imports)]),
       section 3 (all [len (List.length m.functions), all (List.map (f::Function -> u32 f.functionType) m.functions)]),
       section 5 (all [len 1, byte 0, u32 m.memoryPages]),
+      (match m.tags [ [] -> none; ts -> section 13 (all [len (List.length ts), all (List.map (t -> join (byte 0) (u32 t)) ts)]) ]),
       section 6 (all [len (List.length m.globals), all (List.map (g::Global -> all [valType g.globalType, byte (if g.globalMutable then 1 else 0), instrs g.init, byte 11]) m.globals)]),
       section 7 (all [len (List.length m.exports + 1), name "memory", byte 2, u32 0, all (List.map (e::Util.Pair<String, Int> -> all [name e.first, byte 0, u32 e.second]) m.exports)]),
       (match m.declared [ [] -> none; ds -> section 9 (all [len 1, byte 3, byte 0, len (List.length ds), all (List.map u32 ds)]) ]),
