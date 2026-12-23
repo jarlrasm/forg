@@ -4,6 +4,7 @@ Modules = module where [
   import Parse;
   import Template;
   import Walk;
+  import Sexp;
   import Diagnostics exposing [ Diagnostic; Span ];
 
   preludePrefix = "<prelude>/";
@@ -548,7 +549,8 @@ Modules = module where [
     support::Support,
     owners::Map<String, String>,
     formUses::List<FormUse>,
-    wordsOfFiles::Map<String, FileWords>;
+    wordsOfFiles::Map<String, FileWords>,
+    grammars::Map<String, Extension>;
 
   FileWords = type | FormsOf Map<String, List<String>> | WrittenInLanguage;
 
@@ -674,7 +676,7 @@ Modules = module where [
 
   private preludeState prelude::List<ModuleText> =
     List.foldl loadPrelude
-      ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFilesOf prelude, support = emptySupport, owners = Map.empty, formUses = [], wordsOfFiles = Map.empty } :: LoadState)
+      ({ modules = Map.empty, order = [], byName = Map.empty, problems = [], sources = virtualFilesOf prelude, support = emptySupport, owners = Map.empty, formUses = [], wordsOfFiles = Map.empty, grammars = Map.empty } :: LoadState)
       prelude;
 
   private loadRoot e::Env file::String root::Ast.Module stack::List<String> st::LoadState k world::World =
@@ -689,13 +691,18 @@ Modules = module where [
           Ok m -> k (Just m) st world
         ]
       ];
-      Just head -> extensionOf e file text head stack st (result ->
-        match result [
-          Err failed -> k Nothing { st |
-            problems = st.problems ++ failed.first,
-            sources = List.foldl (x::Map.Entry<String, String> acc -> Map.insert x.key x.value acc) st.sources (Map.toList failed.second) };
-          Ok extension -> readExtended extension file text st k
-        ]) world
+      Just head ->
+        let key = grammarKey e file head st in
+        match Map.get key st.grammars [
+          Just extension -> readExtended extension file text st k world;
+          Nothing -> extensionOf e file text head stack st (result ->
+            match result [
+              Err failed -> k Nothing { st |
+                problems = st.problems ++ failed.first,
+                sources = List.foldl (x::Map.Entry<String, String> acc -> Map.insert x.key x.value acc) st.sources (Map.toList failed.second) };
+              Ok extension -> readExtended extension file text { st | grammars = Map.insert key extension st.grammars } k
+            ]) world
+        ]
     ];
 
   private readExtended extension::Extension file::String text::String st::LoadState k world::World =
@@ -759,6 +766,10 @@ Modules = module where [
     a.file == b.file && a.start.line == b.start.line && a.start.col == b.start.col && a.end.line == b.end.line && a.end.col == b.end.col;
 
   private isGrammar d::Ast.Decl = match d [ Ast.DValue v -> v.valueName.text == "grammar"; _ -> False ];
+
+  private grammarKey e::Env file::String head::Ast.Module st::LoadState =
+    let project = match projectOf e file st [ Just p -> p.grammarName; Nothing -> "" ] in
+    project ++ "|" ++ ownerOf file st ++ "|" ++ String.join "\n" (List.map (d -> Sexp.withoutSpans (Sexp.decl d)) head.decls);
 
   private extensionOf e::Env file::String text::String head::Ast.Module stack::List<String> st::LoadState k world::World =
     let project = projectOf e file st in

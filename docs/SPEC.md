@@ -834,7 +834,8 @@ generated code can use them. The `grammar` of a module is called with the result
 - A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
   another quote in the same grammar. The result is type-checked like all other code.
-- Each module with a `grammar` computes it again. There is no cache.
+- Grammars are not kept between runs. A cache on disk would have to keep the places in the module's own text that
+  errors point to, so it is left open (§14).
 
 **Languages.** `Syntax.language` makes a syntax that reads the text of the module itself. It gives the same definitions as a
 declaration, or a `Problem` with an offset in the text and a message:
@@ -881,8 +882,11 @@ Measured in December 2026 with `forgc` on .NET:
 | `forgc check` of a `Logic` module with one fact | 2.5 s | 208 MB |
 | `forgc check` of a module that only imports `Logic` | 1.0 s | 94 MB |
 
-So a grammar costs about 1.5 s for each module that has its own. The grammar of a project is compiled once. There is no
-cache on disk yet.
+So a grammar costs about 1.5 s for each module that has its own. The grammar of a project is compiled once.
+
+**One grammar per run:** Modules whose imports and `grammar` are the same (in the same project, and with the same project
+grammar) share one computed grammar within a run (`Modules.grammarKey`, the module head printed without spans). Six
+modules with `grammar syntax = syntax |> Do.notation` check in 1.2 s and 120 MB instead of 2.2 s and 220 MB.
 
 ---
 

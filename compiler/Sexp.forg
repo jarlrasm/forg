@@ -138,5 +138,20 @@ Sexp = module where [
     let decls = String.join "" (List.map declLine m.decls) in
     "(file {quote file} {named m.moduleName}\n{decls})\n";
 
-  private declLine d::Ast.Decl = "  {decl d}\n"
+  private declLine d::Ast.Decl = "  {decl d}\n";
+
+  withoutSpans text::String = String.fromCodePoints (dropSpans (String.codePoints text) []);
+
+  private dropSpans codes::List<Int> kept::List<Int> =
+    match codes [
+      [] -> List.reverse kept;
+      [64, d, ...rest] -> if Char.isDigit d then dropSpans (skipSpan rest) kept else dropSpans (List.cons d rest) (List.cons 64 kept);
+      [c, ...rest] -> dropSpans rest (List.cons c kept)
+    ];
+
+  private skipSpan codes::List<Int> =
+    match codes [
+      [c, ...rest] -> if Char.isDigit c || c == 58 || c == 45 then skipSpan rest else codes;
+      [] -> []
+    ];
 ]

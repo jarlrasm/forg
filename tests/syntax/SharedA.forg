@@ -1,0 +1,5 @@
+SharedA = module where [
+  import Do;
+  grammar syntax = syntax |> Do.notation;
+  first = do Eff [ r <- Ref.new 1; n <- Ref.read r; give (n + 1) ]
+]

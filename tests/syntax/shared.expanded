@@ -1,0 +1,15 @@
+Shared = module where [
+  import Do;
+  import SharedA;
+  import SharedB;
+
+  main =
+    SharedA.first (x' ->
+      match x' [
+        a ->
+          SharedB.second (x' ->
+            match x' [
+              b -> Console.print "{a} {b}"
+            ])
+      ])
+]

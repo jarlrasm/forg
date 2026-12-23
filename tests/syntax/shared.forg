@@ -1,0 +1,11 @@
+Shared = module where [
+  import Do;
+  import SharedA;
+  import SharedB;
+  grammar syntax = syntax |> Do.notation;
+  main = do Eff [
+    a <- SharedA.first;
+    b <- SharedB.second;
+    Console.print "{a} {b}"
+  ]
+]
