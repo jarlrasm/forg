@@ -17,7 +17,7 @@ HttpServerDo = module where [
       ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
       ["POST", "echo"] -> do Eff [
         r <- Http.readText req;
-        try respond (Http.text 200 "echo: {r?}") catch (e -> respond (Http.text 400 "{e}"))
+        try respond (Http.text 200 "echo: {r?}") catch (e -> respond (Http.problem e))
       ];
       ["POST", "double"] -> do Eff [
         r <- HttpJson.read req;
@@ -65,7 +65,7 @@ HttpServerDo = module where [
   main =
     do Eff [
       visits <- Ref.new 0;
-      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000 } (handle visits);
+      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } (handle visits);
       Console.print "stopped"
     ];
 ]

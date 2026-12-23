@@ -695,8 +695,8 @@ WasmCodegen = module where [
   compileModule dumpGraph::Bool memoryImport::Bool wit::Wit.Usage p::Core.Program = compileFor Blocking dumpGraph memoryImport wit p;
 
   private compileFor host::Host dumpGraph::Bool memoryImport::Bool wit::Wit.Usage whole::Core.Program =
-    let roots = List.cons "main" (List.map (e::Wit.Exported -> e.exportedName) wit.usageExports) in
-    let kept = List.foldl (r acc -> Set.union (Core.reachable r whole) acc) Set.empty roots in
+    let fromMain = Core.reachable "main" whole in
+    let kept = List.foldl (e::Wit.Exported acc -> Set.union (Core.reachable e.exportedName whole) acc) fromMain wit.usageExports in
     let p = { whole | globals = List.filter (g::Core.Global -> Set.member g.globalName kept) whole.globals } in
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
