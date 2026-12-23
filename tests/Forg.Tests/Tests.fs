@@ -1760,6 +1760,66 @@ type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
             label + " <- " + String.Join(", ", below))
         |> List.sort
 
+    [<Fact>]
+    member _.``forgc graph --json gives the nodes without times``() =
+        // act
+        let output, err, code, _ = (runForgcWith "dotnet" [ "graph"; Path.Combine(dir "programs", "parallel.forg"); "--json" ]).Value
+
+        // assert
+        Assert.True((code = 0), err)
+        let call = Text.Json.JsonDocument.Parse(output).RootElement.GetProperty("calls").EnumerateArray() |> Seq.exactlyOne
+        Assert.Equal("main", call.GetProperty("label").GetString())
+        let nodes = call.GetProperty("nodes").EnumerateArray() |> List.ofSeq
+        Assert.Equal(3, nodes |> List.filter (fun n -> n.GetProperty("label").GetString() = "Time.sleep") |> List.length)
+        Assert.All(nodes, fun n -> Assert.Equal(Text.Json.JsonValueKind.Null, n.GetProperty("start").ValueKind))
+
+    [<Fact>]
+    member _.``forgc graph shows the graph so far when main cannot run at compile time``() =
+        // act
+        let output, err, code, _ = (runForgcWith "dotnet" [ "graph"; Path.Combine(dir "programs", "loops.forg"); "--input"; "1000000" ]).Value
+
+        // assert
+        Assert.Equal(0, code)
+        Assert.Contains("#2 Console.readLine", output)
+        Assert.Contains("the graph stops here, because I gave up", err)
+
+    [<Theory>]
+    [<InlineData("parallel")>]
+    [<InlineData("barrier")>]
+    [<InlineData("wait")>]
+    [<InlineData("continuations")>]
+    [<InlineData("events")>]
+    [<InlineData("readbytes")>]
+    [<InlineData("trycatch")>]
+    [<InlineData("folders")>]
+    [<InlineData("contention")>]
+    member _.``the static effect graph orders the effects as on .NET``(name: string) =
+        // arrange
+        let work = workDir ("graph-static-" + name)
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let inputFile = Path.Combine(dir "programs", name + ".in")
+        let input = if File.Exists inputFile then Some(File.ReadAllText inputFile) else None
+        let inputs = match input with Some text -> text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n') |> List.ofArray |> List.collect (fun l -> [ "--input"; l ]) | None -> []
+        let _, buildErr, buildCode, _ = (runForgcWith "dotnet" [ "build"; file; "-o"; Path.Combine(work, "net"); "--runtime"; runtimeDll ]).Value
+        Assert.True((buildCode = 0), buildErr)
+        let dll = Directory.GetFiles(Path.Combine(work, "net"), "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add dll
+        psi.WorkingDirectory <- work
+        psi.Environment["FORG_DUMP_GRAPH"] <- "1"
+
+        // act
+        let _, netGraph, netCode, _ = execute psi input
+        let staticGraph, staticErr, staticCode, _ = (runForgcWith "dotnet" ([ "graph"; file ] @ inputs)).Value
+
+        // assert
+        Assert.Equal(0, netCode)
+        Assert.True((staticCode = 0), staticErr)
+        Assert.Equal("", staticErr)
+        let expected = effectOrder netGraph
+        Assert.NotEmpty(expected)
+        Assert.Equal<string list>(expected, effectOrder staticGraph)
+
     [<Theory>]
     [<InlineData("parallel")>]
     [<InlineData("barrier")>]

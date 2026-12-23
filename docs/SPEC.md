@@ -2523,8 +2523,8 @@ The milestones:
    `poll_oneoff`, the browser target with DOM, and components on WASI 0.3 from `forgc` with sleeps, stdin and files. Remaining:
    file reads that overlap, and Http on WASI 0.3.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting. Done: `forgc fmt`, `type`, `def`, `symbols`,
-   `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer and on wasm, and parser
-   recovery. Remaining: the deviations listed in the sections below, a static effect graph and a browser target in
+   `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer, on wasm and static, and parser
+   recovery. Remaining: the deviations listed in the sections below, a browser target in
    `forgc`.
 
 ### Calls: one World and one graph per call from the host
@@ -2723,7 +2723,7 @@ JavaScript calls.
   read with `lib/Json`. The timeline has one row per node, sorted by start, with a bar placed with `style` (there is
   no SVG yet); the layers view puts each node one layer after its deepest dependency. Its pure parts have
   compile-time tests, and `tests/graph/viewer.events` drives it in the fake DOM of the browser tests.
-- **Not yet:** a static graph from the program without running it, and drawn edges. Only
+- **Not yet:** drawn edges. Only
   `main` writes the dump; a library called from C# or JavaScript does not.
 - **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.
 
@@ -2784,3 +2784,23 @@ JavaScript calls.
 - **Tests:** `Signing` (RFC 8032's first key, the effectful flow from untrusted to trusted to tampered, a pure package
   that is locked, the release list with yank, handover, compromise and a changed list), `Projects` (`forgc why`,
   `PACKAGE NOT FETCHED`), and the tests in `Ed25519.forg`, `Lock.forg`, `Signing.forg` and `Releases.forg`.
+
+### The static effect graph (milestone 6)
+- `forgc graph [<file.forg>] [--input <line>]... [--json]` runs `main` at compile time in a simulated World, as
+  `simulate` does, and prints the graph its effects make, in the text format of `--dump-graph` or, with `--json`, in the
+  JSON format with `null` times. No effect is done: input comes from `--input`, files are kept in memory, and
+  `Time.sleep` and `Call.timeout` take no time.
+- **How:** A World in the evaluator (`compiler/Eval.forg`) is `VWorld sim frontier`. The frontier is a barrier node and
+  the pending nodes, as in `World.cs`, and each World operation makes nodes as .NET does: an effect depends on the
+  barrier and is added to the pending nodes, `wait` makes a barrier of the pending nodes and the barrier (none if
+  nothing is pending), `also` joins two barriers, and an effect with a result gets two `continuation` nodes, which are
+  numbered before the continuation runs and are not printed. Only the World of `forgc graph` is traced; `simulate`,
+  compile-time tests and `forgc eval` make no nodes (frontier `0`).
+- **When `main` cannot run at compile time:** it calls .NET, the budget of the compile-time tests runs out, or it
+  crashes. Then the graph up to there is printed, and stderr says why it stops.
+- **Differences from .NET:** a timeout never fires, so no cancelled call shows; `Process.args` is empty; a program that
+  reads files sees only the ones it wrote. Where .NET builds a continuation on another thread, its nodes can get other
+  numbers, but they wait for the same effects.
+- **Tests:** `GraphParity` checks for `parallel`, `barrier`, `wait`, `continuations`, `events`, `readbytes`,
+  `trycatch`, `folders` and `contention` that every effect waits for the same effects as in the dump of .NET, and that
+  `--json` and a program that gives up give what they should. Most of `tests/programs` give the same text as .NET.

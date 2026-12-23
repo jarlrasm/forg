@@ -46,7 +46,7 @@ PartialEval = module where [
     let base = List.length p.globals in
     ({
       heap = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc) Map.empty (Util.indexed p.globals),
-      next = base, steps = 0, limit = 0, depth = 0, sims = Map.empty, refs = Map.empty,
+      next = base, steps = 0, limit = 0, depth = 0, sims = Map.empty, refs = Map.empty, graph = Nothing,
       globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc) Map.empty (Util.indexed p.globals)
     } :: St);
 
