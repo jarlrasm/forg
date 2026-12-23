@@ -1548,6 +1548,23 @@ type ForgcInterop() =
             output)
 
     [<Fact>]
+    member _.``Jwt checks tokens, keys and claims on .NET``() =
+        // act
+        let output = onDotnet "jwt"
+
+        // assert
+        Assert.Equal(normalize (File.ReadAllText "tests/interop/jwt.out"), normalize output)
+
+    [<Fact>]
+    member _.``Jwt checks tokens, keys and claims on Node``() =
+        // act
+        match onNode "jwt" with
+        | None -> ()
+        | Some output ->
+            // assert
+            Assert.Equal(normalize (File.ReadAllText "tests/interop/jwt.out"), normalize output)
+
+    [<Fact>]
     member _.``Crypto gives the same hashes, signature checks and password hashes on .NET``() =
         // act
         let output = onDotnet "crypto"

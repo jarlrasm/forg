@@ -202,7 +202,7 @@ compile-time tests with `Http.simulate`:
 | `Http.Secure` | `Secure.headers` adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Cross-Origin-Opener-Policy`, unless the handler set them |
 | `Http.Log` | `Log.requests` prints `GET /path 200` for each request |
 | `Http.Cookies` | `Cookies.get name req`, `Cookies.set name value resp` (`Path=/; HttpOnly; SameSite=Lax`), `Cookies.setWith` and `Cookies.clear` |
-| `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403 |
+| `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403. `Auth.jwt checks keys` is a `verify` for `Auth.bearer` that checks a JWT with `lib/Jwt.forg` against the clock (`Time.now`) and passes on its `Jwt.Claims` |
 | `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
 | `Http.Route` | `Route.routes [Route.get "/users/:id" h, Route.delete "/users/:id" h2, Route.get "/files/*rest" h3]` is an optional router. `h` gets the captured parameters (`Route.param "id" params`) before the request. A path that matches with another method gives 405 with `Allow`, `HEAD` runs the `GET` route without a body, `OPTIONS` gives 204 with `Allow`, and an unknown path gives 404. Pattern matching on `List.cons req.method req.path` stays the main way to route |
 | `Http.Form` | `Form.read req k` gives the fields of an `application/x-www-form-urlencoded` body as `Result<List<Header>, HttpError>`, with `Form.field name` and `Form.values name`. `Form.readMultipart req k` gives the parts of a `multipart/form-data` body (`Part` has `name`, `filename`, `contentType` and `content`), and `Form.fieldsOf` the parts that are not files. `Form.encode` writes a form. Another content type gives `InvalidBody`. Multipart parts are read as UTF-8 text, so binary uploads are read with `Http.readBytes` |
@@ -391,7 +391,7 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 |---|---|---|---|
 | CORS, security headers, request id, error pages | 1 | `Http.Cors`, `Http.Secure` | pure forg |
 | Logging and access log | 1 | `Http.Log` | structured logging is a separate module (`Log`) |
-| Bearer/JWT, API keys, Basic | 1 | `Http.Auth` | needs `Crypto` for signatures |
+| Bearer/JWT, API keys, Basic | 1 | `Http.Auth`, `Jwt` | signatures through `Crypto` |
 | Cookies and sessions | 1 | `Http.Cookies`, `Http.Sessions` | storage via `Ref` or external storage |
 | OIDC/OAuth login | 1 | `Http.Oidc` | redirect flow in forg, keys via `Crypto` |
 | Rate limiting | 1 | `Http.RateLimit` | `Ref` counter per key. Distributed variant later |

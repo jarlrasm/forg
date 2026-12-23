@@ -1,6 +1,7 @@
 Auth = module where [
   import Http;
   import Crypto;
+  import Jwt;
 
   AuthError = type | Missing | Invalid String;
 
@@ -24,6 +25,12 @@ Auth = module where [
         Nothing -> respond (challenge "Basic" (Invalid "The Basic credentials are not valid base64 with a colon.")) world
       ]
     ];
+
+  jwt checks::Jwt.Checks keys::List<Jwt.Jwk> token::String k world::World =
+    Time.now (now -> Jwt.verify { checks | now = now } keys token (r -> match r [
+      Ok claims -> k (Ok claims);
+      Err e -> k (Err (Invalid (Jwt.describe e)))
+    ])) world;
 
   allow check next user req::Http.Request respond world::World =
     if check user then next user req respond world else respond (Http.text 403 "Forbidden") world;
