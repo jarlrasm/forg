@@ -134,6 +134,7 @@ WasmRuntime = module where [
   ];
 
   arg i::Int = [L 0, I32Const i, ArrayGet tEnv];
+  private taken i::Int = arg i ++ [L 0, I32Const i, RefNull Any, ArraySet tEnv];
   private forceI = Call force;
   panicWith msg::String = strI msg ++ [Call panic, Unreachable];
   private thunk code::Int env::List<Instr> = [RefFunc code] ++ env ++ [Call mkThunk];
@@ -845,7 +846,7 @@ WasmRuntime = module where [
     Call ok
   ];
   private boolResult body = body ++ [RefI31];
-  private named n = [L 1, Seq (strI n), Call strEq];
+  private named n = [L 1, Seq (nameI n), Call strEq];
   private envAt i = [L 4, I32Const i, ArrayGet tEnv];
   private entry =
     [I32Const 0, Seq (nameI "Entry")]
@@ -1847,6 +1848,10 @@ WasmRuntime = module where [
     def env1 [] [L 0, ArrayNewFixed tEnv 1],
     def env2 [] [L 0, L 1, ArrayNewFixed tEnv 2],
     def strEq [I32] [
+      L 0,
+      L 1,
+      RefEq,
+      If NoResult [I32Const 1, Return] [],
       L 0,
       ArrayLen,
       L 1,
@@ -7229,7 +7234,7 @@ WasmRuntime = module where [
       ]
     ],
     def (impl "List.length") [anyref, I64] [
-      Seq (arg 0),
+      Seq (taken 0),
       S 1,
       I64Const 0,
       S 2,
@@ -7264,7 +7269,7 @@ WasmRuntime = module where [
     def (impl "List.foldl") [anyref, anyref] [
       Seq (arg 1),
       S 1,
-      Seq (arg 2),
+      Seq (taken 2),
       S 2,
       whileLoop [L 2, forceI, Tee 2, tagOf0, tagOf1, I32Const 1, I32Eq] [
         Seq (arg 0),
@@ -7322,7 +7327,7 @@ WasmRuntime = module where [
     ],
     def (impl "List.take") [] (arg 0 ++ [Seq (arg 1), Call takeList]),
     def (impl "List.sum") [anyref, anyref] [
-      Seq (arg 0),
+      Seq (taken 0),
       S 1,
       I64Const 0,
       Call mkInt,

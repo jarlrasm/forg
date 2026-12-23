@@ -112,6 +112,10 @@ WasmCodegen = module where [
               ])
         ]);
 
+  private longestShared = 256;
+
+  private literal text::String = if List.length (Wasm.utf8 text) > longestShared then str text else name text;
+
   private newConstant t::ValType init::List<Instr> =
     C (s::Cg ->
       match s.globalCount [
@@ -360,7 +364,7 @@ WasmCodegen = module where [
             ++ List.map I32Const limbs
             ++ [ArrayNewFixed tLimbs (List.length limbs), StructNew tBig]);
       Core.CFloat x -> ret [F64Const x, StructNew tFloat];
-      Core.CString s -> str s;
+      Core.CString s -> literal s;
       Core.CBool v -> ret [I32Const (if v then 1 else 0), RefI31];
       Core.CApp f x ->
         application False e (expr f |> andThen (cf -> lazy x |> map (cx -> cf ++ cx ++ [Call WasmRuntime.apply])));
@@ -403,7 +407,7 @@ WasmCodegen = module where [
       Core.CConcat parts ->
         collect (p ->
           match p [
-            Core.PText s -> str s;
+            Core.PText s -> literal s;
             Core.PExpr x -> expr x |> map (cx -> cx ++ [Call WasmRuntime.showInterp])
           ]) parts
           |> map (is -> is ++ [ArrayNewFixed tEnv (List.length parts), Call WasmRuntime.concatParts])
@@ -791,7 +795,7 @@ WasmCodegen = module where [
       Core.CPBool v -> ret ([LocalGet value, RefCast I31, I31GetU] ++ (if v then [I32Eqz] else []) ++ [BrIf 0]);
       Core.CPInt i ->
         expr (Core.CInt i) |> map (ci -> [LocalGet value] ++ ci ++ [Call WasmRuntime.equal, I32Eqz, BrIf 0]);
-      Core.CPString s -> str s |> map (cs -> [LocalGet value] ++ cs ++ [Call WasmRuntime.equal, I32Eqz, BrIf 0]);
+      Core.CPString s -> literal s |> map (cs -> [LocalGet value] ++ cs ++ [Call WasmRuntime.equal, I32Eqz, BrIf 0]);
       Core.CPCon tag _ args ->
         let fields = [LocalGet value, RefCast (Idx tData), StructGet tData 2] in
         collect

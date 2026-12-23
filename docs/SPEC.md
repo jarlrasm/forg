@@ -3194,3 +3194,16 @@ argument at a time. Only top-level functions were called directly.
   0.66 s on .NET, 1.4 s on wasmtime, 0.45 s on Node and 0.21 s on LLVM): the local loop went from 1.14 s to 0.66 s on
   .NET, from 3.3 s to 1.4 s on wasmtime, from 0.63 s to 0.44 s on Node, and from 1.45 s to 0.21 s on LLVM. `forgc`
   checking itself uses about 5 % less CPU time.
+
+### Shared strings and released lists on wasm (milestone 7)
+- **String literals:** a string literal of up to 256 bytes is now one constant per module, as constructor names already
+  were. Before, each evaluation of the literal allocated the string and copied its bytes, also in the arms of a `match`
+  on strings. Strings are never changed in place, so sharing one is safe. Longer literals are still copied from the
+  data of the module.
+- **Comparing:** string equality first checks whether both sides are the same string. The test for `Map`, `Set` and
+  `Vector` values in `==`, `compare` and `show` compares against shared names instead of allocating five strings.
+- **`List.foldl`, `List.length` and `List.sum`** take the list out of their argument array before they walk it. The
+  array kept the start of the list alive, so a fold over a lazy list such as `List.range 1 n` held all of it in memory.
+- **Measured** (December 2026): a `match` on string literals in a loop of three million steps went from 1.06 s to 0.34 s
+  on Node and from 0.90 s to 0.69 s on wasmtime. `List.foldl` over `List.range 1 5000000` went from 1.93 s and 962 MB to
+  0.28 s and 87 MB on Node, and from 2.0 s and 1.1 GB to 1.1 s and 118 MB on wasmtime.
