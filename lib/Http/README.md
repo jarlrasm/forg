@@ -335,10 +335,37 @@ Client.start Client.defaults (client ->
 - Whole bodies only. Streaming responses, cancelling a request on the wire when its call is cancelled, and a browser
   target are left for later.
 
-**Deferred: OIDC.** `Http.Oidc` needs three things forg does not have yet: an HTTP client for discovery, the token
-exchange and the provider's keys (JWKS); a `Crypto` module that checks RS256 and ES256 signatures on the ID token;
-and a clock for `exp` and `nbf`. `Http.Sessions` and `Http.Cookies` already cover the state and the redirect. It
-should be built once `Crypto` and an HTTP client exist.
+**OIDC:** `import Http.Oidc` logs users in with OpenID Connect: the authorization code flow with PKCE (S256),
+`state` and `nonce`, and `client_secret_post`.
+
+```
+Client.start Client.defaults (client ->
+  Oidc.start client (Oidc.config "https://login.example.com" "my-app" secret "https://app.example.com/callback") (r ->
+    match r [
+      Ok oidc -> Http.serve 8080 (req respond -> match req.path [
+        ["callback"] -> Oidc.callback oidc req respond;
+        ["logout"] -> Oidc.logout oidc req respond;
+        _ -> Oidc.require oidc (claims::Jwt.Claims -> Api.handle claims) req respond
+      ]);
+      Err e -> Console.printError e
+    ]))
+```
+
+- `Oidc.start` reads `/.well-known/openid-configuration` and the JWKS with `Http.Client`, and checks that the
+  document's `issuer` is the configured one.
+- `Oidc.require oidc next` passes the ID token's `Jwt.Claims` to `next` when the browser is signed in, and otherwise
+  redirects to the provider with a new `state`, `nonce` and PKCE challenge, remembering the path to come back to.
+  `Oidc.login` does the redirect on its own.
+- `Oidc.callback` checks `state`, exchanges the code at the token endpoint, checks the ID token with `Jwt` (signature
+  from the JWKS, `iss`, `aud` = client id, `exp`, `nbf`, then `nonce`) and redirects back. A token signed with a key
+  that is not in the JWKS makes it fetch the JWKS again, at most once a minute.
+- `Oidc.logout` forgets the login, clears the cookie and redirects to `end_session_endpoint` (when the provider has
+  one) with `post_logout_redirect_uri`, or to `afterLogout`.
+- The state of a login is kept in memory under the cookie `oidc` (`HttpOnly; SameSite=Lax`). `Oidc.email` and
+  `Oidc.name` read those claims.
+- `Oidc.startWith deps` takes the random values, the PKCE challenge and the token check as arguments, so the whole
+  flow is tested at compile time against a fake provider through `Client.fromHandler`.
+- Refresh tokens, userinfo and `client_secret_basic` are left for later.
 
 ## Roadmap to production
 
@@ -393,7 +420,7 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 | Logging and access log | 1 | `Http.Log` | structured logging is a separate module (`Log`) |
 | Bearer/JWT, API keys, Basic | 1 | `Http.Auth`, `Jwt` | signatures through `Crypto` |
 | Cookies and sessions | 1 | `Http.Cookies`, `Http.Sessions` | storage via `Ref` or external storage |
-| OIDC/OAuth login | 1 | `Http.Oidc` | redirect flow in forg, keys via `Crypto` |
+| OIDC/OAuth login | 1 | `Http.Oidc` | code flow with PKCE in forg, tokens via `Jwt` and `Crypto` |
 | Rate limiting | 1 | `Http.RateLimit` | `Ref` counter per key. Distributed variant later |
 | Routing with parameters, 405, HEAD | 1 | `Http.Route` | optional. Pattern matching is the main way |
 | JSON | – | `Json` + the bridge `HttpJson` | [Json](../Json/README.md) knows nothing about Http |

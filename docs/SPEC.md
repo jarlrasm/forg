@@ -2190,6 +2190,14 @@ Still different from §9.7 and §9.2:
   `alg: none` is never accepted. HS256 needs `secret` and compares with `Crypto.constantTimeEquals`. The key is
   picked by `kid` and key type. `exp` is required; `exp`, `nbf`, `iss` and `aud` are checked against `now` (Unix
   milliseconds) with a skew of 60 s. `Jwt.verifyWith` takes the signature check as an argument, for compile-time tests.
+- **`Http.Oidc`** (`lib/Http/Oidc.forg`) is pure forg on top of `Http.Client`, `Http.Cookies`, `Jwt` and `Crypto`
+  (see the Http README). It is tested at compile time with `Oidc.startWith` and a fake provider, and end to end by
+  `ForgcOidc`, where the C# test runs a provider on port 18769 that signs RS256 ID tokens and checks PKCE, and the
+  forg app (`tests/servers/oidc.forg`, port 18768) runs on .NET and Node.
+- **Request fields are read lazily on ASP.NET Core:** a value computed from a `Request` and kept past the end of
+  the request (in a `Ref`, say) can fail when it is first needed later, because the `HttpContext` is gone by then.
+  Node keeps its request objects, so it only shows on .NET. `Http.Oidc` evaluates the path it returns to with `!`
+  while the login request runs.
 - **Field names of records should not repeat across modules:** inference picks a record type by its fields, so a
   library record with a field like `body` or `send` makes `resp.body` ambiguous in every module that imports it
   (`AMBIGUOUS RECORD`). `Http.Client`'s `ClientRequest` therefore has `verb`, `url`, `sentHeaders` and `payload`,

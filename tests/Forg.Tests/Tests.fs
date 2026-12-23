@@ -1613,6 +1613,142 @@ type ForgcInterop() =
             Assert.True((runCode = 0), runErr)
             Assert.Equal(normalize (File.ReadAllText "tests/interop/bytes.node.out"), normalize output)
 
+/// A small OpenID provider on port 18769 that signs ID tokens with a key of its own.
+let private runProvider (stop: Threading.CancellationToken) =
+    let rsa = Security.Cryptography.RSA.Create 2048
+    let parameters = rsa.ExportParameters false
+    let b64 (bytes: byte[]) = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    let issuer = "http://localhost:18769"
+    let pending = Collections.Concurrent.ConcurrentDictionary<string, string * string * string>()
+    let listener = new Net.HttpListener()
+    listener.Prefixes.Add(issuer + "/")
+    listener.Start()
+
+    let sign (claims: string) =
+        let input = b64 (Text.Encoding.UTF8.GetBytes """{"alg":"RS256","kid":"k1","typ":"JWT"}""") + "." + b64 (Text.Encoding.UTF8.GetBytes claims)
+        let signature = rsa.SignData(Text.Encoding.UTF8.GetBytes input, Security.Cryptography.HashAlgorithmName.SHA256, Security.Cryptography.RSASignaturePadding.Pkcs1)
+        input + "." + b64 signature
+
+    let answer (ctx: Net.HttpListenerContext) (status: int) (body: string) =
+        ctx.Response.StatusCode <- status
+        ctx.Response.ContentType <- "application/json"
+        let bytes = Text.Encoding.UTF8.GetBytes body
+        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length)
+        ctx.Response.Close()
+
+    let handle (ctx: Net.HttpListenerContext) =
+        let q = ctx.Request.QueryString
+        match ctx.Request.Url.AbsolutePath with
+        | "/.well-known/openid-configuration" ->
+            answer ctx 200 (sprintf """{"issuer":"%s","authorization_endpoint":"%s/authorize","token_endpoint":"%s/token","jwks_uri":"%s/jwks"}""" issuer issuer issuer issuer)
+        | "/jwks" ->
+            answer ctx 200 (sprintf """{"keys":[{"kty":"RSA","kid":"k1","use":"sig","n":"%s","e":"%s"}]}""" (b64 parameters.Modulus) (b64 parameters.Exponent))
+        | "/authorize" ->
+            let code = Guid.NewGuid().ToString "N"
+            pending[code] <- (q["nonce"], q["code_challenge"], q["client_id"])
+            ctx.Response.StatusCode <- 302
+            ctx.Response.RedirectLocation <- sprintf "%s?code=%s&state=%s" q["redirect_uri"] code (Uri.EscapeDataString q["state"])
+            ctx.Response.Close()
+        | "/token" ->
+            use reader = new IO.StreamReader(ctx.Request.InputStream)
+            let form = Web.HttpUtility.ParseQueryString(reader.ReadToEnd())
+            match pending.TryRemove form["code"] with
+            | true, (nonce, challenge, clientId) when
+                b64 (Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes form["code_verifier"])) = challenge
+                && form["client_secret"] = "app-secret" && clientId = "forg-app" ->
+                let exp = DateTimeOffset.UtcNow.AddMinutes(5.0).ToUnixTimeSeconds()
+                let claims = sprintf """{"iss":"%s","aud":"forg-app","sub":"ada","email":"ada@example.com","exp":%d,"nonce":"%s"}""" issuer exp nonce
+                answer ctx 200 (sprintf """{"access_token":"x","token_type":"Bearer","id_token":"%s"}""" (sign claims))
+            | _ -> answer ctx 400 """{"error":"invalid_grant"}"""
+        | _ -> answer ctx 404 "{}"
+
+    let loop =
+        Threading.Tasks.Task.Run(fun () ->
+            while not stop.IsCancellationRequested do
+                try
+                    handle (listener.GetContext())
+                with _ ->
+                    ())
+
+    stop.Register(fun () -> listener.Stop()) |> ignore
+    loop
+
+let private exerciseOidc (serverProcess: unit -> ProcessStartInfo) =
+    // arrange
+    use stop = new Threading.CancellationTokenSource()
+    let provider = runProvider stop.Token
+    let psi = limit (serverProcess ())
+    psi.ArgumentList.Add "http://localhost:18769"
+    psi.UseShellExecute <- false
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    use server = Process.Start psi
+    let errors = server.StandardError.ReadToEndAsync()
+
+    try
+        use handler = new Net.Http.HttpClientHandler(CookieContainer = Net.CookieContainer(), AllowAutoRedirect = true)
+        use client = new Net.Http.HttpClient(handler)
+
+        let rec first attempts =
+            try
+                client.GetAsync("http://localhost:18768/me").Result
+            with _ when attempts > 0 ->
+                Threading.Thread.Sleep 200
+                first (attempts - 1)
+
+        // act
+        let me = first 50
+        let again = client.GetAsync("http://localhost:18768/me").Result
+        let noRedirects = new Net.Http.HttpClient(new Net.Http.HttpClientHandler(AllowAutoRedirect = false))
+        let stranger = noRedirects.GetAsync("http://localhost:18768/me").Result
+        let forged = noRedirects.GetAsync("http://localhost:18768/callback?code=x&state=y").Result
+
+        // assert
+        Assert.False(server.HasExited, "the server stopped")
+        Assert.Equal((200, "hello ada ada@example.com"), (int me.StatusCode, me.Content.ReadAsStringAsync().Result))
+        Assert.Equal("http://localhost:18768/me", string me.RequestMessage.RequestUri)
+        Assert.Equal((200, "hello ada ada@example.com"), (int again.StatusCode, again.Content.ReadAsStringAsync().Result))
+        Assert.Equal(302, int stranger.StatusCode)
+        Assert.StartsWith("http://localhost:18769/authorize?response_type=code&client_id=forg-app", string stranger.Headers.Location)
+        Assert.Contains("code_challenge_method=S256", string stranger.Headers.Location)
+        Assert.Equal(400, int forged.StatusCode)
+    finally
+        server.Kill()
+        stop.Cancel()
+        provider.Wait 2000 |> ignore
+        errors.Wait 2000 |> ignore
+
+[<Xunit.Collection("OpenID on ports 18768 and 18769")>]
+type ForgcOidc() =
+    let build (work: string) (args: string list) =
+        let out = workDir work
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; "tests/servers/oidc.forg"; "-I"; "lib"; "-o"; out ] @ args)).Value
+        Assert.True((code = 0), err)
+        out
+
+    [<Fact>]
+    member _.``Http.Oidc logs in against a provider on ASP.NET Core``() =
+        let out = build "forgc-oidc-dotnet" [ "--runtime"; runtimeDll ]
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+
+        exerciseOidc (fun () ->
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add dll
+            psi)
+
+    [<Fact>]
+    member _.``Http.Oidc logs in against a provider on Node``() =
+        let out = build "forgc-oidc-node" [ "--target"; "wasm"; "--host"; "node" ]
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            exerciseOidc (fun () ->
+                let psi = ProcessStartInfo(node)
+                psi.ArgumentList.Add "--no-warnings"
+                psi.ArgumentList.Add(Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne)
+                psi)
+
 type ForgcRun() =
     [<Fact>]
     member _.``forgc run builds a program and passes its arguments and exit code``() =
