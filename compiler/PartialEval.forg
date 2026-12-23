@@ -16,7 +16,7 @@ PartialEval = module where [
     Map.map (c -> match c [ Eval.Busy original -> original; other -> other ]) heap;
 
   attempt limit::Int m::E<a> s::St =
-    match Eval.runE m { s | steps = 0, limit = limit, depth = 0 } [
+    match Eval.runE m (Eval.withLimit limit s) [
       Eval.Fine x s2 -> Util.pair (Done x) s2;
       Eval.Stop r s2 ->
         Util.pair
@@ -58,25 +58,21 @@ PartialEval = module where [
         (Util.indexed p.globals),
       next = base,
       steps = 0,
-      limit = 0,
       depth = 0,
-      sims = Map.empty,
-      refs = Map.empty,
-      graph = Nothing,
-      globals = List.foldl
-        (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc)
-        Map.empty
-        (Util.indexed p.globals)
+      rest = ({
+        limit = 0,
+        sims = Map.empty,
+        refs = Map.empty,
+        graph = Nothing,
+        globals = List.foldl
+          (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc)
+          Map.empty
+          (Util.indexed p.globals)
+      } :: Eval.Rest)
     } :: St);
 
   optimize known::Map<String, Value> p::Core.Program =
-    let empty = startState p in
-    let start = {
-      empty | globals = List.foldl
-        (e::Map.Entry<String, Value> acc -> Map.insert e.key e.value acc)
-        empty.globals
-        (Map.toList known)
-    } in
+    let start = Eval.knowing known (startState p) in
     let globals =
       List.foldl
         (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> ->
@@ -117,7 +113,7 @@ PartialEval = module where [
     if isTrivial e || hasLambda e || Strictness.freeVars e != [] then foldInside e s
     else match Eval.runE
       (Eval.evalIn Map.empty e |> Eval.andThen (v -> Eval.reify maxNodes v))
-      { s | steps = 0, limit = subexpressionBudget, depth = 0 } [
+      (Eval.withLimit subexpressionBudget s) [
       Eval.Fine r _ ->
         match r.first [
           Eval.Reified c -> foldedAs c s;

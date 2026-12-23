@@ -374,13 +374,7 @@ Forgc = module where [
       Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]));
 
   private computed c::Check.Checked name::String shown =
-    let empty = PartialEval.startState (Core.lower c) in
-    let start = {
-      empty | globals = List.foldl
-        (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc)
-        empty.globals
-        (Map.toList (Extend.compileTime c))
-    } in
+    let start = Eval.knowing (Extend.compileTime c) (PartialEval.startState (Core.lower c)) in
     let r =
       PartialEval.attempt
         PartialEval.testBudget
@@ -847,19 +841,13 @@ Forgc = module where [
       Err ds -> report o loaded.sources ds;
       Ok c ->
         if Map.member "main" c.globals == False then stop "There is no `main`, so there is no effect graph to show."
-        else let empty = PartialEval.startState (Core.lower c) in
-        let start = {
-          empty | globals = List.foldl
-            (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc)
-            empty.globals
-            (Map.toList (Extend.compileTime c))
-        } in
+        else let start = Eval.knowing (Extend.compileTime c) (PartialEval.startState (Core.lower c)) in
         let r =
           PartialEval.attempt
             PartialEval.testBudget
             (Eval.evalIn Map.empty (Core.CGlobal "main") |> Eval.andThen (m -> Eval.graphOf o.inputs m))
             start in
-        match r.second.graph [
+        match r.second.rest.graph [
           Nothing -> stop "Internal error: no graph was made.";
           Just g ->
             let shown = if asJson o then Eval.graphJson g else Eval.graphText g in

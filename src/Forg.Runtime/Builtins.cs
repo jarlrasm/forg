@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 
 namespace Forg.Runtime;
 
@@ -213,7 +213,7 @@ public static class Builtins
         }),
         ["List.range"] = Fn.Of((from, to) => Range(Int(from), Int(to))),
         ["List.repeat"] = Fn.Of((n, x) => Data.FromEnumerable(Enumerable.Repeat(x, (int)Int(n)))),
-        ["List.reverse"] = Fn.Of(xs => Data.FromEnumerable(Data.Enumerate(xs).Reverse())),
+        ["List.reverse"] = Fn.Of(Data.Reversed),
         ["List.take"] = Fn.Of((n, xs) => Take(Int(n), xs)),
         ["List.cons"] = Fn.Of((x, xs) => Data.Cons(x, xs)),
         ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate(Prims.IntOf(0), Prims.Add)),

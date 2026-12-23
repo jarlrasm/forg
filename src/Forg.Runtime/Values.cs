@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 using System.Text;
 
 namespace Forg.Runtime;
@@ -385,6 +385,20 @@ public abstract class Data(Shape shape)
         object list = Nil;
         foreach (var item in items.Reverse()) list = Cons(item, list);
         return list;
+    }
+
+    public static object Reversed(object list)
+    {
+        object reversed = Nil;
+        var d = (Data)Thunk.Force(list);
+        while (d.Tag == 1)
+        {
+            Budget.Tick?.Invoke();
+            reversed = Cons(d[0], reversed);
+            d = (Data)Thunk.Force(d[1]);
+        }
+
+        return reversed;
     }
 
     public static IEnumerable<object> Enumerate(object list)

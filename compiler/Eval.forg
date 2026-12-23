@@ -44,16 +44,42 @@ Eval = module where [
     cleanups::List<Value>,
     clock::Int;
 
-  St = type
-    heap::Map<Int, Cell>,
-    next::Int,
-    steps::Int,
+  Rest = type
     limit::Int,
-    depth::Int,
     sims::Map<Int, Sim>,
     refs::Map<Int, Value>,
     globals::Map<String, Value>,
     graph::Maybe<Graph>;
+
+  St = type heap::Map<Int, Cell>, next::Int, steps::Int, depth::Int, rest::Rest;
+
+  withLimit limit::Int s::St = { s | steps = 0, depth = 0, rest = { s.rest | limit = limit } };
+
+  knowing known::Map<String, Value> s::St = {
+    s | rest = {
+      s.rest | globals = List.foldl
+        (e::Map.Entry<String, Value> acc -> Map.insert e.key e.value acc)
+        s.rest.globals
+        (Map.toList known)
+    }
+  };
+
+  private blankSim input::List<String> =
+    ({
+      input = input,
+      files = Map.empty,
+      fileOrder = [],
+      events = [],
+      since = False,
+      cancelled = False,
+      cleanups = [],
+      clock = 0
+    } :: Sim);
+
+  private withNewSim id::Int input::List<String> s::St = {
+    s | next = id,
+    rest = { s.rest | sims = Map.insert id (blankSim input) s.rest.sims }
+  };
 
   Res<a> = type | Fine a St | Stop Reason St;
 
@@ -120,7 +146,7 @@ Eval = module where [
   private immediate e::CExpr env::Map<Int, Value> s::St =
     match e [
       Core.CLocal v -> Util.withDefault (VBool False) (Map.get v env);
-      Core.CGlobal n -> Util.withDefault (VBool False) (Map.get n s.globals);
+      Core.CGlobal n -> Util.withDefault (VBool False) (Map.get n s.rest.globals);
       Core.CBuiltin n -> VPrim n (arity n) [];
       Core.CInt i -> VInt i;
       Core.CFloat f -> VFloat f;
@@ -135,7 +161,7 @@ Eval = module where [
     else Fine (VThunk (s.next + 1)) { s | heap = Map.insert (s.next + 1) (Pending env e) s.heap, next = s.next + 1 };
 
   private tick s::St =
-    if s.steps + 1 > s.limit then Stop (TooManySteps s.limit) s else Fine True { s | steps = s.steps + 1 };
+    if s.steps + 1 > s.rest.limit then Stop (TooManySteps s.rest.limit) s else Fine True { s | steps = s.steps + 1 };
 
   private push frame::Frame kont::List<Frame> depth::Int s::St ctrl::Control =
     if depth + 1 > maxDepth then Stop (TooDeep maxDepth) s else loop s ctrl (List.cons frame kont) (depth + 1);
@@ -748,14 +774,14 @@ Eval = module where [
           VWorld id _ ->
             get
               |> andThen (s::St ->
-                match Map.get id s.sims [
+                match Map.get id s.rest.sims [
                   Just sim -> ret (Util.pair id sim);
                   Nothing -> crash "Effects cannot run while compiling."
                 ]);
           _ -> crash "Internal error: expected a World."
         ]);
 
-  private setSim id::Int sim::Sim = modify (s::St -> { s | sims = Map.insert id sim s.sims });
+  private setSim id::Int sim::Sim = modify (s::St -> { s | rest = { s.rest | sims = Map.insert id sim s.rest.sims } });
 
   barrier w::Value =
     simOf w
@@ -786,7 +812,7 @@ Eval = module where [
                   |> andThen (after -> call k r.first.second |> andThen (f -> call f w1) |> next (ret after)))));
 
   private traced sim::Int =
-    get |> map (s::St -> match s.graph [ Just g -> Map.member sim g.callLabels; Nothing -> False ]);
+    get |> map (s::St -> match s.rest.graph [ Just g -> Map.member sim g.callLabels; Nothing -> False ]);
 
   private frontierOf world::Value =
     whnf world
@@ -795,7 +821,7 @@ Eval = module where [
           |> map (s::St ->
             match x [
               VWorld _ f ->
-                match s.graph [
+                match s.rest.graph [
                   Just g -> Util.withDefault startFrontier (Map.get f g.frontiers);
                   Nothing -> startFrontier
                 ];
@@ -807,7 +833,8 @@ Eval = module where [
   private simIdOf world::Value = whnf world |> map (x -> match x [ VWorld i _ -> i; _ -> 0 ]);
 
   private withGraph change =
-    modify (s::St -> match s.graph [ Just g -> { s | graph = Just (change g) }; Nothing -> s ]);
+    modify (s::St ->
+      match s.rest.graph [ Just g -> { s | rest = { s.rest | graph = Just (change g) } }; Nothing -> s ]);
 
   private graphNow =
     get
@@ -820,7 +847,7 @@ Eval = module where [
             frontierCount = 0,
             callLabels = Map.empty
           } :: Graph)
-          s.graph);
+          s.rest.graph);
 
   private worldWith sim::Int f::Frontier =
     traced sim
@@ -990,30 +1017,21 @@ Eval = module where [
       |> andThen (s::St ->
         let id = s.next + 1 in
         modify (x::St ->
-          {
-            x | next = id,
-            sims = Map.insert
-              id
-              ({
-                input = input,
-                files = Map.empty,
-                fileOrder = [],
-                events = [],
-                since = False,
-                cancelled = False,
-                cleanups = [],
-                clock = 0
-              } :: Sim)
-              x.sims,
-            graph = Just
-              ({
-                graphNodes = [],
-                frontiers = Map.empty,
-                nodeCount = 1,
-                frontierCount = 0,
-                callLabels = Map.insert id "main" Map.empty
-              } :: Graph)
-          })
+          match withNewSim id input x [
+            y ->
+              {
+                y | rest = {
+                  y.rest | graph = Just
+                    ({
+                      graphNodes = [],
+                      frontiers = Map.empty,
+                      nodeCount = 1,
+                      frontierCount = 0,
+                      callLabels = Map.insert id "main" Map.empty
+                    } :: Graph)
+                }
+              }
+          ])
           |> next (worldWith id startFrontier)
           |> andThen (w -> call main w)
           |> andThen whnf
@@ -1034,14 +1052,14 @@ Eval = module where [
           |> andThen (after ->
             get
               |> andThen (s::St ->
-                match Map.get id s.sims [
+                match Map.get id s.rest.sims [
                   Just sim ->
                     if sim.cancelled then ret after
                     else setSim id { sim | cleanups = [] }
                       |> next (runCleanups id sim.cleanups)
                       |> next get
                       |> andThen (s2::St ->
-                        match Map.get id s2.sims [
+                        match Map.get id s2.rest.sims [
                           Just later -> setSim id { later | cancelled = True };
                           Nothing -> ret True
                         ])
@@ -1064,7 +1082,7 @@ Eval = module where [
             |> next (runCleanups p.first [cleanup])
             |> next get
             |> andThen (s::St ->
-              match Map.get p.first s.sims [
+              match Map.get p.first s.rest.sims [
                 Just later -> setSim p.first { later | cancelled = True };
                 Nothing -> ret True
               ])
@@ -1083,27 +1101,11 @@ Eval = module where [
         get
           |> andThen (s::St ->
             let id = s.next + 1 in
-            modify (x::St ->
-              {
-                x | next = id,
-                sims = Map.insert
-                  id
-                  ({
-                    input = lines,
-                    files = Map.empty,
-                    fileOrder = [],
-                    events = [],
-                    since = False,
-                    cancelled = False,
-                    cleanups = [],
-                    clock = 0
-                  } :: Sim)
-                  x.sims
-              })
+            modify (withNewSim id lines)
               |> next (call eff (VWorld id 0))
               |> next get
               |> map (after::St ->
-                match Map.get id after.sims [
+                match Map.get id after.rest.sims [
                   Just sim -> fromList (List.reverse sim.events);
                   Nothing -> nil
                 ])));
@@ -1133,23 +1135,7 @@ Eval = module where [
                                           _ -> ret True
                                         ]))
                                   |> next (ret w)))))) in
-                    modify (x::St ->
-                      {
-                        x | next = id,
-                        sims = Map.insert
-                          id
-                          ({
-                            input = lines,
-                            files = Map.empty,
-                            fileOrder = [],
-                            events = [],
-                            since = False,
-                            cancelled = False,
-                            cleanups = [],
-                            clock = 0
-                          } :: Sim)
-                          x.sims
-                      })
+                    modify (withNewSim id lines)
                       |> next (call eff continuation)
                       |> andThen (f -> call f (VWorld id 0))
                       |> andThen whnf
@@ -1161,12 +1147,12 @@ Eval = module where [
   private newRef v::Value =
     get
       |> andThen (s::St ->
-        modify (x::St -> { x | next = s.next + 1, refs = Map.insert (s.next + 1) v x.refs })
+        modify (x::St -> { x | next = s.next + 1, rest = { x.rest | refs = Map.insert (s.next + 1) v x.rest.refs } })
           |> next (ret (VRef (s.next + 1))));
 
-  private readRef i::Int = get |> map (s::St -> Util.withDefault nil (Map.get i s.refs));
+  private readRef i::Int = get |> map (s::St -> Util.withDefault nil (Map.get i s.rest.refs));
 
-  private writeRef i::Int v::Value = modify (s::St -> { s | refs = Map.insert i v s.refs });
+  private writeRef i::Int v::Value = modify (s::St -> { s | rest = { s.rest | refs = Map.insert i v s.rest.refs } });
 
   private lazyMap f::Value xs::Value =
     whnf xs
@@ -1236,7 +1222,7 @@ Eval = module where [
   private recordIn id::Int ev::Value =
     get
       |> andThen (s::St ->
-        match Map.get id s.sims [
+        match Map.get id s.rest.sims [
           Just sim -> setSim id (record (Just ev) sim);
           Nothing -> ret True
         ]);
@@ -1288,7 +1274,7 @@ Eval = module where [
           [] ->
             get
               |> andThen (s::St ->
-                match Map.get ps.simId s.sims [
+                match Map.get ps.simId s.rest.sims [
                   Just sim ->
                     match sim.input [
                       [line, ...rest] ->

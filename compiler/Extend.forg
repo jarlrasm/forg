@@ -65,7 +65,7 @@ Extend = module where [
     ];
 
   private global name::String =
-    Eval.get |> Eval.map (s::St -> Util.withDefault (Eval.VBool False) (Map.get name s.globals));
+    Eval.get |> Eval.map (s::St -> Util.withDefault (Eval.VBool False) (Map.get name s.rest.globals));
 
   private call name::String args::List<Value> = global name |> Eval.andThen (f -> applied f args);
 

@@ -362,7 +362,8 @@ Packages = module where [
       Ok s ->
         match (PartialEval.attempt
           PartialEval.globalBudget
-          (Eval.whnf (Util.withDefault (Eval.VBool False) (Map.get name start.globals)) |> Eval.andThen (assign s name))
+          (Eval.whnf (Util.withDefault (Eval.VBool False) (Map.get name start.rest.globals))
+            |> Eval.andThen (assign s name))
           start).first [
           PartialEval.Done r -> r;
           PartialEval.GaveUp reason -> Err (notComputed s name "I gave up {PartialEval.gaveUpText reason}.");
