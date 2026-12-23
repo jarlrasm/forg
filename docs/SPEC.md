@@ -3271,3 +3271,26 @@ strictness pass and rewrites each `let`:
 - `forgc core` prints the program before this pass, so it still matches the F# compiler.
 - **Measured** (December 2026, a function with five such bindings called five million times): .NET 1.17 s to 0.81 s,
   wasmtime 2.56 s to 1.33 s, Node 0.54 s to 0.37 s, LLVM 1.31 s to 0.60 s. `forgc` checking itself takes the same time.
+
+### Inlining small functions (milestone 7)
+`compiler/Inline.forg` runs first of the optimizing passes, before local functions are moved and before strictness.
+
+- **Inlining:** a call of a top-level function with all its arguments is replaced by the body of the function, with
+  the arguments bound by a `let`, when the body has at most 16 nodes and does not call the function itself. The copy
+  gets new variable numbers. Calls inside a copied body are not looked at again, so two small functions that call
+  each other cannot grow without end.
+- **Cleaning up** what that leaves:
+  - a function applied where it is written becomes a `let`, which also covers constructors, since a constructor with
+    fields is such a function;
+  - a `let` inside the value of a binding moves out to the `let` around it;
+  - a binding used once, and not inside a function, is put where it is used;
+  - a `match` or a field access on a value known to be a certain constructor picks the case or the field while
+    compiling, also through a `let`-bound variable;
+  - a `match` on an `if` whose two branches give constructors moves into both branches, when its cases are small.
+- **Laziness is kept:** arguments stay lazy bindings, a binding is only moved when it is used once outside any
+  function, and the arguments of a known constructor are named first, so nothing is computed twice or earlier.
+- `forgc core` prints the program before this pass.
+- **Measured** (December 2026): a loop of ten million steps that calls four small functions, building a record and
+  a `Maybe` on the way, went from 1.72 s to 1.14 s on .NET, 2.92 s to 2.01 s on wasmtime, 0.78 s to 0.51 s on Node and
+  2.30 s to 0.49 s on LLVM. The loop with five `let` bindings above went on to 0.48 s, 0.56 s, 0.28 s and 0.02 s.
+  `forgc` built with it is 1 % larger and checks itself in the same time.

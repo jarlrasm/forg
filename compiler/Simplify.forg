@@ -53,6 +53,8 @@ Simplify = module where [
       _ -> False
     ];
 
+  private isForced e::CExpr = match e [ Core.CForce _ -> True; _ -> False ];
+
   private letOf binds::List<Core.Bind> body::CExpr =
     let group = varsOf binds in
     let live = reached binds group (usedIn group body) Set.empty in
@@ -67,9 +69,13 @@ Simplify = module where [
     let rest = Core.substitute values body in
     let among = varsOf kept in
     let usedByBinds = Set.fromList (Util.concatMap (b::Core.Bind -> usedIn among b.bindValue) kept) in
+    let delayed =
+      varsOf (List.filter (b::Core.Bind -> isBuilt b.bindValue == False && isForced b.bindValue == False) kept) in
     let ready =
       b::Core.Bind ->
-        isBuilt b.bindValue && Set.member b.bindVar usedByBinds == False && usedIn among b.bindValue == [] in
+        isBuilt b.bindValue
+          && Set.member b.bindVar usedByBinds == False
+          && Util.all (v -> Set.member v delayed) (usedIn among b.bindValue) in
     match kept [
       [] -> simplified rest;
       _ ->

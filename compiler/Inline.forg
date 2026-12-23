@@ -1,0 +1,398 @@
+Inline = module where [
+  import Util;
+  import Core exposing [ CExpr; CPat ];
+  import Strictness;
+
+  Fn = type params::List<Int>, body::CExpr;
+
+  largest = 16;
+
+  program p::Core.Program =
+    let known = candidates p in
+    let start = List.foldl (g::Core.Global acc -> larger acc (highest g.globalExpr)) 0 p.globals in
+    let done =
+      List.foldl
+        (g::Core.Global acc::Util.Pair<List<Core.Global>, Int> ->
+          match inlined known g.globalExpr acc.second [
+            r ->
+              match tidy Map.empty r.first r.second [
+                t -> Util.pair (List.cons { g | globalExpr = t.first } acc.first) t.second
+              ]
+          ])
+        (Util.pair [] start)
+        p.globals in
+    { p | globals = List.reverse done.first };
+
+  private larger a::Int b::Int = if a > b then a else b;
+
+  private highest e::CExpr =
+    let below = List.foldl (x acc -> larger acc (highest x)) 0 (Core.children e) in
+    match e [
+      Core.CLocal v -> larger v below;
+      Core.CLam v _ -> larger v below;
+      Core.CLet binds _ -> List.foldl (b::Core.Bind acc -> larger b.bindVar acc) below binds;
+      Core.CMatch _ cases ->
+        List.foldl (c::Core.Case acc -> List.foldl larger acc (Strictness.patBinds c.casePattern)) below cases;
+      _ -> below
+    ];
+
+  private size e::CExpr = 1 + List.foldl (x acc -> acc + size x) 0 (Core.children e);
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private applied f::CExpr args::List<CExpr> = List.foldl (a acc -> Core.CApp acc a) f args;
+
+  private candidates p::Core.Program =
+    List.foldl
+      (g::Core.Global acc ->
+        match lambdas g.globalExpr [
+          lam ->
+            if List.length lam.first > 0
+              && size lam.second <= largest
+              && Set.member g.globalName (Core.globalsIn lam.second) == False then
+              Map.insert g.globalName ({ params = lam.first, body = lam.second } :: Fn) acc
+            else acc
+        ])
+      Map.empty
+      p.globals;
+
+  private each f xs::List<CExpr> n::Int = eachFrom f xs n [];
+
+  private eachFrom f xs::List<CExpr> n::Int done::List<CExpr> =
+    match xs [
+      [] -> Util.pair (List.reverse done) n;
+      [x, ...rest] -> match f x n [ r -> eachFrom f rest r.second (List.cons r.first done) ]
+    ];
+
+  private inside f e::CExpr n::Int =
+    match Core.children e [
+      [] -> Util.pair e n;
+      children -> match each f children n [ r -> Util.pair (Core.rebuild e r.first) r.second ]
+    ];
+
+  private inlined known::Map<String, Fn> e::CExpr n::Int =
+    match e [
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        match each (inlined known) sp.second n [
+          args ->
+            match sp.first [
+              Core.CGlobal g ->
+                match Map.get g known [
+                  Just f ->
+                    if List.length args.first >= List.length f.params then call f args.first args.second
+                    else Util.pair (applied sp.first args.first) args.second;
+                  Nothing -> Util.pair (applied sp.first args.first) args.second
+                ];
+              head -> match inlined known head args.second [ h -> Util.pair (applied h.first args.first) h.second ]
+            ]
+        ];
+      _ -> inside (inlined known) e n
+    ];
+
+  private call f::Fn args::List<CExpr> n::Int =
+    let count = List.length f.params in
+    let renaming = renamed f.params Map.empty n in
+    let binds =
+      List.map
+        (pa::Util.Pair<Int, CExpr> -> Core.bind (Util.withDefault pa.first (Map.get pa.first renaming)) pa.second)
+        (Util.zip f.params (List.take count args)) in
+    match fresh renaming f.body (n + count) [
+      body -> Util.pair (applied (Core.CLet binds body.first) (Util.drop count args)) body.second
+    ];
+
+  private renamed vars::List<Int> ren::Map<Int, Int> n::Int =
+    List.foldl (iv::Util.Pair<Int, Int> m -> Map.insert iv.second (n + 1 + iv.first) m) ren (Util.indexed vars);
+
+  private fresh ren::Map<Int, Int> e::CExpr n::Int =
+    match e [
+      Core.CLocal v -> Util.pair (Core.CLocal (Util.withDefault v (Map.get v ren))) n;
+      Core.CLam v b ->
+        match fresh (Map.insert v (n + 1) ren) b (n + 1) [ r -> Util.pair (Core.CLam (n + 1) r.first) r.second ];
+      Core.CLet binds body ->
+        let inner = renamed (List.map (b::Core.Bind -> b.bindVar) binds) ren n in
+        let moved =
+          List.map (b::Core.Bind -> { b | bindVar = Util.withDefault b.bindVar (Map.get b.bindVar inner) }) binds in
+        match each (fresh inner) (List.map (b::Core.Bind -> b.bindValue) binds ++ ([body])) (n + List.length binds) [
+          r -> Util.pair (Core.rebuild (Core.CLet moved body) r.first) r.second
+        ];
+      Core.CMatch s cases ->
+        match fresh ren s n [
+          rs -> match freshCases ren cases rs.second ([]) [ rc -> Util.pair (Core.CMatch rs.first rc.first) rc.second ]
+        ];
+      _ -> inside (fresh ren) e n
+    ];
+
+  private freshCases ren::Map<Int, Int> cases::List<Core.Case> n::Int done::List<Core.Case> =
+    match cases [
+      [] -> Util.pair (List.reverse done) n;
+      [c, ...rest] ->
+        let vars = Strictness.patBinds c.casePattern in
+        let inner = renamed vars ren n in
+        match fresh inner c.caseBody (n + List.length vars) [
+          r -> freshCases ren rest r.second (List.cons (Core.case (renamedPattern inner c.casePattern) r.first) done)
+        ]
+    ];
+
+  private renamedPattern ren::Map<Int, Int> p::CPat =
+    match p [
+      Core.CPBind v -> Core.CPBind (Util.withDefault v (Map.get v ren));
+      Core.CPCon tag name subs -> Core.CPCon tag name (List.map (renamedPattern ren) subs);
+      other -> other
+    ];
+
+  private isSimple e::CExpr =
+    match e [
+      Core.CLocal _ -> True;
+      Core.CInt _ -> True;
+      Core.CBool _ -> True;
+      Core.CGlobal _ -> True;
+      Core.CBuiltin _ -> True;
+      Core.CCon _ _ _ [] -> True;
+      _ -> False
+    ];
+
+  private uses v::Int e::CExpr =
+    match e [
+      Core.CLocal x -> if x == v then 1 else 0;
+      Core.CLam _ body -> 2 * uses v body;
+      _ -> List.foldl (x acc -> acc + uses v x) 0 (Core.children e)
+    ];
+
+  private opened e::CExpr =
+    match e [
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        let lam = lambdas sp.first in
+        let count =
+          if List.length lam.first < List.length sp.second then List.length lam.first else List.length sp.second in
+        if count == 0 then e
+        else applied
+          (Core.CLet
+            (List.map (pa::Util.Pair<Int, CExpr> -> Core.bind pa.first pa.second) (Util.zip lam.first sp.second))
+            (List.foldl (v body -> Core.CLam v body) lam.second (List.reverse (Util.drop count lam.first))))
+          (Util.drop count sp.second);
+      _ -> e
+    ];
+
+  private yields env::Map<Int, CExpr> e::CExpr =
+    match opened e [
+      Core.CCon _ _ _ _ -> True;
+      Core.CLocal v -> Map.member v env;
+      Core.CLet _ body -> yields env body;
+      Core.CIf _ a b -> yields env a && yields env b;
+      _ -> False
+    ];
+
+  private flat binds::List<Core.Bind> =
+    if Util.any (b::Core.Bind -> match b.bindValue [ Core.CLet _ _ -> True; _ -> False ]) binds then
+      flat
+        (Util.concatMap (b::Core.Bind ->
+          match b.bindValue [
+            Core.CLet inner value -> inner ++ [Core.bind b.bindVar value];
+            _ -> [b]
+          ]) binds)
+    else binds;
+
+  private named binds::List<Core.Bind> n::Int done::List<Core.Bind> =
+    match binds [
+      [] -> Util.pair (List.reverse done) n;
+      [b, ...rest] ->
+        match b.bindValue [
+          Core.CCon tag name names args ->
+            if Util.all isSimple args then named rest n (List.cons b done)
+            else let numbered = Util.indexed args in
+            let extra = List.filter (ia::Util.Pair<Int, CExpr> -> isSimple ia.second == False) numbered in
+            let places =
+              List.foldl
+                (je::Util.Pair<Int, Util.Pair<Int, CExpr>> m -> Map.insert je.second.first (n + 1 + je.first) m)
+                Map.empty
+                (Util.indexed extra) in
+            let parts =
+              List.map (ia::Util.Pair<Int, CExpr> ->
+                match Map.get ia.first places [
+                  Just v -> Core.CLocal v;
+                  Nothing -> ia.second
+                ]) numbered in
+            let made =
+              List.map (ia::Util.Pair<Int, CExpr> ->
+                Core.bind (Util.withDefault 0 (Map.get ia.first places)) ia.second) extra in
+            named
+              rest
+              (n + List.length extra)
+              (List.cons (Core.bind b.bindVar (Core.CCon tag name names parts)) (List.reverse made ++ done));
+          _ -> named rest n (List.cons b done)
+        ]
+    ];
+
+  private learned env::Map<Int, CExpr> binds::List<Core.Bind> =
+    List.foldl (b::Core.Bind acc ->
+      match b.bindValue [
+        Core.CCon _ _ _ args -> if Util.all isSimple args then Map.insert b.bindVar b.bindValue acc else acc;
+        Core.CLocal v ->
+          match Map.get v acc [
+            Just con -> Map.insert b.bindVar con acc;
+            Nothing -> acc
+          ];
+        _ -> acc
+      ]) env binds;
+
+  private built env::Map<Int, CExpr> e::CExpr =
+    match e [
+      Core.CCon _ _ _ _ -> Just e;
+      Core.CLocal v -> Map.get v env;
+      _ -> Nothing
+    ];
+
+  private partOf binds::List<Core.Bind> v::Int =
+    Util.any (b::Core.Bind ->
+      match b.bindValue [
+        Core.CCon _ _ _ args -> Util.any (a -> match a [ Core.CLocal x -> x == v; _ -> False ]) args;
+        _ -> False
+      ]) binds;
+
+  private usedOnce binds::List<Core.Bind> body::CExpr =
+    Util.find (b::Core.Bind ->
+      partOf binds b.bindVar == False
+        && uses b.bindVar body
+          + List.foldl
+            (x::Core.Bind acc -> acc + (if x.bindVar == b.bindVar then 2 else 1) * uses b.bindVar x.bindValue)
+            0
+            binds
+          == 1) binds;
+
+  private settled binds::List<Core.Bind> body::CExpr =
+    match usedOnce binds body [
+      Just b ->
+        let moved = Core.substitute (Map.insert b.bindVar b.bindValue Map.empty) in
+        settled
+          (List.map
+            (x::Core.Bind -> { x | bindValue = moved x.bindValue })
+            (List.filter (x::Core.Bind -> x.bindVar != b.bindVar) binds))
+          (moved body);
+      Nothing -> letOf binds body
+    ];
+
+  private letOf binds::List<Core.Bind> body::CExpr = match binds [ [] -> body; _ -> Core.CLet binds body ];
+
+  private tidy env::Map<Int, CExpr> e::CExpr n::Int =
+    match e [
+      Core.CLet binds body -> tidyLet env (flat binds) body n;
+      Core.CApp _ _ ->
+        match opened e [
+          Core.CApp _ _ -> inside (tidy env) e n;
+          reduced -> tidy env reduced n
+        ];
+      Core.CMatch s cases ->
+        match opened s [
+          Core.CLet binds x -> tidy env (Core.CLet binds (Core.CMatch x cases)) n;
+          Core.CIf c a b ->
+            if yields env a
+              && yields env b
+              && List.foldl (k::Core.Case acc -> acc + size k.caseBody) 0 cases <= 2 * largest then
+              match freshCases Map.empty cases n ([]) [
+                again -> tidy env (Core.CIf c (Core.CMatch a cases) (Core.CMatch b again.first)) again.second
+              ]
+            else tidyMatch env e n;
+          _ -> tidyMatch env e n
+        ];
+      Core.CField r i ->
+        match tidy env r n [
+          tr ->
+            match built env tr.first [
+              Just (Core.CCon _ _ _ args) ->
+                match Util.drop i args [
+                  [arg, ..._] -> Util.pair arg tr.second;
+                  [] -> Util.pair (Core.CField tr.first i) tr.second
+                ];
+              _ -> Util.pair (Core.CField tr.first i) tr.second
+            ]
+        ];
+      _ -> inside (tidy env) e n
+    ];
+
+  private tidyLet env::Map<Int, CExpr> binds::List<Core.Bind> body::CExpr n::Int =
+    match named binds n ([]) [
+      parted ->
+        let known = learned env parted.first in
+        match usedOnce parted.first body [
+          Just b ->
+            let moved = Core.substitute (Map.insert b.bindVar b.bindValue Map.empty) in
+            tidy
+              env
+              (letOf
+                (List.map
+                  (x::Core.Bind -> { x | bindValue = moved x.bindValue })
+                  (List.filter (x::Core.Bind -> x.bindVar != b.bindVar) parted.first))
+                (moved body))
+              parted.second;
+          Nothing ->
+            match each (tidy known) (List.map (b::Core.Bind -> b.bindValue) parted.first ++ ([body])) parted.second [
+              r ->
+                match Core.rebuild (Core.CLet parted.first body) r.first [
+                  Core.CLet after rest -> Util.pair (settled after rest) r.second;
+                  other -> Util.pair other r.second
+                ]
+            ]
+        ]
+    ];
+
+  private tidyMatch env::Map<Int, CExpr> e::CExpr n::Int =
+    match e [
+      Core.CMatch s cases ->
+        match tidy env s n [
+          ts ->
+            match built env ts.first [
+              Just (Core.CCon tag name _ args) ->
+                match chosen ts.first tag name args cases [
+                  Just result -> tidy env result ts.second;
+                  Nothing -> inside (tidy env) (Core.CMatch ts.first cases) ts.second
+                ];
+              _ -> inside (tidy env) (Core.CMatch ts.first cases) ts.second
+            ]
+        ];
+      _ -> inside (tidy env) e n
+    ];
+
+  private isOpen p::CPat =
+    match p [
+      Core.CPAny -> True;
+      Core.CPBind _ -> True;
+      _ -> False
+    ];
+
+  private chosen scrutinee::CExpr tag::Int name::String args::List<CExpr> cases::List<Core.Case> =
+    match cases [
+      [] -> Nothing;
+      [c, ...rest] ->
+        match c.casePattern [
+          Core.CPAny -> Just c.caseBody;
+          Core.CPBind v -> Just (Core.CLet [Core.bind v scrutinee] c.caseBody);
+          Core.CPCon t other subs ->
+            if t != tag || other != name then chosen scrutinee tag name args rest
+            else if Util.all isOpen subs && List.length subs == List.length args then
+              Just
+                (letOf
+                  (Util.concatMap
+                    (pa::Util.Pair<CPat, CExpr> ->
+                      match pa.first [
+                        Core.CPBind v -> [Core.bind v pa.second];
+                        _ -> []
+                      ])
+                    (Util.zip subs args))
+                  c.caseBody)
+            else Nothing;
+          _ -> Nothing
+        ]
+    ]
+]
