@@ -39,8 +39,39 @@ let private golden (path: string) (actual: string) =
 
     Assert.Equal(normalize (File.ReadAllText path), actual)
 
+let private workRoot = Path.Combine(Path.GetTempPath(), "forg-tests")
+
+let private isRunning (processId: int) =
+    try
+        use p = Process.GetProcessById processId
+        not p.HasExited
+    with
+    | :? ArgumentException
+    | :? InvalidOperationException -> false
+
+let private ownerOf (folder: string) =
+    let name = Path.GetFileName folder
+
+    match Int32.TryParse(name.Substring(name.LastIndexOf '-' + 1)) with
+    | true, processId -> Some processId
+    | _ -> None
+
+let private removeWorkOfFinishedRuns () =
+    if Directory.Exists workRoot then
+        for folder in Directory.GetDirectories workRoot do
+            match ownerOf folder with
+            | Some owner when not (isRunning owner) ->
+                try
+                    Directory.Delete(folder, true)
+                with
+                | :? IOException
+                | :? UnauthorizedAccessException -> ()
+            | _ -> ()
+
+do removeWorkOfFinishedRuns ()
+
 let private workDir (name: string) =
-    let d = Path.Combine(Path.GetTempPath(), "forg-tests", name + "-" + string Environment.ProcessId)
+    let d = Path.Combine(workRoot, name + "-" + string Environment.ProcessId)
     if Directory.Exists d then Directory.Delete(d, true)
     Directory.CreateDirectory d |> ignore
     d
@@ -78,6 +109,9 @@ let private testCache = lazy (workDir "forg-cache")
 
 let private limit (psi: ProcessStartInfo) =
     psi.Environment["DOTNET_GCHeapHardLimit"] <- sprintf "0x%X" (Limits.heapMegabytes * 1024L * 1024L)
+
+    if not (psi.Environment.ContainsKey "DOTNET_GCHeapCount") then
+        psi.Environment["DOTNET_GCHeapCount"] <- "4"
 
     if not (psi.Environment.ContainsKey "FORG_CACHE") then
         psi.Environment["FORG_CACHE"] <- testCache.Force()
@@ -1083,6 +1117,25 @@ let private runForgcWith (host: string) (forgcArgs: string list) =
     forgcCommand host
     |> Option.map (fun (exe, args) -> runIn repoRoot exe (args @ forgcArgs) "")
 
+let private builds = Collections.Concurrent.ConcurrentDictionary<string, Lazy<string * string * int>>()
+
+let private builtOnce (name: string) (forgcArgs: string -> string list) =
+    builds
+        .GetOrAdd(
+            name,
+            fun _ ->
+                lazy
+                    (let out = workDir name
+                     let _, err, code, _ = (runForgcWith "dotnet" (forgcArgs out)).Value
+                     out, err, code)
+        )
+        .Force()
+
+let private copyOf (built: string) (name: string) =
+    let copy = workDir name
+    copyFolder built copy
+    copy
+
 let private runForgc (host: string) (file: string) =
     runForgcWith host [ "parse"; file; "-I"; "lib" ]
     |> Option.map (fun (out, err, code, elapsed) ->
@@ -1242,14 +1295,14 @@ let private llvmProgram (out: string) =
     |> Option.map (fun ll -> Path.ChangeExtension(ll, null))
     |> Option.filter File.Exists
 
-type Bootstrap(output: Xunit.Abstractions.ITestOutputHelper) =
+type BootstrapOnWasm() =
     [<Fact>]
     member _.``forgc compiled by itself on wasm reaches a fixpoint``() =
         match findExe "wasmtime" with
         | None -> ()
         | Some wasmtime ->
             // arrange
-            let stage1 = workDir "bootstrap-stage1"
+            let stage1 = forgcWasm.Force()
             let inRepo name =
                 let d = "bin/" + name
                 if Directory.Exists d then Directory.Delete(d, true)
@@ -1258,15 +1311,13 @@ type Bootstrap(output: Xunit.Abstractions.ITestOutputHelper) =
 
             let stage2 = inRepo "bootstrap-stage2"
             let stage3 = inRepo "bootstrap-stage3"
-            (runForgcWith "dotnet" [ "build"; forgcSource; "-I"; "lib"; "-o"; stage1; "--target"; "wasm" ]).Value |> ignore
-
             let runOnWasm (compiler: string) (outDir: string) =
                 let _, args = Driver.wasmCommand "wasmtime" compiler
                 let wasmArgs = args |> List.map (fun a -> if a = "." then repoRoot else a)
                 runIn repoRoot wasmtime (wasmArgs @ [ "build"; forgcSource; "-I"; "lib"; "-o"; outDir; "--target"; "wasm" ]) ""
 
             // act
-            let _, err2, code2, _ = runOnWasm (Path.Combine(stage1, "Forgc.wasm")) stage2
+            let _, err2, code2, _ = runOnWasm stage1 stage2
             let _, err3, code3, _ = runOnWasm (Path.GetFullPath(Path.Combine(stage2, "Forgc.wasm"))) stage3
 
             // assert
@@ -1277,6 +1328,7 @@ type Bootstrap(output: Xunit.Abstractions.ITestOutputHelper) =
             Directory.Delete("bin", true)
             Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
+type Bootstrap() =
     [<Fact>]
     member _.``forgc compiled by itself on .NET reaches a fixpoint``() =
         // arrange
@@ -1297,6 +1349,7 @@ type Bootstrap(output: Xunit.Abstractions.ITestOutputHelper) =
         let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.dll"))
         Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
+type BootstrapNatively(output: Xunit.Abstractions.ITestOutputHelper) =
     [<Fact>]
     member _.``forgc compiled by itself natively reaches a fixpoint``() =
         // arrange
@@ -1341,58 +1394,79 @@ type ForgcErrors() =
         let withoutSummary = lines |> Array.filter (fun l -> not (l.StartsWith "Found ")) |> String.concat "\n"
         Assert.Equal(expected, normalize withoutSummary)
 
-type ForgcPrograms(output: Xunit.Abstractions.ITestOutputHelper) =
-    static member Cases =
-        Directory.GetFiles("tests/programs", "*.forg")
-        |> Array.sort
-        |> Array.collect (fun f ->
-            let file = f.Replace('\\', '/')
-            [| [| box file; box "dotnet" |]; [| box file; box "wasmtime" |]; [| box file; box "node" |]; [| box file; box "llvm" |] |])
+let private programFiles () =
+    Directory.GetFiles("tests/programs", "*.forg") |> Array.sort |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
+
+let private forgcProgramPrintsGolden (output: Xunit.Abstractions.ITestOutputHelper) (file: string) (host: string) =
+    // arrange
+    let name = Path.GetFileNameWithoutExtension file
+    let target, kind =
+        match host with
+        | "dotnet" -> [ "--runtime"; runtimeDll ], host
+        | "llvm" -> [ "--target"; "llvm"; "--runtime"; llvmRuntime ], host
+        | _ -> [ "--target"; "wasm" ], "wasm"
+    let built, err, code = builtOnce ("forgc-program-" + name + "-" + kind) (fun out -> [ "build"; file; "-I"; "lib"; "-o"; out ] @ target)
+    let out = if kind = "wasm" then copyOf built ("forgc-program-" + name + "-" + host) else built
+    let notAvailable =
+        host <> "dotnet"
+        && (err.Contains "NOT ON THIS TARGET" || err.Contains "NOT AVAILABLE ON WASM" || (host = "llvm" && err.Contains "NOT AVAILABLE ON LLVM"))
+    Assert.True((code = 0 || notAvailable), err)
+    let input = Path.ChangeExtension(file, ".in")
+    let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+
+    let runBuilt () =
+        match host with
+        | "dotnet" ->
+            let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+            let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] (defaultArg stdin "")
+            Some(output, runErr, runCode)
+        | "llvm" ->
+            match llvmProgram out with
+            | Some program ->
+                let output, runErr, runCode, _ = runIn out program [] (defaultArg stdin "")
+                Some(output, runErr, runCode)
+            | None ->
+                output.WriteLine "clang is not installed; skipped."
+                None
+        | _ -> runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
+
+    // act
+    match (if notAvailable then None else runBuilt ()) with
+    | None -> ()
+    | Some(output, runErr, runCode) ->
+        // assert
+        Assert.True((runCode = 0), runErr)
+        let specific = Path.ChangeExtension(file, (if host = "llvm" then ".llvm.out" else ".wasi.out"))
+        let golden = if host <> "dotnet" && File.Exists specific then specific else Path.ChangeExtension(file, ".out")
+        Assert.Equal(normalize (File.ReadAllText golden), normalize output)
+
+type ForgcProgramsOnWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Cases = programFiles ()
 
     [<Theory>]
     [<MemberData("Cases")>]
-    member _.``a program built by forgc prints its golden output``(file: string, host: string) =
-        // arrange
-        let name = Path.GetFileNameWithoutExtension file
-        let out = workDir ("forgc-program-" + name + "-" + host)
-        let target =
-            match host with
-            | "dotnet" -> [ "--runtime"; runtimeDll ]
-            | "llvm" -> [ "--target"; "llvm"; "--runtime"; llvmRuntime ]
-            | _ -> [ "--target"; "wasm" ]
-        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
-        let notAvailable =
-            host <> "dotnet"
-            && (err.Contains "NOT ON THIS TARGET" || err.Contains "NOT AVAILABLE ON WASM" || (host = "llvm" && err.Contains "NOT AVAILABLE ON LLVM"))
-        Assert.True((code = 0 || notAvailable), err)
-        let input = Path.ChangeExtension(file, ".in")
-        let stdin = if File.Exists input then Some(File.ReadAllText input) else None
+    member _.``a program built by forgc prints its golden output``(file: string) = forgcProgramPrintsGolden output file "wasmtime"
 
-        let runBuilt () =
-            match host with
-            | "dotnet" ->
-                let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
-                let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] (defaultArg stdin "")
-                Some(output, runErr, runCode)
-            | "llvm" ->
-                match llvmProgram out with
-                | Some program ->
-                    let output, runErr, runCode, _ = runIn out program [] (defaultArg stdin "")
-                    Some(output, runErr, runCode)
-                | None ->
-                    output.WriteLine "clang is not installed; skipped."
-                    None
-            | _ -> runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
+type ForgcProgramsOnNode(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Cases = programFiles ()
 
-        // act
-        match (if notAvailable then None else runBuilt ()) with
-        | None -> ()
-        | Some(output, runErr, runCode) ->
-            // assert
-            Assert.True((runCode = 0), runErr)
-            let specific = Path.ChangeExtension(file, (if host = "llvm" then ".llvm.out" else ".wasi.out"))
-            let golden = if host <> "dotnet" && File.Exists specific then specific else Path.ChangeExtension(file, ".out")
-            Assert.Equal(normalize (File.ReadAllText golden), normalize output)
+    [<Theory>]
+    [<MemberData("Cases")>]
+    member _.``a program built by forgc prints its golden output``(file: string) = forgcProgramPrintsGolden output file "node"
+
+type ForgcProgramsNatively(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Cases = programFiles ()
+
+    [<Theory>]
+    [<MemberData("Cases")>]
+    member _.``a program built by forgc prints its golden output``(file: string) = forgcProgramPrintsGolden output file "llvm"
+
+type ForgcPrograms(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member Cases = programFiles ()
+
+    [<Theory>]
+    [<MemberData("Cases")>]
+    member _.``a program built by forgc prints its golden output``(file: string) = forgcProgramPrintsGolden output file "dotnet"
 
     [<Fact>]
     member _.``forgc leaves out definitions that main does not reach``() =
@@ -1420,8 +1494,7 @@ type ForgcPrograms(output: Xunit.Abstractions.ITestOutputHelper) =
         Assert.True((code = 0), err)
 
 let private forgcPage (file: string) (name: string) =
-    let out = workDir ("forgc-page-" + name)
-    let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "--target"; "browser"; "-o"; out ]).Value
+    let out, err, code = builtOnce ("forgc-page-" + name) (fun out -> [ "build"; file; "-I"; "lib"; "--target"; "browser"; "-o"; out ])
     if code = 0 then Ok(Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) else Error err
 
 let private pageOutput (out: string, err: string, code: int) =
@@ -1439,7 +1512,6 @@ let private pageSources () =
 
 type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
     static member Names = withAndWithoutJspi (pageSources ())
-    static member ProgramNames = withAndWithoutJspi (sources "programs")
     static member ErrorNames = sources "pages/errors"
 
     [<Theory>]
@@ -1463,7 +1535,7 @@ type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
         let events = Path.ChangeExtension(file, ".events")
 
         // act
-        match forgcPage file (sprintf "%s-%b" (name.Replace('/', '-')) jspi) with
+        match forgcPage file (name.Replace('/', '-')) with
         | Error err -> failwithf "forgc did not build %s for the browser:\n%s" name err
         | Ok wasm ->
             match runPageWith (harnessFor jspi) wasm (if File.Exists events then events else "") with
@@ -1489,6 +1561,9 @@ type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
                 Assert.True((code = 0), err)
                 golden (Path.GetFullPath "tests/graph/viewer.out") out
 
+type ForgcBrowserPrograms(output: Xunit.Abstractions.ITestOutputHelper) =
+    static member ProgramNames = withAndWithoutJspi (sources "programs")
+
     [<Theory>]
     [<MemberData("ProgramNames")>]
     member _.``program output in a page built by forgc matches golden file``(name: string, jspi: bool) =
@@ -1496,7 +1571,7 @@ type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
         let file = Path.Combine(dir "programs", name + ".forg")
 
         // act
-        match forgcPage file (sprintf "program-%s-%b" name jspi) with
+        match forgcPage file ("program-" + name) with
         | Error err when err.Contains "NOT AVAILABLE ON WASM" || err.Contains "NOT ON THIS TARGET" ->
             output.WriteLine(sprintf "%s uses things a page does not have; skipped." name)
         | Error err -> failwithf "forgc did not build %s for the browser:\n%s" name err
@@ -2625,38 +2700,8 @@ type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.Equal<string list>(effectOrder netGraph, effectOrder graph)
         | None -> output.WriteLine "clang is not installed; skipped."
 
-type CustomSyntax() =
-    static member Programs =
-        syntaxFiles "tests/syntax"
-        |> Array.collect (fun f -> [| [| box f; box "dotnet" |]; [| box f; box "wasmtime" |]; [| box f; box "node" |] |])
-
-    static member Errors = syntaxFiles "tests/syntax/errors" |> Array.map (fun f -> [| box f |])
-
-    [<Theory>]
-    [<MemberData("Programs")>]
-    member _.``a program with a grammar prints its golden output``(file: string, host: string) =
-        // arrange
-        let out = workDir ("syntax-" + Path.GetFileNameWithoutExtension file + "-" + host)
-        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm" ]
-        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
-        Assert.True((code = 0), err)
-
-        // act
-        let result =
-            if host = "dotnet" then
-                let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
-                let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
-                Some(output, runErr, runCode)
-            else
-                runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) None
-
-        // assert
-        match result with
-        | None -> ()
-        | Some(output, runErr, runCode) ->
-            Assert.True((runCode = 0), runErr)
-            golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) output
-
+[<Xunit.Collection("Http servers on port 18766")>]
+type CustomSyntaxServers() =
     [<Fact>]
     member _.``the server written with do Eff answers the same requests``() =
         let out = workDir "syntax-http-server-do"
@@ -2667,6 +2712,55 @@ type CustomSyntax() =
             let psi = ProcessStartInfo("dotnet")
             psi.ArgumentList.Add(Path.Combine(out, "HttpServerDo.dll"))
             psi)
+
+let private grammarProgramPrintsGolden (file: string) (host: string) =
+    // arrange
+    let name = Path.GetFileNameWithoutExtension file
+    let target, kind = if host = "dotnet" then [ "--runtime"; runtimeDll ], host else [ "--target"; "wasm" ], "wasm"
+    let built, err, code = builtOnce ("syntax-" + name + "-" + kind) (fun out -> [ "build"; file; "-I"; "lib"; "-o"; out ] @ target)
+    Assert.True((code = 0), err)
+    let out = if kind = "wasm" then copyOf built ("syntax-" + name + "-" + host) else built
+
+    // act
+    let result =
+        if host = "dotnet" then
+            let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+            let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+            Some(output, runErr, runCode)
+        else
+            runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) None
+
+    // assert
+    match result with
+    | None -> ()
+    | Some(output, runErr, runCode) ->
+        Assert.True((runCode = 0), runErr)
+        golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) output
+
+let private grammarPrograms () = syntaxFiles "tests/syntax" |> Array.map (fun f -> [| box f |])
+
+type CustomSyntaxOnWasmtime() =
+    static member Programs = grammarPrograms ()
+
+    [<Theory>]
+    [<MemberData("Programs")>]
+    member _.``a program with a grammar prints its golden output``(file: string) = grammarProgramPrintsGolden file "wasmtime"
+
+type CustomSyntaxOnNode() =
+    static member Programs = grammarPrograms ()
+
+    [<Theory>]
+    [<MemberData("Programs")>]
+    member _.``a program with a grammar prints its golden output``(file: string) = grammarProgramPrintsGolden file "node"
+
+type CustomSyntax() =
+    static member Programs = grammarPrograms ()
+
+    static member Errors = syntaxFiles "tests/syntax/errors" |> Array.map (fun f -> [| box f |])
+
+    [<Theory>]
+    [<MemberData("Programs")>]
+    member _.``a program with a grammar prints its golden output``(file: string) = grammarProgramPrintsGolden file "dotnet"
 
     [<Fact>]
     member _.``a module read from the grammar cache gives the same result``() =
