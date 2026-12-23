@@ -94,6 +94,15 @@ const show = () => {
   moved = 0;
 };
 
+const nodeFetch = globalThis.fetch;
+globalThis.fetch = async (url, init = {}) => {
+  if (!String(url).startsWith('/')) return nodeFetch(url, init);
+  const method = init.method ?? 'GET';
+  const headers = [...new Headers(init.headers ?? [])].map(([k, v]) => `${k}: ${v}`);
+  console.log(`fetch ${method} ${url}${init.body ? ` body=${init.body}` : ''}${headers.length ? ` [${headers.join(', ')}]` : ''}`);
+  if (url === '/missing') return new Response('not here', { status: 404 });
+  return new Response(`${method} ${url}${init.body ? ` ${init.body}` : ''}`, { status: 200 });
+};
 const args = process.argv.slice(2);
 if (args.includes('--no-jspi')) {
   delete WebAssembly.Suspending;

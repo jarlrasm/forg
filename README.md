@@ -359,7 +359,8 @@ Service = module where [
 ]
 ```
 
-[lib/Json](lib/Json/README.md) reads and writes JSON in pure forg, and `lib/HttpJson.forg` joins the two.
+[lib/Json](lib/Json/README.md) reads and writes JSON in pure forg, and `lib/HttpJson.forg` joins the two. In a page,
+[lib/HttpClient](lib/HttpClient/README.md) sends requests with the browser's `fetch`, and `lib/HttpClientJson.forg` joins it with Json.
 
 ### Calling .NET
 
@@ -637,7 +638,7 @@ src/                  the bootstrap compiler in F# and the runtime in C#
 compiler/             forgc, the compiler written in forg
 editors/vscode/       VS Code extension: highlighting and the forgc language server
 tools/graph/          a browser app that shows the effect graph of a run
-lib/                  libraries: Combinators, Json, Http, HttpJson
+lib/                  libraries: Combinators, Json, Http, HttpJson, HttpClient, HttpClientJson
 tests/                golden tests: programs/, errors/, errors-wasm/, servers/
 docs/SPEC.md          the language design and the implementation status
 ```
