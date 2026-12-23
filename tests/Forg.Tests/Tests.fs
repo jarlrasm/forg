@@ -1112,7 +1112,6 @@ type ForgcErrors() =
     static member Files =
         Directory.GetFiles("tests/errors", "*.forg")
         |> Array.sort
-        |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import js"))
         |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
 
     [<Theory>]

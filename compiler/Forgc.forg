@@ -407,7 +407,7 @@ Forgc = module where [
   private programOf loaded::Modules.Loaded = loaded.program;
 
   private importedNamespaces program::Ast.Module =
-    Util.distinct (Util.concatMap (d -> match d [ Ast.DImport i -> [i.namespace]; _ -> [] ]) program.decls);
+    Util.distinct (Util.concatMap (d -> match d [ Ast.DImport i -> if i.kind == "dotnet" then [i.namespace] else []; _ -> [] ]) program.decls);
 
   private extend o::Options =
     Modules.Extend (grammars loaded k -> withUniverse o loaded (u -> k (Extend.extension o.target u grammars loaded)));
@@ -430,7 +430,7 @@ Forgc = module where [
 
   private importedTypes program::Ast.Module =
     Util.concatMap (d -> match d [
-      Ast.DImport i -> List.map (e::Ast.Entry -> Util.pair i.namespace (String.slice 0 (Util.indexOf 46 e.entryName.text) e.entryName.text)) i.entries;
+      Ast.DImport i -> if i.kind != "dotnet" then [] else List.map (e::Ast.Entry -> Util.pair i.namespace (String.slice 0 (Util.indexOf 46 e.entryName.text) e.entryName.text)) i.entries;
       _ -> []
     ]) program.decls;
 
