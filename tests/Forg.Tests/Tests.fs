@@ -1306,6 +1306,57 @@ type ForgcServers() =
             Assert.True((runCode = 0), runErr)
             Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
 
+type ForgcRun() =
+    [<Fact>]
+    member _.``forgc run builds a program and passes its arguments and exit code``() =
+        // arrange
+        let file = Path.Combine(workDir "forgc-run-args", "ExitCode.forg")
+        File.WriteAllText(file, "ExitCode = module where [\n  main world::World = Process.args (args -> Console.print (show args) wait Process.exit 3) world\n]\n")
+
+        // act
+        let out, err, code, _ = (runForgcWith "dotnet" [ "run"; file; "a"; "b"; "--runtime"; runtimeDll ]).Value
+
+        // assert
+        Assert.True((code = 3), err)
+        Assert.Equal("[\"a\", \"b\"]\n", normalize out)
+
+    [<Fact>]
+    member _.``forgc run serves a page``() =
+        // arrange
+        let exe, args = (forgcCommand "dotnet").Value
+        let psi = ProcessStartInfo(exe)
+
+        for a in args @ [ "run"; "tests/browser/counter.forg"; "-I"; "lib"; "--target"; "browser"; "--port"; "18792" ] do
+            psi.ArgumentList.Add a
+
+        psi.WorkingDirectory <- repoRoot
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        use server = Process.Start psi
+
+        try
+            use client = new System.Net.Http.HttpClient()
+
+            let rec get (path: string) attempts =
+                try
+                    client.GetAsync("http://localhost:18792" + path).Result
+                with _ when attempts > 0 ->
+                    Threading.Thread.Sleep 300
+                    get path (attempts - 1)
+
+            // act
+            let page = get "/" 100
+            let wasm = get "/Counter.wasm" 0
+            let outside = get "/../Forg.sln" 0
+
+            // assert
+            Assert.Equal(Net.HttpStatusCode.OK, page.StatusCode)
+            Assert.Contains("<div id=\"root\">", page.Content.ReadAsStringAsync().Result)
+            Assert.Equal("application/wasm", wasm.Content.Headers.ContentType.MediaType)
+            Assert.Equal(Net.HttpStatusCode.NotFound, outside.StatusCode)
+        finally
+            server.Kill true
+
 let private syntaxFiles (folder: string) =
     Directory.GetFiles(folder, "*.forg")
     |> Array.sort

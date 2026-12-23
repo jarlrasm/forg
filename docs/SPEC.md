@@ -2419,6 +2419,18 @@ JavaScript calls.
 - **Tests:** `ForgcServers` runs `tests/node/jsimport.forg` against its golden file and `tests/servers/http.forg`
   on ASP.NET Core and on Node, all built by forgc. `ForgcErrors` runs the JavaScript import errors.
 
+### `forgc run` (milestone 6)
+- `forgc run [<file.forg>] [--target wasm|browser] [--host node] [--port <port>] [<argument>...]` builds the program
+  into `<temp>/forgc-run/<name>-<target>` and runs it: `dotnet <Name>.dll` on .NET, `wasmtime run` for wasm, `node
+  <Name>.mjs` with `--host node`. The arguments after the file go to the program, and forgc exits with its exit
+  code. In a project it runs the project's first target.
+- With `--target browser` it serves the folder at `http://localhost:<port>/` (8080 by default) until it is
+  stopped. Paths with `..` give 404, and `.html`, `.mjs`, `.wasm` and `.css` get their content types.
+- **`compiler/Host`** does the work, like `compiler/Stdio`: `dotnet.forg` starts processes with `Process` and
+  serves with `HttpListener` through `import dotnet`, and `wasi.forg` says that `run` only works when forgc runs on
+  .NET. `lib/Http` is not used here, since its bodies are text and a page needs to send `.wasm` files.
+- **Tests:** `ForgcRun` checks the arguments and the exit code of a program, and that a page is served.
+
 ### Formatter (milestone 6)
 - **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that
   `forgc expand` also uses, so the formatter and `expand` share their layout.
