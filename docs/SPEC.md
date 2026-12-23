@@ -3063,7 +3063,13 @@ JavaScript calls.
 - `forgc build <file> --target llvm --runtime <forg_runtime.c>` writes `<Module>.ll` (textual LLVM IR) and the runtime
   `forg_runtime.c` to the out folder, and links them with clang into the program `<Module>`:
   `clang -O2 <Module>.ll forg_runtime.c -lgc -lgmp -lm -lpthread`. It tries `clang`, then `clang-21` down to `clang-18`.
-  `--emit-ll` stops before linking. forgc on wasmtime cannot start clang, so it prints the command instead; forgc built
+  `--emit-ll` stops before linking. `--lto` adds `-flto`, so clang optimizes the program and the runtime together and
+  inlines the small functions of the runtime (forcing, arithmetic, field access) into the program. It is off unless
+  asked for, since a large program links much slower with it. Measured in December 2026: a list of three million
+  constructors built and matched went from 2.0 s and 811 MB to 0.63 s and 326 MB, and a loop of 20 million additions
+  from 0.20 s to 0.09 s; `forgc` itself links in 64 s instead of 24 s and then checks itself in 18.7 s
+  instead of 21.2 s.
+  forgc on wasmtime cannot start clang, so it prints the command instead; forgc built
   with `--target wasm --host node` starts it through `node:child_process` and links. Without
   clang the message says what to install: clang, libgc and libgmp (on Ubuntu `clang-21 libgc-dev libgmp-dev`).
 - **Code generator** (`compiler/LlvmCodegen.forg`): it reads the same `Core.Program` as the wasm backend and follows its
