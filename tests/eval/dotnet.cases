@@ -1,0 +1,8 @@
+--load tests/programs/dotnet.forg
+Math.Max 3 7
+hypotenuse
+Int32.Parse "42"
+String.Join "-" ["a", "b"]
+Environment.GetEnvironmentVariable "HOME" (found -> Console.print "asked")
+Environment.GetEnvironmentVariable "HOME"
+let loop n::Int = loop (n + 1) in Math.Max (loop 0) 1

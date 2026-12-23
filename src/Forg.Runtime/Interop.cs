@@ -71,7 +71,7 @@ public static class Interop
                     raw = taskResult?.Invoke(task);
                 }
             }
-            catch (ForgRuntimeException)
+            catch (Exception e) when (e is ForgRuntimeException or StepLimitException or InsufficientExecutionStackException)
             {
                 throw;
             }

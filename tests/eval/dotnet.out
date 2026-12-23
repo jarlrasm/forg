@@ -1,0 +1,17 @@
+$ forgc eval 'Math.Max 3 7' --load tests/programs/dotnet.forg
+7 :: Int
+$ forgc eval 'hypotenuse' --load tests/programs/dotnet.forg
+5.0 :: Float
+$ forgc eval 'Int32.Parse "42"' --load tests/programs/dotnet.forg
+Ok 42 :: Result<Int, String>
+$ forgc eval 'String.Join "-" ["a", "b"]' --load tests/programs/dotnet.forg
+"a-b" :: String
+$ forgc eval 'Environment.GetEnvironmentVariable "HOME" (found -> Console.print "asked")' --load tests/programs/dotnet.forg
+:: World -> World
+DotNet "Environment.GetEnvironmentVariable"
+Print "asked"
+$ forgc eval 'Environment.GetEnvironmentVariable "HOME"' --load tests/programs/dotnet.forg
+Err "Environment.GetEnvironmentVariable is not available in a simulation." :: (Result<Maybe<String>, String> -> World -> World) -> World -> World
+DotNet "Environment.GetEnvironmentVariable"
+$ forgc eval 'let loop n::Int = loop (n + 1) in Math.Max (loop 0) 1' --load tests/programs/dotnet.forg
+I could not compute the value: I gave up after 100,000,000 steps.

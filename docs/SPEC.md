@@ -2933,8 +2933,16 @@ JavaScript calls.
   value it gives, its type and the events.
 - **Errors** in the expression point at the expression itself (`<expression>`, line 1), also with `--load`.
 - **Compile time:** The evaluator gets the same compile-time values as `forgc check`, so `Syntax.expand` works.
-- **Deviations:** Calls to .NET cannot run.
-- **Tests:** `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
+- **Calls to .NET:** When the evaluator stops at a call to .NET and `forgc` runs on .NET, eval compiles the module in
+  memory with one more global, a function that gives the text of the value (`show` of it, or the events), and calls
+  it with `Compiled.call`, as compile-time tests do ("Tests that call .NET"). The same limits hold, and a value that
+  takes more than 100 000 000 steps is "I gave up after 100,000,000 steps". No real effects happen: in the
+  simulation a .NET effect is a `DotNet` event with an error result. `forgc repl` answers the same way. A step limit
+  or a recursion that is too deep now passes through the wrapper of a .NET call (`Interop.cs`) as it is, instead of
+  as "`Math.Max` failed", so a compile-time test stopped inside one is `TEST DID NOT FINISH`, not `TEST CRASHED`.
+- **Deviations:** On wasm and LLVM `forgc` cannot load code, so there a call to .NET is still "I gave up because it
+  calls .NET".
+- **Tests:** `tests/eval/dotnet.cases` calls .NET. `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
   sets options for the lines after it.
 
 ### `forgc repl` (milestone 6)

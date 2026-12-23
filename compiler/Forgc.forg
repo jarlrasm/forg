@@ -340,18 +340,26 @@ Forgc = module where [
           let typeText = globalType c evalName in
           if typeText == "World -> World" then
             checkingIn o path (withResult ++ [eventsDefinition o evalName]) (r2 ->
-              k
-                (flatOk (c2 ->
-                  mapOk (events -> answerText o "" typeText (linesOfEvents events)) (textOf c2 eventsName)) r2))
+              match r2 [
+                Err message -> k (Err message);
+                Ok c2 ->
+                  textOf c2 eventsName (events ->
+                    k (mapOk (found -> answerText o "" typeText (linesOfEvents found)) events))
+              ])
           else if isEff typeText then
             checkingIn o path (withResult ++ [eventsDefinition o "{evalName} (_ w -> w)", valueDefinition o]) (r2 ->
-              k
-                (flatOk (c2 ->
-                  flatOk
-                    (events ->
-                      mapOk (shown -> answerText o shown typeText (linesOfEvents events)) (textOf c2 valueName))
-                    (textOf c2 eventsName)) r2))
-          else k (mapOk (shown -> answerText o shown typeText []) (valueOf c evalName))
+              match r2 [
+                Err message -> k (Err message);
+                Ok c2 ->
+                  textOf c2 eventsName (events ->
+                    match events [
+                      Err message -> k (Err message);
+                      Ok found ->
+                        textOf c2 valueName (shown ->
+                          k (mapOk (value -> answerText o value typeText (linesOfEvents found)) shown))
+                    ])
+              ])
+          else valueOf c evalName (shown -> k (mapOk (value -> answerText o value typeText []) shown))
       ]) world;
 
   private typeOfExpression o::Options path::Maybe<String> definitions::List<String> expr::String k =
@@ -367,14 +375,21 @@ Forgc = module where [
       Nothing -> "?"
     ];
 
-  private valueOf c::Check.Checked name::String = computed c name Eval.showValue;
+  private valueOf c::Check.Checked name::String k = computed c name Eval.showValue (shownBy "show" name) k;
 
-  private textOf c::Check.Checked name::String =
-    computed c name (v ->
-      Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]));
+  private textOf c::Check.Checked name::String k =
+    computed
+      c
+      name
+      (v -> Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]))
+      (Core.CGlobal name)
+      k;
 
-  private computed c::Check.Checked name::String shown =
-    let empty = PartialEval.startState (Core.lower c) in
+  private shownBy builtin::String name::String = Core.CApp (Core.CBuiltin builtin) (Core.CGlobal name);
+
+  private computed c::Check.Checked name::String shown compiled::Core.CExpr k =
+    let lowered = Core.lower c in
+    let empty = PartialEval.startState lowered in
     let start = {
       empty | globals = List.foldl
         (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc)
@@ -387,10 +402,33 @@ Forgc = module where [
         (Eval.evalIn Map.empty (Core.CGlobal name) |> Eval.andThen shown)
         start in
     match r.first [
-      PartialEval.Done t -> Ok t;
-      PartialEval.GaveUp reason -> Err "I could not compute the value: I gave up {PartialEval.gaveUpText reason}.";
-      PartialEval.Crashed message -> Err "Computing the value fails: {message}"
+      PartialEval.Done t -> k (Ok t);
+      PartialEval.GaveUp (Eval.Foreign called) -> computedOnHost lowered compiled (gaveUp (Eval.Foreign called)) k;
+      PartialEval.GaveUp reason -> k (gaveUp reason);
+      PartialEval.Crashed message -> k (Err "Computing the value fails: {message}")
     ];
+
+  private gaveUp reason = Err "I could not compute the value: I gave up {PartialEval.gaveUpText reason}.";
+
+  private compiledEvalName = "forgCompiledEval";
+
+  private computedOnHost program::Core.Program compiled::Core.CExpr unable k =
+    let extra = ({ globalName = compiledEvalName, globalExpr = Core.CLam 0 compiled } :: Core.Global) in
+    let assembly = CilCodegen.compileCounted (Strictness.annotate { program | globals = program.globals ++ [extra] }) in
+    Loader.run assembly compiledEvalName "" Extend.languageLimit (answer ->
+      match answer [
+        Nothing -> k unable;
+        Just (Ok text) ->
+          k
+            (match Encoded.value text [
+              Eval.VStr found -> Ok found;
+              _ -> Err "Computing the value fails: its text could not be read back."
+            ]);
+        Just (Err message) ->
+          if String.startsWith "gave up: " message then
+            k (Err "I could not compute the value: I gave up {String.slice 9 1000000 message}.")
+          else k (Err "Computing the value fails: {message}")
+      ]);
 
   private linesOfEvents events::String = if events == "" then [] else String.split "\n" events;
 
