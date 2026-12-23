@@ -10,7 +10,7 @@ WasmRuntime = module where [
     (Util.sortBy (x::Util.Pair<String, Int> y::Util.Pair<String, Int> -> compare x.first y.first < 0) builtinArity)
     ++ List.map (n::String -> typedDecl ("action:" ++ n) ("action:" ++ n) tImpl) actionNames;
 
-  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute"];
+  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend"];
 
   action name::String = fnIndex ("action:" ++ name);
 
@@ -116,6 +116,7 @@ WasmRuntime = module where [
 
   pageArity = [
     Util.pair "Dom.app" 3,
+    Util.pair "Dom.appWith" 4,
     Util.pair "Dom.render" 1,
     Util.pair "Dom.query" 3,
     Util.pair "Node.setAttribute" 4,
@@ -361,6 +362,8 @@ WasmRuntime = module where [
     fnDecl "domFindAttr" "dom.findAttr" [a, a] [a],
     fnDecl "domRender" "dom.render" [(refOf tEnv), a] [],
     fnDecl "domKeyOf" "dom.keyOf" [a] [a],
+    fnDecl "domPush" "dom.push" [a, a] [],
+    typedDecl "domSendImpl" "dom.send" tImpl,
     fnDecl "domSameKey" "dom.sameKey" [a, a] [I32],
     typedDecl "domEventT" "dom.eventT" tThunkCode,
     fnDecl "domStep" "step" [externref] [],
@@ -632,7 +635,8 @@ WasmRuntime = module where [
     Util.pair "exit" "Process.exit", Util.pair "readText" "File.readText", Util.pair "readBytes" "File.readBytes",
     Util.pair "writeText" "File.writeText", Util.pair "refNew" "Ref.new", Util.pair "refRead" "Ref.read",
     Util.pair "refWrite" "Ref.write", Util.pair "refModify" "Ref.modify", Util.pair "lines" "Console.lines",
-    Util.pair "domApp" "Dom.app", Util.pair "domQuery" "Dom.query", Util.pair "nodeSetAttribute" "Node.setAttribute"
+    Util.pair "domApp" "Dom.app", Util.pair "domQuery" "Dom.query", Util.pair "nodeSetAttribute" "Node.setAttribute",
+    Util.pair "domAppWith" "Dom.appWith", Util.pair "domSend" "send"
   ];
 
   private actionCode name::String =

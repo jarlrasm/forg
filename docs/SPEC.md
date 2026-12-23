@@ -1010,6 +1010,7 @@ main world::World =
 | Built-in | Type |
 |---|---|
 | `Dom.app` | `String -> (List<msg> -> App<msg>) -> World -> World` |
+| `Dom.appWith` | `String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World` |
 | `Dom.render` | `List<Html<msg>> -> App<msg>` |
 | `Dom.query` | `String -> (Maybe<Node> -> World -> World) -> World -> World` |
 | `Node.setAttribute` | `Node -> String -> String -> World -> World` |
@@ -1026,7 +1027,23 @@ main world::World =
 | `Html.onCheck` | `(Bool -> msg) -> Attr<msg>`, given whether a checkbox is checked (`change`) |
 | `Html.key` | `String -> Attr<msg>`: the element keeps its DOM node when its place among its siblings changes |
 
-The handlers after `Html.onInput` and `Html.key` only exist in `forgc` (see "The browser target in forgc" in §15).
+**Effects from messages.** `Dom.appWith "#root" app effects` is `Dom.app` with an effect for every message:
+`effects msg send` runs as a call of its own each time a message comes, and `send m` puts a new message `m` on the
+page's message list, which runs `effects` for it too. So a click can load data and show it when it comes:
+
+```
+effects msg send = match msg [
+  Load -> Fetch.text "/data" (r -> send (Loaded r));
+  _ -> (w -> w)
+];
+
+main world::World = Dom.appWith "#root" app effects world;
+```
+
+`view` and `update` stay pure. In `simulate` the effects run in the simulated World, so their events are in the
+list, and a message they send comes before the next scripted action.
+
+The handlers after `Html.onInput`, `Html.key` and `Dom.appWith` only exist in `forgc` (see "The browser target in forgc" in §15).
 
 `List.scan f start xs` (core) is `start` followed by each step of `List.foldl`, lazily, so it works on endless lists.
 
@@ -2314,6 +2331,12 @@ browser support described above.
   one to the first with the page function `place`, which only moves a node that is not already right before the
   next one. Without keys this is the same as comparing by position. `tests/pages/keyed.forg` adds at the front,
   reverses and drops, and `harness.mjs` prints how many nodes were moved.
+- **`Dom.appWith`:** The app state has a sixth slot with the effects function (`Dom.app` leaves it empty).
+  `dom.push` appends a message to the log, and when there are effects it starts `effects msg send` as a call of its
+  own. `send` is a partial application of the internal builtin `dom.send` to the app; its action pushes the message
+  and asks the page to step, and a handler's message goes through the same push in `dispatch`. After a handler the
+  glue ticks the loop, so the effects run. `tests/pages/effects.forg` loads after a sleep, and `harness.mjs` has the
+  action `wait <ms>` to show the page after a sent message.
 - **No JSPI:** In a page, `_start` only sets the loop up (`pageSetup`). The page then calls the export `forg_tick`:
   it wakes the sleeping nodes whose time has come (`wakeDue`), runs nodes until the loop is idle (`drive`), and
   returns the next deadline in nanoseconds, or -1 when `main` is done. The page calls it again with `setTimeout`.

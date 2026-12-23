@@ -38,6 +38,8 @@ WasmDom = module where [
   private render = fnIndex "domRender";
   private keyOf = fnIndex "domKeyOf";
   private sameKey = fnIndex "domSameKey";
+  private push = fnIndex "domPush";
+  private sendImpl = fnIndex "domSendImpl";
   private eventT = fnIndex "domEventT";
   private step = fnIndex "domStep";
   private dispatch = fnIndex "domDispatch";
@@ -200,16 +202,23 @@ WasmDom = module where [
         If (Result a) (local 4 (fieldOf 1)) (local 4 (fieldOf 1) ++ local 4 tagOf ++ [I32Const 3, I32Eq,
           If (Result a) [I32Const valueBuf, I32Load8U 0, I32Const 116, I32Eq, RefI31] [I32Const valueBuf, L 2, Call memToStr],
           Call apply]),
-        S 5]
-      ++ local 3 (slot 4) ++ smallInt ++ [S 6] ++ local 3 (slot 3) ++ [RefCast (Idx tEnv), S 7,
-        L 6, L 7, ArrayLen, I32Eq,
+        S 5, L 3, L 5, Call push]),
+
+    def push [env, I32, env, env] (
+      [L 0, RefCast (Idx tEnv), S 2]
+      ++ local 2 (slot 4) ++ smallInt ++ [S 3] ++ local 2 (slot 3) ++ [RefCast (Idx tEnv), S 4,
+        L 3, L 4, ArrayLen, I32Eq,
         If NoResult [
-          L 7, ArrayLen, I32Const 2, I32Mul, ArrayNewDefault tEnv, S 8,
-          L 8, I32Const 0, L 7, I32Const 0, L 6, ArrayCopy tEnv tEnv,
-          L 8, S 7, L 3, I32Const 3, L 7, ArraySet tEnv
+          L 4, ArrayLen, I32Const 2, I32Mul, ArrayNewDefault tEnv, S 5,
+          L 5, I32Const 0, L 4, I32Const 0, L 3, ArrayCopy tEnv tEnv,
+          L 5, S 4, L 2, I32Const 3, L 4, ArraySet tEnv
         ] [],
-        L 7, L 6, L 5, ArraySet tEnv,
-        L 3, I32Const 4, L 6, I32Const 1, I32Add, RefI31, ArraySet tEnv]),
+        L 4, L 3, L 1, ArraySet tEnv,
+        L 2, I32Const 4, L 3, I32Const 1, I32Add, RefI31, ArraySet tEnv]
+      ++ local 2 (slot 5) ++ [RefIsNull, If NoResult [Return] []]
+      ++ local 2 (slot 5) ++ [L 1, Call apply,
+        RefFunc WasmRuntime.builtinStep, RefFunc sendImpl, I32Const 3, L 2, ArrayNewFixed tEnv 1, StructNew WasmLib.tPartial, Call WasmRuntime.env1, StructNew WasmLib.tClosure,
+        Call apply, Call WasmRuntime.freshWorld, Call apply, Call WasmRuntime.startCall, Drop]),
 
     def unwind [] [GlobalGet stepBase, Call evalReset]
   ] ++ builtins;
@@ -246,6 +255,15 @@ WasmDom = module where [
         If NoResult ([L 13] ++ oldChild 14 ++ slot 0 ++ [Call keyOf, Call sameKey, If NoResult [L 14, I32Const 1, I32Add, S 15] []]) [],
         L 14, I32Const 1, I32Add, S 14])];
 
+  private startApp name::String effects::List<Instr> =
+    [I32Const strBuf] ++ staged (arg 0) [I32Const strBuf]
+      ++ [Call query, AnyConvertExtern, S 1, L 1, RefIsNull,
+        If NoResult (strI "{name}: nothing on the page matches " ++ arg 0 ++ [Call strOf, Call concat2, Call panic, Unreachable]) [],
+        L 1, RefNull Any, RefNull Any, I32Const 8, ArrayNewDefault tEnv, I32Const 0, RefI31] ++ effects ++ [ArrayNewFixed tEnv 6, S 2]
+      ++ arg 1 ++ [RefFunc eventT, L 2, I32Const 0, RefI31, ArrayNewFixed tEnv 2, Call mkThunk, Call apply, Call force]
+      ++ fieldOf 0 ++ [S 3, L 2, I32Const 2, L 3, ArraySet tEnv, L 2, ExternConvertAny, Call start]
+      ++ none;
+
   private mk tag::Int name::String fields::List<List<Instr>> =
     [I32Const tag] ++ nameI name ++ Util.concatMap (f -> f) fields ++ [ArrayNewFixed tEnv (List.length fields), Call mkData];
 
@@ -268,14 +286,11 @@ WasmDom = module where [
     builtin "Html.key" [] (mk keyTag "Key" [arg 0]),
     builtin "Dom.render" [] (mk 0 "App" [arg 0]),
     builtin "Dom.app" [] (doCall 2 "domApp"),
-    def (WasmRuntime.action "domApp") [a, env, a] (
-      [I32Const strBuf] ++ staged (arg 0) [I32Const strBuf]
-      ++ [Call query, AnyConvertExtern, S 1, L 1, RefIsNull,
-        If NoResult (strI "Dom.app: nothing on the page matches " ++ arg 0 ++ [Call strOf, Call concat2, Call panic, Unreachable]) [],
-        L 1, RefNull Any, RefNull Any, I32Const 8, ArrayNewDefault tEnv, I32Const 0, RefI31, ArrayNewFixed tEnv 5, S 2]
-      ++ arg 1 ++ [RefFunc eventT, L 2, I32Const 0, RefI31, ArrayNewFixed tEnv 2, Call mkThunk, Call apply, Call force]
-      ++ fieldOf 0 ++ [S 3, L 2, I32Const 2, L 3, ArraySet tEnv, L 2, ExternConvertAny, Call start]
-      ++ none),
+    def (WasmRuntime.action "domApp") [a, env, a] (startApp "Dom.app" [RefNull Any]),
+    builtin "Dom.appWith" [] (doCall 3 "domAppWith"),
+    def (WasmRuntime.action "domAppWith") [a, env, a] (startApp "Dom.appWith" (arg 2)),
+    def sendImpl [] (doCall 2 "domSend"),
+    def (WasmRuntime.action "domSend") [] (arg 0 ++ arg 1 ++ [Call push] ++ arg 0 ++ [ExternConvertAny, Call start] ++ none),
     builtin "Dom.query" [] (withCall 2 1 "domQuery"),
     def (WasmRuntime.action "domQuery") [a] (
       [I32Const strBuf] ++ staged (arg 0) [I32Const strBuf]
@@ -290,7 +305,7 @@ WasmDom = module where [
   ] ++ List.map (e -> builtin ("Html." ++ e) [] (mk 0 "Element" [strI e, arg 0, arg 1])) htmlElements;
 
   pageRunner wasmFile::String specs::List<String> =
-    "const specs = [{String.join "," specs}];\nlet exports;\nlet ex;\nconst PENDING = \{ pending: true };\nclass Exit extends Error \{ constructor(code) \{ super(`exit $\{code}`); this.code = code; } }\n\nconst bytes = (p, n) => new Uint8Array(exports.memory.buffer, p, n);\nconst str = (p, n) => decoder.decode(bytes(p, n));\n\nconst lines = \{ 1: '', 2: '' };\nfunction fdWrite(fd, iovs, count, written) \{\n  const view = new DataView(exports.memory.buffer);\n  let total = 0;\n  for (let i = 0; i < count; i++) \{\n    const p = view.getUint32(iovs + 8 * i, true), n = view.getUint32(iovs + 8 * i + 4, true);\n    lines[fd] = (lines[fd] ?? '') + str(p, n);\n    total += n;\n  }\n  let nl;\n  while ((nl = lines[fd].indexOf('\\n')) >= 0) \{\n    (fd === 2 ? console.error : console.log)(lines[fd].slice(0, nl));\n    lines[fd] = lines[fd].slice(nl + 1);\n  }\n  view.setUint32(written, total, true);\n  return 0;\n}\nconst nanos = () => BigInt(Math.round(performance.now() * 1e6));\nconst wasi = \{\n  fd_write: fdWrite,\n  fd_read: (fd, iovs, count, read) => \{ new DataView(exports.memory.buffer).setUint32(read, 0, true); return 0; },\n  path_open: () => 44,\n  fd_close: () => 0,\n  path_create_directory: () => 76,\n  fd_prestat_get: () => 8,\n  fd_prestat_dir_name: () => 8,\n  poll_oneoff: () => \{ throw new Error('A page cannot wait for input.'); },\n  clock_time_get: (id, precision, out) => \{ new DataView(exports.memory.buffer).setBigUint64(out, nanos(), true); return 0; },\n  proc_exit: (code) => \{ throw new Exit(code); },\n  args_sizes_get: (count, size) => \{\n    const view = new DataView(exports.memory.buffer);\n    view.setUint32(count, 0, true);\n    view.setUint32(size, 0, true);\n    return 0;\n  },\n  args_get: () => 0,\n  fd_readdir: () => 52,\n};\n\nconst domEvent = (ev) => ev === 'check' ? 'change' : ev;\nconst payload = (ev, e) =>\n  ev === 'input' || ev === 'change' ? String(e.target.value ?? '')\n  : ev === 'check' ? String(Boolean(e.target.checked))\n  : ev === 'keydown' ? String(e.key ?? '')\n  : '';\nlet current = null;\nconst dom = \{\n  query: (p, n) => document.querySelector(str(p, n)),\n  create: (p, n) => document.createElement(str(p, n)),\n  text: (p, n) => document.createTextNode(str(p, n)),\n  setAttr: (node, p, n, q, m) => \{\n    const name = str(p, n), v = str(q, m);\n    if (name === 'value' || name === 'checked') node[name] = name === 'checked' ? v !== 'false' : v;\n    node.setAttribute(name, v);\n  },\n  removeAttr: (node, p, n) => node.removeAttribute(str(p, n)),\n  setText: (node, p, n) => \{ node.data = str(p, n); },\n  append: (parent, child) => parent.appendChild(child),\n  replace: (old, node) => old.replaceWith(node),\n  remove: (node) => node.remove(),\n  place: (parent, node, before) => \{ if (node.parentNode !== parent || node.nextSibling !== before) parent.insertBefore(node, before); },\n  listen: (node, p, n, handler) => \{\n    const ev = str(p, n);\n    node.__forg ??= \{};\n    if (!node.__forg[ev]) node.addEventListener(domEvent(ev), (e) => fire(node, ev, e));\n    node.__forg[ev] = \{ app: current, handler };\n  },\n  unlisten: (node, p, n) => \{ if (node.__forg) node.__forg[str(p, n)] = null; },\n  mount: (root, node) => root.replaceChildren(node),\n  start: (app) => queueMicrotask(() => step(app)),\n  pending: () => \{ throw PENDING; },\n};\n\nfunction report(e) \{\n  if (!(e instanceof Exit)) console.error(e);\n}\nconst stop = (e) => \{ report(e); finished(); };\nconst tick = () => ex.forg_tick();\n" ++ WasmHost.hostCode ++ "\n\nfunction step(app) \{\n  current = app;\n  try \{ exports.step(app); }\n  catch (e) \{ if (e !== PENDING) report(e); }\n  finally \{ exports.unwind(); current = null; }\n}\n\nconst queue = [];\nlet busy = false;\nfunction fire(node, ev, e) \{\n  const h = node.__forg && node.__forg[ev];\n  if (!h) return;\n  if (ev === 'submit') e.preventDefault?.();\n  queue.push([h, payload(ev, e)]);\n  if (busy) return;\n  busy = true;\n  try \{\n    while (queue.length) \{\n      const [\{ app, handler }, text] = queue.shift();\n      const \{ written } = encoder.encodeInto(text, bytes(131072, 65536));\n      try \{ exports.dispatch(app, handler, written); } catch (err) \{ report(err); continue; }\n      step(app);\n    }\n  } finally \{ busy = false; }\n}\n\nconst url = new URL('./{wasmFile}', import.meta.url);\nconst code = url.protocol === 'file:'\n  ? await (await import('node:fs/promises')).readFile(url)\n  : await (await fetch(url)).arrayBuffer();\nconst \{ instance } = await WebAssembly.instantiate(code, \{ wasi_snapshot_preview1: wasi, dom, forg: \{ call, panic: hostPanic } });\nexports = ex = instance.exports;\nawait new Promise((done) => \{\n  finished = done;\n  try \{ ex._start(); } catch (e) \{ stop(e); return; }\n  kick();\n});\n";
+    "const specs = [{String.join "," specs}];\nlet exports;\nlet ex;\nconst PENDING = \{ pending: true };\nclass Exit extends Error \{ constructor(code) \{ super(`exit $\{code}`); this.code = code; } }\n\nconst bytes = (p, n) => new Uint8Array(exports.memory.buffer, p, n);\nconst str = (p, n) => decoder.decode(bytes(p, n));\n\nconst lines = \{ 1: '', 2: '' };\nfunction fdWrite(fd, iovs, count, written) \{\n  const view = new DataView(exports.memory.buffer);\n  let total = 0;\n  for (let i = 0; i < count; i++) \{\n    const p = view.getUint32(iovs + 8 * i, true), n = view.getUint32(iovs + 8 * i + 4, true);\n    lines[fd] = (lines[fd] ?? '') + str(p, n);\n    total += n;\n  }\n  let nl;\n  while ((nl = lines[fd].indexOf('\\n')) >= 0) \{\n    (fd === 2 ? console.error : console.log)(lines[fd].slice(0, nl));\n    lines[fd] = lines[fd].slice(nl + 1);\n  }\n  view.setUint32(written, total, true);\n  return 0;\n}\nconst nanos = () => BigInt(Math.round(performance.now() * 1e6));\nconst wasi = \{\n  fd_write: fdWrite,\n  fd_read: (fd, iovs, count, read) => \{ new DataView(exports.memory.buffer).setUint32(read, 0, true); return 0; },\n  path_open: () => 44,\n  fd_close: () => 0,\n  path_create_directory: () => 76,\n  fd_prestat_get: () => 8,\n  fd_prestat_dir_name: () => 8,\n  poll_oneoff: () => \{ throw new Error('A page cannot wait for input.'); },\n  clock_time_get: (id, precision, out) => \{ new DataView(exports.memory.buffer).setBigUint64(out, nanos(), true); return 0; },\n  proc_exit: (code) => \{ throw new Exit(code); },\n  args_sizes_get: (count, size) => \{\n    const view = new DataView(exports.memory.buffer);\n    view.setUint32(count, 0, true);\n    view.setUint32(size, 0, true);\n    return 0;\n  },\n  args_get: () => 0,\n  fd_readdir: () => 52,\n};\n\nconst domEvent = (ev) => ev === 'check' ? 'change' : ev;\nconst payload = (ev, e) =>\n  ev === 'input' || ev === 'change' ? String(e.target.value ?? '')\n  : ev === 'check' ? String(Boolean(e.target.checked))\n  : ev === 'keydown' ? String(e.key ?? '')\n  : '';\nlet current = null;\nconst dom = \{\n  query: (p, n) => document.querySelector(str(p, n)),\n  create: (p, n) => document.createElement(str(p, n)),\n  text: (p, n) => document.createTextNode(str(p, n)),\n  setAttr: (node, p, n, q, m) => \{\n    const name = str(p, n), v = str(q, m);\n    if (name === 'value' || name === 'checked') node[name] = name === 'checked' ? v !== 'false' : v;\n    node.setAttribute(name, v);\n  },\n  removeAttr: (node, p, n) => node.removeAttribute(str(p, n)),\n  setText: (node, p, n) => \{ node.data = str(p, n); },\n  append: (parent, child) => parent.appendChild(child),\n  replace: (old, node) => old.replaceWith(node),\n  remove: (node) => node.remove(),\n  place: (parent, node, before) => \{ if (node.parentNode !== parent || node.nextSibling !== before) parent.insertBefore(node, before); },\n  listen: (node, p, n, handler) => \{\n    const ev = str(p, n);\n    node.__forg ??= \{};\n    if (!node.__forg[ev]) node.addEventListener(domEvent(ev), (e) => fire(node, ev, e));\n    node.__forg[ev] = \{ app: current, handler };\n  },\n  unlisten: (node, p, n) => \{ if (node.__forg) node.__forg[str(p, n)] = null; },\n  mount: (root, node) => root.replaceChildren(node),\n  start: (app) => queueMicrotask(() => step(app)),\n  pending: () => \{ throw PENDING; },\n};\n\nfunction report(e) \{\n  if (!(e instanceof Exit)) console.error(e);\n}\nconst stop = (e) => \{ report(e); finished(); };\nconst tick = () => ex.forg_tick();\n" ++ WasmHost.hostCode ++ "\n\nfunction step(app) \{\n  current = app;\n  try \{ exports.step(app); }\n  catch (e) \{ if (e !== PENDING) report(e); }\n  finally \{ exports.unwind(); current = null; }\n}\n\nconst queue = [];\nlet busy = false;\nfunction fire(node, ev, e) \{\n  const h = node.__forg && node.__forg[ev];\n  if (!h) return;\n  if (ev === 'submit') e.preventDefault?.();\n  queue.push([h, payload(ev, e)]);\n  if (busy) return;\n  busy = true;\n  try \{\n    while (queue.length) \{\n      const [\{ app, handler }, text] = queue.shift();\n      const \{ written } = encoder.encodeInto(text, bytes(131072, 65536));\n      try \{ exports.dispatch(app, handler, written); } catch (err) \{ report(err); continue; }\n      step(app);\n      kick();\n    }\n  } finally \{ busy = false; }\n}\n\nconst url = new URL('./{wasmFile}', import.meta.url);\nconst code = url.protocol === 'file:'\n  ? await (await import('node:fs/promises')).readFile(url)\n  : await (await fetch(url)).arrayBuffer();\nconst \{ instance } = await WebAssembly.instantiate(code, \{ wasi_snapshot_preview1: wasi, dom, forg: \{ call, panic: hostPanic } });\nexports = ex = instance.exports;\nawait new Promise((done) => \{\n  finished = done;\n  try \{ ex._start(); } catch (e) \{ stop(e); return; }\n  kick();\n});\n";
 
   indexPage name::String script::String =
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{name}</title>\n</head>\n<body>\n<div id=\"root\"></div>\n<script type=\"module\" src=\"./{script}\"></script>\n</body>\n</html>\n";

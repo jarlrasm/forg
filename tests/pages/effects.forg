@@ -1,0 +1,40 @@
+Effects = module where [
+  Msg = type | Load | Loaded String | Clear;
+  State = type status::String, loads::Int;
+
+  view state::State =
+    Html.div [] [
+      Html.button [Html.id "load", Html.onClick Load] [Html.text "load"],
+      Html.button [Html.id "clear", Html.onClick Clear] [Html.text "clear"],
+      Html.p [] [Html.text "{state.status} ({state.loads})"]
+    ];
+
+  update msg::Msg state::State =
+    match msg [
+      Load -> { state | status = "loading", loads = state.loads + 1 };
+      Loaded d -> { state | status = "got {d}" };
+      Clear -> { state | status = "" }
+    ];
+
+  effects msg::Msg send =
+    match msg [
+      Load -> Console.print "loading" wait Time.sleep 30 wait send (Loaded "data");
+      Loaded d -> Console.print "loaded {d}";
+      Clear -> (w -> w)
+    ];
+
+  start = { status = "", loads = 0 };
+
+  app msgs::List<Msg> = Dom.render (List.scan update start msgs |> List.map view);
+
+  main world::World = Dom.appWith "#root" app effects world;
+
+  test "a sent message comes before the next action" =
+    simulate ["click #load", "click #clear"] (Dom.appWith "#root" app effects)
+      == [Render "<div><button id=\"load\">load</button><button id=\"clear\">clear</button><p> (0)</p></div>",
+          Print "loading", Barrier, Sleep 30, Barrier,
+          Render "<div><button id=\"load\">load</button><button id=\"clear\">clear</button><p>loading (1)</p></div>",
+          Print "loaded data",
+          Render "<div><button id=\"load\">load</button><button id=\"clear\">clear</button><p>got data (1)</p></div>",
+          Render "<div><button id=\"load\">load</button><button id=\"clear\">clear</button><p> (1)</p></div>"]
+]
