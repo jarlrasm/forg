@@ -202,6 +202,7 @@ compile-time tests with `Http.simulate`:
 | `Http.Secure` | `Secure.headers` adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Cross-Origin-Opener-Policy`, unless the handler set them |
 | `Http.Log` | `Log.requests` prints `GET /path 200` for each request |
 | `Http.RequestId` | `RequestId.use (id -> handler)` keeps an incoming `X-Request-Id` (1 to 128 visible ASCII characters) or makes one with `Http.randomToken`, passes it on as a typed argument and sets it on the response |
+| `Http.Errors` | `Errors.pages page next` replaces the body of a 4xx or 5xx response that is empty or plain text with `page status` (a `Maybe<Response>`), and keeps the status and the headers other than `Content-Type` and `Content-Length`. JSON and other bodies are left alone |
 | `Http.Cookies` | `Cookies.get name req`, `Cookies.set name value resp` (`Path=/; HttpOnly; SameSite=Lax`), `Cookies.setWith` and `Cookies.clear` |
 | `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403. `Auth.jwt checks keys` is a `verify` for `Auth.bearer` that checks a JWT with `lib/Jwt.forg` against the clock (`Time.now`) and passes on its `Jwt.Claims` |
 | `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
@@ -443,7 +444,7 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 
 | Feature | Layer | Module / field | Note |
 |---|---|---|---|
-| CORS, security headers, request id, error pages | 1 | `Http.Cors`, `Http.Secure` | pure forg |
+| CORS, security headers, request id, error pages | 1 | `Http.Cors`, `Http.Secure`, `Http.RequestId`, `Http.Errors` | pure forg |
 | Logging and access log | 1 | `Http.Log` | structured logging is a separate module (`Log`) |
 | Bearer/JWT, API keys, Basic | 1 | `Http.Auth`, `Jwt` | signatures through `Crypto` |
 | Cookies and sessions | 1 | `Http.Cookies`, `Http.Sessions` | storage via `Ref` or external storage |
