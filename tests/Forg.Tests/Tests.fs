@@ -1088,23 +1088,76 @@ let private runIn (cwd: string) (exe: string) (args: string list) (stdin: string
 
 let private forgcSource = "compiler/Forgc.forg"
 
+let private keptRoot = Path.Combine(workRoot, "kept")
+
+let private keptFor = TimeSpan.FromDays 7.0
+
+let private removeOldKept () =
+    if Directory.Exists keptRoot then
+        for folder in Directory.GetDirectories keptRoot do
+            if DateTime.UtcNow - Directory.GetLastWriteTimeUtc folder > keptFor then
+                try
+                    Directory.Delete(folder, true)
+                with
+                | :? IOException
+                | :? UnauthorizedAccessException -> ()
+
+let private compilerFingerprint =
+    lazy
+        (let compilers =
+            Directory.GetFiles(AppContext.BaseDirectory, "*.dll")
+            |> Array.filter (fun f -> (Path.GetFileName f).StartsWith("forg", StringComparison.OrdinalIgnoreCase))
+
+         let sources =
+             [ "compiler"; "lib" ] |> List.collect (fun d -> Directory.GetFiles(d, "*", SearchOption.AllDirectories) |> List.ofArray)
+
+         use hash = Security.Cryptography.IncrementalHash.CreateHash Security.Cryptography.HashAlgorithmName.SHA256
+
+         for file in Seq.sort (Seq.append compilers sources) do
+             hash.AppendData(Text.Encoding.UTF8.GetBytes(Path.GetFileName file))
+             hash.AppendData(File.ReadAllBytes file)
+
+         Convert.ToHexString(hash.GetHashAndReset()).Substring(0, 24))
+
+let private keptBuild (name: string) (build: string -> unit) =
+    removeOldKept ()
+    let folder = Path.Combine(keptRoot, name + "-" + compilerFingerprint.Force())
+
+    if not (Directory.Exists folder) then
+        let fresh = workDir name
+        build fresh
+        Directory.CreateDirectory keptRoot |> ignore
+
+        try
+            Directory.Move(fresh, folder)
+        with :? IOException ->
+            ()
+
+    Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow)
+    folder
+
 let private forgcDll =
     lazy
-        (let source = File.ReadAllText forgcSource
-         let out = Path.Combine(workDir "forgc-dotnet", "bin")
+        (let folder =
+            keptBuild "forgc-dotnet" (fun fresh ->
+                let source = File.ReadAllText forgcSource
 
-         match Driver.build forgcSource source out with
-         | Ok(output, _) -> output
-         | Error ds -> failwithf "forgc did not compile:\n%s" (Driver.renderDiagnostics false forgcSource source ds))
+                match Driver.build forgcSource source (Path.Combine(fresh, "bin")) with
+                | Ok _ -> ()
+                | Error ds -> failwithf "forgc did not compile:\n%s" (Driver.renderDiagnostics false forgcSource source ds))
+
+         Path.Combine(folder, "bin", "Forgc.dll"))
 
 let private runtimeDll = typeof<Forg.Runtime.Thunk>.Assembly.Location
 
 let private forgcWasm =
     lazy
-        (let out = workDir "forgc-wasm"
-         let _, err, code, _ = runIn repoRoot "dotnet" [ forgcDll.Force(); "build"; forgcSource; "-I"; "lib"; "-o"; out; "--target"; "wasm" ] ""
-         if code <> 0 then failwithf "forgc did not build itself for wasm:\n%s" err
-         Path.Combine(out, "Forgc.wasm"))
+        (let folder =
+            keptBuild "forgc-wasm" (fun fresh ->
+                let _, err, code, _ = runIn repoRoot "dotnet" [ forgcDll.Force(); "build"; forgcSource; "-I"; "lib"; "-o"; fresh; "--target"; "wasm" ] ""
+                if code <> 0 then failwithf "forgc did not build itself for wasm:\n%s" err)
+
+         Path.Combine(folder, "Forgc.wasm"))
 
 let private forgcCommand (host: string) =
     match host with
