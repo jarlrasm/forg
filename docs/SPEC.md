@@ -1542,9 +1542,34 @@ forg why <package>                why the package is included, and whether it is
 - A server and a page in one project is not a skeleton yet: `Http` has no binary bodies or static files to send the
   page with, a page cannot call the server, and a project has one `main`.
 
+### 13.10 Installing and updating forg
+forg itself is distributed like a signed package, so the same checks apply to it.
+
+- **Installing:** `curl -sSf https://forg.dev/install.sh | sh` (or download the script and read it first) fetches the
+  latest release, checks its sha256 and its signature with forg's key, and unpacks it to `~/.forg/versions/<version>/`
+  (`forgc`, `lib/` and the runtime). It puts a small launcher in `~/.local/bin/forgc`. Nothing needs root, and nothing
+  outside the user's home folder changes.
+- **Updating:** `forgc upgrade` installs the latest stable release, `forgc upgrade <version>` a given one,
+  `forgc upgrade --list` shows the releases and what changed, and `forgc upgrade --back` goes back to the previous one.
+  Old versions stay in `~/.forg/versions/`.
+- **The release list:** forg's releases are in a signed list in the same format as `releases.forg` (§13.5), so a
+  release cannot get new content, an older list is rejected, and `yanked` or `compromised` releases give a warning.
+- **A version per project:** `forg = "1.4";` in the project file makes the launcher use that version, and fetch it if
+  it is missing. Without it the latest installed version is used.
+- **What is shipped:** `forgc` for .NET (the assembly `forgc` builds of itself, which needs .NET 10) and `Forgc.wasm`
+  (one file for every platform, which needs wasmtime or Node). Both are built reproducibly: compiling `forgc` with
+  the shipped `forgc` gives the same bytes (the bootstrap fixed point), so anyone can check that a release was built
+  from the source it names.
+- **Keys:** releases are signed with the forg project's key. It comes with the installation and is in the
+  `forg-core` trust list (§13.4). Everything else is trusted only through the user's own trust lists.
+- **Open:** where releases are hosted, whether the .NET or the wasm build is the default, and whether `forgc upgrade`
+  replaces itself or leaves the switch to the launcher (§14).
+
 ---
 
 ## 14. Deferred and open questions
+- **Installing forg (§13.10):** where releases are hosted (GitHub Releases is the simplest), whether the .NET or the wasm
+  build is the default, and whether `forgc upgrade` replaces itself or leaves the switch to the launcher.
 - **Trust lists (§13.4):** the depth of includes, whether an included list may distrust keys, and whether there is a
   default list that is on unless the user turns it off. There is deliberately no central list of approved packages.
 - **Packages:** central registry, shared log of releases and restricted World (`World<Console>`). The rest of the
