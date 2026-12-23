@@ -1109,7 +1109,7 @@ let private simulatesAPage (source: string) = source.Contains "simulate" && sour
 
 type ForgcErrors() =
     static member Files =
-        Directory.GetFiles("tests/errors", "*.forg")
+        Array.append (Directory.GetFiles("tests/errors", "*.forg")) (Directory.GetFiles("tests/wit/errors", "*.forg"))
         |> Array.sort
         |> Array.filter (fun f -> not (File.ReadAllText(f).Contains "import js"))
         |> Array.filter (fun f -> not (simulatesAPage (File.ReadAllText f)))

@@ -12,6 +12,8 @@ Forgc = module where [
   import WasmCodegen;
   import Component;
   import WasiP3;
+  import Wit;
+  import WitImports;
   import CilCodegen;
   import DotNet;
   import Metadata;
@@ -398,7 +400,7 @@ Forgc = module where [
 
   private loadProgram o::Options k world::World =
     let loaded = result -> match result [
-      Ok program -> k program;
+      Ok program -> withWit o program k;
       Err p -> report o p.second p.first
     ] in
     match o.library [
@@ -409,6 +411,62 @@ Forgc = module where [
           Err _ -> cannotFind o.file
         ]) world
     ];
+
+  private withWit o::Options loaded::Modules.Loaded k world::World =
+    if WitImports.hasWit loaded.program == False then k loaded world
+    else readWit (WitImports.wanted loaded.program) loaded.sources (sources ->
+      let ready = { loaded | sources = sources } in
+      let prepared = WitImports.prepare (witFiles sources (WitImports.wanted loaded.program)) loaded.program in
+      match prepared.problems [
+        [] -> k { ready | program = prepared.preparedProgram };
+        ds -> report o ready.sources ds
+      ]) world;
+
+  private witKey path::String file::String = "<wit>" ++ path ++ "|" ++ file;
+
+  private readWit paths::List<String> sources::Map<String, String> k world::World =
+    match paths [
+      [] -> k sources world;
+      [path, ...rest] ->
+        if String.endsWith ".wit" path then File.readText path (r ->
+          match r [
+            Ok text -> readWit rest (Map.insert (witKey path path) text sources) k;
+            Err _ -> readWit rest sources k
+          ]) world
+        else File.list path (r ->
+          match r [
+            Ok names -> readWitFiles path (Util.sortBy (a b -> a < b) (List.filter (n -> String.endsWith ".wit" n) names)) sources (more -> readWit rest more k);
+            Err _ -> readWit rest sources k
+          ]) world
+    ];
+
+  private readWitFiles folder::String names::List<String> sources::Map<String, String> k world::World =
+    match names [
+      [] -> k sources world;
+      [n, ...rest] -> File.readText (folder ++ "/" ++ n) (r ->
+        match r [
+          Ok text -> readWitFiles folder rest (Map.insert (witKey folder n) text sources) k;
+          Err _ -> readWitFiles folder rest sources k
+        ]) world
+    ];
+
+  private witFiles sources::Map<String, String> paths::List<String> =
+    List.foldl (path acc ->
+      let texts = List.filter (e::Map.Entry<String, String> -> String.startsWith ("<wit>" ++ path ++ "|") e.key) (Map.toList sources) in
+      if texts == [] then acc else Map.insert path (parsedAll path (List.map (e::Map.Entry<String, String> -> e.value) texts)) acc) Map.empty paths;
+
+  private parsedAll path::String texts::List<String> =
+    List.foldl (text acc -> match acc [
+      WitImports.ReadFailed m -> WitImports.ReadFailed m;
+      WitImports.ReadOk done -> match Wit.parseFile text [
+        Ok parsed -> WitImports.ReadOk (done ++ [parsed]);
+        Err f -> WitImports.ReadFailed "{path}:{f.failLine}: {f.failMessage}"
+      ]
+    ]) (WitImports.ReadOk []) texts;
+
+  witUsage loaded::Modules.Loaded =
+    let paths = WitImports.wanted loaded.program in
+    (WitImports.prepare (witFiles loaded.sources paths) loaded.program).imports;
 
   private runCommand o::Options world::World =
     if o.command == "expand" then File.readText o.file (r ->
@@ -564,13 +622,18 @@ Forgc = module where [
 
   private compileProgram o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check o.target u loaded.program [
-      Ok c ->
-        let optimized = PartialEval.optimize (Extend.compileTime c) (Core.lower c) in
-        match optimized.errors ++ Extend.leftToRun optimized.program [
-          [] -> Compiled (Strictness.annotate optimized.program) optimized.warnings (frameworksFor u c.imports);
-          errors -> Failed (errors ++ optimized.warnings)
-        ];
+      Ok c -> match WitImports.exportsOf loaded.program [
+        Err ds -> Failed ds;
+        Ok _ -> compileChecked c u loaded
+      ];
       Err ds -> Failed (Modules.blamingSyntax loaded.forms ds)
+    ];
+
+  private compileChecked c::Check.Checked u::DotNet.Universe loaded::Modules.Loaded =
+    let optimized = PartialEval.optimize (Extend.compileTime c) (Core.lower c) in
+    match optimized.errors ++ Extend.leftToRun optimized.program [
+      [] -> Compiled (Strictness.annotate optimized.program) optimized.warnings (frameworksFor u c.imports);
+      errors -> Failed (errors ++ optimized.warnings)
     ];
 
   private printWarnings sources::Map<String, String> ds::List<Diagnostic> world::World =

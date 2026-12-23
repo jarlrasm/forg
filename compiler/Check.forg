@@ -1601,7 +1601,7 @@ Check = module where [
 
   private declareImports u::DotNet.Universe decls::List<Ast.Decl> =
     Types.each (d -> match d [
-      Ast.DImport imp -> Types.each (entry::Ast.Entry ->
+      Ast.DImport imp -> if imp.kind == "wit" then witImport imp else Types.each (entry::Ast.Entry ->
           (if imp.kind == "js"
             then report (error "NOT SUPPORTED YET" entry.entryName.span "forgc cannot import from JavaScript yet:" [] Nothing)
               |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown))
@@ -1610,6 +1610,23 @@ Check = module where [
         imp.entries;
       _ -> ret True
     ]) decls;
+
+  private witImport imp::Ast.DotnetImport =
+    state |> Types.andThen (s::St ->
+      if s.target == "dotnet" then
+        report (error "NOT ON THIS TARGET" imp.importSpan "WIT interfaces like {code imp.namespace} cannot be imported on the {code s.target} target:"
+          [text "WIT describes WebAssembly components, so `import wit` only works when compiling for wasm."]
+          (Just "Build with `--target wasm`, or use `import dotnet` for .NET libraries."))
+          |> Types.next (Types.each (entry::Ast.Entry -> setBuiltin entry.entryName.text (Types.mono Types.Unknown)) imp.entries)
+      else Types.each (entry::Ast.Entry ->
+        match entry.entryType [
+          Just te -> Types.setLevel 1
+            |> Types.next (flexible Map.empty te)
+            |> Types.andThen (c::Converted -> Types.setLevel 0 |> Types.next (Types.generalize c.converted))
+            |> Types.andThen (scheme -> setBuiltin entry.entryName.text scheme)
+            |> Types.next (modify (x::St -> { x | imports = Map.insert entry.entryName.text ("wit:" ++ entry.entryName.text) x.imports }));
+          Nothing -> setBuiltin entry.entryName.text (Types.mono Types.Unknown)
+        ]) imp.entries);
 
   private setBuiltin name::String scheme::Scheme =
     modify (x::St -> { x | builtins = Map.insert name scheme x.builtins, builtinOrder = if Map.member name x.builtins then x.builtinOrder else x.builtinOrder ++ [name] });

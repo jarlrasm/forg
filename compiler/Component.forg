@@ -2,19 +2,7 @@ Component = module where [
   import Util;
   import Wasm exposing [ ValType; Instr; BlockType; CompType; Builder; byte; raw; join; all; none; u32; s64; len ];
   import WasmLib exposing [ L; S; whileLoop ];
-
-  WType = type
-    | WBool | WU8 | WU32 | WU64 | WS32 | WS64 | WF64 | WChar | WString
-    | WList WType
-    | WOption WType
-    | WResult (Maybe<WType>) (Maybe<WType>)
-    | WVariant String List<Util.Pair<String, Maybe<WType>>>
-    | WRecord String List<Util.Pair<String, WType>>
-    | WTuple List<WType>
-    | WOwn String
-    | WBorrow String;
-
-  WFunc = type funcName::String, funcParams::List<Util.Pair<String, WType>>, funcResult::Maybe<WType>;
+  import Wit exposing [ WType; WFunc; WBool; WS8; WU8; WS16; WU16; WS32; WU32; WS64; WU64; WF32; WF64; WChar; WString; WList; WTuple; WOption; WResult; WRecord; WVariant; WEnum; WFlags; WOwn; WBorrow ];
 
   Sort = type | CoreFunc | CoreMemory | CoreInstance | CoreModule | Func | TypeSort | Instance | ComponentSort;
 
@@ -107,8 +95,8 @@ Component = module where [
 
   private primCode t::WType =
     match t [
-      WBool -> Just 127; WU8 -> Just 125; WS32 -> Just 122; WU32 -> Just 121; WS64 -> Just 120; WU64 -> Just 119;
-      WF64 -> Just 117; WChar -> Just 116; WString -> Just 115;
+      WBool -> Just 127; WS8 -> Just 126; WU8 -> Just 125; WS16 -> Just 124; WU16 -> Just 123; WS32 -> Just 122; WU32 -> Just 121;
+      WS64 -> Just 120; WU64 -> Just 119; WF32 -> Just 118; WF64 -> Just 117; WChar -> Just 116; WString -> Just 115;
       _ -> Nothing
     ];
 
@@ -159,7 +147,7 @@ Component = module where [
       ]
     ];
 
-  private namedOf ty::WType = match ty [ WVariant n _ -> Just n; WRecord n _ -> Just n; _ -> Nothing ];
+  private namedOf ty::WType = match ty [ WVariant n _ -> Just n; WRecord n _ -> Just n; WEnum n _ -> Just n; WFlags n _ -> Just n; _ -> Nothing ];
 
   private valsIn tys::List<WType> t::InstanceType =
     match tys [
@@ -199,6 +187,8 @@ Component = module where [
           InVals t3 badV -> defined (all [byte 106, optionalBytes okV, optionalBytes badV]) t3
         ]
       ];
+      WEnum _ cs -> defined (all [byte 109, vec (List.map name cs)]) t;
+      WFlags _ fs -> defined (all [byte 110, vec (List.map name fs)]) t;
       WOwn r -> defined (join (byte 105) (u32 (Util.withDefault 0 (Map.get r t.instanceResources)))) t;
       WBorrow r -> defined (join (byte 104) (u32 (Util.withDefault 0 (Map.get r t.instanceResources)))) t;
       _ -> InVal t (Prim 0)
