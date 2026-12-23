@@ -12,8 +12,8 @@ let private updateGolden = Environment.GetEnvironmentVariable "FORG_UPDATE_GOLDE
 
 let private repoRoot =
     let rec up (dir: DirectoryInfo) =
-        if File.Exists(Path.Combine(dir.FullName, "Forg.sln")) then dir.FullName
-        elif isNull dir.Parent then failwith "Cannot find the repository root (Forg.sln)"
+        if File.Exists(Path.Combine(dir.FullName, "docs", "SPEC.md")) then dir.FullName
+        elif isNull dir.Parent then failwith "Cannot find the repository root (docs/SPEC.md)"
         else up dir.Parent
 
     up (DirectoryInfo AppContext.BaseDirectory)
