@@ -1259,6 +1259,53 @@ type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
                 Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
                 Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
 
+type ForgcServers() =
+    let build (work: string) (args: string list) =
+        let out = workDir work
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; relative httpServerSource; "-I"; "lib"; "-o"; out ] @ args)).Value
+        Assert.True((code = 0), err)
+        out
+
+    [<Fact>]
+    member _.``lib/Http built by forgc serves real requests on ASP.NET Core``() =
+        let out = build "forgc-http-server" [ "--runtime"; runtimeDll ]
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+
+        exerciseHttpServer (fun () ->
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add dll
+            psi)
+
+    [<Fact>]
+    member _.``lib/Http built by forgc serves the same requests on Node``() =
+        let out = build "forgc-http-server-node" [ "--target"; "wasm"; "--host"; "node" ]
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            exerciseHttpServer (fun () ->
+                let psi = ProcessStartInfo(node)
+                psi.ArgumentList.Add "--no-warnings"
+                psi.ArgumentList.Add(Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne)
+                psi)
+
+    [<Fact>]
+    member _.``JavaScript imports built by forgc print the golden output on Node``() =
+        // arrange
+        let out = workDir "forgc-jsimport"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/node/jsimport.forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            // act
+            let output, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+
+            // assert
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
+
 let private syntaxFiles (folder: string) =
     Directory.GetFiles(folder, "*.forg")
     |> Array.sort

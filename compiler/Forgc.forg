@@ -11,6 +11,7 @@ Forgc = module where [
   import Strictness;
   import WasmCodegen;
   import WasmDom;
+  import WasmHost;
   import CilCodegen;
   import DotNet;
   import Metadata;
@@ -568,24 +569,27 @@ Forgc = module where [
       ]);
 
   private emitWasm o::Options loaded::Modules.Loaded program::Core.Program =
-        match WasmCodegen.compileWith (Util.contains "--dump-graph" o.flags) program [
-          WasmCodegen.Compiled bytes ->
+        let onNode = o.host == Just "node" in
+        let dumpGraph = Util.contains "--dump-graph" o.flags in
+        match (if onNode then WasmCodegen.compileNode dumpGraph program else WasmCodegen.compileWith dumpGraph program) [
+          WasmCodegen.Compiled bytes specs ->
             let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+            let wasmFile = program.programName ++ ".wasm" in
             File.createFolder o.outDir wait File.writeBytes wasm bytes
-              wait File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (WasmCodegen.nodeRunner (program.programName ++ ".wasm"))
+              wait File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (if onNode then WasmHost.nodeRunner wasmFile specs else WasmCodegen.nodeRunner wasmFile)
               wait Console.print "Built {wasm}";
           WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
-            (Just "Build it for .NET instead (without `--target wasm`).")]
+            (Just (if String.contains "--host node" message then "Add `--host node` to the command, so the program runs on Node." else "Build it for .NET instead (without `--target wasm`)."))]
         ];
 
   private emitPage o::Options loaded::Modules.Loaded program::Core.Program =
     match WasmCodegen.compilePage (Util.contains "--dump-graph" o.flags) program [
-      WasmCodegen.Compiled bytes ->
+      WasmCodegen.Compiled bytes specs ->
         let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
         let script = program.programName ++ ".mjs" in
         File.createFolder o.outDir wait File.writeBytes wasm bytes
-          wait File.writeText (o.outDir ++ "/" ++ script) (WasmDom.pageRunner (program.programName ++ ".wasm"))
+          wait File.writeText (o.outDir ++ "/" ++ script) (WasmDom.pageRunner (program.programName ++ ".wasm") specs)
           wait File.writeText (o.outDir ++ "/index.html") (WasmDom.indexPage program.programName script)
           wait Console.print "Built {wasm}";
       WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))

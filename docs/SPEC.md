@@ -1940,8 +1940,7 @@ Still different from §9.7 and §9.2:
     (`Ast.exprId`), which `compiler/Number.forg` gives every expression before type checking.
   - `forg types <file>` and `forgc types <file>` print the type of each global name, or the errors. The tests
     compare them for all programs and error tests that do not import from .NET.
-  - **Remaining:** import from .NET. It will come via a reader for .NET metadata written in forg, so that it also
-    works when `forgc` runs on wasm.
+  - Import from .NET is done with a metadata reader written in forg (see "Import from .NET in forgc").
 - **Lowering and strictness (`compiler/Core.forg`, `compiler/Strictness.forg`):** They produce the same Core program
   as `Forg.Core` and `Forg.Strictness`, with the same variable numbers too. `forg core <file> [--strict]` and
   `forgc core <file> [--strict]` print the program (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), and the tests
@@ -2128,9 +2127,8 @@ Still different from §9.7 and §9.2:
 
 ### JS import, JSPI and Http on Node (milestone 5)
 - **`import js "module" as Alias where [ … ]`** (§9.2) works on wasm when the host is Node (`--target wasm --host
-  node`). Both parsers read the form, and the tests compare the trees. `forgc` reports `NOT SUPPORTED YET` for it,
-  while it does type check `import dotnet`. On .NET it gives `NOT ON THIS TARGET`, and on wasm without `--host node`
-  it gives `NOT AVAILABLE ON WASM`.
+  node`). Both parsers read the form, and the tests compare the trees. `forgc` has it too (see "JS import in forgc").
+  On .NET it gives `NOT ON THIS TARGET`, and on wasm without `--host node` it gives `NOT AVAILABLE ON WASM`.
 - **Glue in `.mjs`:** With `--host node` the compiler makes an `.mjs` that loads the JS modules, converts values at
   the boundary and starts the program. The wasm module exports small helpers (strings via linear memory, numbers,
   lists, `Maybe`, `Result`, `apply` and running a branch). Without `--host node`, the `.wasm` and `.mjs` are as before
@@ -2363,6 +2361,36 @@ The milestones:
 - **Tests:** `tests/programs/timeouts` (all targets and `forgc`), the graph and kept-World tests in `Programs`, and
   `tests/servers/http.forg` with a timed out request, an aborted request and a shutdown while a request is running,
   on ASP.NET Core and on Node.
+
+### JS import in forgc (milestone 6)
+`forgc build --target wasm --host node` runs `import js` programs and `lib/Http` on Node. The language is the same
+as with the F# compiler; the way the host drives the program is the one forgc pages use, so it needs no JSPI for
+JavaScript calls.
+
+- **Checking:** `Check.forg` does what F# `DeclareJsImport` does, with the same errors and the same descriptor
+  `js:<arity>:<form>:<json>`. A program that only imports from JavaScript does not look for the .NET runtime.
+- **Only what `main` reaches** is compiled to wasm (`Core.reachable`), as in F#. So `Http.simulate`, which uses
+  `simulateValue`, does not stop a server from being built.
+- **One import for all JavaScript calls:** Function indexes come from one static list, so the imports cannot depend
+  on the program. Every JavaScript import is a small generated function that calls the one import `forg.call
+  (index, arguments, node)`. The runner keeps the descriptors in a list and looks the call up by index. A pure call
+  (`p`) returns its value at once. An effect (`v` or `e`) is a node of kind `kJsCall`: the call starts, the node
+  stays started, and when the promise settles the runner calls `forg_settle`, which completes the node (or fails it
+  for `v`) and the loop goes on.
+- **Driven by the host:** With `--host node` the program is built like a page: `_start` only sets the loop up, and
+  the runner calls `forg_tick`. It returns the next deadline, -2 when it waits for the host (a JavaScript call or
+  stdin), or -1 when `main` is done and nothing waits. Stdin is read without blocking, and a waiting
+  `Console.readLine` is served when data comes. `Console.lines`, which blocks inside pure code, still uses
+  `poll_oneoff` with JSPI, so the runner calls `forg_tick` through `WebAssembly.promising`.
+- **Callbacks:** A JavaScript callback starts a call of its own (`forg_run`, or `forg_run_eff` for an `Eff<B>`),
+  and the runner ticks the loop. It keeps a promise per call that settles when the call's barrier is done, or
+  for `forg_run_eff` when the continuation has been called, so the rules of §9.2 hold.
+- **Panics fail a node, not the program:** In a driven build `panic` calls the import `forg.panic`, which throws.
+  The runner calls `forg_abort`, which resets the thunks that were being evaluated (the tracking pages use for
+  `unwind`) and fails the node that was running, and the loop goes on. Only a failed `main` ends the program.
+  `tests/servers/http.forg` checks this with `/crash`.
+- **Tests:** `ForgcServers` runs `tests/node/jsimport.forg` against its golden file and `tests/servers/http.forg`
+  on ASP.NET Core and on Node, all built by forgc. `ForgcErrors` runs the JavaScript import errors.
 
 ### Formatter (milestone 6)
 - **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that
