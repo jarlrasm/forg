@@ -521,4 +521,4 @@ Every "Recommended" answer above is accepted. In short:
 12. h2c, HTTP/3 and RFC 8441 on Node are deferred.
 13. All four of 16 are built: `RequestId`, error pages, binary multipart parts and the RateLimit store.
 
-Each item is done in its own session, one at a time, starting with 1. Status: 1–12 done; 13–15 deferred as decided (recorded in the Http README under "Left out on purpose"); 16 next. Item 12 became `Http.serveOnDotnet` and `Http.serveOnNode` (see SPEC §15).
+Each item is done in its own session, one at a time, starting with 1. Status: 1–12 and 16 done; 13–15 deferred as decided (recorded in the Http README under "Left out on purpose"); 17 stays deferred. Item 12 became `Http.serveOnDotnet` and `Http.serveOnNode` (see SPEC §15).
