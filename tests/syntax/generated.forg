@@ -1,0 +1,28 @@
+Generated = module where [
+  import Builders;
+
+  grammar syntax = syntax |> Builders.holder |> Builders.choice |> Builders.constant;
+
+  holder Box;
+
+  choice Pick;
+
+  boxed = ({ held = 3 } :: Box<Int>);
+
+  named = ({ held = "hi" } :: Box<String>);
+
+  picked = match Picked "x" [ Picked s -> s; Nobody -> "nobody" ];
+
+  total = answer + 1 where [
+    constant answer = 41
+  ];
+
+  Shown = sig where [ shown :: Int ];
+
+  Inner = module where [
+    constant hidden = 5;
+    shown = hidden * 2
+  ] :: Shown;
+
+  main world::World = Console.print "{boxed.held} {named.held} {picked} {total} {Inner.shown} {encodedSeven}" world
+]

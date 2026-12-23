@@ -167,6 +167,14 @@ Combinators = module where [
         reply -> reply
       ]);
 
+  unlisted p::Parser<a> =
+    Parser (s::State ->
+      match run p s [
+        Failed False e -> Failed False { e | expected = [] };
+        Done x rest False e -> Done x rest False { e | expected = [] };
+        reply -> reply
+      ]);
+
   context name::String p::Parser<a> =
     Parser (s::State ->
       match run p s [

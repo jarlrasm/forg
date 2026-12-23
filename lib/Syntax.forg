@@ -19,7 +19,10 @@ Syntax = module where [
     | Value Code Code
     | RecordType Code List<Entry>
     | SumType Code List<Constructor>
-    | Implicit Code Code List<Entry>;
+    | Implicit Code Code List<Entry>
+    | Import String List<String>
+    | GenericRecord Code List<Code> List<Entry>
+    | GenericSum Code List<Code> List<Constructor>;
 
   Constructor = type constructorName::Code, constructorFields::List<Code>;
 

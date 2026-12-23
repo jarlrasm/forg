@@ -763,7 +763,8 @@ orElse syntax::Syntax =
 
 An operator is read as the longest run of symbols, so `a <|> -b` needs the space. It cannot start with `!`, `?` or `.`.
 
-**Definitions.** `Syntax.declaration` adds a form at the top level of a module. It gives a list of definitions: `Value`,
+**Definitions.** `Syntax.declaration` adds a form for definitions: at the top level of a module, in a `where` block and in a
+`module where [ … ]` (`tests/syntax/generated.forg`). It gives a list of definitions: `Value`,
 `RecordType`, `SumType` or `Implicit`. They are added to the module and can never replace a definition, so two with the
 same name are the usual error. The number of fields varies, so this code is built with functions and not in a quote:
 
@@ -775,6 +776,8 @@ same name are the usual error. The number of fields varies, so this code is buil
 | `Fresh "value"` | a name that no other code can use |
 | `Field code name`, `Record entries`, `Typed code type` | `code.name`, `{ name = … }` and `(code :: type)` |
 | `TypeNamed "Json.ToJson" [type]` | a type, looked up as in a quote |
+| `Import "Json" ["decode"]` | `import Json exposing [ decode ];`, so generated code can use a module the user did not import |
+| `GenericRecord name [Named "a"] entries`, `GenericSum name [Named "a"] constructors` | a record or sum type with type parameters; `Named "a"` is also the type variable `a` in a field |
 
 `lib/JsonRecord.forg` uses this to define a record type together with its `Json.ToJson` and `Json.FromJson`:
 
@@ -843,7 +846,6 @@ generated code can use them. The `grammar` of a module is called with the result
 
 **Not implemented yet:**
 - Signing of packages with syntax.
-- `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
 - Grammars are not kept between runs. A cache on disk would have to keep the places in the module's own text that
   errors point to, so it is left open (§14).
 

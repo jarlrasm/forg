@@ -325,7 +325,33 @@ Extend = module where [
   private expandDecl ready::Ready d::Ast.Decl =
     match d [
       Ast.DForm word parts s -> expanded ready word parts s readDeclarations;
+      Ast.DValue v -> match nestedDecls ready v.locals [
+        Ok locals -> match nestedBody ready v.body [
+          Ok body -> Ok [Ast.DValue { v | locals = locals, body = body }];
+          Err ds -> Err (Util.withDefault (Diagnostics.error "SYNTAX PROBLEM" v.valueSpan "" [] Nothing) (List.head ds))
+        ];
+        Err ds -> Err (Util.withDefault (Diagnostics.error "SYNTAX PROBLEM" v.valueSpan "" [] Nothing) (List.head ds))
+      ];
       _ -> Ok [d]
+    ];
+
+  private nestedDecls ready::Ready ds::List<Ast.Decl> =
+    let added = List.map (expandDecl ready) ds in
+    match Util.concatMap (r -> match r [ Err d -> [d]; Ok _ -> [] ]) added [
+      [] -> Ok (Util.concatMap (r -> match r [ Ok xs -> xs; Err _ -> [] ]) added);
+      failures -> Err failures
+    ];
+
+  private nestedBody ready::Ready body::Ast.Expr =
+    match Walk.everywhere (e found::List<Diagnostic> -> match e [
+        Ast.EModule ds s -> match nestedDecls ready ds [
+          Ok expandedDecls -> Walk.Walked (Ast.EModule expandedDecls s) found;
+          Err more -> Walk.Walked e (found ++ more)
+        ];
+        _ -> Walk.Walked e found
+      ]) body ([]) [
+      Walk.Walked x [] -> Ok x;
+      Walk.Walked _ found -> Err found
     ];
 
   private indexOf x::String xs::List<String> i::Int =
@@ -417,6 +443,16 @@ Extend = module where [
       Eval.VData 2 _ [n, constructors] _ ->
         readName ready parts at n |> Eval.andThen (name -> Eval.toList constructors |> Eval.andThen (Eval.mapE (readConstructor ready parts at)) |> Eval.map (cs ->
           typeDecl name (Ast.Sum cs) at));
+      Eval.VData 4 _ [m, exposed] _ ->
+        Eval.str m |> Eval.andThen (path -> Eval.toList exposed |> Eval.andThen (Eval.mapE Eval.str) |> Eval.map (names ->
+          Ast.DModuleImport ({ path = List.map (p -> Ast.name p at) (String.split "." path), exposed = List.map (x -> Ast.name x at) names, moduleImportSpan = at } :: Ast.ModuleImport)));
+      Eval.VData 5 _ [n, params, entries] _ ->
+        readName ready parts at n |> Eval.andThen (name -> typeParams ready parts at params |> Eval.andThen (ps ->
+          readEntries (readName ready parts at) (readType ready parts at) entries |> Eval.map (fields ->
+            genericType name ps (Ast.Record (List.map (f::Util.Pair<Ast.Name, Ast.TypeExpr> -> ({ recordFieldName = f.first, recordFieldType = f.second } :: Ast.RecordField)) fields)) at)));
+      Eval.VData 6 _ [n, params, constructors] _ ->
+        readName ready parts at n |> Eval.andThen (name -> typeParams ready parts at params |> Eval.andThen (ps ->
+          Eval.toList constructors |> Eval.andThen (Eval.mapE (readConstructor ready parts at)) |> Eval.map (cs -> genericType name ps (Ast.Sum cs) at)));
       Eval.VData _ _ [n, signature, members] _ ->
         readName ready parts at n |> Eval.andThen (name -> readType ready parts at signature |> Eval.andThen (t ->
           readEntries (readName ready parts at) (readExpr ready parts at) members |> Eval.map (ms ->
@@ -428,8 +464,14 @@ Extend = module where [
   private definition name::Ast.Name body::Ast.Expr isImplicit::Bool at::Span =
     Ast.DValue ({ valueName = name, params = [], body = body, locals = [], isPrivate = False, isImplicitValue = isImplicit, valueSpan = at } :: Ast.Value);
 
-  private typeDecl name::Ast.Name body::Ast.TypeBody at::Span =
-    Ast.DType ({ typeName = name, typeParams = [], typeBody = body, typeSpan = at } :: Ast.TypeDecl);
+  private typeDecl name::Ast.Name body::Ast.TypeBody at::Span = genericType name [] body at;
+
+  private genericType name::Ast.Name params::List<Ast.Name> body::Ast.TypeBody at::Span =
+    Ast.DType ({ typeName = name, typeParams = params, typeBody = body, typeSpan = at } :: Ast.TypeDecl);
+
+  private typeParams ready::Ready parts::List<Template.Hole> at::Span params::Value =
+    Eval.toList params |> Eval.andThen (Eval.mapE (p -> readName ready parts at p |> Eval.andThen (n::Ast.Name ->
+      if Parse.isName n.text then Eval.ret n else Eval.crash "A type parameter has to start with a small letter, like `a`.")));
 
   private readConstructor ready::Ready parts::List<Template.Hole> at::Span v::Value =
     Eval.whnf v |> Eval.andThen (w ->
@@ -462,6 +504,7 @@ Extend = module where [
       match hole [
         Template.Typ t -> Eval.ret t;
         Template.Code (Ast.ECon n) -> Eval.ret (Ast.TName n [] at);
+        Template.Code (Ast.EVar n) -> Eval.ret (Ast.TVar n);
         _ -> Eval.crash "The syntax used other code where a type is needed."
       ]);
 

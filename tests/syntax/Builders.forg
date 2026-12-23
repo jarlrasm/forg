@@ -1,0 +1,31 @@
+Builders = module where [
+  import Syntax exposing [ Syntax ];
+  import Json;
+
+  holder syntax::Syntax =
+    syntax |> Syntax.declaration "holder" [Syntax.TypeName] (parts ->
+      match parts [
+        [name] -> Ok [
+          Syntax.Import "Json" [],
+          Syntax.GenericRecord name [Syntax.Named "a"] [Syntax.entry (Syntax.Named "held") (Syntax.Named "a")],
+          Syntax.Value (Syntax.Named "encodedSeven") (quote [ Json.encode (Json.toValue 7) ])
+        ];
+        _ -> Err "I need a name."
+      ]);
+
+  choice syntax::Syntax =
+    syntax |> Syntax.declaration "choice" [Syntax.TypeName] (parts ->
+      match parts [
+        [name] -> Ok [Syntax.GenericSum name [Syntax.Named "a"] [
+          Syntax.constructor (Syntax.Named "Picked") [Syntax.Named "a"],
+          Syntax.constructor (Syntax.Named "Nobody") []]];
+        _ -> Err "I need a name."
+      ]);
+
+  constant syntax::Syntax =
+    syntax |> Syntax.declaration "constant" [Syntax.Name, Syntax.Word "=", Syntax.Expr] (parts ->
+      match parts [
+        [name, value] -> Ok [Syntax.Value name value];
+        _ -> Err "I need a name and a value."
+      ])
+]

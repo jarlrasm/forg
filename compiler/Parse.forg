@@ -481,7 +481,7 @@ Parse = module where [
 
   private param =
     map2 (n t -> Ast.param n (Just t) True) (attempt (sym "\{" |> next upperIdent |> skip colons)) (typeExpr |> skip (sym "}"))
-      |> orElse (map2 (n t -> Ast.param n t False) (lowerIdent |> orElse splicedName) (optional (attempt colons |> next typeAtom)));
+      |> orElse (map2 (n t -> Ast.param n t False) (lowerIdent |> orElse (Combinators.unlisted splicedName)) (optional (attempt colons |> next typeAtom)));
 
   private splicedName = located (char "$" |> next lowerIdent |> map (n::Ast.Name -> sp -> Ast.name ("$" ++ n.text) sp));
 
@@ -497,9 +497,9 @@ Parse = module where [
     located (map2 Ast.EMatch (keyword "match" |> next exprNoList) (recoveringBlock matchArm |> context "the branches of a `match`"));
 
   private moduleExpr =
-    located (keyword "module" |> next (keyword "where") |> next (recoveringBlock decl |> context "the definitions of a module") |> map Ast.EModule);
+    located (keyword "module" |> next (keyword "where") |> next (recoveringBlock (formDecl |> orElse decl) |> context "the definitions of a module") |> map Ast.EModule);
 
-  private whereBlock = keyword "where" |> next (recoveringBlock decl) |> context "a `where` block";
+  private whereBlock = keyword "where" |> next (recoveringBlock (formDecl |> orElse decl)) |> context "a `where` block";
 
   private annotated body::Ast.Expr annotation =
     match annotation [
@@ -527,7 +527,7 @@ Parse = module where [
 
   private letExpr =
     located (map2 Ast.ELet
-      (keyword "let" |> next position |> andThen (declStart -> (lowerIdent |> orElse splicedName) |> andThen (valueDeclAfterName False False declStart)) |> skip (keyword "in"))
+      (keyword "let" |> next position |> andThen (declStart -> (lowerIdent |> orElse (Combinators.unlisted splicedName)) |> andThen (valueDeclAfterName False False declStart)) |> skip (keyword "in"))
       expr);
 
   private tryExpr = located (map2 Ast.ETry (keyword "try" |> next expr) (keyword "catch" |> next expr) |> context "a `try` expression");
