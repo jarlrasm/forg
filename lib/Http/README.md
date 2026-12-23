@@ -269,7 +269,37 @@ The README first sketched streams as lazy lists (`Stream (List<Bytes>)`). A lazy
 or by a built-in that blocks inside pure code (like `Console.lines`), and events such as timers and `Ref` changes are
 effects. So the body is an effect that gets `write`, which needs nothing new in the core.
 
-**Still open:** WebSockets.
+**WebSockets:** `Http.webSocket (socket -> …)` is a handler that upgrades the request, and the session runs as an
+effect with the socket. `import Http.WebSocket` has `WebSocket.receive socket k` (`Just message`, or `Nothing` when
+the socket is closed), `WebSocket.send`, `WebSocket.sendText`, `WebSocket.close` and `WebSocket.each socket
+onMessage`, which receives until the socket closes. `Message` is `TextMessage String | BinaryMessage Bytes`. The
+socket is closed when the session effect is done. A request that is not an upgrade gets 426.
+`WebSocket.simulate incoming handler req` runs a session against a list of messages and gives what it sent.
+
+```
+["GET", "chat"] -> Http.webSocket (socket ->
+  WebSocket.each socket (m -> match m [
+    Http.TextMessage t -> WebSocket.sendText socket "you said {t}";
+    _ -> w -> w
+  ])) req respond;
+```
+
+- `maxBodyBytes` also limits a message (close code 1009). `Config.timeout` and shutdown cancel a session like any
+  request, so a server with long sessions uses `timeout = 0`.
+- **ASP.NET Core:** `UseWebSockets` and `AcceptWebSocketAsync`. Receiving and sending go through
+  `WebSocketReceiver` and `WebSocketSender` in `Forg.Runtime`. `WebSocket.ReceiveAsync` fills a buffer that the
+  caller owns, and forg copies a `byte[]` argument, so it cannot be called from forg. They are two objects, so a
+  `receive` that waits does not hold up a `send` (§9.3 serializes effects per object), and sends still go one at a
+  time.
+- **Node:** core has no WebSocket server. The library listens for `upgrade`, answers the handshake
+  (`Sec-WebSocket-Accept` with `crypto.createHash`) and reads the socket as an async iterator. The framing (RFC 6455)
+  is pure forg in `module.forg` (`Http.framed`, `parseFrame`, `encodeFrame`), with compile-time tests: masking,
+  lengths of 7, 16 and 64 bits, fragments, ping and pong, close, and close codes 1002 and 1009. It works over TLS
+  too, with HTTP/1.1.
+- HTTP/2 WebSockets (RFC 8441) are left out on Node; Kestrel accepts them by itself.
+
+The README first sketched incoming messages as a lazy list. That needs a lazy list that effects fill (see
+"Streaming"), so `receive` is an effect, like `Console.readLine`.
 
 **Deferred: OIDC.** `Http.Oidc` needs three things forg does not have yet: an HTTP client for discovery, the token
 exchange and the provider's keys (JWKS); a `Crypto` module that checks RS256 and ES256 signatures on the ID token;
@@ -342,7 +372,7 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 | Static files | 2 | `Http.Static.files :: Path -> Middleware` | portable API, implementation per target (sendfile, ETag) |
 | Streaming and SSE | core | `Body = … \| Stream ((Bytes -> Effect) -> Effect)`, `Http.sse` | the body gets a `write` effect, not a lazy list (see "Streaming") |
 | Binary bodies | core | `Body = … \| Bytes Bytes`, `Http.readBytes` | needs a `Bytes` type in the core |
-| WebSockets | core | `Http.webSocket :: (List<Message> -> (Message -> Effect) -> Effect) -> Handler` | incoming messages as a lazy list |
+| WebSockets | core | `Http.webSocket :: (Socket -> Effect) -> Handler`, `Http.WebSocket` | `receive` is an effect, not a lazy list (see "WebSockets") |
 | Config and secrets | – | `Env.get` | general standard library, not Http |
 | Metrics and tracing | 3, later 1 | `Http.Dotnet.configure` (OpenTelemetry) | a portable `Telemetry` module when the need arises |
 

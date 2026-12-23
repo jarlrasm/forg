@@ -12,13 +12,23 @@ Http = module where [
     ServerResponse.appendHeader :: ServerResponse -> String -> String -> World;
     ServerResponse.end :: ServerResponse -> String -> World;
     ServerResponse.write :: ServerResponse -> Buffer -> World;
-    ServerResponse.on :: ServerResponse -> String -> (World -> World) -> World
+    ServerResponse.on :: ServerResponse -> String -> (World -> World) -> World;
+    Upgrades.on :: Upgrades -> String -> (IncomingMessage -> NetSocket -> Buffer -> World -> World) -> World;
+    NetSocket.write :: NetSocket -> Buffer -> Bool;
+    NetSocket.end :: NetSocket -> World;
+    NetSocket.destroy :: NetSocket -> World;
+    NetSocket.on :: NetSocket -> String -> (World -> World) -> World;
+    NetSocket.iterator :: NetSocket -> SocketChunks;
+    SocketChunks.next :: SocketChunks -> ChunkStep;
+    pure ChunkStep.get_done :: ChunkStep -> Bool;
+    pure ChunkStep.get_value :: ChunkStep -> Buffer
   ];
   import js "node:http2" as NodeHttp2 where [
     NodeHttp2.createSecureServer :: SecureOptions -> (IncomingMessage -> ServerResponse -> World -> World) -> Server
   ];
   import js "globalThis" as NodeGlobal where [
     pure NodeGlobal.get_Object :: ObjectClass;
+    pure NodeGlobal.Object :: Server -> Upgrades;
     ObjectClass.fromEntries :: ObjectClass -> List<List<String>> -> SecureOptions;
     pure NodeGlobal.get_Reflect :: ReflectObject;
     pure NodeGlobal.get_Buffer :: TextBufferClass;
@@ -38,7 +48,10 @@ Http = module where [
   ];
   import js "node:crypto" as NodeCrypto where [
     NodeCrypto.randomBytes :: Int -> Buffer;
-    pure Buffer.toString :: Buffer -> String -> String
+    pure Buffer.toString :: Buffer -> String -> String;
+    NodeCrypto.createHash :: String -> Hash;
+    Hash.update :: Hash -> String -> Hash;
+    Hash.digest :: Hash -> String -> String
   ];
   import js "node:stream/consumers" as NodeConsumers where [
     NodeConsumers.text :: IncomingMessage -> String;
@@ -79,6 +92,7 @@ Http = module where [
     NodeEvents.set_captureRejections True world
       wait createServer cfg (req res -> onRequest cfg handler req res) (orFail (server ->
         Server.on server "error" (e -> Console.printError "Http.serve: {e}" wait Process.exit 1)
+          wait Upgrades.on (NodeGlobal.Object server) "upgrade" (req socket head -> onUpgrade cfg handler req socket head)
           wait NodeProcess.once NodeGlobal.get_process "SIGTERM" (_ -> shutDown cfg server)
           wait NodeProcess.once NodeGlobal.get_process "SIGINT" (_ -> shutDown cfg server)
           wait Server.listen server cfg.port cfg.address
@@ -134,6 +148,71 @@ Http = module where [
              also handler request answer
              wait Ref.read answers (n -> if n == 0 then writeResponse cfg request res (text 500 "The handler did not respond.") else (x -> x)))) world;
 
+  private onUpgrade cfg::Config handler::Handler req socket head world::World =
+    let request = limited cfg (toRequest req) in
+    NetSocket.on socket "error" (w -> w) world
+      wait Ref.new 0 (answers -> w ->
+        let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then upgrade cfg request socket head resp else (x -> x)) in
+        w
+          |> Call.label (describe request.method request.path)
+          |> Call.onCancel (answer cancelledResponse wait NetSocket.destroy socket)
+          |> (Call.timeout cfg.timeout
+               also Call.current (me -> NetSocket.on socket "close" (Ref.read answers (n -> if n == 0 then Call.cancel me else (x -> x))))
+               also handler request answer
+               wait Ref.read answers (n -> if n == 0 then upgrade cfg request socket head (text 500 "The handler did not respond.") else (x -> x))));
+
+  private upgrade cfg::Config request::Request socket head resp::Response world::World =
+    match resp.body [
+      Upgrade session ->
+        match header "Sec-WebSocket-Key" request [
+          Just key -> if String.contains "websocket" (String.toLower (match header "Upgrade" request [ Just u -> u; Nothing -> "" ]))
+            then handshake cfg socket head key session world
+            else rawResponse socket upgradeRequired world;
+          Nothing -> rawResponse socket upgradeRequired world
+        ];
+      _ -> rawResponse socket resp world
+    ];
+
+  private handshake cfg::Config socket head key::String session world::World =
+    NodeCrypto.createHash "sha1" (orDrop socket (hash ->
+      Hash.update hash (key ++ webSocketAccept) (orDrop socket (updated ->
+        Hash.digest updated "base64" (orDrop socket (accepted ->
+          NetSocket.write socket (textBuffer "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n") (_ ->
+            NetSocket.iterator socket (orDrop socket (chunks ->
+              framed cfg.maxBodyBytes (ArrayClass.from NodeGlobal.get_Array head) (readChunk chunks)
+                (bytes -> NetSocket.write socket (BufferClass.from NodeBuffer.get_Buffer bytes) (_ -> w -> w))
+                (NetSocket.end socket)
+                (s -> session s wait s.close)))))))))) world;
+
+  private readChunk chunks k world::World =
+    SocketChunks.next chunks (r ->
+      match r [
+        Ok step -> if ChunkStep.get_done step then k Nothing else k (Just (ArrayClass.from NodeGlobal.get_Array (ChunkStep.get_value step)));
+        Err _ -> k Nothing
+      ]) world;
+
+  private rawResponse socket resp::Response world::World =
+    let body = match resp.body [ Text s -> s; _ -> "" ] in
+    let head = String.join "" (List.map (h::Header -> "{h.name}: {h.value}\r\n") resp.headers) in
+    NetSocket.write socket (textBuffer "HTTP/1.1 {resp.status} {reason resp.status}\r\n{head}Content-Length: {utf8Length body}\r\nConnection: close\r\n\r\n{body}") (_ ->
+      NetSocket.end socket) world;
+
+  private reason status::Int =
+    if status == 426 then "Upgrade Required"
+    else if status == 404 then "Not Found"
+    else if status == 503 then "Service Unavailable"
+    else if status == 500 then "Internal Server Error"
+    else if status < 300 then "OK"
+    else "Error";
+
+  private textBuffer text::String = TextBufferClass.from NodeGlobal.get_Buffer text;
+
+  private orDrop socket next r =
+    match r [
+      Ok x -> next x;
+      Err _ -> NetSocket.destroy socket
+    ];
+
   private toRequest req =
     let target = IncomingMessage.get_url req in
     let question = String.indexOf "?" target in
@@ -169,6 +248,12 @@ Http = module where [
       ]) world;
 
   private writeResponse cfg::Config request::Request res resp::Response world::World =
+    match resp.body [
+      Upgrade _ -> writeAnswer cfg request res upgradeRequired world;
+      _ -> writeAnswer cfg request res resp world
+    ];
+
+  private writeAnswer cfg::Config request::Request res resp::Response world::World =
     let encoding = encodingFor cfg request resp in
     let sent = match encoding [ Just e -> withEncoding e resp; Nothing -> if cfg.compression && compressible resp then withHeader "Vary" "Accept-Encoding" resp else resp ] in
     ServerResponse.set_statusCode res sent.status world
@@ -178,6 +263,7 @@ Http = module where [
   private writeBody res encoding::Maybe<String> body::Body world::World =
     match body [
       Empty -> ServerResponse.end res "" world;
+      Upgrade _ -> ServerResponse.end res "" world;
       Text s -> match encoding [
         Nothing -> ServerResponse.end res s world;
         Just e -> writeCompressed res e (TextBufferClass.from NodeGlobal.get_Buffer s) world

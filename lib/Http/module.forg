@@ -1,7 +1,20 @@
 Http = module where [
   Header = type name::String, value::String;
 
-  Body = type | Empty | Text String | Bytes Bytes | FromFile String | Stream ((Bytes -> World -> World) -> World -> World);
+  Body = type | Empty | Text String | Bytes Bytes | FromFile String | Stream ((Bytes -> World -> World) -> World -> World) | Upgrade (Socket -> World -> World);
+
+  Message = type | TextMessage String | BinaryMessage Bytes;
+
+  Socket = type
+    receive::((Maybe<Message> -> World -> World) -> World -> World),
+    send::(Message -> World -> World),
+    close::(World -> World);
+
+  Frame = type fin::Bool, opcode::Int, payload::List<Int>;
+
+  Parsed = type | Complete Frame List<Int> | Partial | Broken Int;
+
+  Framing = type pending::List<Int>, fragments::List<Int>, fragmentOpcode::Int, closed::Bool;
 
   Event = type event::String, data::String, id::String;
 
@@ -137,10 +150,124 @@ Http = module where [
       Text s -> k [Bytes.fromList (utf8Bytes s)] world;
       Bytes data -> k [data] world;
       FromFile _ -> k [] world;
+      Upgrade _ -> k [] world;
       Stream produce -> Ref.new [] (written -> produce (b -> Ref.modify written (xs -> xs ++ [b]) (_ -> w -> w)) wait Ref.read written k) world
     ];
 
   chunkTexts resp::Response k world::World = chunks resp (bs -> k (List.map (b -> utf8Text (Bytes.toList b)) bs)) world;
+
+  webSocket session req::Request respond world::World =
+    respond ({ status = 101, headers = [], body = Upgrade session } :: Response) world;
+
+  upgradeRequired = text 426 "Upgrade Required" |> withHeader "Upgrade" "websocket";
+
+  webSocketAccept = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+  framed max::Int initial::List<Int> readMore write finish k world::World =
+    Ref.new ({ pending = initial, fragments = [], fragmentOpcode = 0, closed = False } :: Framing) (state ->
+      k ({
+        receive = done -> receiveFrame max state readMore write finish done,
+        send = message -> sendFrame state write message,
+        close = closeFrames state write finish 1000
+      } :: Socket)) world;
+
+  private receiveFrame max::Int state readMore write finish done world::World =
+    Ref.read state (s::Framing ->
+      if s.closed then done Nothing
+      else match parseFrame max s.pending [
+        Partial -> readMore (got -> match got [
+          Just more -> Ref.modify state (t::Framing -> { t | pending = t.pending ++ more }) (_ -> receiveFrame max state readMore write finish done);
+          Nothing -> Ref.modify state (t::Framing -> { t | closed = True }) (_ -> finish wait done Nothing)
+        ]);
+        Broken code -> closeFrames state write finish code wait done Nothing;
+        Complete frame rest -> Ref.modify state (t::Framing -> { t | pending = rest }) (_ -> onFrame max state readMore write finish frame done)
+      ]) world;
+
+  private onFrame max::Int state readMore write finish frame::Frame done world::World =
+    if frame.opcode == 8 then
+      closeFrames state write finish (match frame.payload [ [a, b, ..._] -> a * 256 + b; _ -> 1000 ]) world wait done Nothing
+    else if frame.opcode == 9 then
+      write (encodeFrame 10 frame.payload) world wait receiveFrame max state readMore write finish done
+    else if frame.opcode == 10 then receiveFrame max state readMore write finish done world
+    else if frame.opcode <= 2 then
+      Ref.modify state (t::Framing -> { t | fragments = t.fragments ++ frame.payload, fragmentOpcode = if frame.opcode == 0 then t.fragmentOpcode else frame.opcode }) (t::Framing ->
+        if max > 0 && List.length t.fragments > max then closeFrames state write finish 1009 wait done Nothing
+        else if frame.fin == False then receiveFrame max state readMore write finish done
+        else Ref.modify state (u::Framing -> { u | fragments = [], fragmentOpcode = 0 }) (_ ->
+          done (Just (if t.fragmentOpcode == 1 then TextMessage (utf8Text t.fragments) else BinaryMessage (Bytes.fromList t.fragments))))) world
+    else closeFrames state write finish 1002 world wait done Nothing;
+
+  private sendFrame state write message::Message world::World =
+    Ref.read state (s::Framing ->
+      if s.closed then (w -> w)
+      else match message [
+        TextMessage t -> write (encodeFrame 1 (utf8Bytes t));
+        BinaryMessage b -> write (encodeFrame 2 (Bytes.toList b))
+      ]) world;
+
+  private closeFrames state write finish code::Int world::World =
+    Ref.read state (before::Framing ->
+      if before.closed then (w -> w)
+      else Ref.modify state (s::Framing -> { s | closed = True }) (_ -> w -> w)
+        wait write (encodeFrame 8 [quot code 256, code - quot code 256 * 256])
+        wait finish) world;
+
+  parseFrame max::Int bytes::List<Int> =
+    match bytes [
+      [b0, b1, ...rest] ->
+        let fin = b0 >= 128 in
+        let flags = if fin then b0 - 128 else b0 in
+        let masked = b1 >= 128 in
+        let short = if masked then b1 - 128 else b1 in
+        if flags >= 16 || masked == False then Broken 1002
+        else match payloadLength short rest [
+          Nothing -> Partial;
+          Just (Complete lengthFrame afterLength) ->
+            let n = List.length lengthFrame.payload in
+            if max > 0 && n > max then Broken 1009
+            else match afterLength [
+              [m0, m1, m2, m3, ...body] ->
+                if List.length (List.take n body) < n then Partial
+                else Complete ({ fin = fin, opcode = flags, payload = unmask (List.take n body) [m0, m1, m2, m3] } :: Frame) (drop n body);
+              _ -> Partial
+            ];
+          Just other -> other
+        ];
+      _ -> Partial
+    ];
+
+  private payloadLength short::Int rest::List<Int> =
+    let sized = n tail -> Just (Complete ({ fin = True, opcode = 0, payload = List.repeat n 0 } :: Frame) tail) in
+    if short < 126 then sized short rest
+    else if short == 126 then match rest [ [a, b, ...tail] -> sized (a * 256 + b) tail; _ -> Nothing ]
+    else match rest [
+      [a, b, c, d, e, f, g, h, ...tail] ->
+        if a > 0 || b > 0 || c > 0 || d > 0 then Just (Broken 1009) else sized (((e * 256 + f) * 256 + g) * 256 + h) tail;
+      _ -> Nothing
+    ];
+
+  encodeFrame opcode::Int payload::List<Int> =
+    let n = List.length payload in
+    List.cons (128 + opcode) (
+      if n < 126 then List.cons n payload
+      else if n < 65536 then [126, quot n 256, n - quot n 256 * 256] ++ payload
+      else [127, 0, 0, 0, 0, quot n 16777216, quot n 65536 - quot n 16777216 * 256, quot n 256 - quot n 65536 * 256, n - quot n 256 * 256] ++ payload);
+
+  private unmask payload::List<Int> mask::List<Int> =
+    match payload [
+      [] -> [];
+      [p, ...ps] -> match mask [
+        [m, ...ms] -> List.cons (xor p m) (unmask ps (ms ++ [m]));
+        [] -> payload
+      ]
+    ];
+
+  xor a::Int b::Int =
+    if a == 0 then b
+    else if b == 0 then a
+    else xor (quot a 2) (quot b 2) * 2 + (if a - quot a 2 * 2 == b - quot b 2 * 2 then 0 else 1);
+
+  drop n::Int xs::List<Int> = if n <= 0 then xs else match xs [ [] -> []; [_, ...rest] -> drop (n - 1) rest ];
 
   bytes status::Int data::Bytes =
     ({ status = status, headers = [entry "Content-Type" "application/octet-stream"], body = Bytes data } :: Response);
@@ -326,6 +453,61 @@ Http = module where [
 
   test "a server-sent event stream is not cached" =
     header "cache-control" ({ get "/" | headers = (sse (send -> w -> w)).headers }) == Just "no-cache";
+
+  FramedRun = type written::List<List<Int>>, ended::Bool;
+
+  private framedRun chunks::List<List<Int>> session =
+    simulateValue [] (done ->
+      Ref.new chunks (input -> Ref.new [] (output -> Ref.new False (ended ->
+        framed 100 [] (k -> Ref.read input (xs -> match xs [ [c, ...rest] -> Ref.write input rest wait k (Just c); [] -> k Nothing ]))
+          (bytes -> Ref.modify output (o -> o ++ [bytes]) (_ -> w -> w))
+          (Ref.write ended True)
+          (socket -> session socket wait Ref.read output (o -> Ref.read ended (e -> done ({ written = o, ended = e } :: FramedRun))))))));
+
+  private echoOnce socket::Socket = socket.receive (m -> match m [ Just msg -> socket.send msg; Nothing -> socket.send (TextMessage "none") ]);
+
+  test "xor works bit by bit" = [xor 104 1, xor 255 15, xor 0 7] == [105, 240, 7];
+
+  test "a masked text frame is read, even split in two chunks" =
+    let run = framedRun [[129, 130, 1, 2], [3, 4, 105, 107]] echoOnce in
+    match run [
+      Just r -> r.written == [[129, 2, 104, 105]];
+      Nothing -> False
+    ];
+
+  test "a ping is answered with a pong before the next message" =
+    let run = framedRun [[137, 128, 0, 0, 0, 0, 130, 129, 0, 0, 0, 0, 7]] echoOnce in
+    match run [
+      Just r -> r.written == [[138, 0], [130, 1, 7]];
+      Nothing -> False
+    ];
+
+  test "fragments are joined" =
+    let run = framedRun [[1, 129, 0, 0, 0, 0, 104, 128, 129, 0, 0, 0, 0, 105]] echoOnce in
+    match run [
+      Just r -> r.written == [[129, 2, 104, 105]];
+      Nothing -> False
+    ];
+
+  test "closing twice sends one close frame" =
+    let run = framedRun [] (socket -> socket.close wait socket.close) in
+    match run [
+      Just r -> r.written == [[136, 2, 3, 232]];
+      Nothing -> False
+    ];
+
+  test "a close frame is answered and ends the socket" =
+    let run = framedRun [[136, 130, 0, 0, 0, 0, 3, 232]] (socket -> socket.receive (m -> if m == Nothing then (w -> w) else socket.send (TextMessage "?"))) in
+    match run [
+      Just r -> r.written == [[136, 2, 3, 232]] && r.ended;
+      Nothing -> False
+    ];
+
+  test "an unmasked frame closes with 1002, and a too large one with 1009" =
+    List.map (r -> match r [ Just x -> List.take 1 x.written; Nothing -> [] ]) [framedRun [[129, 1, 104]] echoOnce, framedRun [[130, 254, 1, 0]] echoOnce]
+      == [[[136, 2, 3, 234]], [[136, 2, 3, 241]]];
+
+  test "long payloads get a 16-bit length" = List.take 4 (encodeFrame 2 (List.repeat 300 0)) == [130, 126, 1, 44];
 
   test "paths are split and decoded" = (get "/users/%C3%A6%20b/x?q=1&r=a%2Fb").path == ["users", "\u{e6} b", "x"];
 

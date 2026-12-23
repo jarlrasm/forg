@@ -1,0 +1,66 @@
+WebSocket = module where [
+  import Http;
+
+  receive socket::Http.Socket k world::World = socket.receive k world;
+
+  send socket::Http.Socket message::Http.Message world::World = socket.send message world;
+
+  sendText socket::Http.Socket text::String world::World = socket.send (Http.TextMessage text) world;
+
+  close socket::Http.Socket world::World = socket.close world;
+
+  each socket::Http.Socket onMessage world::World =
+    receive socket (m ->
+      match m [
+        Just message -> onMessage message wait each socket onMessage;
+        Nothing -> w -> w
+      ]) world;
+
+  simulate incoming::List<Http.Message> handler::Http.Handler req::Http.Request =
+    let run = simulateValue [] (done ->
+      handler req (resp ->
+        match resp.body [
+          Http.Upgrade session ->
+            Ref.new incoming (inbox -> Ref.new [] (outbox ->
+              session (fake inbox outbox) wait Ref.read outbox (sent -> done (List.reverse sent))));
+          _ -> done []
+        ])) in
+    match run [
+      Just sent -> sent;
+      Nothing -> []
+    ];
+
+  private fake inbox outbox =
+    ({
+      receive = k -> Ref.read inbox (xs -> match xs [
+        [m, ...rest] -> Ref.write inbox rest wait k (Just m);
+        [] -> k Nothing
+      ]),
+      send = m -> Ref.modify outbox (xs -> List.cons m xs) (_ -> w -> w),
+      close = Ref.write inbox []
+    } :: Http.Socket);
+
+  private echo = Http.webSocket (socket ->
+    each socket (m ->
+      match m [
+        Http.TextMessage t -> sendText socket "echo: {t}";
+        Http.BinaryMessage b -> send socket (Http.BinaryMessage (Bytes.fromList (List.reverse (Bytes.toList b))))
+      ]));
+
+  test "messages are answered in order until the socket closes" =
+    simulate [Http.TextMessage "hi", Http.TextMessage "again"] echo (Http.get "/ws")
+      == [Http.TextMessage "echo: hi", Http.TextMessage "echo: again"];
+
+  test "binary messages stay binary" =
+    let sent = simulate [Http.BinaryMessage (Bytes.fromList [1, 2, 3])] echo (Http.get "/ws") in
+    match sent [
+      [Http.BinaryMessage b] -> Bytes.toList b == [3, 2, 1];
+      _ -> False
+    ];
+
+  test "a web socket handler answers with an upgrade" =
+    match (Http.simulate [] echo (Http.get "/ws")).body [
+      Http.Upgrade _ -> True;
+      _ -> False
+    ]
+]

@@ -3,6 +3,7 @@ HttpServer = module where [
   import HttpJson;
   import Http.Sessions;
   import Http.Static;
+  import Http.WebSocket;
 
   handle store visits req::Http.Request respond =
     match List.cons req.method req.path [
@@ -31,6 +32,12 @@ HttpServer = module where [
         send (Http.event "one") wait Time.sleep 400 wait send { Http.event "two\nlines" | event = "note", id = "2" }));
       ["GET", "count"] -> respond (Http.stream 200 "text/plain; charset=utf-8" (write ->
         Http.writeText write "1 " wait Time.sleep 100 wait Http.writeText write "2 " wait Http.writeText write "3"));
+      ["GET", "ws"] -> Http.webSocket (socket ->
+        WebSocket.each socket (m ->
+          match m [
+            Http.TextMessage t -> if t == "bye" then WebSocket.close socket else WebSocket.sendText socket "echo: {t}";
+            Http.BinaryMessage b -> WebSocket.send socket (Http.BinaryMessage (Bytes.fromList (List.reverse (Bytes.toList b))))
+          ])) req respond;
       ["GET", "silent"] -> (w -> w);
       ["GET", "slow"] -> Call.onCancel (Console.print "cancelled slow") wait (Time.sleep 3000 wait Console.print "slow finished" wait respond (Http.text 200 "slow"));
       ["GET", "pause"] -> Time.sleep 800 wait respond (Http.text 200 "paused");

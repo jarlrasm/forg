@@ -3,6 +3,8 @@ Host = module where [
 
   tempFolder k = k "/tmp/";
 
+  ownFolder k = k Nothing;
+
   run program::String args::List<String> k = k 1;
 
   serve folder::String port::Int = Console.printError "forgc: serving a page only works when forgc runs on .NET."

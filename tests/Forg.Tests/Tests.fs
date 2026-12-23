@@ -643,6 +643,46 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
 
         let counted = compressed "gzip" "/count"
 
+        let webSocket =
+            use socket = new System.Net.WebSockets.ClientWebSocket()
+            socket.ConnectAsync(Uri "ws://localhost:18766/ws", Threading.CancellationToken.None).Wait()
+            let buffer = Array.zeroCreate<byte> 4096
+
+            let receive () =
+                let result = socket.ReceiveAsync(ArraySegment buffer, Threading.CancellationToken.None).Result
+                result.MessageType, Array.sub buffer 0 result.Count
+
+            let sendText (text: string) =
+                socket.SendAsync(ArraySegment(Text.Encoding.UTF8.GetBytes text), System.Net.WebSockets.WebSocketMessageType.Text, true, Threading.CancellationToken.None).Wait()
+
+            sendText "hæ"
+            let text = receive ()
+            let long = String.replicate 300 "x"
+            sendText long
+            let longEcho = receive ()
+            socket.SendAsync(ArraySegment [| 1uy; 2uy; 255uy |], System.Net.WebSockets.WebSocketMessageType.Binary, true, Threading.CancellationToken.None).Wait()
+            let binary = receive ()
+            sendText "bye"
+            let closing, _ = receive ()
+            let textType, textBytes = text
+            let _, longBytes = longEcho
+            textType, Text.Encoding.UTF8.GetString textBytes, Text.Encoding.UTF8.GetString longBytes = "echo: " + long, binary, closing
+
+        let secureWebSocket =
+            use socket = new System.Net.WebSockets.ClientWebSocket()
+            socket.Options.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            socket.ConnectAsync(Uri "wss://localhost:18767/ws", Threading.CancellationToken.None).Wait()
+            let buffer = Array.zeroCreate<byte> 4096
+            let send (data: byte[]) kind = socket.SendAsync(ArraySegment data, kind, true, Threading.CancellationToken.None).Wait()
+            send (Text.Encoding.UTF8.GetBytes "tls") System.Net.WebSockets.WebSocketMessageType.Text
+            send [| 7uy; 8uy |] System.Net.WebSockets.WebSocketMessageType.Binary
+            send (Text.Encoding.UTF8.GetBytes "bye") System.Net.WebSockets.WebSocketMessageType.Text
+            [ for _ in 1..3 ->
+                let result = socket.ReceiveAsync(ArraySegment buffer, Threading.CancellationToken.None).Result
+                result.MessageType, Array.sub buffer 0 result.Count ]
+
+        let notUpgraded = get "/ws"
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
@@ -719,6 +759,16 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal("\nevent: note\nid: 2\ndata: two\ndata: lines\n\n", restOfEvents.Replace("\r", ""))
         Assert.True(eventsDone - firstAt >= 300L, sprintf "the first event came at %d ms and the stream ended at %d ms" firstAt eventsDone)
         Assert.Equal(("gzip", "1 2 3"), (fst counted, Text.Encoding.UTF8.GetString(snd counted)))
+        let textType, textEcho, longEchoed, binaryEcho, closing = webSocket
+        Assert.Equal((System.Net.WebSockets.WebSocketMessageType.Text, "echo: hæ", true), (textType, textEcho, longEchoed))
+        Assert.Equal((System.Net.WebSockets.WebSocketMessageType.Binary, [| 255uy; 2uy; 1uy |]), binaryEcho)
+        Assert.Equal(System.Net.WebSockets.WebSocketMessageType.Close, closing)
+        Assert.Equal<(System.Net.WebSockets.WebSocketMessageType * byte[]) list>(
+            [ System.Net.WebSockets.WebSocketMessageType.Text, Text.Encoding.UTF8.GetBytes "echo: tls"
+              System.Net.WebSockets.WebSocketMessageType.Binary, [| 8uy; 7uy |]
+              System.Net.WebSockets.WebSocketMessageType.Close, [||] ],
+            secureWebSocket)
+        Assert.Equal((426, "Upgrade Required"), (status notUpgraded, body notUpgraded))
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)

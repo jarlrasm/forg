@@ -581,7 +581,8 @@ main world::World = Http.serve 8080 handle world;
   for CORS, security headers, logging, cookies, Bearer and Basic auth, rate limiting and optional routing with
   parameters, 405 and HEAD (`Http.Route`), urlencoded and multipart forms (`Http.Form`), sessions in a `Ref` (`Http.Sessions`), binary bodies
   (`Http.readBytes`, `Body | Bytes`), static files (`Http.Static`), TLS with HTTP/2 (`Config.tls`), compression
-  (`Config.compression`), streaming and server-sent events (`Http.stream`, `Http.sse`), and `Config.maxBodyBytes`,
+  (`Config.compression`), streaming and server-sent events (`Http.stream`, `Http.sse`),
+  WebSockets (`Http.webSocket`, `Http.WebSocket`), and `Config.maxBodyBytes`,
   are done (README, "Middleware and limits").
 
 ---
@@ -2151,7 +2152,13 @@ Still different from §9.7 and §9.2:
   of a stream or the messages of a WebSocket come from effects (timers, `Ref`s, the socket). Filling a list from
   effects would need a new built-in in every runtime. So the body is `Stream ((Bytes -> World -> World) -> World ->
   World)`: an effect that gets a `write` effect, and the response ends when that effect is done. WebSockets take the
-  same approach.
+  same approach: `Body | Upgrade (Socket -> World -> World)`, where `Socket` has `receive`, `send` and `close` effects.
+- **`Forg.Runtime` has `WebSocketReceiver` and `WebSocketSender`** for ASP.NET Core, because `WebSocket.ReceiveAsync`
+  writes into a buffer that the caller owns, and forg copies a `byte[]` argument (§9.7), so the buffer would never
+  come back. Programs import them with `import dotnet "Forg.Runtime"`. The F# compiler finds them because it has the
+  runtime loaded. `forgc` reads the metadata of `Forg.Runtime.dll` when a program imports that namespace: the file
+  from `--runtime`, or the one next to `forgc` itself (`AppContext.BaseDirectory`), so `forgc check` needs no
+  `--runtime`. On wasm `forgc` has no folder of its own, so it needs `--runtime` there.
 - **Node:** See "JS import, JSPI and Http on Node" below.
 
 ### JS import, JSPI and Http on Node (milestone 5)
