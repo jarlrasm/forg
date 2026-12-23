@@ -2701,8 +2701,7 @@ The milestones:
    file reads that overlap, and Http on WASI 0.3.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting. Done: `forgc fmt`, `type`, `def`, `symbols`,
    `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer, on wasm and static, and parser
-   recovery. Remaining: the deviations listed in the sections below, a browser target in
-   `forgc`.
+   recovery, and the browser target in `forgc`. Remaining: the deviations listed in the sections below.
 
 ### Calls: one World and one graph per call from the host
 - **Calls (§5.8):** `main`, every callback from the host and every exported function now start a call with its own
@@ -2828,7 +2827,7 @@ JavaScript calls.
   its grammar reads as a language (`Syntax.language`) is the error `WRITTEN IN A LANGUAGE`.
 - **Deviations:** An operator from a grammar gets parentheses even where its precedence makes them unnecessary,
   because the printer only knows the precedence of the built-in operators. In a string with
-  `{…}`, escapes like `\u{e9}` become the character itself. `compiler/` and `lib/` are not formatted yet.
+  `{…}`, escapes like `\u{e9}` become the character itself.
 - **Literals** keep the text they were written with: numbers like `1.50e3`, and strings without `{…}` with their
   escapes.
 - **A whole project:** Without files, in a folder with a `Project.forg`, `forgc fmt` formats `Project.forg` and every
