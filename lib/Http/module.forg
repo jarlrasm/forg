@@ -120,6 +120,14 @@ Http = module where [
         [n, ...vs] -> entry (decodeQuery n) (decodeQuery (String.join "=" vs))
       ]) (List.filter (s -> s != "") (String.split "&" query));
 
+  encodeComponent text::String = String.fromCodePoints (List.foldl (b acc -> acc ++ escapedByte b) [] (List.foldl (c acc -> acc ++ toUtf8 c) [] (String.codePoints text)));
+
+  private escapedByte b::Int =
+    if Char.isDigit b || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 then [b]
+    else [37, hexDigit (quot b 16), hexDigit (b - quot b 16 * 16)];
+
+  private hexDigit n::Int = if n < 10 then 48 + n else 55 + n;
+
   private decodeQuery text::String = decode (String.replace "+" " " text);
 
   decode text::String = String.fromCodePoints (fromUtf8 (percent (String.codePoints text)));
@@ -184,6 +192,8 @@ Http = module where [
     let r = get "/a+b?q=c+d&e=%2B" in r.path == ["a+b"] && List.map (h::Header -> h.value) r.query == ["c d", "+"];
 
   test "an encoded percent sign is decoded twice in paths, like on Kestrel" = (get "/a%252Fb").path == ["a/b"];
+
+  test "components are percent-encoded as UTF-8" = encodeComponent "a b/\u{e6}~" == "a%20b%2F%C3%A6~";
 
   test "query strings are parsed" = List.map (h::Header -> h.value) (get "/a?q=1&r=a%2Fb&s").query == ["1", "a/b", ""];
 

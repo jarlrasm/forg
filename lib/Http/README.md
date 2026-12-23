@@ -198,6 +198,7 @@ compile-time tests with `Http.simulate`:
 | `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403 |
 | `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
 | `Http.Route` | `Route.routes [Route.get "/users/:id" h, Route.delete "/users/:id" h2, Route.get "/files/*rest" h3]` is an optional router. `h` gets the captured parameters (`Route.param "id" params`) before the request. A path that matches with another method gives 405 with `Allow`, `HEAD` runs the `GET` route without a body, `OPTIONS` gives 204 with `Allow`, and an unknown path gives 404. Pattern matching on `List.cons req.method req.path` stays the main way to route |
+| `Http.Form` | `Form.read req k` gives the fields of an `application/x-www-form-urlencoded` body as `Result<List<Header>, HttpError>`, with `Form.field name` and `Form.values name`. `Form.readMultipart req k` gives the parts of a `multipart/form-data` body (`Part` has `name`, `filename`, `contentType` and `content`), and `Form.fieldsOf` the parts that are not files. `Form.encode` writes a form. Another content type gives `InvalidBody`. Until binary bodies arrive, multipart parts are read as UTF-8 text |
 
 ```
 import Http.Cors;
@@ -211,9 +212,10 @@ main world::World =
 
 **Limits:** `Config.maxBodyBytes` (0, the default, means no limit) makes `Http.readText` give `Err (TooLarge n)` when
 `Content-Length` or the body itself is larger, on both hosts. `Http.problem` turns an `HttpError` into a response: 413
-for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a simulated request.
+for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a simulated request, and
+`Http.encodeComponent` percent-encodes a string as UTF-8.
 
-**Still open:** TLS, HTTP/2, compression, sessions, OIDC, forms, static files, streaming, binary
+**Still open:** TLS, HTTP/2, compression, sessions, OIDC, static files, streaming, binary
 bodies and WebSockets.
 
 ## Roadmap to production

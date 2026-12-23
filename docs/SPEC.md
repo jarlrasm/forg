@@ -579,7 +579,7 @@ main world::World = Http.serve 8080 handle world;
 - Middleware is `Handler -> Handler`. Values such as the logged-in user are passed on as typed arguments.
   The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README. Middleware
   for CORS, security headers, logging, cookies, Bearer and Basic auth, rate limiting and optional routing with
-  parameters, 405 and HEAD (`Http.Route`), and `Config.maxBodyBytes`,
+  parameters, 405 and HEAD (`Http.Route`), urlencoded and multipart forms (`Http.Form`), and `Config.maxBodyBytes`,
   are done (README, "Middleware and limits").
 
 ---
