@@ -1,0 +1,170 @@
+Lift = module where [
+  import Util;
+  import Core exposing [ CExpr ];
+  import Strictness;
+
+  Acc = type made::List<Core.Global>, count::Int;
+
+  program p::Core.Program = { p | globals = Util.concatMap global p.globals };
+
+  private global g::Core.Global =
+    match walk g.globalName g.globalExpr ({ made = [], count = 0 } :: Acc) [
+      r -> List.cons { g | globalExpr = r.first } (List.reverse r.second.made)
+    ];
+
+  private parameters e::CExpr = match e [ Core.CLam v body -> List.cons v (parameters body); _ -> [] ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private onlyCalled v::Int arity::Int e::CExpr =
+    match e [
+      Core.CLocal x -> x != v;
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        let inArguments = Util.all (onlyCalled v arity) sp.second in
+        match sp.first [
+          Core.CLocal x -> if x == v then List.length sp.second >= arity && inArguments else inArguments;
+          head -> onlyCalled v arity head && inArguments
+        ];
+      _ -> Util.all (onlyCalled v arity) (Core.children e)
+    ];
+
+  private liftable scope::List<CExpr> b::Core.Bind =
+    let arity = List.length (parameters b.bindValue) in arity > 0 && Util.all (onlyCalled b.bindVar arity) scope;
+
+  private pieces parts::List<Core.Piece> xs::List<CExpr> =
+    match parts [
+      [] -> [];
+      [p, ...rest] ->
+        match p [
+          Core.PExpr _ ->
+            match xs [
+              [x, ...more] -> List.cons (Core.PExpr x) (pieces rest more);
+              [] -> List.cons p (pieces rest xs)
+            ];
+          other -> List.cons other (pieces rest xs)
+        ]
+    ];
+
+  private rebuild e::CExpr xs::List<CExpr> =
+    match e [
+      Core.CApp _ _ -> match xs [ [f, x] -> Core.CApp f x; _ -> e ];
+      Core.CLam v _ -> match xs [ [b] -> Core.CLam v b; _ -> e ];
+      Core.CLet binds _ ->
+        Core.CLet
+          (List.map (p::Util.Pair<Core.Bind, CExpr> -> { p.first | bindValue = p.second }) (Util.zip binds xs))
+          (Util.withDefault e (Util.last xs));
+      Core.CCon t n names _ -> Core.CCon t n names xs;
+      Core.CPrim op _ -> Core.CPrim op xs;
+      Core.CIf _ _ _ -> match xs [ [a, b, c] -> Core.CIf a b c; _ -> e ];
+      Core.CMatch _ cases ->
+        match xs [
+          [s, ...bodies] ->
+            Core.CMatch
+              s
+              (List.map (p::Util.Pair<Core.Case, CExpr> -> { p.first | caseBody = p.second }) (Util.zip cases bodies));
+          [] -> e
+        ];
+      Core.CField _ i -> match xs [ [r] -> Core.CField r i; _ -> e ];
+      Core.CUpdate _ sets ->
+        match xs [
+          [r, ...values] ->
+            Core.CUpdate
+              r
+              (List.map
+                (p::Util.Pair<Core.FieldSet, CExpr> -> { p.first | setValue = p.second })
+                (Util.zip sets values));
+          [] -> e
+        ];
+      Core.CConcat parts -> Core.CConcat (pieces parts xs);
+      Core.CForce _ -> match xs [ [x] -> Core.CForce x; _ -> e ];
+      _ -> e
+    ];
+
+  private replace calls::Map<Int, CExpr> e::CExpr =
+    match e [
+      Core.CLocal v -> Util.withDefault e (Map.get v calls);
+      _ ->
+        match Core.children e [
+          [] -> e;
+          children -> rebuild e (List.map (replace calls) children)
+        ]
+    ];
+
+  private freeOf chosen::List<Core.Bind> =
+    let vars = Set.fromList (List.map (b::Core.Bind -> b.bindVar) chosen) in
+    let widen =
+      current::Map<Int, List<Int>> ->
+        List.foldl (b::Core.Bind acc ->
+          Map.insert
+            b.bindVar
+            (Util.distinct
+              (Util.concatMap
+                (v -> if Set.member v vars then Util.withDefault [] (Map.get v current) else [v])
+                (Strictness.freeVars b.bindValue)))
+            acc) Map.empty chosen in
+    List.foldl (_ current -> widen current) Map.empty (List.cons 0 (List.map (b::Core.Bind -> b.bindVar) chosen));
+
+  private walk owner::String e::CExpr acc::Acc =
+    match e [
+      Core.CLet binds body ->
+        let scope = List.map (b::Core.Bind -> b.bindValue) binds ++ [body] in
+        match List.filter (liftable scope) binds [
+          [] -> inside owner e acc;
+          chosen -> lift owner chosen binds body acc
+        ];
+      _ -> inside owner e acc
+    ];
+
+  private inside owner::String e::CExpr acc::Acc =
+    match Core.children e [
+      [] -> Util.pair e acc;
+      children -> match walkAll owner children acc ([]) [ r -> Util.pair (rebuild e r.first) r.second ]
+    ];
+
+  private walkAll owner::String es::List<CExpr> acc::Acc done::List<CExpr> =
+    match es [
+      [] -> Util.pair (List.reverse done) acc;
+      [x, ...rest] -> match walk owner x acc [ r -> walkAll owner rest r.second (List.cons r.first done) ]
+    ];
+
+  private lift owner::String chosen::List<Core.Bind> binds::List<Core.Bind> body::CExpr acc::Acc =
+    let free = freeOf chosen in
+    let freeOfBind = b::Core.Bind -> Util.withDefault [] (Map.get b.bindVar free) in
+    let named =
+      List.map
+        (ib::Util.Pair<Int, Core.Bind> -> Util.pair "{owner}$fn{acc.count + ib.first + 1}" ib.second)
+        (Util.indexed chosen) in
+    let calls =
+      List.foldl (nb::Util.Pair<String, Core.Bind> m ->
+        Map.insert
+          nb.second.bindVar
+          (List.foldl (v f -> Core.CApp f (Core.CLocal v)) (Core.CGlobal nb.first) (freeOfBind nb.second))
+          m) Map.empty named in
+    let moved = Set.fromList (List.map (b::Core.Bind -> b.bindVar) chosen) in
+    let kept =
+      List.map
+        (b::Core.Bind -> { b | bindValue = replace calls b.bindValue })
+        (List.filter (b::Core.Bind -> Set.member b.bindVar moved == False) binds) in
+    let remaining = match kept [ [] -> replace calls body; _ -> Core.CLet kept (replace calls body) ] in
+    let start = { acc | count = acc.count + List.length chosen } in
+    let rest = match kept [ [] -> walk owner remaining start; _ -> inside owner remaining start ] in
+    List.foldl (nb::Util.Pair<String, Core.Bind> r::Util.Pair<CExpr, Acc> ->
+      let function =
+        List.foldl
+          (v inner -> Core.CLam v inner)
+          (replace calls nb.second.bindValue)
+          (List.reverse (freeOfBind nb.second)) in
+      match walk owner function r.second [
+        w ->
+          Util.pair
+            r.first
+            {
+              w.second | made = List.cons ({ globalName = nb.first, globalExpr = w.first } :: Core.Global) w.second.made
+            }
+      ]) rest named
+]

@@ -3168,3 +3168,23 @@ wasmtime, and after about a million on .NET. Two mechanisms now handle it, witho
   before), wasmtime 1.3 s, Node 1.0 s, LLVM 0.5 s and 260 MB. forgc building itself on .NET takes the same time as before
   (21.6–22.2 s against 21.8–22.9 s, Release runtime). `forgc.wasm` building itself on wasmtime restarts about 24 000
   times and takes 45–52 s against 47–50 s before, with the same peak memory.
+
+### Local functions as top-level functions (milestone 7)
+A function bound by `let` or `where`, such as the `go` of a loop, used to be a thunk around a closure: both were
+allocated on every call of the function around it, and each call of `go` went through the general application, one
+argument at a time. Only top-level functions were called directly.
+
+- **The pass (`compiler/Lift.forg`):** before the strictness pass, `forgc` moves such a function to the top level. The
+  variables it uses from its surroundings become its first parameters, and every call passes them. Functions of the
+  same `let` that call each other move together, and each gets the variables the others need.
+- **Which functions:** only those that are called with all their arguments everywhere they are used. A function that
+  is passed on as a value, or called with too few arguments, stays a closure, since moving it would build a partial
+  application at every use.
+- **Names:** the new function of `f` is `f$fn1`, `f$fn2`, and so on. `forgc core` prints the program before this pass,
+  so it still matches the F# compiler.
+- **What it gives:** direct calls, tail calls and strict arguments for local functions on every target, as top-level
+  functions already had.
+- **Measured** (December 2026, a `where` loop of 20 million steps against the same loop at top level, which takes
+  0.66 s on .NET, 1.4 s on wasmtime, 0.45 s on Node and 0.21 s on LLVM): the local loop went from 1.14 s to 0.66 s on
+  .NET, from 3.3 s to 1.4 s on wasmtime, from 0.63 s to 0.44 s on Node, and from 1.45 s to 0.21 s on LLVM. `forgc`
+  checking itself uses about 5 % less CPU time.
