@@ -1,0 +1,67 @@
+Lock = module where [
+  import Util;
+  import Host;
+  import Digest;
+
+  lockFile = "forg.lock";
+
+  signatureFile = "forg.sig";
+
+  Entry = type entryKind::String, entryAddress::String, entryPinned::String, treeHash::String, entryKey::String;
+
+  entry kind::String address::String pinned::String tree::String key::String =
+    ({ entryKind = kind, entryAddress = address, entryPinned = pinned, treeHash = tree, entryKey = key } :: Entry);
+
+  render entries::List<Entry> =
+    String.join "" (List.map (e::Entry -> "{e.entryKind} {e.entryAddress} {e.entryPinned} sha256:{e.treeHash} key:{if e.entryKey == "" then "-" else e.entryKey}\n")
+      (Util.sortBy (a::Entry b::Entry -> a.entryAddress ++ " " ++ a.entryPinned < b.entryAddress ++ " " ++ b.entryPinned) entries));
+
+  parse text::String = Util.concatMap lineEntry (Util.lines text);
+
+  private lineEntry line::String =
+    match String.split " " (String.trim line) [
+      [kind, address, pinned, tree, key] ->
+        if String.startsWith "sha256:" tree && String.startsWith "key:" key then
+          let k = String.slice 4 1000 key in
+          [entry kind address pinned (String.slice 7 1000 tree) (if k == "-" then "" else k)]
+        else [];
+      _ -> []
+    ];
+
+  find entries::List<Entry> kind::String address::String pinned::String =
+    Util.find (e::Entry -> e.entryKind == kind && e.entryAddress == address && e.entryPinned == pinned) entries;
+
+  read folder::String k world::World =
+    File.readText (if folder == "" then lockFile else folder ++ "/" ++ lockFile) (r ->
+      match r [
+        Ok text -> k (parse text);
+        Err _ -> k []
+      ]) world;
+
+  hashOfTree folder::String k world::World =
+    Host.allFiles folder (files ->
+      let prefix = folder ++ "/" in
+      let relative = Util.sortBy (a b -> a < b) (List.filter (f -> f != signatureFile && f != lockFile && String.startsWith ".git/" f == False)
+        (List.map (f -> if String.startsWith prefix f then String.slice (String.length prefix) 1000000 f else f) files)) in
+      contents folder relative [] (all -> k (Digest.hex (Digest.sha256 all)))) world;
+
+  private contents folder::String files::List<String> done::List<Int> k world::World =
+    match files [
+      [] -> k done world;
+      [f, ...rest] -> File.readBytes (folder ++ "/" ++ f) (r ->
+        let bytes = match r [ Ok b -> Bytes.toList b; Err _ -> [] ] in
+        contents folder rest (done ++ utf8 f ++ [10] ++ utf8 "{List.length bytes}" ++ [10] ++ bytes) k) world
+    ];
+
+  private utf8 text::String = Util.concatMap utf8Of (String.codePoints text);
+
+  private utf8Of c::Int =
+    if c < 128 then [c]
+    else if c < 2048 then [192 + Util.floorDiv c 64, 128 + Util.floorMod c 64]
+    else if c < 65536 then [224 + Util.floorDiv c 4096, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64]
+    else [240 + Util.floorDiv c 262144, 128 + Util.floorMod (Util.floorDiv c 4096) 64, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64];
+
+  test "a lock file is read back the same" =
+    parse (render [entry "git" "https://x/y" "v1" "ab" "", entry "url" "https://z" "cd" "ef" "12"])
+      == [entry "git" "https://x/y" "v1" "ab" "", entry "url" "https://z" "cd" "ef" "12"]
+]

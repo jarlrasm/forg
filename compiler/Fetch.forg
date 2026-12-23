@@ -64,6 +64,8 @@ Fetch = module where [
               if ok then k (Ok True) else k (Err "{r.address} is not a zip archive.")))
       ]) world;
 
+  again r::Packages.Remote k world::World = (Host.removeFolder r.remoteFolder wait one r k) world;
+
   describe f::Fetched =
     let r = f.fetchedRemote in
     "{if f.fresh then "Fetched" else "Have"} {r.address} {r.pinned}"

@@ -16,6 +16,7 @@ Forgc = module where [
   import WitImports;
   import Effectful;
   import Fetch;
+  import Lock;
   import WasmDom;
   import WasmHost;
   import CilCodegen;
@@ -396,7 +397,7 @@ Forgc = module where [
     withCache (cache -> Packages.open preludeModules (Packages.places (forgLibOf o) cache) (if o.target == "" then Nothing else Just o.target) text (result ->
       match result [
         Err f -> report o f.failedSources f.problems;
-        Ok project -> grammarFrom o.grammar (grammar -> runTargets o (withGrammar grammar project))
+        Ok project -> checkLocked o cache project (grammarFrom o.grammar (grammar -> runTargets o (withGrammar grammar project)))
       ])) world;
 
   private fetchProject o::Options world::World =
@@ -411,10 +412,55 @@ Forgc = module where [
               Ok s -> Fetch.all preludeModules at s (outcome ->
                 match outcome [
                   Fetch.FetchFailed message -> stop message;
-                  Fetch.Fetched done -> Console.print (if done == [] then "This project has no packages from git or a url." else String.join "\n" (List.map Fetch.describe done))
+                  Fetch.Fetched done -> Lock.read "" (locked -> lockEntries locked done [] (entries ->
+                    match Util.concatMap (e::Lock.Entry -> swapped locked e) entries [
+                      [] -> File.writeText Lock.lockFile (Lock.render entries)
+                        wait Console.print (if done == [] then "This project has no packages from git or a url." else String.join "\n" (List.map Fetch.describe done ++ ["Wrote {Lock.lockFile}."]));
+                      problems -> stop (String.join "\n" problems)
+                    ]))
                 ])
             ]))
       ]) world;
+
+  private lockEntries locked::List<Lock.Entry> done::List<Fetch.Fetched> entries::List<Lock.Entry> k world::World =
+    match done [
+      [] -> k (List.reverse entries) world;
+      [f, ...rest] ->
+        let r = f.fetchedRemote in
+        let add = tree -> lockEntries locked rest (List.cons (Lock.entry r.remoteKind r.address r.pinned tree "") entries) k in
+        Lock.hashOfTree r.remoteFolder (tree ->
+          match Lock.find locked r.remoteKind r.address r.pinned [
+            Just old -> if old.treeHash == tree || f.fresh then add tree
+              else Fetch.again r (result -> match result [
+                Ok _ -> Lock.hashOfTree r.remoteFolder add;
+                Err message -> stop message
+              ]);
+            Nothing -> add tree
+          ]) world
+    ];
+
+  private swapped locked::List<Lock.Entry> e::Lock.Entry =
+    match Lock.find locked e.entryKind e.entryAddress e.entryPinned [
+      Just old -> if old.treeHash != e.treeHash then ["{e.entryAddress} {e.entryPinned} is not what {Lock.lockFile} says: its files have the sha256 {e.treeHash}, not {old.treeHash}. A version must not change its content. Remove its line from {Lock.lockFile} only if you trust the new content."] else [];
+      Nothing -> []
+    ];
+
+  private checkLocked o::Options cache::String project::Packages.Opened k world::World =
+    let remote = List.filter (p::Modules.Package -> String.startsWith (cache ++ "/") p.folder) project.packages in
+    if remote == [] then k world
+    else Lock.read "" (locked -> lockedEach o cache locked remote k) world;
+
+  private lockedEach o::Options cache::String locked::List<Lock.Entry> remote::List<Modules.Package> k world::World =
+    match remote [
+      [] -> k world;
+      [p, ...rest] ->
+        match Util.find (e::Lock.Entry -> Packages.remoteFolderOf cache e.entryKind e.entryAddress e.entryPinned == p.folder) locked [
+          Nothing -> stop "The package {p.packageName} is not in {Lock.lockFile}. Run `forgc fetch` to add it." world;
+          Just e -> Lock.hashOfTree p.folder (tree ->
+            if tree != e.treeHash then stop "The files of {e.entryAddress} {e.entryPinned} in {p.folder} have changed since {Lock.lockFile} was written (sha256 {tree}, not {e.treeHash})."
+            else lockedEach o cache locked rest k) world
+        ]
+    ];
 
   private withCache k world::World =
     Host.environment "FORG_CACHE" (cache ->

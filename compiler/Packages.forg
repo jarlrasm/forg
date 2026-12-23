@@ -238,6 +238,9 @@ Packages = module where [
 
   private remote kind::String address::String pinned::String folder::String = ({ remoteKind = kind, address = address, pinned = pinned, remoteFolder = folder } :: Remote);
 
+  remoteFolderOf cache::String kind::String address::String pinned::String =
+    if kind == "git" then gitFolder cache address pinned else cache ++ "/url/" ++ pinned;
+
   gitFolder cache::String address::String version::String = cache ++ "/git/" ++ safeName address ++ "/" ++ safeName version;
 
   private safeName text::String = String.fromCodePoints (List.map (c -> if Char.isAlphaNum c || c == 45 || c == 46 then c else 95) (String.codePoints text));
