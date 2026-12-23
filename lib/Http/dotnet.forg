@@ -64,8 +64,8 @@ Http = module where [
     StreamReader.ReadToEndAsync :: StreamReader -> String;
     MemoryStream.new :: MemoryStream;
     Stream.CopyToAsync :: Stream -> MemoryStream -> World;
-    MemoryStream.ToArray :: MemoryStream -> List<Int>;
-    Stream.WriteAsync :: Stream -> List<Int> -> Int -> Int -> World;
+    MemoryStream.ToArray :: MemoryStream -> Bytes;
+    Stream.WriteAsync :: Stream -> Bytes -> Int -> Int -> World;
     Stream.FlushAsync :: Stream -> World;
     FileInfo.new :: String -> FileInfo;
     pure FileInfo.Exists :: FileInfo -> Bool;
@@ -78,12 +78,12 @@ Http = module where [
     WebSocketReceiver.ReceiveAsync :: WebSocketReceiver -> WebSocketMessage;
     WebSocketSender.new :: WebSocket -> WebSocketSender;
     WebSocketSender.SendTextAsync :: WebSocketSender -> String -> World;
-    WebSocketSender.SendBinaryAsync :: WebSocketSender -> List<Int> -> World;
+    WebSocketSender.SendBinaryAsync :: WebSocketSender -> Bytes -> World;
     WebSocketSender.CloseAsync :: WebSocketSender -> World;
     pure WebSocketMessage.IsClose :: WebSocketMessage -> Bool;
     pure WebSocketMessage.IsText :: WebSocketMessage -> Bool;
     pure WebSocketMessage.Text :: WebSocketMessage -> String;
-    pure WebSocketMessage.Data :: WebSocketMessage -> List<Int>
+    pure WebSocketMessage.Data :: WebSocketMessage -> Bytes
   ];
   import dotnet "System.Security.Cryptography" where [
     RandomNumberGenerator.GetHexString :: Int -> Bool -> String
@@ -176,7 +176,7 @@ Http = module where [
         Ok buffer -> Stream.CopyToAsync (HttpRequest.Body req) buffer
           wait MemoryStream.ToArray buffer (a ->
             match a [
-              Ok xs -> k (Ok (Bytes.fromList xs));
+              Ok data -> k (Ok data);
               Err e -> k (Err (ReadError e))
             ])
       ]) world;
@@ -203,12 +203,12 @@ Http = module where [
           Ok m ->
             if WebSocketMessage.IsClose m then k Nothing
             else if WebSocketMessage.IsText m then k (Just (TextMessage (WebSocketMessage.Text m)))
-            else k (Just (BinaryMessage (Bytes.fromList (WebSocketMessage.Data m))));
+            else k (Just (BinaryMessage (WebSocketMessage.Data m)));
           Err _ -> k Nothing
         ]),
       send = message -> match message [
         TextMessage t -> WebSocketSender.SendTextAsync sender t;
-        BinaryMessage b -> WebSocketSender.SendBinaryAsync sender (Bytes.toList b)
+        BinaryMessage b -> WebSocketSender.SendBinaryAsync sender b
       ],
       close = WebSocketSender.CloseAsync sender
     } :: Socket);
@@ -239,7 +239,7 @@ Http = module where [
     match body [
       Empty -> world;
       Text s -> HttpResponseWritingExtensions.WriteAsync response s CancellationToken.None world;
-      Bytes data -> Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList data) 0 (Bytes.length data) world;
+      Bytes data -> Stream.WriteAsync (HttpResponse.Body response) data 0 (Bytes.length data) world;
       FromFile path -> FileInfo.new path (r ->
         match r [
           Ok info -> if FileInfo.Exists info then SendFileResponseExtensions.SendFileAsync response path 0 (FileInfo.Length info) CancellationToken.None else (w -> w);
@@ -247,7 +247,7 @@ Http = module where [
         ]) world;
       FilePart path start length -> SendFileResponseExtensions.SendFileAsync response path start length CancellationToken.None world;
       Stream produce -> produce (chunk ->
-        Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList chunk) 0 (Bytes.length chunk)
+        Stream.WriteAsync (HttpResponse.Body response) chunk 0 (Bytes.length chunk)
           wait Stream.FlushAsync (HttpResponse.Body response)) world;
       Upgrade _ -> world
     ];

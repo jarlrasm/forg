@@ -188,8 +188,8 @@ Http = module where [
 - `tests/servers/http.forg` sends real requests: startup, routing, 404, 500, `respond` that is never called, a handler
   that crashes, headers, query, UTF-8 in the body, JSON (`HttpJson`), sessions, binary bodies, static files, a port
   that is in use, and HTTPS with HTTP/2 and HTTP/1.1 on a second port (18767) with a certificate the test makes. The
-  same test runs on .NET and on Node when forgc builds the server (`ForgcServers`), and on .NET when the F# compiler
-  does (`Servers`). The F# backend for wasm has no `Bytes`, so it no longer builds `lib/Http` for Node.
+  same test runs on .NET and on Node, built by forgc (`ForgcServers`). The F# compiler no longer builds `lib/Http`:
+  it maps `byte[]` to `List<Int>`, and its wasm backend has no `Bytes`.
 
 ## Middleware and limits
 
@@ -226,8 +226,8 @@ for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a 
 host's cryptographic random generator (`RandomNumberGenerator` on .NET, `crypto.randomBytes` on Node).
 
 **Binary bodies:** `Http.readBytes` reads the body as `Bytes`, and `Http.bytes status data` answers with a `Bytes`
-body. Both count against `maxBodyBytes`. At the host boundary a `byte[]` (.NET) or `Buffer` (Node) is copied through
-a `List<Int>`, because `Bytes` is not mapped to them yet, so large bodies are slower than they need to be.
+body. Both count against `maxBodyBytes`. At the host boundary `Bytes` becomes a `byte[]` (.NET) or a `Uint8Array`
+(Node) with one copy (SPEC §9.2).
 
 **Files:** `Http.fileStat path k` gives `Just { size, modified }` for a file and `Nothing` for a folder or a missing
 file, on both hosts. `modified` is in Unix milliseconds. A response with the body `FromFile path`, or `FilePart path

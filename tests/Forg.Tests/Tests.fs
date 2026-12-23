@@ -905,21 +905,6 @@ type Browser(output: Xunit.Abstractions.ITestOutputHelper) =
 [<Xunit.Collection("Http servers on port 18766")>]
 type Servers() =
     [<Fact>]
-    member _.``lib/Http serves real requests on ASP.NET Core``() =
-        let file = httpServerSource
-        let work = workDir "http-server"
-
-        let dll =
-            match Driver.build (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
-            | Ok(dll, _) -> dll
-            | Error ds -> failwithf "http.forg did not compile:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
-
-        exerciseHttpServer (fun () ->
-            let psi = ProcessStartInfo("dotnet")
-            psi.ArgumentList.Add dll
-            psi)
-
-    [<Fact>]
     member _.``a nullable callback argument becomes a Maybe``() =
         // arrange
         let seen = ref null
@@ -1533,6 +1518,39 @@ type ForgcServers() =
             // assert
             Assert.True((runCode = 0), runErr)
             Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
+
+type ForgcInterop() =
+    [<Fact>]
+    member _.``Bytes cross the .NET boundary as byte arrays``() =
+        // arrange
+        let out = workDir "forgc-interop-bytes-dotnet"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/bytes.dotnet.forg"; "-I"; "lib"; "--runtime"; runtimeDll; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+
+        // act
+        let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+
+        // assert
+        Assert.True((runCode = 0), runErr)
+        Assert.Equal(normalize (File.ReadAllText "tests/interop/bytes.dotnet.out"), normalize output)
+
+    [<Fact>]
+    member _.``Bytes cross the JavaScript boundary as Uint8Arrays``() =
+        // arrange
+        let out = workDir "forgc-interop-bytes-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/bytes.node.forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            // act
+            let output, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+
+            // assert
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText "tests/interop/bytes.node.out"), normalize output)
 
 type ForgcRun() =
     [<Fact>]

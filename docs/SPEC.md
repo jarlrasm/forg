@@ -925,6 +925,10 @@ HttpClient.GetStringAsync :: HttpClient -> String
 - `Task<T>` becomes a promise in the graph.
 - Exceptions become `Result<…, DotNetError>`, also for pure functions that can throw.
 - `null` becomes `Maybe`.
+- `byte[]` becomes `Bytes` as a parameter and as a result. The array is copied both ways, because .NET may change
+  an array and a forg value never changes. A member can still be declared with `List<Int>` instead (the form from
+  before `Bytes`), and then the bytes cross as a list. Inside a list (`byte[][]`) and in the parameters of a callback,
+  `byte[]` stays `List<Int>`. Only `forgc` has this; the F# compiler maps `byte[]` to `List<Int>`.
 - .NET interfaces and WIT interfaces become signatures. WIT `resource`s and .NET classes become modules with abstract
   types.
 - Forg modules can be exported with `export`.
@@ -951,7 +955,8 @@ import js "node:http" as NodeHttp where [
   `Result<R, String>` to a continuation, and `pure` is a pure function. If JS throws, or a `Promise` is rejected, the
   effect gives `Err` with the message. An effect without a value that fails makes the branch fail.
 - At the boundary, `String`, `Int`, `Float` and `Bool` become `string`, `number`, `number` and `boolean`. `List`
-  becomes an array, `Maybe` becomes the value or `undefined`, and a JS type is passed as it is. (`Int` is `number`
+  becomes an array, `Maybe` becomes the value or `undefined`, `Bytes` becomes a `Uint8Array` (a copy; any
+  `ArrayBuffer` or typed array, such as a `Buffer`, comes back as `Bytes`), and a JS type is passed as it is. (`Int` is `number`
   here, not `bigint` as in §9.7, because JS APIs expect numbers.)
 - `"globalThis"` is the global object, for `setTimeout`, `Math` and the like.
 
@@ -2047,7 +2052,8 @@ Still different from §9.7 and §9.2:
   `wasi`. `forgc` uses it to copy the runtime and to read .NET metadata.
 - **The F# backend for wasm** does not have `Bytes` or `File.readBytes`. So it no longer builds `forgc`;
   the tests build `forgc.wasm` with `forgc`. Since `lib/Http` has binary bodies it does not build `lib/Http` for Node
-  either, so `Servers` only runs the F# build on .NET, and `ForgcServers` runs forgc's on .NET and Node.
+  either. Since `lib/Http` declares its `byte[]` members as `Bytes` (§9.2), the F# compiler no longer builds it on
+  .NET either, so the server tests only build with `forgc` (`ForgcServers`, on .NET and Node).
 - **Compile-time evaluation (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
   - A lazy interpreter for Core, built as an abstract machine (CEK) where the continuation is a list of frames. So
     recursion in the program does not use the stack of `forgc`.

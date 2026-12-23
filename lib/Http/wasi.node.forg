@@ -59,7 +59,7 @@ Http = module where [
   ];
   import js "node:stream/consumers" as NodeConsumers where [
     NodeConsumers.text :: IncomingMessage -> String;
-    NodeConsumers.buffer :: IncomingMessage -> Buffer
+    NodeConsumers.buffer :: IncomingMessage -> Bytes
   ];
   import js "node:fs" as NodeFs where [
     NodeFs.createReadStream :: String -> Options -> ReadStream
@@ -89,7 +89,7 @@ Http = module where [
   ];
   import js "node:buffer" as NodeBuffer where [
     pure NodeBuffer.get_Buffer :: BufferClass;
-    pure BufferClass.from :: BufferClass -> List<Int> -> Buffer
+    pure BufferClass.from :: BufferClass -> Bytes -> Buffer
   ];
 
   serveWith cfg::Config handler::Handler world::World =
@@ -198,7 +198,7 @@ Http = module where [
           NetSocket.write socket (textBuffer "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n") (_ ->
             NetSocket.iterator socket (orDrop socket (chunks ->
               framed cfg.maxBodyBytes (ArrayClass.from NodeGlobal.get_Array head) (readChunk chunks)
-                (bytes -> NetSocket.write socket (BufferClass.from NodeBuffer.get_Buffer bytes) (_ -> w -> w))
+                (bytes -> NetSocket.write socket (BufferClass.from NodeBuffer.get_Buffer (Bytes.fromList bytes)) (_ -> w -> w))
                 (NetSocket.end socket)
                 (s -> session s wait s.close)))))))))) world;
 
@@ -261,7 +261,7 @@ Http = module where [
   private readBodyBytes req k world::World =
     NodeConsumers.buffer req (r ->
       match r [
-        Ok b -> k (Ok (Bytes.fromList (ArrayClass.from NodeGlobal.get_Array b)));
+        Ok b -> k (Ok b);
         Err e -> k (Err (ReadError e))
       ]) world;
 
@@ -287,8 +287,8 @@ Http = module where [
         Just e -> writeCompressed res e (TextBufferClass.from NodeGlobal.get_Buffer s) world
       ];
       Bytes data -> match encoding [
-        Nothing -> writeBuffer res (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world;
-        Just e -> writeCompressed res e (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world
+        Nothing -> writeBuffer res (bufferOf data) world;
+        Just e -> writeCompressed res e (bufferOf data) world
       ];
       Stream produce -> match encoding [
         Nothing -> produce (chunk -> ServerResponse.write res (bufferOf chunk)) world wait ServerResponse.end res "";
@@ -306,7 +306,7 @@ Http = module where [
       compressor encoding (orEnd res (through ->
         NodeStreams.pipeline stream through res (_ -> w -> w))))) world;
 
-  private bufferOf data::Bytes = BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data);
+  private bufferOf data::Bytes = BufferClass.from NodeBuffer.get_Buffer data;
 
   private writeBuffer res buffer world::World =
     ServerResponse.appendHeader res "Content-Length" (String.fromInt (Buffer.get_length buffer)) world
