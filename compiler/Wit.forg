@@ -1,0 +1,582 @@
+Wit = module where [
+  import Util;
+
+  WType = type
+    | WBool | WS8 | WU8 | WS16 | WU16 | WS32 | WU32 | WS64 | WU64 | WF32 | WF64 | WChar | WString
+    | WList WType
+    | WTuple List<WType>
+    | WOption WType
+    | WResult (Maybe<WType>) (Maybe<WType>)
+    | WRecord String List<Util.Pair<String, WType>>
+    | WVariant String List<Util.Pair<String, Maybe<WType>>>
+    | WEnum String List<String>
+    | WFlags String List<String>
+    | WOwn String
+    | WBorrow String;
+
+  WFunc = type funcName::String, funcParams::List<Util.Pair<String, WType>>, funcResult::Maybe<WType>;
+
+  WInterface = type fullName::String, interfaceName::String, funcs::List<WFunc>, interfaceTypes::List<Util.Pair<String, WType>>, resources::List<String>;
+
+  Imported = type importedName::String, importedInterface::WInterface, importedFunc::WFunc, isPureImport::Bool;
+
+  Exported = type exportedName::String, exportedFunc::WFunc, isEffect::Bool;
+
+  Usage = type usageImports::List<Imported>, exportInterface::String, usageExports::List<Exported>;
+
+  noUsage = ({ usageImports = [], exportInterface = "", usageExports = [] } :: Usage);
+
+  private parts kebab::String = String.split "-" (if String.startsWith "%" kebab then String.slice 1 1000000 kebab else kebab);
+
+  private capital word::String = if word == "" then word else String.toUpper (String.slice 0 1 word) ++ String.slice 1 1000000 word;
+
+  camel kebab::String =
+    match parts kebab [
+      [] -> "";
+      [first, ...rest] -> first ++ String.join "" (List.map capital rest)
+    ];
+
+  pascal kebab::String = capital (camel kebab);
+
+  private keywords = [
+    "as", "async", "bool", "borrow", "char", "constructor", "enum", "export", "f32", "f64", "flags", "from", "func",
+    "future", "import", "include", "interface", "list", "option", "own", "package", "record", "resource", "result",
+    "s16", "s32", "s64", "s8", "static", "stream", "string", "tuple", "type", "u16", "u32", "u64", "u8", "use",
+    "variant", "with", "world", "error-context"
+  ];
+
+  kebab name::String =
+    let cs = String.codePoints name in
+    let out = kebabFrom cs (-1) [] in
+    let trimmed = trimDashes out in
+    if Util.contains trimmed keywords then "%" ++ trimmed else trimmed;
+
+  private isUpper c::Int = c >= 65 && c <= 90;
+  private isLower c::Int = c >= 97 && c <= 122;
+  private isDigit c::Int = c >= 48 && c <= 57;
+
+  private kebabFrom cs::List<Int> previous::Int done::List<Int> =
+    match cs [
+      [] -> String.fromCodePoints (List.reverse done);
+      [c, ...rest] ->
+        if isUpper c then
+          let withDash = if previous >= 0 && (isLower previous || isDigit previous) then List.cons 45 done else done in
+          kebabFrom rest c (List.cons (c + 32) withDash)
+        else if c == 95 || c == 39 then
+          kebabFrom rest c (match done [ [45, ..._] -> done; [] -> done; _ -> List.cons 45 done ])
+        else kebabFrom rest c (List.cons c done)
+    ];
+
+  private trimDashes text::String =
+    let cs = String.codePoints text in
+    String.fromCodePoints (List.reverse (dropDash (List.reverse (dropDash cs))));
+
+  private dropDash cs::List<Int> = match cs [ [45, ...rest] -> dropDash rest; _ -> cs ];
+
+  test "a forg name becomes a WIT name" = List.map kebab ["describeShape", "x", "toJSON", "type", "area2d"] == ["describe-shape", "x", "to-json", "%type", "area2d"];
+
+  test "a WIT name becomes a forg name" = Util.pair (camel "get-arguments") (pascal "geometry-api") == Util.pair "getArguments" "GeometryApi";
+
+  Tok = type | Id String | Punct String | Str String | End;
+
+  Token = type tok::Tok, tokLine::Int;
+
+  private isIdChar c::Int = isUpper c || isLower c || isDigit c || c == 45 || c == 37 || c == 95;
+
+  private isSpace c::Int = c == 32 || c == 9 || c == 13;
+
+  lex text::String = lexFrom (String.codePoints text) 1 [];
+
+  private lexFrom cs::List<Int> line::Int done::List<Token> =
+    match cs [
+      [] -> List.reverse (List.cons ({ tok = End, tokLine = line } :: Token) done);
+      [10, ...rest] -> lexFrom rest (line + 1) done;
+      [47, 47, ...rest] -> lexFrom (dropLine rest) line done;
+      [47, 42, ...rest] -> lexComment rest line done;
+      [34, ...rest] -> lexString rest [] line done;
+      [45, 62, ...rest] -> lexFrom rest line (List.cons ({ tok = Punct "->", tokLine = line } :: Token) done);
+      [c, ...rest] ->
+        if isSpace c then lexFrom rest line done
+        else if isIdChar c then lexId rest [c] line done
+        else lexFrom rest line (List.cons ({ tok = Punct (String.fromCodePoints [c]), tokLine = line } :: Token) done)
+    ];
+
+  private dropLine cs::List<Int> = match cs [ [] -> []; [10, ..._] -> cs; [_, ...rest] -> dropLine rest ];
+
+  private lexComment cs::List<Int> line::Int done::List<Token> =
+    match cs [
+      [] -> lexFrom [] line done;
+      [42, 47, ...rest] -> lexFrom rest line done;
+      [10, ...rest] -> lexComment rest (line + 1) done;
+      [_, ...rest] -> lexComment rest line done
+    ];
+
+  private lexString cs::List<Int> taken::List<Int> line::Int done::List<Token> =
+    match cs [
+      [] -> lexFrom [] line (List.cons ({ tok = Str (String.fromCodePoints (List.reverse taken)), tokLine = line } :: Token) done);
+      [34, ...rest] -> lexFrom rest line (List.cons ({ tok = Str (String.fromCodePoints (List.reverse taken)), tokLine = line } :: Token) done);
+      [c, ...rest] -> lexString rest (List.cons c taken) line done
+    ];
+
+  private lexId cs::List<Int> taken::List<Int> line::Int done::List<Token> =
+    match cs [
+      [c, ...rest] ->
+        if isIdChar c then lexId rest (List.cons c taken) line done
+        else if c == 46 && isDigitAfter rest && isDigitBefore taken then lexId rest (List.cons c taken) line done
+        else lexFrom cs line (List.cons ({ tok = Id (String.fromCodePoints (List.reverse taken)), tokLine = line } :: Token) done);
+      [] -> lexFrom [] line (List.cons ({ tok = Id (String.fromCodePoints (List.reverse taken)), tokLine = line } :: Token) done)
+    ];
+
+  private isDigitAfter cs::List<Int> = match cs [ [c, ..._] -> isDigit c; [] -> False ];
+
+  private isDigitBefore taken::List<Int> = match taken [ [c, ..._] -> isDigit c; [] -> False ];
+
+  TRef = type
+    | RPrim WType
+    | RNamed String
+    | RList TRef
+    | RTuple List<TRef>
+    | ROption TRef
+    | RResult (Maybe<TRef>) (Maybe<TRef>)
+    | ROwn String
+    | RBorrow String;
+
+  TDef = type
+    | DRecord List<Util.Pair<String, TRef>>
+    | DVariant List<Util.Pair<String, Maybe<TRef>>>
+    | DEnum List<String>
+    | DFlags List<String>
+    | DAlias TRef
+    | DResource;
+
+  RFunc = type rName::String, rParams::List<Util.Pair<String, TRef>>, rResult::Maybe<TRef>;
+
+  RInterface = type rInterfaceName::String, defs::List<Util.Pair<String, TDef>>, rFuncs::List<RFunc>, uses::List<Util.Pair<String, Util.Pair<String, String>>>;
+
+  Failure = type failMessage::String, failLine::Int;
+
+  Got<a> = type | Got a List<Token>;
+
+  private fail what::String ts::List<Token> =
+    match ts [
+      [t, ..._] -> Err ({ failMessage = "expected {what}, but found {describe t.tok}", failLine = t.tokLine } :: Failure);
+      [] -> Err ({ failMessage = "expected {what}, but found the end of the file", failLine = 0 } :: Failure)
+    ];
+
+  private describe t::Tok =
+    match t [ Id s -> "`{s}`"; Punct s -> "`{s}`"; Str s -> "\"{s}\""; End -> "the end of the file" ];
+
+  private peek ts::List<Token> = match ts [ [t, ..._] -> t.tok; [] -> End ];
+
+  private rest ts::List<Token> = match ts [ [_, ...more] -> if more == [] then ts else more; [] -> ts ];
+
+  private isWord p::String t::Tok = match t [ Punct q -> q == p; Id q -> q == p; _ -> False ];
+
+  private expect p::String ts::List<Token> = if isWord p (peek ts) then Ok (rest ts) else fail "`{p}`" ts;
+
+  private accept p::String ts::List<Token> = if isWord p (peek ts) then Util.pair True (rest ts) else Util.pair False ts;
+
+  private ident ts::List<Token> =
+    match peek ts [
+      Id s -> Ok (Got (if String.startsWith "%" s then String.slice 1 1000000 s else s) (rest ts));
+      _ -> fail "a name" ts
+    ];
+
+  private bind r f = match r [ Ok (Got x ts) -> f x ts; Err e -> Err e ];
+
+  private after r f = match r [ Ok ts -> f ts; Err e -> Err e ];
+
+  private primOf n::String =
+    match n [
+      "bool" -> Just WBool; "s8" -> Just WS8; "u8" -> Just WU8; "s16" -> Just WS16; "u16" -> Just WU16;
+      "s32" -> Just WS32; "u32" -> Just WU32; "s64" -> Just WS64; "u64" -> Just WU64; "f32" -> Just WF32;
+      "f64" -> Just WF64; "float32" -> Just WF32; "float64" -> Just WF64; "char" -> Just WChar; "string" -> Just WString;
+      _ -> Nothing
+    ];
+
+  private inAngles ts::List<Token> = after (expect "<" ts) (t1 -> bind (typeRef t1) (t t2 -> after (expect ">" t2) (t3 -> Ok (Got t t3))));
+
+  private nameInAngles ts::List<Token> = after (expect "<" ts) (t1 -> bind (ident t1) (n t2 -> after (expect ">" t2) (t3 -> Ok (Got n t3))));
+
+  typeRef ts::List<Token> =
+    bind (ident ts) (name t1 ->
+      match name [
+        "list" -> bind (inAngles t1) (t t2 -> Ok (Got (RList t) t2));
+        "option" -> bind (inAngles t1) (t t2 -> Ok (Got (ROption t) t2));
+        "own" -> bind (nameInAngles t1) (n t2 -> Ok (Got (ROwn n) t2));
+        "borrow" -> bind (nameInAngles t1) (n t2 -> Ok (Got (RBorrow n) t2));
+        "tuple" -> after (expect "<" t1) (t2 -> bind (tupleItems t2 []) (items t3 -> Ok (Got (RTuple items) t3)));
+        "result" ->
+          let opened = accept "<" t1 in
+          if opened.first == False then Ok (Got (RResult Nothing Nothing) opened.second)
+          else bind (resultOk opened.second) (ok t3 ->
+            let comma = accept "," t3 in
+            if comma.first then bind (typeRef comma.second) (bad t5 -> after (expect ">" t5) (t6 -> Ok (Got (RResult ok (Just bad)) t6)))
+            else after (expect ">" comma.second) (t5 -> Ok (Got (RResult ok Nothing) t5)));
+        _ -> match primOf name [
+          Just p -> Ok (Got (RPrim p) t1);
+          Nothing -> Ok (Got (RNamed name) t1)
+        ]
+      ]);
+
+  private resultOk ts::List<Token> =
+    let blank = accept "_" ts in
+    if blank.first then Ok (Got Nothing blank.second) else bind (typeRef blank.second) (t t2 -> Ok (Got (Just t) t2));
+
+  private tupleItems ts::List<Token> done::List<TRef> =
+    if isWord ">" (peek ts) then Ok (Got (List.reverse done) (rest ts))
+    else bind (typeRef ts) (t t1 -> tupleItems (accept "," t1).second (List.cons t done));
+
+  private skipAttributes ts::List<Token> =
+    if isWord "@" (peek ts) then
+      match ident (rest ts) [
+        Ok (Got _ t1) -> if isWord "(" (peek t1) then skipAttributes (skipNested "(" ")" (rest t1) 1) else skipAttributes t1;
+        Err _ -> ts
+      ]
+    else ts;
+
+  private skipNested opening::String closing::String ts::List<Token> depth::Int =
+    if depth == 0 then ts
+    else match peek ts [
+      End -> ts;
+      t -> if isWord opening t then skipNested opening closing (rest ts) (depth + 1)
+        else if isWord closing t then skipNested opening closing (rest ts) (depth - 1)
+        else skipNested opening closing (rest ts) depth
+    ];
+
+  private params ts::List<Token> = after (expect "(" ts) (t1 -> paramItems t1 []);
+
+  private paramItems ts::List<Token> done::List<Util.Pair<String, TRef>> =
+    if isWord ")" (peek ts) then Ok (Got (List.reverse done) (rest ts))
+    else bind (ident ts) (n t1 -> after (expect ":" t1) (t2 -> bind (typeRef t2) (t t3 ->
+      let comma = accept "," t3 in
+      if comma.first || isWord ")" (peek comma.second) then paramItems comma.second (List.cons (Util.pair n t) done)
+      else fail "`,` or `)`" comma.second)));
+
+  private funcType ts::List<Token> n::String =
+    let t0 = (accept "async" ts).second in
+    after (expect "func" t0) (t1 -> bind (params t1) (ps t2 ->
+      let arrow = accept "->" t2 in
+      if arrow.first then bind (typeRef arrow.second) (r t4 -> Ok (Got ({ rName = n, rParams = ps, rResult = Just r } :: RFunc) t4))
+      else Ok (Got ({ rName = n, rParams = ps, rResult = Nothing } :: RFunc) arrow.second)));
+
+  private emptyInterface n::String = ({ rInterfaceName = n, defs = [], rFuncs = [], uses = [] } :: RInterface);
+
+  private addDef i::RInterface n::String d::TDef = { i | defs = i.defs ++ [Util.pair n d] };
+
+  private addFunc i::RInterface f::RFunc = { i | rFuncs = i.rFuncs ++ [f] };
+
+  private interfaceBody ts::List<Token> i::RInterface = after (expect "\{" ts) (t1 -> members t1 i);
+
+  private members ts0::List<Token> i::RInterface =
+    let ts = skipAttributes ts0 in
+    if isWord "}" (peek ts) then Ok (Got i (rest ts))
+    else match peek ts [
+      Id "use" -> bind (usePath (rest ts)) (from t1 -> after (expect "\{" t1) (t2 -> bind (useNames t2 from i) (withUses t3 -> after (expect ";" t3) (t4 -> members t4 withUses))));
+      Id "type" -> bind (ident (rest ts)) (n t1 -> after (expect "=" t1) (t2 -> bind (typeRef t2) (t t3 -> after (expect ";" t3) (t4 -> members t4 (addDef i n (DAlias t))))));
+      Id "record" -> bind (ident (rest ts)) (n t1 -> after (expect "\{" t1) (t2 -> bind (fieldItems t2 []) (fs t3 -> members t3 (addDef i n (DRecord fs)))));
+      Id "variant" -> bind (ident (rest ts)) (n t1 -> after (expect "\{" t1) (t2 -> bind (caseItems t2 []) (cs t3 -> members t3 (addDef i n (DVariant cs)))));
+      Id "enum" -> bind (ident (rest ts)) (n t1 -> after (expect "\{" t1) (t2 -> bind (nameItems t2 []) (cs t3 -> members t3 (addDef i n (DEnum cs)))));
+      Id "flags" -> bind (ident (rest ts)) (n t1 -> after (expect "\{" t1) (t2 -> bind (nameItems t2 []) (cs t3 -> members t3 (addDef i n (DFlags cs)))));
+      Id "resource" -> bind (ident (rest ts)) (r t1 ->
+        let declared = addDef i r DResource in
+        let opened = accept "\{" t1 in
+        if opened.first then bind (resourceMembers opened.second r declared) (withMethods t3 -> members t3 withMethods)
+        else after (expect ";" opened.second) (t3 -> members t3 declared));
+      Id _ -> bind (ident ts) (n t1 -> after (expect ":" t1) (t2 -> bind (funcType t2 n) (f t3 -> after (expect ";" t3) (t4 -> members t4 (addFunc i f)))));
+      _ -> fail "a type or function definition" ts
+    ];
+
+  private usePath ts::List<Token> = bind (ident ts) (first t1 -> usePathFrom t1 first);
+
+  private usePathFrom ts::List<Token> from::String =
+    let dot = accept "." ts in
+    if dot.first then (if isWord "\{" (peek dot.second) then Ok (Got (lastPart from) dot.second) else bind (ident dot.second) (n t2 -> usePathFrom t2 n))
+    else Ok (Got (lastPart from) dot.second);
+
+  private lastPart path::String = Util.withDefault path (Util.last (String.split "/" (Util.withDefault path (List.head (String.split "@" path)))));
+
+  private useNames ts::List<Token> from::String i::RInterface =
+    if isWord "}" (peek ts) then Ok (Got i (rest ts))
+    else bind (ident ts) (n t1 ->
+      let alias = accept "as" t1 in
+      let named = if alias.first then (match ident alias.second [ Ok (Got local t3) -> Util.pair local t3; Err _ -> Util.pair n alias.second ]) else Util.pair n alias.second in
+      useNames (accept "," named.second).second from { i | uses = i.uses ++ [Util.pair named.first (Util.pair from n)] });
+
+  private fieldItems ts::List<Token> done::List<Util.Pair<String, TRef>> =
+    if isWord "}" (peek ts) then Ok (Got (List.reverse done) (rest ts))
+    else bind (ident ts) (f t1 -> after (expect ":" t1) (t2 -> bind (typeRef t2) (t t3 -> fieldItems (accept "," t3).second (List.cons (Util.pair f t) done))));
+
+  private caseItems ts::List<Token> done::List<Util.Pair<String, Maybe<TRef>>> =
+    if isWord "}" (peek ts) then Ok (Got (List.reverse done) (rest ts))
+    else bind (ident ts) (c t1 ->
+      let opened = accept "(" t1 in
+      if opened.first then bind (typeRef opened.second) (t t3 -> after (expect ")" t3) (t4 -> caseItems (accept "," t4).second (List.cons (Util.pair c (Just t)) done)))
+      else caseItems (accept "," opened.second).second (List.cons (Util.pair c Nothing) done));
+
+  private nameItems ts::List<Token> done::List<String> =
+    if isWord "}" (peek ts) then Ok (Got (List.reverse done) (rest ts))
+    else bind (ident ts) (n t1 -> nameItems (accept "," t1).second (List.cons n done));
+
+  private resourceMembers ts0::List<Token> r::String i::RInterface =
+    let ts = skipAttributes ts0 in
+    if isWord "}" (peek ts) then Ok (Got i (rest ts))
+    else if isWord "constructor" (peek ts) then
+      bind (params (rest ts)) (ps t1 -> after (expect ";" t1) (t2 ->
+        resourceMembers t2 r (addFunc i ({ rName = "[constructor]" ++ r, rParams = ps, rResult = Just (ROwn r) } :: RFunc))))
+    else bind (ident ts) (m t1 -> after (expect ":" t1) (t2 ->
+      let static = accept "static" t2 in
+      bind (funcType static.second m) (f t4 -> after (expect ";" t4) (t5 ->
+        resourceMembers t5 r (addFunc i (if static.first then { f | rName = "[static]" ++ r ++ "." ++ m }
+          else { f | rName = "[method]" ++ r ++ "." ++ m, rParams = List.cons (Util.pair "self" (RBorrow r)) f.rParams }))))));
+
+  Parsed = type package::Maybe<String>, interfaces::List<RInterface>;
+
+  parseFile text::String = topLevel (lex text) ({ package = Nothing, interfaces = [] } :: Parsed);
+
+  private topLevel ts0::List<Token> done::Parsed =
+    let ts = skipAttributes ts0 in
+    match peek ts [
+      End -> Ok done;
+      Id "package" -> let p = packageName (rest ts) "" in topLevel (accept ";" p.second).second { done | package = Just p.first };
+      Id "interface" -> match ident (rest ts) [
+        Err e -> Err e;
+        Ok (Got n t1) -> match interfaceBody t1 (emptyInterface n) [
+          Err e -> Err e;
+          Ok (Got i t2) -> topLevel t2 { done | interfaces = done.interfaces ++ [i] }
+        ]
+      ];
+      Id "world" -> match ident (rest ts) [
+        Err e -> Err e;
+        Ok (Got _ t1) -> topLevel (skipNested "\{" "}" (rest t1) 1) done
+      ];
+      Id "use" -> topLevel (skipTo ";" ts) done;
+      _ -> fail "`package`, `interface` or `world`" ts
+    ];
+
+  private packageName ts::List<Token> done::String =
+    match peek ts [
+      End -> Util.pair done ts;
+      Punct ";" -> Util.pair done ts;
+      Punct "\{" -> Util.pair done ts;
+      Id s -> packageName (rest ts) (done ++ s);
+      Punct s -> packageName (rest ts) (done ++ s);
+      Str _ -> packageName (rest ts) done
+    ];
+
+  private skipTo p::String ts::List<Token> = match peek ts [ End -> ts; t -> if isWord p t then rest ts else skipTo p (rest ts) ];
+
+  private splitVersion text::String =
+    let i = Util.indexOf 64 text in
+    if i < 0 then Util.pair text "" else Util.pair (String.slice 0 i text) (String.slice i 1000000 text);
+
+  private splitLast c::Int text::String =
+    let i = Util.lastIndexOf c text in
+    if i < 0 then Util.pair "" text else Util.pair (String.slice 0 i text) (String.slice (i + 1) 1000000 text);
+
+  interfaceIn files::List<Parsed> wanted::String =
+    let package = Util.withDefault "" (List.head (Util.concatMap (p::Parsed -> Util.maybeToList p.package) files)) in
+    let all = Util.concatMap (p::Parsed -> p.interfaces) files in
+    let pkg = splitVersion package in
+    let wantedParts = splitLast 47 wanted in
+    let wantedIface = splitVersion wantedParts.second in
+    if wantedParts.first != "" && wantedParts.first != pkg.first then Err "The WIT package is \"{package}\", not \"{wantedParts.first}\"."
+    else if wantedIface.second != "" && pkg.second != "" && wantedIface.second != pkg.second then
+      Err "The WIT package \"{pkg.first}\" has the version {String.slice 1 100 pkg.second}, not {String.slice 1 100 wantedIface.second}."
+    else match List.filter (i::RInterface -> i.rInterfaceName == wantedIface.first) all [
+      [] -> Err "The WIT package \"{package}\" has no interface \"{wantedIface.first}\". It has: {namesOf all}.";
+      [iface, ..._] -> resolved all iface (pkg.first ++ "/" ++ iface.rInterfaceName ++ pkg.second)
+    ];
+
+  private namesOf all::List<RInterface> = match all [ [] -> "none"; _ -> String.join ", " (List.map (i::RInterface -> i.rInterfaceName) all) ];
+
+  Found = type owner::RInterface, foundName::String, foundDef::TDef;
+
+  private find all::List<RInterface> i::RInterface n::String depth::Int =
+    if depth > 20 then Err "the type `{n}` refers to itself"
+    else match List.filter (d::Util.Pair<String, TDef> -> d.first == n) i.defs [
+      [d, ..._] -> Ok ({ owner = i, foundName = n, foundDef = d.second } :: Found);
+      [] -> match List.filter (u::Util.Pair<String, Util.Pair<String, String>> -> u.first == n) i.uses [
+        [u, ..._] -> match List.filter (o::RInterface -> o.rInterfaceName == u.second.first) all [
+          [o, ..._] -> find all o u.second.second (depth + 1);
+          [] -> Err "`use {u.second.first}` refers to an interface I cannot find in this package"
+        ];
+        [] -> Err "the interface `{i.rInterfaceName}` uses the type `{n}`, which it does not define"
+      ]
+    ];
+
+  private resolve all::List<RInterface> i::RInterface t::TRef depth::Int =
+    if depth > 50 then Err "a type refers to itself"
+    else
+      let go = x -> resolve all i x (depth + 1) in
+      match t [
+        RPrim p -> Ok p;
+        RList x -> mapOk WList (go x);
+        RTuple xs -> mapOk WTuple (allOk (List.map go xs));
+        ROption x -> mapOk WOption (go x);
+        RResult a b -> match optionOk go a [
+          Err e -> Err e;
+          Ok ra -> mapOk (rb -> WResult ra rb) (optionOk go b)
+        ];
+        ROwn r -> mapOk (f::Found -> WOwn f.foundName) (find all i r 0);
+        RBorrow r -> mapOk (f::Found -> WBorrow f.foundName) (find all i r 0);
+        RNamed n -> match find all i n 0 [
+          Err e -> Err e;
+          Ok f ->
+            let inner = x -> resolve all f.owner x (depth + 1) in
+            match f.foundDef [
+              DRecord fs -> mapOk (rs -> WRecord f.foundName rs) (allOk (List.map (p::Util.Pair<String, TRef> -> mapOk (w -> Util.pair p.first w) (inner p.second)) fs));
+              DVariant cs -> mapOk (rs -> WVariant f.foundName rs) (allOk (List.map (p::Util.Pair<String, Maybe<TRef>> -> mapOk (w -> Util.pair p.first w) (optionOk inner p.second)) cs));
+              DEnum cs -> Ok (WEnum f.foundName cs);
+              DFlags cs -> Ok (WFlags f.foundName cs);
+              DAlias x -> inner x;
+              DResource -> Ok (WOwn f.foundName)
+            ]
+        ]
+      ];
+
+  private mapOk f r = match r [ Ok x -> Ok (f x); Err e -> Err e ];
+
+  private optionOk go m = match m [ Nothing -> Ok Nothing; Just x -> mapOk Just (go x) ];
+
+  private allOk rs = List.foldl (r acc -> match acc [ Err e -> Err e; Ok done -> match r [ Ok x -> Ok (done ++ [x]); Err e -> Err e ] ]) (Ok []) rs;
+
+  private resolved all::List<RInterface> iface::RInterface full::String =
+    let funcs = allOk (List.map (f::RFunc ->
+      match allOk (List.map (p::Util.Pair<String, TRef> -> mapOk (w -> Util.pair p.first w) (resolve all iface p.second 0)) f.rParams) [
+        Err e -> Err e;
+        Ok ps -> mapOk (r -> ({ funcName = f.rName, funcParams = ps, funcResult = r } :: WFunc)) (optionOk (t -> resolve all iface t 0) f.rResult)
+      ]) iface.rFuncs) in
+    let names = List.map (d::Util.Pair<String, TDef> -> d.first) iface.defs ++ List.map (u::Util.Pair<String, Util.Pair<String, String>> -> u.first) iface.uses in
+    let types = allOk (List.map (n -> mapOk (w -> Util.pair n w) (resolve all iface (RNamed n) 0)) names) in
+    match funcs [
+      Err e -> Err e;
+      Ok fs -> match types [
+        Err e -> Err e;
+        Ok ts -> Ok ({
+          fullName = full, interfaceName = iface.rInterfaceName, funcs = fs, interfaceTypes = ts,
+          resources = Util.distinct (Util.concatMap (p::Util.Pair<String, WType> -> match p.second [ WOwn r -> [r]; _ -> [] ]) ts)
+        } :: WInterface)
+      ]
+    ];
+
+  forgName iface::WInterface f::WFunc =
+    if String.startsWith "[constructor]" f.funcName then pascal (String.slice 13 1000000 f.funcName) ++ ".new"
+    else if String.startsWith "[method]" f.funcName || String.startsWith "[static]" f.funcName then
+      let rm = String.slice 8 1000000 f.funcName in
+      let i = Util.indexOf 46 rm in
+      if i < 0 then pascal rm ++ "." else pascal (String.slice 0 i rm) ++ "." ++ camel (String.slice (i + 1) 1000000 rm)
+    else pascal iface.interfaceName ++ "." ++ camel f.funcName;
+
+  unsupported t::WType =
+    match t [
+      WChar -> Just "`char`";
+      WTuple _ -> Just "tuples";
+      WFlags n _ -> Just "`flags` ({n})";
+      WResult Nothing _ -> Just "a `result` without both an ok and an error type";
+      WResult _ Nothing -> Just "a `result` without both an ok and an error type";
+      WList x -> unsupported x;
+      WOption x -> unsupported x;
+      WResult (Just a) (Just b) -> match unsupported a [ Just m -> Just m; Nothing -> unsupported b ];
+      WRecord _ fs -> Util.withDefault Nothing (List.head (List.filter Util.isJust (List.map (p::Util.Pair<String, WType> -> unsupported p.second) fs)));
+      WVariant _ cs -> Util.withDefault Nothing (List.head (List.filter Util.isJust (List.map (p::Util.Pair<String, Maybe<WType>> -> match p.second [ Just x -> unsupported x; Nothing -> Nothing ]) cs)));
+      _ -> Nothing
+    ];
+
+  typeName t::WType =
+    match t [
+      WRecord n _ -> n; WVariant n _ -> n; WEnum n _ -> n; WFlags n _ -> n; WOwn n -> n; WBorrow n -> n;
+      _ -> ""
+    ];
+
+  namedTypes t::WType =
+    let inner = match t [
+      WList x -> namedTypes x;
+      WOption x -> namedTypes x;
+      WTuple xs -> Util.concatMap namedTypes xs;
+      WResult a b -> Util.concatMap namedTypes (Util.maybeToList a ++ Util.maybeToList b);
+      WRecord _ fs -> Util.concatMap (p::Util.Pair<String, WType> -> namedTypes p.second) fs;
+      WVariant _ cs -> Util.concatMap (p::Util.Pair<String, Maybe<WType>> -> Util.concatMap namedTypes (Util.maybeToList p.second)) cs;
+      _ -> []
+    ] in
+    let self = match t [
+      WRecord _ _ -> [t]; WVariant _ _ -> [t]; WEnum _ _ -> [t]; WFlags _ _ -> [t];
+      WOwn r -> [WOwn r]; WBorrow r -> [WOwn r];
+      _ -> []
+    ] in
+    Util.distinct (self ++ inner);
+
+  printType t::WType =
+    match t [
+      WBool -> "bool"; WS8 -> "s8"; WU8 -> "u8"; WS16 -> "s16"; WU16 -> "u16"; WS32 -> "s32"; WU32 -> "u32";
+      WS64 -> "s64"; WU64 -> "u64"; WF32 -> "f32"; WF64 -> "f64"; WChar -> "char"; WString -> "string";
+      WList x -> "list<{printType x}>";
+      WTuple xs -> "tuple<{String.join ", " (List.map printType xs)}>";
+      WOption x -> "option<{printType x}>";
+      WResult Nothing Nothing -> "result";
+      WResult (Just a) Nothing -> "result<{printType a}>";
+      WResult a (Just b) -> "result<{match a [ Just x -> printType x; Nothing -> "_" ]}, {printType b}>";
+      WRecord n _ -> n; WVariant n _ -> n; WEnum n _ -> n; WFlags n _ -> n; WOwn n -> n;
+      WBorrow n -> "borrow<{n}>"
+    ];
+
+  typesOf funcs::List<WFunc> =
+    let all = Util.concatMap (f::WFunc -> Util.concatMap (p::Util.Pair<String, WType> -> [p.second]) f.funcParams ++ Util.maybeToList f.funcResult) funcs in
+    (List.foldl visit (Util.pair Set.empty []) all).second;
+
+  private visit t::WType acc::Util.Pair<Set<String>, List<WType>> =
+    List.foldl (n::WType a::Util.Pair<Set<String>, List<WType>> ->
+      if Set.member (typeName n) a.first then a
+      else
+        let marked = Util.pair (Set.insert (typeName n) a.first) a.second in
+        let inner = List.foldl visit marked (Util.drop 1 (namedTypes n)) in
+        Util.pair inner.first (inner.second ++ [n])) acc (namedTypes t);
+
+  printExports name::String funcs::List<WFunc> =
+    let slash = Util.lastIndexOf 47 name in
+    let split = if slash < 0 then Util.pair ("forg:" ++ name) name else Util.pair (String.slice 0 slash name) (String.slice (slash + 1) 1000000 name) in
+    let typeLine = t::WType -> match t [
+      WRecord n fs -> ["  record {n} \{ {String.join ", " (List.map (p::Util.Pair<String, WType> -> "{p.first}: {printType p.second}") fs)} }"];
+      WVariant n cs -> ["  variant {n} \{ {String.join ", " (List.map (p::Util.Pair<String, Maybe<WType>> -> match p.second [ Just x -> "{p.first}({printType x})"; Nothing -> p.first ]) cs)} }"];
+      WEnum n cs -> ["  enum {n} \{ {String.join ", " cs} }"];
+      WFlags n fs -> ["  flags {n} \{ {String.join ", " fs} }"];
+      WOwn n -> ["  resource {n};"];
+      _ -> []
+    ] in
+    let funcLine = f::WFunc ->
+      "  {f.funcName}: func({String.join ", " (List.map (p::Util.Pair<String, WType> -> "{p.first}: {printType p.second}") f.funcParams)}){match f.funcResult [ Just r -> " -> " ++ printType r; Nothing -> "" ]};" in
+    String.join "\n" ([
+      "package {split.first};", "", "interface {split.second} \{"
+    ] ++ Util.concatMap typeLine (typesOf funcs) ++ List.map funcLine funcs ++ [
+      "}", "", "world {split.second}-component \{", "  export {split.second};", "}", ""
+    ]);
+
+  private sample = "package forg:geometry;\n\ninterface geometry-api \{\n  record point \{ x: f64, y: f64 }\n  variant shape \{ circle(point), square(f64) }\n  area: func(s: shape) -> f64;\n  describe: func(name: string, count: s64) -> string;\n}\n";
+
+  test "a WIT interface is read with its types" =
+    match parseFile sample [
+      Ok p -> match (interfaceIn [p] "forg:geometry/geometry-api") [
+        Ok i -> List.map (f::WFunc -> f.funcName) i.funcs == ["area", "describe"] && List.length i.interfaceTypes == 2;
+        Err _ -> False
+      ];
+      Err _ -> False
+    ];
+
+  test "a wrong interface name says which ones there are" =
+    match parseFile sample [
+      Ok p -> (interfaceIn [p] "forg:geometry/shapes") == Err "The WIT package \"forg:geometry\" has no interface \"shapes\". It has: geometry-api.";
+      Err _ -> False
+    ];
+
+  test "printed exports read back the same" =
+    match parseFile sample [
+      Ok p -> match (interfaceIn [p] "geometry-api") [
+        Ok i -> match parseFile (printExports "forg:geometry/geometry-api" i.funcs) [
+          Ok again -> match (interfaceIn [again] "geometry-api") [ Ok j -> j.funcs == i.funcs; Err _ -> False ];
+          Err _ -> False
+        ];
+        Err _ -> False
+      ];
+      Err _ -> False
+    ]
+]
