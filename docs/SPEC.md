@@ -3214,3 +3214,17 @@ argument at a time. Only top-level functions were called directly.
 - **`wait` in a loop:** the code that runs the second effect of `a wait b` now ends in a tail call. Before, a loop
   such as `step n = Console.print "line" wait step (n - 1)` used one stack frame per step and stopped with "call stack
   exhausted" before 20 000 steps, on wasmtime and on Node. 100 000 steps now take 0.6 s.
+
+### No tiered compilation on .NET (milestone 7)
+A program compiled by `forgc` for .NET now has `"System.Runtime.TieredCompilation": false` in its
+`runtimeconfig.json`, next to `System.GC.Server`.
+
+- **Why:** with tiers, .NET first compiles a method quickly and without optimizing, and such code keeps every local
+  variable alive until the method returns. `main`, and other code that runs once and for a long time, stays in that
+  first tier, so it held on to values it no longer needed: a fold over `List.range 1 n` kept the whole list in memory.
+  Without tiers every method is optimized the first time it runs.
+- **The cost** is start-up time, since optimizing takes longer than the quick compile: a small program starts 15 to 35 ms
+  slower, and `forgc` built by itself checks a small program in 0.39 s instead of 0.21 s.
+- **To get tiers back** for one run, set the environment variable `DOTNET_TieredCompilation=1`; it wins over the file.
+- **Measured** (December 2026): `List.foldl` over `List.range 1 5000000` went from 2.0 s and 536 MB to 0.9 s and 69 MB,
+  and `tests/programs/loops.forg` from 0.63 s to 0.38 s. `chains.forg` and `forgc` checking itself take the same time.
