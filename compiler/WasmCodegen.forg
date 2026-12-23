@@ -1038,7 +1038,8 @@ WasmCodegen = module where [
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
-    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = a, globalMutable = True, init = [RefNull Any] } :: Wasm.Global)
   ];
 
   private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);
@@ -1053,7 +1054,7 @@ WasmCodegen = module where [
 
   compilePage dumpGraph::String p::Core.Program = compileFor Page dumpGraph False Wit.noUsage p;
 
-  compileNode dumpGraph::String p::Core.Program = compileFor Node dumpGraph False Wit.noUsage p;
+  compileNode dumpGraph::String wit::Wit.Usage p::Core.Program = compileFor Node dumpGraph False wit p;
 
   compileModule dumpGraph::String memoryImport::Bool wit::Wit.Usage p::Core.Program =
     compileFor Blocking dumpGraph memoryImport wit p;
@@ -1115,7 +1116,7 @@ WasmCodegen = module where [
               declareFn "forg_init" [] []
                 |> andThen (init ->
                   modify (x::Cg -> { x | initFn = init })
-                    |> next (collect exportFunction wit.usageExports)
+                    |> next (collect (if host == Blocking then exportFunction else rawExport) wit.usageExports)
                     |> next drain
                     |> next (ret (Util.pair bodies start))))) in
     match run program start0 [
@@ -1526,6 +1527,17 @@ WasmCodegen = module where [
                         (modify (x::Cg ->
                           { x | exportFns = x.exportFns ++ [Util.pair ("export:" ++ e.exportedName) index] }))
                       |> next (ret [])))));
+
+  private rawExport e::Wit.Exported =
+    declareFn ("export:" ++ e.exportedName) [] [a]
+      |> andThen (index ->
+        get
+          |> andThen (s::Cg ->
+            let target = Util.withDefault 0 (Map.get e.exportedName s.globalNames) in
+            storeBody index (Util.pair [] [Call s.initFn, GlobalGet target])
+              |> next
+                (modify (x::Cg -> { x | exportFns = x.exportFns ++ [Util.pair ("export:" ++ e.exportedName) index] }))
+              |> next (ret [])));
 
   Stored = type storeGlobal::Int, storeFn::Int;
 

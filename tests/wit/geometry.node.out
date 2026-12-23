@@ -1,0 +1,15 @@
+area of a square: 9
+area of a circle: 9
+describe: "a square has 4 sides"
+sizes: [{"tag":"Small"},{"tag":"Large"},{"tag":"Small"}]
+parse: "42n"
+parse failed: {"known":true,"error":"not a number: many"}
+find: "2n"
+find nothing: undefined
+report: hello
+report: undefined
+measuring 2.5
+measure: 5
+measuring 1.0
+measuring 2.0
+twice: [2,4]

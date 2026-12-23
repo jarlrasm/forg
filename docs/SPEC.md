@@ -1245,8 +1245,9 @@ await Geometry.SaveReport("report.txt", s);           // runs the World graph in
 Shape loaded = await Geometry.LoadShape("s.json");    // Err gives ForgException<string>
 ```
 
-**From JavaScript:** `forg build --target node|browser --lib` gives `Geometry.wasm`, `Geometry.mjs` and
-`Geometry.d.ts`. The wasm module exports raw `anyref` functions and small helpers (strings, data, forcing), and
+**From JavaScript:** `forgc build Geometry.forg --target wasm --host node` gives `Geometry.wasm`, `Geometry.mjs` and
+`Geometry.d.ts` when the module has exports and no `main` (there is no `--lib` flag for it: `--lib` says where
+`forgLib` points). The wasm module exports raw `anyref` functions and small helpers (strings, data, forcing), and
 the `.mjs` file does the conversion:
 
 ```js
@@ -1260,6 +1261,9 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 ```
 
 - Without JSPI the effects run synchronously, and the promise completes at once.
+- What is built today differs from the table above ("Exports for JavaScript" in §15): a constructor's one field is
+  `value`, as in `{ tag: "Circle", value: … }`, an `Int` has to fit in 64 bits, and functions, `Bytes` and abstract
+  types cannot cross.
 - The same signature also becomes a WIT interface: `forg build --target wasm --component` gives a component that
   wasmtime, Rust or `jco` can use without `.mjs` glue (see "WIT import, `export` and components").
 
@@ -1903,7 +1907,8 @@ The tests run with `dotnet test tests/Forg.Tests`. The golden files are updated 
 Still different from §9.7 and §9.2:
 - **The typed layers:** The C# layer has only methods with `BigInteger`, `double`, `bool` and `string`; records, sum
   types, `Maybe`, `Result` and `List` are forg values (`object`), effects run synchronously and return `void` or the
-  result instead of a `Task`. The JavaScript layer (`.mjs` and `.d.ts`) and `forg build --lib` do not exist yet.
+  result instead of a `Task`. The JavaScript layer is described in "Exports for JavaScript"; the browser has
+  none yet.
 - **Lists are eager at the WIT boundary,** so an infinite list cannot be exported to a component.
 - **Not yet in WIT:** `char`, `tuple`, `flags`, `result` without both types, and exporting resources. Resource
   handles from imports are never dropped.
@@ -2780,6 +2785,43 @@ JavaScript calls.
 - **Tests:** `ForgcServers` runs `tests/node/jsimport.forg` against its golden file and `tests/servers/http.forg`
   on ASP.NET Core and on Node, all built by forgc. `ForgcErrors` runs the JavaScript import errors.
 
+### Exports for JavaScript (milestone 6)
+`forgc build <file> --target wasm --host node` on a module with exports and no `main` gives a library for Node
+(§9.7): `<Module>.wasm`, `<Module>.mjs` with `export const <Module> = { load }`, and `<Module>.d.ts`. With a `main`
+the build is a program as before.
+
+- **Types** are the ones a component has, since the exports are checked into WIT types (`WitImports.toWit`).
+  `compiler/JsExports.forg` turns them into the descriptors the runner reads and into TypeScript:
+
+  | forg | JavaScript | descriptor |
+  |---|---|---|
+  | `Int` | `bigint`, within 64 bits | `"n"` |
+  | `Float`, `Bool`, `String` | number, boolean, string | `"f"`, `"b"`, `"s"` |
+  | record | an object with the forg field names | `["r", name, [[field, d]…]]` |
+  | sum type | `{ tag: "Circle", value }` or `{ tag: "Small" }` | `["u", [[constructor, d or null]…]]`, in tag order |
+  | `Maybe<a>` | the value or `undefined` | `["m", d]` |
+  | `List<a>` | a result is a generator that forces the list as it is read; an argument is any iterable | `["g", d]` |
+  | `Result<a, e>` | as the result of a function: the `Ok` value, or a thrown `ForgError` with `.error` (a rejected promise for an effect); inside other data: `{ tag: "Ok", value }` or `{ tag: "Err", value }` | `["x", d, d]` |
+
+- **Functions:** A pure member is a function that gives its value. `… -> World -> World` gives a `Promise<void>`
+  that settles when the call's barrier is done, and an effect with a continuation gives a promise of its result.
+  They run as calls of their own with `forg_run` and `forg_run_eff`, exactly as a JavaScript callback does.
+- **In the wasm module** each export is a function `export:<name>` without parameters that gives the global; the
+  runner applies the arguments. Four more host functions build what JavaScript could not: `forg_env` and
+  `forg_env_set` (the fields), `forg_mk_data` (a record or a constructor) and `forg_label` (the name of the next
+  call, for the effect graph). `drive` answers -1 when there is no `main` to wait for.
+- **The runner** (`WasmHost.libraryRunner`) shares `hostCode` and the Node host with the program runner. `load()`
+  instantiates the module once. A library never ends the process: an error rejects the calls that are waiting, and a
+  panic in a pure member is thrown to its caller, after which the module can be called again.
+- **Deviations from §9.7:** the field of a constructor is `value`, not its name, since a WIT variant has no field
+  names and a constructor has at most one field. Functions, `Bytes` and abstract types cannot cross. There is no
+  layer for the browser.
+- **Found on the way, not fixed:** `forgc check` does not compare the members of an `export module` with the types
+  in its signature (`half :: Int -> Int; half n = "text"` passes; the F# compiler reports it). A wrong signature
+  then fails at the boundary when the program runs, on every target.
+- **Tests:** `tests/wit/geometry.mjs` calls every export of `Geometry` from Node, with the golden
+  `tests/wit/geometry.node.out` and the declarations in `tests/wit/Geometry.d.ts`; unit tests in `JsExports`.
+
 ### `forgc run` (milestone 6)
 - `forgc run [<file.forg>] [--target wasm|browser] [--host node] [--port <port>] [<argument>...]` builds the program
   into `<temp>/forgc-run/<name>-<target>` and runs it: `dotnet <Name>.dll` on .NET, `wasmtime run` for wasm, `node
@@ -2978,8 +3020,9 @@ JavaScript calls.
   `RunNamedFor`; `Run` and `RunFor` stay for the F# backend, with the label `export`. In a wasm component built with
   `--dump-graph`, an export dumps after its effect is done (`-- call #1 measure --`); `graph.dump` goes on after the
   last call it printed, so several exports called in one instance do not repeat each other.
-- **Not yet:** a dump from a module called from JavaScript, since Node has no layer for exports yet. `forgc run
-  --dump-graph` on .NET sets nothing; the variable `FORG_DUMP_GRAPH` does.
+- **From JavaScript:** A library built with `--dump-graph` prints the calls it has not printed yet each time its
+  loop has nothing left to do, each under the name of the exported function.
+- **Not yet:** `forgc run --dump-graph` on .NET sets nothing; the variable `FORG_DUMP_GRAPH` does.
 - **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them. `Geometry`
   called from .NET with a JSON dump, and its component called with `wasmtime --invoke`.
 

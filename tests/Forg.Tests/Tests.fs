@@ -4016,6 +4016,25 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.Equal("measuring 2.5\n5\n", normalize stdout)
             Assert.Equal("-- effect graph --\n-- call #1 measure --\n#2 Console.print\n#3 barrier <- #2\n", normalize graph)
 
+    [<Fact>]
+    member _.``an exported module is called from JavaScript on Node``() =
+        // arrange
+        let out = workDir "forgc-wit-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "--target"; "wasm"; "--host"; "node"; "--dump-graph"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        golden (Path.GetFullPath(witFile "Geometry.d.ts")) (File.ReadAllText(Path.Combine(out, "Geometry.d.ts")))
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let stdout, graph, runCode, _ = runIn out node [ "--no-warnings"; Path.GetFullPath(witFile "geometry.mjs"); Path.GetFullPath(Path.Combine(out, "Geometry.mjs")) ] ""
+
+            // assert
+            Assert.True((runCode = 0), graph)
+            golden (Path.GetFullPath(witFile "geometry.node.out")) stdout
+            Assert.StartsWith("-- effect graph --\n-- call #1 report --\n#2 Console.print\n#3 barrier <- #2\n-- call #2 measure --\n", normalize graph)
+
     static member Errors =
         Directory.GetFiles(Path.Combine("tests", "wit", "errors"), "*.forg")
         |> Array.sort

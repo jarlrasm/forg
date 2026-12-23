@@ -23,6 +23,7 @@ Forgc = module where [
   import LlvmCodegen;
   import WasmDom;
   import WasmHost;
+  import JsExports;
   import CilCodegen;
   import Loader;
   import DotNet;
@@ -1660,7 +1661,10 @@ Forgc = module where [
     List.map (e::Wit.Exported -> e.exportedName) (exportsFor o loaded);
 
   private exportsFor o::Options loaded::Modules.Loaded =
-    if Util.contains "--component" o.flags || o.target == "dotnet" then (usageOf loaded).usageExports else [];
+    if Util.contains "--component" o.flags || o.target == "dotnet" || onNode o then (usageOf loaded).usageExports
+    else [];
+
+  private onNode o::Options = o.target == "wasi" && o.host == Just "node";
 
   private built o::Options file::String = if o.command == "run" then w -> w else Console.print "Built {file}";
 
@@ -1778,17 +1782,29 @@ Forgc = module where [
     ];
 
   private emitCoreWasm o::Options loaded::Modules.Loaded program::Core.Program =
-    let onNode = o.host == Just "node" in
+    let hosted = o.host == Just "node" in
     let dumpGraph = graphSetting o in
-    match (if onNode then WasmCodegen.compileNode dumpGraph program else WasmCodegen.compileWith dumpGraph program) [
+    let found = usageOf loaded in
+    let exports = if hosted then found.usageExports else [] in
+    let usage = { Wit.noUsage | exportInterface = found.exportInterface, usageExports = exports } in
+    let isLibrary = exports != [] && Util.any (g::Core.Global -> g.globalName == "main") program.globals == False in
+    match (if hosted then WasmCodegen.compileNode dumpGraph usage program
+    else WasmCodegen.compileWith dumpGraph program) [
       WasmCodegen.Compiled bytes specs ->
-        let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+        let base = o.outDir ++ "/" ++ program.programName in
+        let wasm = base ++ ".wasm" in
         let wasmFile = program.programName ++ ".wasm" in
         File.createFolder o.outDir
           wait File.writeBytes wasm bytes
           wait File.writeText
-            (o.outDir ++ "/" ++ program.programName ++ ".mjs")
-            (if onNode then WasmHost.nodeRunner wasmFile specs else WasmCodegen.nodeRunner wasmFile)
+            (base ++ ".mjs")
+            (if isLibrary then
+              WasmHost.libraryRunner program.programName wasmFile specs (List.map JsExports.spec exports)
+            else if hosted then WasmHost.nodeRunner wasmFile specs
+            else WasmCodegen.nodeRunner wasmFile)
+          wait (if isLibrary then
+            File.writeText (base ++ ".d.ts") (JsExports.declarations program.programName usage.exportInterface exports)
+          else w -> w)
           wait built o wasm;
       WasmCodegen.NotOnWasm message name ->
         report o loaded.sources [

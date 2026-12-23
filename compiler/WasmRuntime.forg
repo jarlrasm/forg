@@ -84,6 +84,7 @@ WasmRuntime = module where [
   readTail = 41;
   openReads = 42;
   graphDumped = 43;
+  pendingLabel = 44;
 
   private deepLimit = 1000;
   private catchDepth = 900;
@@ -491,6 +492,10 @@ WasmRuntime = module where [
     fnDecl "jsRefGet" "forg_ref_get" [a] [a],
     fnDecl "jsSettle" "forg_settle" [a, a, I32] [],
     fnDecl "jsAbort" "forg_abort" [a] [I32],
+    fnDecl "jsEnv" "forg_env" [I32] [refOf tEnv],
+    fnDecl "jsEnvSet" "forg_env_set" [refNull tEnv, I32, a] [],
+    fnDecl "jsMkData" "forg_mk_data" [I32, refOf tStr, refNull tEnv, refNull tEnv] [a],
+    fnDecl "jsLabel" "forg_label" [a] [],
     fnDecl "drive" "drive" [] [I64],
     fnDecl "wakeDue" "wakeDue" [] [],
     fnDecl "pageTick" "forg_tick" [] [I64],
@@ -732,7 +737,11 @@ WasmRuntime = module where [
     Util.pair "forg_failure" (fnIndex "jsFailure"),
     Util.pair "forg_ref_get" (fnIndex "jsRefGet"),
     Util.pair "forg_settle" (fnIndex "jsSettle"),
-    Util.pair "forg_abort" (fnIndex "jsAbort")
+    Util.pair "forg_abort" (fnIndex "jsAbort"),
+    Util.pair "forg_env" (fnIndex "jsEnv"),
+    Util.pair "forg_env_set" (fnIndex "jsEnvSet"),
+    Util.pair "forg_mk_data" (fnIndex "jsMkData"),
+    Util.pair "forg_label" (fnIndex "jsLabel")
   ];
   evalReset = fnIndex "evalReset";
   toBig = fnIndex "toBig";
@@ -2839,11 +2848,13 @@ WasmRuntime = module where [
       I32Add,
       GlobalSet callCount,
       GlobalGet callCount,
-      RefNull Any,
+      GlobalGet pendingLabel,
       I32Const 0,
       RefNull (Idx tCleanups),
       RefNull (Idx tNode),
-      StructNew tCallInfo
+      StructNew tCallInfo,
+      RefNull Any,
+      GlobalSet pendingLabel
     ],
     def callEnded [] [
       L 0,
@@ -3447,6 +3458,9 @@ WasmRuntime = module where [
           I32Or,
           If NoResult [I64Const (-2), Return] [],
           GlobalGet mainBarrier,
+          RefIsNull,
+          If NoResult [Call dumpGraph, I64Const (-1), Return] [],
+          GlobalGet mainBarrier,
           nodeField 0,
           I32Const 2,
           I32LtS,
@@ -3634,6 +3648,10 @@ WasmRuntime = module where [
     def (fnIndex "jsState") [] [L 0, RefCast (Idx tNode), StructGet tNode 0],
     def (fnIndex "jsFailure") [] [L 0, RefCast (Idx tNode), StructGet tNode 5],
     def (fnIndex "jsRefGet") [] [L 0, RefCast (Idx tRef), StructGet tRef 0],
+    def (fnIndex "jsEnv") [] [L 0, ArrayNewDefault tEnv],
+    def (fnIndex "jsEnvSet") [] [L 0, L 1, L 2, ArraySet tEnv],
+    def (fnIndex "jsMkData") [] [L 0, L 1, L 2, L 3, StructNew tData],
+    def (fnIndex "jsLabel") [] [L 0, GlobalSet pendingLabel],
     def (fnIndex "jsAbort") [] [
       I32Const 0,
       Call evalReset,
