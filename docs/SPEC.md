@@ -2508,6 +2508,15 @@ Still different from §9.7 and §9.2:
   subscription on stdin while a line is wanted. On wasmtime that is WASI preview 1 itself. On Node the `.mjs` gives an
   async `poll_oneoff` as `WebAssembly.Suspending`, calls `_start` through `WebAssembly.promising` and reads stdin as a
   stream, so timers and input keep going while the program waits. The same `.wasm` runs on both hosts.
+- **File reads:** `File.readText` and `File.readBytes` open the file and then read one piece of 64 KiB each time the
+  loop has no node that is ready, so sleeps, input and other reads go on while a large file is read: a small file
+  read after a large one is done first. `fd_read` on a file may answer errno 6 (nothing yet), and then the loop
+  waits in `poll_oneoff` with an `fd_read` subscription for that descriptor too. At most 16 files are being read at
+  a time; the next reads wait in a queue. A read whose call is cancelled closes its file before the next piece.
+  While `Console.lines` waits for a line, reads wait too. Writes, `File.list` and `File.createFolder` still run to
+  the end in their node. With `--host node` the pieces are read between the nodes of one tick, so other forg effects
+  go on, but events from JS wait until the reads are done. Only programs built by `forgc` read this way; the F#
+  backend still reads a whole file in one node.
 - **Continuations:** The continuation of an effect with a result (`Console.readLine`, `File.readText`, `Ref.read` …)
   runs when the result is there, as a node of its own. Forcing the result therefore never waits. Effects in the
   continuation that do not use the result start a little later than on .NET, where the continuation gets a promise
@@ -2545,6 +2554,12 @@ Still different from §9.7 and §9.2:
     the whole `read-directory` stream on its first call, and `path_create_directory` is `create-directory-at`. `fd_close`
     drops the writable end and waits for the future of the write, so the file is complete when the next call reads it.
     At most 64 files are open at a time.
+  - A file is read like stdin, with an async `stream.read` into a buffer of 64 KiB that belongs to the descriptor's
+    place in the table. When the read is not done at once, the stream joins the waitable set and `fd_read` answers
+    errno 6; `poll_oneoff` takes `fd_read` subscriptions for files, and an event says which stream it is for.
+    `fd_close` cancels a read that is still running with `stream.cancel-read`. wasmtime 52 has so far answered every
+    file read at once, so this path is there for hosts and files that are slower, and no test reaches it; that reads
+    overlap on wasmtime comes from the loop reading a piece at a time.
   - **WIT:** `import wit` and `export module` work with `--p3` too. The adapter always has three more imports, `mark`,
     `release` and `wit-dispatch`, so its function indices stay the same: `fd_write` sees the descriptors of WIT calls as
     on WASI 0.2, and `wit-dispatch` comes from a small third core module that imports the lowered WIT functions and
@@ -2552,12 +2567,14 @@ Still different from §9.7 and §9.2:
     synchronous functions as on WASI 0.2, and a module without `main` has no `wasi:cli/run`. `--with` composes with
     both sets of WASI imports, 0.2 and 0.3, so a component on WASI 0.3 can use a provider built for either; a
     component on WASI 0.2 needs providers on WASI 0.2.
-- **What remains for WASI 0.3:** Files still block the loop while they are read or written (a component on WASI 0.2 has
-  no files at all). Next are file streams as nodes of the loop, so file reads overlap, and `wasi:http` for `lib/Http`.
+- **What remains for WASI 0.3:** A file write still blocks the loop until it is done, and an error from the future
+  of a file read is not looked at (a component on WASI 0.2 has no files at all). Next is `wasi:http` for `lib/Http`.
 - **Tests:** `WasmOverlap` checks that two parallel 200 ms sleeps overlap on wasmtime and on Node. All golden
   programs give the same output on .NET, wasmtime and Node, also when forgc builds them. `Wit` runs
   `tests/wit/Geometry` exported, `App` composed with a provider on WASI 0.3 and on WASI 0.2, and `Arguments` importing
-  from the host, all as components on WASI 0.3.
+  from the host, all as components on WASI 0.3. Four more tests read files on WASI 0.3: a sleep of 1 ms ends while
+  8 MB are read, a small file is done before a large one opened first, 40 files are read at once, and a call that
+  times out stops reading.
 
 ### `before` and evaluating with `!`
 - **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the
@@ -2697,8 +2714,8 @@ The milestones:
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
    floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
    `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
-   `poll_oneoff`, the browser target with DOM, and components on WASI 0.3 from `forgc` with sleeps, stdin and files. Remaining:
-   file reads that overlap, and Http on WASI 0.3.
+   `poll_oneoff`, the browser target with DOM, components on WASI 0.3 from `forgc` with sleeps, stdin and files, and
+   file reads that overlap. Remaining: Http on WASI 0.3.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting. Done: `forgc fmt`, `type`, `def`, `symbols`,
    `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer, on wasm and static, and parser
    recovery, and the browser target in `forgc`. Remaining: the deviations listed in the sections below.

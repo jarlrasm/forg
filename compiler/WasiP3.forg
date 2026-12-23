@@ -447,10 +447,8 @@ WasiP3 = module where [
                                   Made w8 futureRead ->
                                     match Component.canon (all ([byte 26, u32 i.fileFutureT])) w8 [
                                       Made w9 dropFuture ->
-                                        match Component.canon
-                                          (all ([byte 15, u32 i.streamT, Component.vec [memoryOption memory]]))
-                                          w9 [
-                                          Made w10 readSync ->
+                                        match Component.canon (all ([byte 17, u32 i.streamT, byte 0])) w9 [
+                                          Made w10 cancelRead ->
                                             match Component.canon (all ([byte 19, u32 i.streamT])) w10 [
                                               Made w11 dropReadable ->
                                                 match Component.canon
@@ -473,7 +471,7 @@ WasiP3 = module where [
                                                           Util.pair "drop-descriptor" dropDescriptor,
                                                           Util.pair "future-read" futureRead,
                                                           Util.pair "drop-future" dropFuture,
-                                                          Util.pair "stream-read-sync" readSync,
+                                                          Util.pair "stream-cancel-read" cancelRead,
                                                           Util.pair "drop-readable" dropReadable,
                                                           Util.pair "read-entries" readEntries,
                                                           Util.pair "drop-entries" dropEntries
@@ -523,7 +521,7 @@ WasiP3 = module where [
     imp "drop-descriptor" [I32] [],
     imp "future-read" [I32, I32] [I32],
     imp "drop-future" [I32] [],
-    imp "stream-read-sync" [I32, I32, I32] [I32],
+    imp "stream-cancel-read" [I32] [I32],
     imp "drop-readable" [I32] [],
     imp "read-entries" [I32, I32, I32] [I32],
     imp "drop-entries" [I32] [],
@@ -701,7 +699,10 @@ WasiP3 = module where [
   private helper n::String =
     Call (List.length adapterImports + List.length Component.preview1 + 1 + positionOf n helperNames 0);
 
-  private helperNames = ["start-read", "await-read", "on-read", "errno", "load-preopens", "slot"];
+  private helperNames = [
+    "start-read", "await-read", "on-read", "errno", "load-preopens", "slot", "file-start", "file-done", "on-event",
+    "sub-ready", "reads-ready"
+  ];
 
   private loadedGlobal = 9;
   private preopenCountGlobal = 10;
@@ -710,6 +711,13 @@ WasiP3 = module where [
   private entriesGlobal = 13;
 
   private maxFiles = 64;
+  private slotSize = 32;
+  private slotBuffer = 16;
+  private slotBuffered = 20;
+  private slotOffset = 24;
+  private slotFlags = 28;
+  private flagPending = 1;
+  private flagEof = 2;
 
   private errno = [
     L 0,
@@ -746,12 +754,12 @@ WasiP3 = module where [
     I32Const 0,
     I32Const 0,
     I32Const 4,
-    I32Const (maxFiles * 16),
+    I32Const (maxFiles * slotSize),
     callImport "realloc",
     GlobalSet tableGlobal,
     I32Const 0,
     S 0,
-    whileLoop [L 0, I32Const (maxFiles * 16), I32LtU] [
+    whileLoop [L 0, I32Const (maxFiles * slotSize), I32LtU] [
       GlobalGet tableGlobal,
       L 0,
       I32Add,
@@ -775,7 +783,7 @@ WasiP3 = module where [
     whileLoop [L 0, GlobalGet preopenCountGlobal, I32LtU] [
       GlobalGet tableGlobal,
       L 0,
-      I32Const 16,
+      I32Const slotSize,
       I32Mul,
       I32Add,
       GlobalGet preopenListGlobal,
@@ -808,7 +816,7 @@ WasiP3 = module where [
     L 0,
     I32Const 3,
     I32Sub,
-    I32Const 16,
+    I32Const slotSize,
     I32Mul,
     I32Add,
     S 1,
@@ -938,7 +946,7 @@ WasiP3 = module where [
         I32LtU,
         GlobalGet tableGlobal,
         L 12,
-        I32Const 16,
+        I32Const slotSize,
         I32Mul,
         I32Add,
         I32Load 0,
@@ -953,7 +961,7 @@ WasiP3 = module where [
     If NoResult [I32Const retPtr, I32Load 4, callImport "drop-descriptor", I32Const 33, Return] [],
     GlobalGet tableGlobal,
     L 12,
-    I32Const 16,
+    I32Const slotSize,
     I32Mul,
     I32Add,
     S 10,
@@ -970,6 +978,15 @@ WasiP3 = module where [
     L 10,
     I32Const 0,
     I32Store 12,
+    L 10,
+    I32Const 0,
+    I32Store slotBuffered,
+    L 10,
+    I32Const 0,
+    I32Store slotOffset,
+    L 10,
+    I32Const 0,
+    I32Store slotFlags,
     L 8,
     L 12,
     I32Const 3,
@@ -986,41 +1003,183 @@ WasiP3 = module where [
     I32Eqz,
     If NoResult [I32Const 8, Return] [],
     L 4,
-    I32Load 4,
+    helper "file-start",
+    L 4,
+    I32Load slotBuffered,
     I32Eqz,
     If
       NoResult
       [
         L 4,
-        I32Load 0,
-        I64Const 0,
-        I32Const retPtr,
-        callImport "read-via-stream",
-        L 4,
-        I32Const retPtr,
-        I32Load 0,
-        I32Store 4,
-        L 4,
-        I32Const retPtr,
-        I32Load 4,
-        I32Store 12
+        I32Load slotFlags,
+        I32Const flagEof,
+        I32And,
+        If NoResult [L 3, I32Const 0, I32Store 0, I32Const 0, Return] [I32Const 6, Return]
       ]
       [],
-    L 4,
-    I32Load 4,
-    L 1,
-    I32Load 0,
     L 1,
     I32Load 4,
-    callImport "stream-read-sync",
     S 5,
+    L 5,
+    L 4,
+    I32Load slotBuffered,
+    I32GtU,
+    If NoResult [L 4, I32Load slotBuffered, S 5] [],
+    I32Const 0,
+    S 6,
+    whileLoop [L 6, L 5, I32LtU] [
+      L 1,
+      I32Load 0,
+      L 6,
+      I32Add,
+      L 4,
+      I32Load slotBuffer,
+      L 4,
+      I32Load slotOffset,
+      I32Add,
+      L 6,
+      I32Add,
+      I32Load8U 0,
+      I32Store8 0,
+      L 6,
+      I32Const 1,
+      I32Add,
+      S 6
+    ],
+    L 4,
+    L 4,
+    I32Load slotOffset,
+    L 5,
+    I32Add,
+    I32Store slotOffset,
+    L 4,
+    L 4,
+    I32Load slotBuffered,
+    L 5,
+    I32Sub,
+    I32Store slotBuffered,
     L 3,
     L 5,
-    I32Const 4,
-    I32ShrU,
     I32Store 0,
     I32Const 0,
     Return
+  ];
+
+  private fileStart =
+    [
+      L 0,
+      I32Load slotBuffered,
+      L 0,
+      I32Load slotFlags,
+      I32Or,
+      If NoResult [Return] [],
+      L 0,
+      I32Load 4,
+      I32Eqz,
+      If
+        NoResult
+        [
+          L 0,
+          I32Load 0,
+          I64Const 0,
+          I32Const retPtr,
+          callImport "read-via-stream",
+          L 0,
+          I32Const retPtr,
+          I32Load 0,
+          I32Store 4,
+          L 0,
+          I32Const retPtr,
+          I32Load 4,
+          I32Store 12
+        ]
+        []
+    ]
+      ++ ensureSet
+      ++ [
+        L 0,
+        I32Load slotBuffer,
+        I32Eqz,
+        If
+          NoResult
+          [L 0, I32Const 0, I32Const 0, I32Const 1, I32Const bufferSize, callImport "realloc", I32Store slotBuffer]
+          [],
+        L 0,
+        I32Load 4,
+        L 0,
+        I32Load slotBuffer,
+        I32Const bufferSize,
+        callImport "stream-read",
+        S 1,
+        L 1,
+        I32Const (-1),
+        I32Eq,
+        If
+          NoResult
+          [L 0, I32Load 4, GlobalGet setGlobal, callImport "join", L 0, I32Const flagPending, I32Store slotFlags]
+          [L 0, L 1, helper "file-done"]
+      ];
+
+  private fileDone = [
+    L 0,
+    I32Load slotFlags,
+    I32Const flagPending,
+    I32And,
+    If NoResult [L 0, I32Load 4, I32Const 0, callImport "join"] [],
+    L 0,
+    L 1,
+    I32Const 15,
+    I32And,
+    I32Const 1,
+    I32Eq,
+    I32Const 1,
+    I32Shl,
+    I32Store slotFlags,
+    L 0,
+    L 1,
+    I32Const 4,
+    I32ShrU,
+    I32Store slotBuffered,
+    L 0,
+    I32Const 0,
+    I32Store slotOffset
+  ];
+
+  private onEvent = [
+    I32Const retPtr,
+    I32Load 0,
+    S 0,
+    L 0,
+    GlobalGet stdinGlobal,
+    I32Eq,
+    If NoResult [I32Const retPtr, I32Load 4, helper "on-read", Return] [],
+    GlobalGet tableGlobal,
+    I32Eqz,
+    If NoResult [Return] [],
+    whileLoop [L 1, I32Const maxFiles, I32LtU] [
+      GlobalGet tableGlobal,
+      L 1,
+      I32Const slotSize,
+      I32Mul,
+      I32Add,
+      S 2,
+      L 2,
+      I32Load 4,
+      L 0,
+      I32Eq,
+      L 2,
+      I32Load slotFlags,
+      I32Const flagPending,
+      I32And,
+      I32Const 0,
+      I32Ne,
+      I32And,
+      If NoResult [L 2, I32Const retPtr, I32Load 4, helper "file-done", Return] [],
+      L 1,
+      I32Const 1,
+      I32Add,
+      S 1
+    ]
   ];
 
   private fileWriter = [
@@ -1094,7 +1253,25 @@ WasiP3 = module where [
       [],
     L 1,
     I32Load 4,
-    If NoResult [L 1, I32Load 4, callImport "drop-readable", L 1, I32Load 12, callImport "drop-future"] [],
+    If
+      NoResult
+      [
+        L 1,
+        I32Load slotFlags,
+        I32Const flagPending,
+        I32And,
+        If
+          NoResult
+          [L 1, I32Load 4, I32Const 0, callImport "join", L 1, I32Load 4, callImport "stream-cancel-read", Drop]
+          [],
+        L 1,
+        I32Load 4,
+        callImport "drop-readable",
+        L 1,
+        I32Load 12,
+        callImport "drop-future"
+      ]
+      [],
     L 1,
     I32Load 0,
     callImport "drop-descriptor",
@@ -1110,6 +1287,15 @@ WasiP3 = module where [
     L 1,
     I32Const 0,
     I32Store 12,
+    L 1,
+    I32Const 0,
+    I32Store slotBuffered,
+    L 1,
+    I32Const 0,
+    I32Store slotOffset,
+    L 1,
+    I32Const 0,
+    I32Store slotFlags,
     I32Const 0
   ];
 
@@ -1354,8 +1540,53 @@ WasiP3 = module where [
       callImport "set-wait",
       I32Const 2,
       I32Eq,
-      If NoResult [I32Const retPtr, I32Load 4, helper "on-read"] []
+      If NoResult [helper "on-event"] []
     ]
+  ];
+
+  private subReady = [
+    L 0,
+    I32Load8U 8,
+    I32Eqz,
+    If NoResult [I32Const 0, Return] [],
+    L 0,
+    I32Load 16,
+    S 1,
+    L 1,
+    I32Eqz,
+    If NoResult [Seq ready, I32Const 0, I32Ne, Return] [],
+    L 1,
+    helper "slot",
+    S 2,
+    L 2,
+    I32Eqz,
+    If NoResult [I32Const 1, Return] [],
+    L 2,
+    I32Load slotBuffered,
+    L 2,
+    I32Load slotFlags,
+    I32Const flagEof,
+    I32And,
+    I32Or,
+    I32Const 0,
+    I32Ne
+  ];
+
+  private readsReady = [
+    whileLoop [L 2, L 1, I32LtU] [
+      L 0,
+      L 2,
+      I32Const 48,
+      I32Mul,
+      I32Add,
+      helper "sub-ready",
+      If NoResult [I32Const 1, Return] [],
+      L 2,
+      I32Const 1,
+      I32Add,
+      S 2
+    ],
+    I32Const 0
   ];
 
   private fdRead = [
@@ -1404,7 +1635,7 @@ WasiP3 = module where [
     I32Const 0
   ];
 
-  private waiting = [L 8, I32Eqz, L 5, I32Eqz, Seq ready, I32Eqz, I32Or, I32And, L 6, L 5, I32Or, I32And];
+  private waiting = [L 8, I32Eqz, L 14, I32Eqz, I32And, L 6, L 5, I32Or, I32And];
 
   private pollOneoff = [
     L 3,
@@ -1425,18 +1656,42 @@ WasiP3 = module where [
       S 12,
       L 12,
       I32Load8U 8,
-      If NoResult [I32Const 1, S 5] [I32Const 1, S 6, L 12, I64Load 24, S 7],
+      If
+        NoResult
+        [
+          I32Const 1,
+          S 5,
+          L 12,
+          I32Load 16,
+          S 15,
+          L 15,
+          If NoResult [L 15, helper "slot", S 15, L 15, If NoResult [L 15, helper "file-start"] []] [
+            helper "start-read"
+          ]
+        ]
+        [
+          L 6,
+          I32Eqz,
+          L 12,
+          I64Load 24,
+          L 7,
+          I64LtU,
+          I32Or,
+          If NoResult [L 12, I64Load 24, S 7] [],
+          I32Const 1,
+          S 6
+        ],
       L 4,
       I32Const 1,
       I32Add,
       S 4
     ],
-    L 5,
-    If NoResult [helper "start-read"] [],
+    L 0,
+    L 2,
+    helper "reads-ready",
+    S 14,
     L 6,
-    L 5,
-    Seq ready,
-    I32And,
+    L 14,
     I32Eqz,
     I32And,
     If
@@ -1461,7 +1716,7 @@ WasiP3 = module where [
       L 10,
       I32Const 2,
       I32Eq,
-      If NoResult [I32Const retPtr, I32Load 4, helper "on-read"] [],
+      If NoResult [helper "on-event", L 0, L 2, helper "reads-ready", S 14] [],
       L 10,
       I32Const 1,
       I32Eq,
@@ -1517,7 +1772,7 @@ WasiP3 = module where [
       S 12,
       L 12,
       I32Load8U 8,
-      If (Result I32) ready [L 8],
+      If (Result I32) [L 12, helper "sub-ready"] [L 8],
       If
         NoResult
         [
@@ -1575,7 +1830,7 @@ WasiP3 = module where [
       "fd_readdir" -> Util.pair [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32] readDirectory;
       "fd_prestat_get" -> Util.pair [] prestatGet;
       "fd_prestat_dir_name" -> Util.pair [I32, I32, I32] prestatDirName;
-      "poll_oneoff" -> Util.pair [I32, I32, I32, I64, I32, I32, I32, I32, I32, I32] pollOneoff;
+      "poll_oneoff" -> Util.pair [I32, I32, I32, I64, I32, I32, I32, I32, I32, I32, I32, I32] pollOneoff;
       "proc_exit" -> Util.pair [] (finishWriting ++ [L 0, I32Const 0, I32Ne, callImport "exit", Unreachable]);
       "args_sizes_get" -> Util.pair [] [L 0, I32Const 0, I32Store 0, L 1, I32Const 0, I32Store 0, I32Const 0];
       "args_get" -> Util.pair [] [I32Const 0];
@@ -1607,7 +1862,12 @@ WasiP3 = module where [
           Component.fn "on-read" (finishType + 1) [] onRead,
           Component.fn "errno" (finishType + 2) [] errno,
           Component.fn "load-preopens" finishType [I32] loadPreopens,
-          Component.fn "slot" (finishType + 2) [I32] slotOf
+          Component.fn "slot" (finishType + 2) [I32] slotOf,
+          Component.fn "file-start" (finishType + 1) [I32] fileStart,
+          Component.fn "file-done" (finishType + 3) [] fileDone,
+          Component.fn "on-event" finishType [I32, I32, I32] onEvent,
+          Component.fn "sub-ready" (finishType + 2) [I32, I32] subReady,
+          Component.fn "reads-ready" (finishType + 4) [I32] readsReady
         ] in
     let globals =
       List.map
@@ -1616,7 +1876,13 @@ WasiP3 = module where [
     Component.moduleOf
       (importTypes
         ++ exportTypes
-        ++ [Component.funcType [] [], Component.funcType [I32] [], Component.funcType [I32] [I32]])
+        ++ [
+          Component.funcType [] [],
+          Component.funcType [I32] [],
+          Component.funcType [I32] [I32],
+          Component.funcType [I32, I32] [],
+          Component.funcType [I32, I32] [I32]
+        ])
       imports
       functions
       globals

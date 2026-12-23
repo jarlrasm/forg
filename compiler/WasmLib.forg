@@ -51,6 +51,10 @@ WasmLib = module where [
   errnoAgain = 6;
   errnoExists = 20;
   memoryPages = 5;
+  maxOpenReads = 16;
+  pollSubs = 262144;
+  pollEvents = pollSubs + 48 * (maxOpenReads + 2);
+  pollCount = pollEvents + 32 * (maxOpenReads + 2);
 
   a = Wasm.anyref;
   str = Wasm.refNull tStr;

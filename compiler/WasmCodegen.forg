@@ -1033,7 +1033,11 @@ WasmCodegen = module where [
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I64, globalMutable = True, init = [I64Const 0] } :: Wasm.Global),
-    ({ globalType = WasmLib.str, globalMutable = True, init = [RefNull (Idx tStr)] } :: Wasm.Global)
+    ({ globalType = WasmLib.str, globalMutable = True, init = [RefNull (Idx tStr)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
   ];
 
   private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);

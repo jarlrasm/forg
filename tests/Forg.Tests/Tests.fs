@@ -3768,6 +3768,80 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.Equal("tick", first)
             Assert.Equal("got hi", second)
 
+    static member private RunWithFiles(name: string, body: string, files: (string * string) list) =
+        let work = workDir ("forgc-p3-" + name)
+        let file = Path.Combine(work, "reads.forg")
+        File.WriteAllText(file, "Reads = module where [\n" + body + "\n]\n")
+        let wasm = Wit.BuildComponent(file, Path.Combine(work, "bin"), [ "--p3" ])
+
+        for path, text in files do
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName wasm, path), text)
+
+        Wit.RunP3(wasm, None)
+
+    static member private Shown = "  shown r::Result<String, String> = match r [ Ok text -> \"got {String.length text}\"; Err e -> \"failed {e}\" ];\n"
+
+    [<Fact>]
+    member _.``on WASI 0.3 a sleep ends while a file is still being read``() =
+        // arrange
+        let body = Wit.Shown + "  main world::World = world |> (File.readText \"big.txt\" (r -> Console.print (shown r)) also (Time.sleep 1 wait Console.print \"tick\"))"
+
+        // act
+        let result = Wit.RunWithFiles("read-overlap", body, [ "big.txt", String('a', 8000000) ])
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal("tick\ngot 8000000\n", normalize stdout)
+
+    [<Fact>]
+    member _.``on WASI 0.3 a small file is read before a large one that was opened first``() =
+        // arrange
+        let body = "  shown name::String r::Result<String, String> = match r [ Ok text -> \"{name} {String.length text}\"; Err e -> \"failed {e}\" ];\n  main world::World = world |> (File.readText \"big.txt\" (r -> Console.print (shown \"big\" r)) also File.readText \"small.txt\" (r -> Console.print (shown \"small\" r)))"
+
+        // act
+        let result = Wit.RunWithFiles("read-two", body, [ "big.txt", String('a', 8000000); "small.txt", "x" ])
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal("small 1\nbig 8000000\n", normalize stdout)
+
+    [<Fact>]
+    member _.``on WASI 0.3 more files are read at once than may be open``() =
+        // arrange
+        let body = "  one n::Int world::World = world |> File.readText \"f{n}.txt\" (r -> Console.print (match r [ Ok text -> text; Err e -> \"failed {e}\" ]));\n  main world::World = List.foldl (n w -> w also one n world) world (List.range 1 40)"
+        let files = [ for n in 1..40 -> sprintf "f%d.txt" n, sprintf "file %02d" n ]
+
+        // act
+        let result = Wit.RunWithFiles("read-many", body, files)
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal<string list>(List.map snd files, (normalize stdout).Trim().Split('\n') |> Array.sort |> List.ofArray)
+
+    [<Fact>]
+    member _.``on WASI 0.3 a cancelled call stops reading its file``() =
+        // arrange
+        let body = Wit.Shown + "  main world::World =\n    world\n      |> Call.onCancel (Console.print \"cancelled\")\n      |> (Call.timeout 1 also File.readText \"big.txt\" (r -> Console.print (shown r)))"
+
+        // act
+        let result = Wit.RunWithFiles("read-cancel", body, [ "big.txt", String('a', 8000000) ])
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal("cancelled\n", normalize stdout)
+
     [<Fact>]
     member _.``an exported module becomes a component with a WIT file``() =
         // arrange
