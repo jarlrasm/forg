@@ -322,6 +322,19 @@ Eval = module where [
       _ -> crash "Internal error: expected Bytes."
     ]);
 
+  private strictText cps::List<Int> =
+    if List.length (List.filter (c -> c < 0) cps) > 0 then nothing else just (VStr (String.fromCodePoints cps));
+
+  private replaceInvalid c::Int = if c < 0 then 65533 else c;
+
+  private sliceOf start::Int end::Int ns::List<Int> =
+    let n = List.length ns in
+    let from = clampTo n start in
+    let to = clampTo n end in
+    if to <= from then [] else List.take (to - from) (Util.drop from ns);
+
+  private clampTo n::Int i::Int = if i < 0 then 0 else if i > n then n else i;
+
   private byteAt i::Int ns::List<Int> =
     match (if i >= 0 then List.head (Util.drop i ns) else Nothing) [
       Just n -> ret (VInt n);
@@ -901,6 +914,10 @@ Eval = module where [
       "Bytes.length" -> bytes a |> map (ns -> VInt (List.length ns));
       "Bytes.toList" -> bytes a |> map (ns -> fromList (List.map VInt ns));
       "Bytes.fromList" -> toList a |> andThen (mapE int) |> map (ns -> bytesValue (List.map (n -> Util.floorMod n 256) ns));
+      "Bytes.concat" -> toList a |> andThen (mapE bytes) |> map (nss -> bytesValue (Util.concatMap (ns -> ns) nss));
+      "Bytes.fromString" -> str a |> map (t -> bytesValue (Binary.utf8 t));
+      "Bytes.toString" -> bytes a |> map (ns -> strictText (Binary.utf8CodePoints ns));
+      "Bytes.toStringLossy" -> bytes a |> map (ns -> VStr (String.fromCodePoints (List.map replaceInvalid (Binary.utf8CodePoints ns))));
       "String.trim" -> str a |> map (t -> VStr (String.trim t));
       "String.toUpper" -> str a |> map (t -> VStr (String.toUpper t));
       "String.toLower" -> str a |> map (t -> VStr (String.toLower t));
@@ -983,6 +1000,7 @@ Eval = module where [
   private ternary name::String a::Value b::Value c::Value =
     match name [
       "String.slice" -> int a |> andThen (x -> int b |> andThen (y -> str c |> map (t -> VStr (String.slice x y t))));
+      "Bytes.slice" -> int a |> andThen (x -> int b |> andThen (y -> bytes c |> map (ns -> bytesValue (sliceOf x y ns))));
       "String.replace" -> str a |> andThen (x -> str b |> andThen (y -> str c |> map (t -> VStr (String.replace x y t))));
       "List.foldl" -> foldlV a b c;
       "List.scan" -> lazyScan a b c;

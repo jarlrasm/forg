@@ -2036,6 +2036,13 @@ Still different from §9.7 and §9.2:
   - On .NET the value is the class `Bytes` in `Forg.Runtime`. On wasm and in the compile-time evaluator it is a
     constructor named `<bytes>`, which cannot be written in forg, around a byte array or a list.
   - A `Bytes` value does not become a constant at compile time. It is computed when the program runs.
+  - **Slicing and text:** `Bytes.slice :: Int -> Int -> Bytes -> Bytes` (start and end are clamped like
+    `String.slice`), `Bytes.concat :: List<Bytes> -> Bytes`, `Bytes.fromString :: String -> Bytes` (UTF-8),
+    `Bytes.toString :: Bytes -> Maybe<String>` (`Nothing` when the bytes are not valid UTF-8: overlong forms,
+    surrogates and code points above U+10FFFF are invalid) and `Bytes.toStringLossy :: Bytes -> String`, which
+    replaces each maximal invalid subsequence with U+FFFD, as .NET and the WHATWG decoder do. There is no
+    `Bytes.empty`, because a builtin is a function; `Bytes.fromList []` is the empty value. base64 and hex are not
+    builtins (see `lib/Crypto`).
 - **`File.readBytes`:** `String -> (Result<Bytes, String> -> World -> World) -> World -> World`, on `dotnet` and
   `wasi`. `forgc` uses it to copy the runtime and to read .NET metadata.
 - **The F# backend for wasm** does not have `Bytes` or `File.readBytes`. So it no longer builds `forgc`;

@@ -132,7 +132,7 @@ Http = module where [
   stream status::Int contentType::String produce =
     ({ status = status, headers = [entry "Content-Type" contentType], body = Stream produce } :: Response);
 
-  writeText write text::String = write (Bytes.fromList (utf8Bytes text));
+  writeText write text::String = write (Bytes.fromString text);
 
   sse produce =
     stream 200 "text/event-stream" (write -> produce (e::Event -> writeText write (eventText e)))
@@ -149,7 +149,7 @@ Http = module where [
   chunks resp::Response k world::World =
     match resp.body [
       Empty -> k [] world;
-      Text s -> k [Bytes.fromList (utf8Bytes s)] world;
+      Text s -> k [Bytes.fromString s] world;
       Bytes data -> k [data] world;
       FromFile _ -> k [] world;
       FilePart _ _ _ -> k [] world;
@@ -157,7 +157,7 @@ Http = module where [
       Stream produce -> Ref.new [] (written -> produce (b -> Ref.modify written (xs -> xs ++ [b]) (_ -> w -> w)) wait Ref.read written k) world
     ];
 
-  chunkTexts resp::Response k world::World = chunks resp (bs -> k (List.map (b -> utf8Text (Bytes.toList b)) bs)) world;
+  chunkTexts resp::Response k world::World = chunks resp (bs -> k (List.map Bytes.toStringLossy bs)) world;
 
   webSocket session req::Request respond world::World =
     respond ({ status = 101, headers = [], body = Upgrade session } :: Response) world;
@@ -317,20 +317,18 @@ Http = module where [
       ReadError m -> text 400 "ReadError {m}"
     ];
 
-  utf8Length text::String = List.foldl (c n -> n + List.length (toUtf8 c)) 0 (String.codePoints text);
+  utf8Length text::String = Bytes.length (Bytes.fromString text);
 
-  utf8Text bytes::List<Int> = String.fromCodePoints (fromUtf8 bytes);
+  utf8Text bytes::List<Int> = Bytes.toStringLossy (Bytes.fromList bytes);
 
-  utf8Bytes text::String = utf8Of (String.codePoints text);
-
-  private utf8Of cs::List<Int> = match cs [ [] -> []; [c, ...rest] -> toUtf8 c ++ utf8Of rest ];
+  utf8Bytes text::String = Bytes.toList (Bytes.fromString text);
 
   get target::String = request "GET" target "";
 
   post target::String body::String = request "POST" target body;
 
   postBytes target::String data::Bytes =
-    { request "POST" target "" | readBody = k -> k (Ok (utf8Text (Bytes.toList data))), readBodyBytes = k -> k (Ok data) };
+    { request "POST" target "" | readBody = k -> k (Ok (Bytes.toStringLossy data)), readBodyBytes = k -> k (Ok data) };
 
   request method::String target::String body::String =
     let question = String.indexOf "?" target in
@@ -342,7 +340,7 @@ Http = module where [
       query = parseQuery queryPart,
       headers = [],
       readBody = k -> k (Ok body),
-      readBodyBytes = k -> k (Ok (Bytes.fromList (utf8Bytes body)))
+      readBodyBytes = k -> k (Ok (Bytes.fromString body))
     } :: Request);
 
   splitPath path::String = List.map decode (List.filter (s -> s != "") (String.split "/" path));
@@ -369,7 +367,7 @@ Http = module where [
 
   private decodeQuery text::String = decode (String.replace "+" " " text);
 
-  decode text::String = String.fromCodePoints (fromUtf8 (percent (String.codePoints text)));
+  decode text::String = utf8Text (percent (String.codePoints text));
 
   private percent cs::List<Int> =
     match cs [
@@ -393,26 +391,6 @@ Http = module where [
     else if c < 2048 then [192 + quot c 64, 128 + low6 c]
     else if c < 65536 then [224 + quot c 4096, 128 + low6 (quot c 64), 128 + low6 c]
     else [240 + quot c 262144, 128 + low6 (quot c 4096), 128 + low6 (quot c 64), 128 + low6 c];
-
-  private continuation b::Int = b >= 128 && b < 192;
-
-  private fromUtf8 bs::List<Int> =
-    match bs [
-      [] -> [];
-      [a, ...rest] ->
-        if a < 128 then List.cons a (fromUtf8 rest)
-        else if a >= 192 && a < 224 then multi (a - 192) 1 rest
-        else if a >= 224 && a < 240 then multi (a - 224) 2 rest
-        else if a >= 240 && a < 248 then multi (a - 240) 3 rest
-        else List.cons 65533 (fromUtf8 rest)
-    ];
-
-  private multi start::Int count::Int bs::List<Int> =
-    if count == 0 then List.cons start (fromUtf8 bs)
-    else match bs [
-      [b, ...rest] -> if continuation b then multi (start * 64 + (b - 128)) (count - 1) rest else List.cons 65533 (fromUtf8 bs);
-      [] -> [65533]
-    ];
 
   httpDate ms::Int =
     let seconds = quot (if ms < 0 then 0 else ms) 1000 in

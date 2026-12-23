@@ -53,6 +53,11 @@ WasmRuntime = module where [
     Util.pair "Bytes.get" 2,
     Util.pair "Bytes.toList" 1,
     Util.pair "Bytes.fromList" 1,
+    Util.pair "Bytes.slice" 3,
+    Util.pair "Bytes.concat" 1,
+    Util.pair "Bytes.fromString" 1,
+    Util.pair "Bytes.toString" 1,
+    Util.pair "Bytes.toStringLossy" 1,
     Util.pair "File.writeText" 3,
     Util.pair "Time.sleep" 2,
     Util.pair "show" 1,
@@ -292,6 +297,7 @@ WasmRuntime = module where [
     fnDecl "utf8Decode" "utf8.decode" [str, I32] [I32],
     fnDecl "utf8EncodedLen" "utf8.encodedLen" [I32] [I32],
     fnDecl "utf8Encode" "utf8.encode" [str, I32, I32] [I32],
+    fnDecl "utf8Step" "utf8.step" [str, I32] [I32],
     fnDecl "cpCount" "str.cpCount" [str] [I32],
     fnDecl "cpToByte" "str.cpToByte" [str, I32] [I32],
     fnDecl "find" "str.find" [str, str, I32] [I32],
@@ -563,6 +569,7 @@ WasmRuntime = module where [
   update = fnIndex "update";
   utf8Decode = fnIndex "utf8Decode";
   utf8Encode = fnIndex "utf8Encode";
+  utf8Step = fnIndex "utf8Step";
   utf8EncodedLen = fnIndex "utf8EncodedLen";
   utf8Len = fnIndex "utf8Len";
   createFolder = fnIndex "createFolder";
@@ -860,6 +867,7 @@ WasmRuntime = module where [
     def utf8Decode [I32, I32, I32] [(L 0), (L 1), (ArrayGetU tStr), (Call utf8Len), (S 2), (L 2), (I32Const 1), I32Eq, (If NoResult [(L 0), (L 1), (ArrayGetU tStr), Return] []), (L 0), (L 1), (ArrayGetU tStr), (I32Const 255), (L 2), (I32Const 1), I32Add, I32ShrU, I32And, (S 3), (I32Const 1), (S 4), (whileLoop [(L 4), (L 2), I32LtS, (L 1), (L 4), I32Add, (L 0), ArrayLen, I32LtS, I32And] [(L 3), (I32Const 6), I32Shl, (L 0), (L 1), (L 4), I32Add, (ArrayGetU tStr), (I32Const 63), I32And, I32Or, (S 3), (L 4), (I32Const 1), I32Add, (S 4)]), (L 3)],
     def utf8EncodedLen [] [(L 0), (I32Const 128), I32LtU, (If NoResult [(I32Const 1), Return] []), (L 0), (I32Const 2048), I32LtU, (If NoResult [(I32Const 2), Return] []), (L 0), (I32Const 65536), I32LtU, (If NoResult [(I32Const 3), Return] []), (I32Const 4)],
     def utf8Encode [] [(L 2), (I32Const 128), I32LtU, (If NoResult [(L 0), (L 1), (L 2), (ArraySet tStr), (L 1), (I32Const 1), I32Add, Return] []), (L 2), (I32Const 2048), I32LtU, (If NoResult [(L 0), (L 1), (L 2), (I32Const 6), I32ShrU, (I32Const 192), I32Or, (ArraySet tStr), (L 0), (L 1), (I32Const 1), I32Add, (L 2), (I32Const 63), I32And, (I32Const 128), I32Or, (ArraySet tStr), (L 1), (I32Const 2), I32Add, Return] []), (L 2), (I32Const 65536), I32LtU, (If NoResult [(L 0), (L 1), (L 2), (I32Const 12), I32ShrU, (I32Const 224), I32Or, (ArraySet tStr), (L 0), (L 1), (I32Const 1), I32Add, (L 2), (I32Const 6), I32ShrU, (I32Const 63), I32And, (I32Const 128), I32Or, (ArraySet tStr), (L 0), (L 1), (I32Const 2), I32Add, (L 2), (I32Const 63), I32And, (I32Const 128), I32Or, (ArraySet tStr), (L 1), (I32Const 3), I32Add, Return] []), (L 0), (L 1), (L 2), (I32Const 18), I32ShrU, (I32Const 240), I32Or, (ArraySet tStr), (L 0), (L 1), (I32Const 1), I32Add, (L 2), (I32Const 12), I32ShrU, (I32Const 63), I32And, (I32Const 128), I32Or, (ArraySet tStr), (L 0), (L 1), (I32Const 2), I32Add, (L 2), (I32Const 6), I32ShrU, (I32Const 63), I32And, (I32Const 128), I32Or, (ArraySet tStr), (L 0), (L 1), (I32Const 3), I32Add, (L 2), (I32Const 63), I32And, (I32Const 128), I32Or, (ArraySet tStr), (L 1), (I32Const 4), I32Add],
+    def utf8Step [I32, I32, I32, I32, I32, I32] [(L 0), (L 1), (ArrayGetU tStr), (S 2), (L 2), (I32Const 128), I32LtU, (If NoResult [(I32Const 1), Return] []), (L 2), (I32Const 194), I32LtU, (L 2), (I32Const 244), I32GtU, I32Or, (If NoResult [(I32Const 0), (I32Const 1), I32Sub, Return] []), (I32Const 128), (S 4), (I32Const 191), (S 5), (L 2), (I32Const 224), I32LtU, (If NoResult [(I32Const 2), (S 3)] [(L 2), (I32Const 240), I32LtU, (If NoResult [(I32Const 3), (S 3), (L 2), (I32Const 224), I32Eq, (If NoResult [(I32Const 160), (S 4)] []), (L 2), (I32Const 237), I32Eq, (If NoResult [(I32Const 159), (S 5)] [])] [(I32Const 4), (S 3), (L 2), (I32Const 240), I32Eq, (If NoResult [(I32Const 144), (S 4)] []), (L 2), (I32Const 244), I32Eq, (If NoResult [(I32Const 143), (S 5)] [])])]), (I32Const 1), (S 6), (whileLoop [(L 6), (L 3), I32LtS] [(L 1), (L 6), I32Add, (L 0), ArrayLen, I32GeS, (If NoResult [(I32Const 0), (L 6), I32Sub, Return] []), (L 0), (L 1), (L 6), I32Add, (ArrayGetU tStr), (S 7), (L 7), (L 4), I32LtU, (L 7), (L 5), I32GtU, I32Or, (If NoResult [(I32Const 0), (L 6), I32Sub, Return] []), (I32Const 128), (S 4), (I32Const 191), (S 5), (L 6), (I32Const 1), I32Add, (S 6)]), (L 3)],
     def cpCount [I32, I32] [(whileLoop [(L 1), (L 0), ArrayLen, I32LtS] [(L 1), (L 0), (L 1), (ArrayGetU tStr), (Call utf8Len), I32Add, (S 1), (L 2), (I32Const 1), I32Add, (S 2)]), (L 2)],
     def cpToByte [I32, I32] [(whileLoop [(L 2), (L 0), ArrayLen, I32LtS, (L 3), (L 1), I32LtS, I32And] [(L 2), (L 0), (L 2), (ArrayGetU tStr), (Call utf8Len), I32Add, (S 2), (L 3), (I32Const 1), I32Add, (S 3)]), (L 2), (L 0), ArrayLen, I32GtS, (If (Result I32) [(L 0), ArrayLen] [(L 2)])],
     def find [I32, I32] [(whileLoop [(L 2), (L 1), ArrayLen, I32Add, (L 0), ArrayLen, I32LeS] [(I32Const 1), (S 4), (I32Const 0), (S 3), (whileLoop [(L 3), (L 1), ArrayLen, I32LtS, (L 4), I32And] [(L 0), (L 2), (L 3), I32Add, (ArrayGetU tStr), (L 1), (L 3), (ArrayGetU tStr), I32Ne, (If NoResult [(I32Const 0), (S 4)] []), (L 3), (I32Const 1), I32Add, (S 3)]), (L 4), (If NoResult [(L 2), Return] []), (L 2), (I32Const 1), I32Add, (S 2)]), (I32Const (-1))],
@@ -933,6 +941,11 @@ WasmRuntime = module where [
     def (impl "Bytes.length") [] ([(Seq (arg 0)), (Call bytesData), ArrayLen, I64ExtendI32U, (Call mkInt)]),
     def (impl "Bytes.toList") [] ([(Seq (arg 0)), (Call bytesList)]),
     def (impl "Bytes.fromList") [] ([(Seq (arg 0)), (Call listBytes)]),
+    def (impl "Bytes.slice") [(refNull tStr), I32, I32, I32] ([(Seq (arg 2)), (Call bytesData), (S 1), (L 1), ArrayLen, (S 2), (Seq (arg 0)), (L 2), (Call clampIndex), (S 3), (Seq (arg 1)), (L 2), (Call clampIndex), (S 4), (L 4), (L 3), I32LtS, (If NoResult [(L 3), (S 4)] []), (L 1), (L 3), (L 4), (L 3), I32Sub, (Call substr), (Call mkBytes)]),
+    def (impl "Bytes.concat") [anyref, I32, (refNull tStr), I32, (refNull tStr)] ([(Seq (arg 0)), (S 1), (I32Const 0), (S 2), (whileLoop [(L 1), forceI, (Tee 1), tagOf0, tagOf1, (I32Const 1), I32Eq] [(L 2), (L 1), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv), (Call bytesData), ArrayLen, I32Add, (S 2), (L 1), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 1)]), (L 2), (ArrayNewDefault tStr), (S 3), (I32Const 0), (S 4), (Seq (arg 0)), (S 1), (whileLoop [(L 1), forceI, (Tee 1), tagOf0, tagOf1, (I32Const 1), I32Eq] [(L 1), fieldsOf0, fieldsOf1, (I32Const 0), (ArrayGet tEnv), (Call bytesData), (S 5), (L 3), (L 4), (L 5), (I32Const 0), (L 5), ArrayLen, (ArrayCopy tStr tStr), (L 4), (L 5), ArrayLen, I32Add, (S 4), (L 1), fieldsOf0, fieldsOf1, (I32Const 1), (ArrayGet tEnv), (S 1)]), (L 3), RefAsNonNull, (Call mkBytes)]),
+    def (impl "Bytes.fromString") [] ([(Seq (arg 0)), (Call strOf), (Call mkBytes)]),
+    def (impl "Bytes.toString") [(refNull tStr), I32, I32] ([(Seq (arg 0)), (Call bytesData), (S 1), (I32Const 0), (S 2), (whileLoop [(L 2), (L 1), ArrayLen, I32LtS] [(L 1), (L 2), (Call utf8Step), (Tee 3), (I32Const 0), I32LeS, (If NoResult [(Call nothing), Return] []), (L 2), (L 3), I32Add, (S 2)]), (L 1), RefAsNonNull, (Call just)]),
+    def (impl "Bytes.toStringLossy") [(refNull tStr), I32, I32, (refNull tStr), I32] ([(Seq (arg 0)), (Call bytesData), (S 1), (L 1), ArrayLen, (I32Const 3), I32Mul, (ArrayNewDefault tStr), (S 4), (I32Const 0), (S 2), (I32Const 0), (S 5), (whileLoop [(L 2), (L 1), ArrayLen, I32LtS] [(L 1), (L 2), (Call utf8Step), (S 3), (L 3), (I32Const 0), I32GtS, (If NoResult [(L 4), (L 5), (L 1), (L 2), (L 3), (ArrayCopy tStr tStr), (L 5), (L 3), I32Add, (S 5), (L 2), (L 3), I32Add, (S 2)] [(L 4), (L 5), (I32Const 65533), (Call utf8Encode), (S 5), (L 2), (L 3), I32Sub, (S 2)])]), (L 4), (I32Const 0), (L 5), (Call substr)]),
     def (impl "Bytes.get") [(refNull tStr), I64] ([(Seq (arg 1)), (Call bytesData), (S 1), (Seq (arg 0)), (Call intOf), (S 2), (L 2), (I64Const 0), I64LtS, (L 2), (L 1), ArrayLen, I64ExtendI32U, I64GeS, I32Or, (If NoResult [(Seq (strI "Bytes.get: the index ")), (L 2), (Call mkInt), (Call show), (Call concat2), (Seq (strI " is outside the ")), (Call concat2), (L 1), ArrayLen, I64ExtendI32U, (Call mkInt), (Call show), (Call concat2), (Seq (strI " bytes.")), (Call concat2), (Call panic), Unreachable] []), (L 1), (L 2), I32WrapI64, (ArrayGetU tStr), I64ExtendI32U, (Call mkInt)]),
     def (impl "File.writeText") [] (doCall 2 "writeText"),
     def (action "writeText") [] ((arg 0) ++ (arg 1) ++ [(Call writeFile)] ++ none),
