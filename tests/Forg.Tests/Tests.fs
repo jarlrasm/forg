@@ -1509,6 +1509,118 @@ type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
                 Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
                 Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
 
+type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
+    let port = 18768
+
+    let serving (wasm: string) (exe: string) =
+        let psi = ProcessStartInfo(exe)
+
+        for a in [ "serve"; "-S"; "p3,cli"; "-W"; "gc=y,function-references=y,tail-call=y,exceptions=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; "--dir"; "."; "--addr"; sprintf "127.0.0.1:%d" port; wasm ] do
+            psi.ArgumentList.Add a
+
+        psi.WorkingDirectory <- Path.GetDirectoryName wasm
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        psi
+
+    [<Fact>]
+    member _.``lib/Http answers requests in a component under wasmtime serve``() =
+        // arrange
+        let out = workDir "forgc-http-wasmtime"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/servers/wasi.forg"; "-I"; "lib"; "--target"; "wasm"; "--component"; "--p3"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne |> Path.GetFullPath
+        File.WriteAllText(Path.Combine(out, "hello.txt"), "hello from a file")
+
+        match findExe "wasmtime" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some exe ->
+            use server = Process.Start(serving wasm exe)
+            let printed = Collections.Generic.List<string>()
+            server.OutputDataReceived.Add(fun e -> if not (isNull e.Data) then lock printed (fun () -> printed.Add(e.Data.Trim())))
+            server.BeginOutputReadLine()
+            server.BeginErrorReadLine()
+
+            try
+                use client = new System.Net.Http.HttpClient()
+                let url (path: string) = sprintf "http://127.0.0.1:%d%s" port path
+
+                let send (request: System.Net.Http.HttpRequestMessage) =
+                    let response = client.Send request
+                    int response.StatusCode, response.Content.ReadAsStringAsync().Result, response
+
+                let get (path: string) = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path))
+
+                let post (path: string) (content: System.Net.Http.HttpContent) =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url path)
+                    r.Content <- content
+                    send r
+
+                let answer (status, body, _) = status, body
+
+                let rec first attempts =
+                    try
+                        get "/"
+                    with _ when attempts > 0 ->
+                        Threading.Thread.Sleep 200
+                        first (attempts - 1)
+
+                // act
+                let root = first 50
+                let visits = [ get "/visits"; get "/visits" ]
+                let _, userBody, user = get "/users/42"
+                let decoded = [ "/query?a=1&b=x%20y"; "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c" ] |> List.map (get >> answer)
+
+                let header =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
+                    r.Headers.Add("X-Name", "Ada")
+                    send r
+
+                let echo = post "/echo" (new System.Net.Http.StringContent("hæ 😀"))
+                let tooLarge = post "/echo" (new System.Net.Http.StringContent(String('a', 2000)))
+                let _, _, reversed = post "/reverse" (new System.Net.Http.ByteArrayContent([| 0uy; 255uy; 7uy |]))
+                let doubled = post "/double" (new System.Net.Http.StringContent("[1,2,3]"))
+                let _, firstSession, sessionResponse = get "/session"
+
+                let secondSession =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/session")
+                    r.Headers.Add("Cookie", (sessionResponse.Headers.GetValues "Set-Cookie" |> Seq.head).Split(';').[0])
+                    send r
+
+                let others = [ "/count"; "/file"; "/part"; "/ws"; "/nothing"; "/silent" ] |> List.map (get >> answer)
+                let clock = Stopwatch.StartNew()
+                let slow = get "/slow"
+                let slowTook = clock.Elapsed
+
+                // assert
+                Assert.Equal((200, "Hei fra forg"), answer root)
+                Assert.Equal<(int * string) list>([ 200, "visitor 1"; 200, "visitor 2" ], List.map answer visits)
+                Assert.Equal("user 42", userBody)
+                Assert.Equal("application/json", user.Content.Headers.ContentType.MediaType)
+                Assert.Equal("yes", user.Headers.GetValues "X-Forg" |> Seq.head)
+                Assert.Equal<(int * string) list>([ 200, "a=1,b=x y"; 200, "user a/b"; 200, "user a/b"; 200, "user a+b c" ], decoded)
+                Assert.Equal((200, "Ada"), answer header)
+                Assert.Equal((200, "echo: hæ 😀"), answer echo)
+                Assert.Equal((413, "The body is larger than 1000 bytes."), answer tooLarge)
+                Assert.Equal<byte[]>([| 7uy; 255uy; 0uy |], reversed.Content.ReadAsByteArrayAsync().Result)
+                Assert.Equal((200, "[2,4,6]"), answer doubled)
+                Assert.Equal("session 1, id of 32", firstSession)
+                Assert.Equal((200, "session 2, id of 32"), answer secondSession)
+
+                Assert.Equal<(int * string) list>(
+                    [ 200, "1 2 3"; 200, "hello from a file"; 206, "el"; 426, "Upgrade Required"; 404, "Not Found"; 500, "The handler did not respond." ],
+                    others
+                )
+
+                Assert.Equal((503, "The request was cancelled before it was answered."), answer slow)
+                Assert.True(slowTook.TotalMilliseconds < 2800.0, sprintf "the slow request was answered after %.0f ms" slowTook.TotalMilliseconds)
+                Threading.Thread.Sleep 300
+                Assert.Contains(printed, fun (l: string) -> l.EndsWith "cancelled slow")
+                Assert.DoesNotContain(printed, fun (l: string) -> l.EndsWith "slow finished")
+            finally
+                server.Kill()
+
 [<Xunit.Collection("Http servers on port 18766")>]
 type ForgcServers() =
     let build (work: string) (args: string list) =

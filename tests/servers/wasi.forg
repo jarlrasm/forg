@@ -1,0 +1,58 @@
+WasiServer = module where [
+  import Http;
+  import HttpJson;
+  import Http.Sessions;
+
+  handle store visits req::Http.Request respond =
+    match List.cons req.method req.path [
+      ["GET"] -> respond (Http.text 200 "Hei fra forg");
+      ["GET", "visits"] -> Ref.modify visits (n -> n + 1) (n -> respond (Http.text 200 "visitor {n}"));
+      ["GET", "users", id] ->
+        respond
+          (Http.text 200 "user {id}" |> Http.withContentType "application/json" |> Http.withHeader "X-Forg" "yes");
+      ["GET", "query"] ->
+        respond (Http.text 200 (String.join "," (List.map (h::Http.Header -> "{h.name}={h.value}") req.query)));
+      ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
+      ["POST", "echo"] ->
+        Http.readText req (r -> try respond (Http.text 200 "echo: {r?}") catch e -> respond (Http.problem e));
+      ["POST", "reverse"] ->
+        Http.readBytes req (r ->
+          match r [
+            Ok data -> respond (Http.bytes 200 (Bytes.fromList (List.reverse (Bytes.toList data))));
+            Err e -> respond (Http.problem e)
+          ]);
+      ["POST", "double"] ->
+        HttpJson.read req (r::Result<List<Int>, Http.HttpError> ->
+          match r [
+            Ok xs -> respond (HttpJson.ok 200 (List.map (n::Int -> n * 2) xs));
+            Err e -> respond (Http.text 400 "{e}")
+          ]);
+      ["GET", "session"] ->
+        Sessions.use store (session::Sessions.Session<Int> r::Http.Request answer ->
+          Sessions.save store session (session.value + 1)
+            wait answer (Http.text 200 "session {session.value + 1}, id of {String.length session.id}")) req respond;
+      ["GET", "count"] ->
+        respond
+          (Http.stream 200 "text/plain; charset=utf-8" (write ->
+            Http.writeText write "1 "
+              wait Time.sleep 100
+              wait Http.writeText write "2 "
+              wait Http.writeText write "3"));
+      ["GET", "file"] -> respond { Http.text 200 "" | body = Http.FromFile "hello.txt" };
+      ["GET", "part"] -> respond { Http.text 206 "" | body = Http.FilePart "hello.txt" 1 2 };
+      ["GET", "ws"] -> Http.webSocket (socket -> socket.close) req respond;
+      ["GET", "silent"] -> w -> w;
+      ["GET", "slow"] ->
+        Call.onCancel (Console.print "cancelled slow")
+          wait Time.sleep 3000
+          wait Console.print "slow finished"
+          wait respond (Http.text 200 "slow");
+      _ -> respond Http.notFound
+    ];
+
+  main world::World =
+    world
+      |> Ref.new 0 (visits ->
+        Sessions.start Http.randomToken 0 0 (store ->
+          Http.serveWith { Http.defaults | timeout = 1500, maxBodyBytes = 1000 } (handle store visits)))
+]
