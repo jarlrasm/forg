@@ -415,8 +415,10 @@ main world::World =
   APIs that configure through an `Action<TOptions>` callback still do not, because a forg `Action` callback runs as
   its own call that the host does not wait for (SPEC §9.2). That needs synchronous callbacks, which are left for
   when a program needs them.
-- HTTP/3 on Kestrel can be turned on this way once Kestrel reads it from configuration for the endpoint, with
-  `libmsquic` installed; there is no portable `Config` field, because Node has no QUIC server.
+- HTTP/3 is not reachable this way yet. With the slim builder, Kestrel did not pick up `Kestrel:Limits:*` keys set
+  in `onBuilder` (tried with `MaxRequestHeaderCount`), so `Kestrel:EndpointDefaults:Protocols` most likely needs
+  `ConfigureKestrel`, an `Action<KestrelServerOptions>` callback, and so synchronous callbacks too. It also needs
+  `libmsquic` and TLS. Until then HTTP/3 stays out, also because Node has no QUIC server.
 
 ### Context is passed as arguments
 
