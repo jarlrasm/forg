@@ -3207,3 +3207,10 @@ argument at a time. Only top-level functions were called directly.
 - **Measured** (December 2026): a `match` on string literals in a loop of three million steps went from 1.06 s to 0.34 s
   on Node and from 0.90 s to 0.69 s on wasmtime. `List.foldl` over `List.range 1 5000000` went from 1.93 s and 962 MB to
   0.28 s and 87 MB on Node, and from 2.0 s and 1.1 GB to 1.1 s and 118 MB on wasmtime.
+- **`show`:** showing a list first collects the text of each element and joins them once, and showing a string counts
+  the characters to escape and fills the result once. Before, every element and every byte made a new copy of all the
+  text so far. A list of 20 000 records and a string of a million bytes took 47 s on wasmtime and 235 s on Node; they
+  now take 0.19 s and 0.25 s (.NET 0.31 s).
+- **`wait` in a loop:** the code that runs the second effect of `a wait b` now ends in a tail call. Before, a loop
+  such as `step n = Console.print "line" wait step (n - 1)` used one stack frame per step and stopped with "call stack
+  exhausted" before 20 000 steps, on wasmtime and on Node. 100 000 steps now take 0.6 s.
