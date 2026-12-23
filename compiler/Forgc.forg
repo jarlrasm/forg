@@ -550,8 +550,8 @@ Forgc = module where [
       report o loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
         "This module has no `main` definition, so there is nothing to run." []
         (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
-    else if o.target == "wasi" then emitWasm o loaded program
-    else emitDotnet o program frameworks;
+    else if o.target == "wasi" then emitWasm o loaded (Core.withoutDeadCode "main" program)
+    else emitDotnet o (Core.withoutDeadCode "main" program) frameworks;
 
   private emitDotnet o::Options program::Core.Program frameworks::List<String> =
     File.readBytes o.runtime (r ->

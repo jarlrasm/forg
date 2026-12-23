@@ -1,0 +1,9 @@
+DeadCode = module where [
+  import dotnet "System" where [ Environment.GetEnvironmentVariable :: String -> Maybe<String> ];
+
+  main world::World = Console.print (greeting "forg") world;
+
+  greeting name::String = "Hello, {name}!";
+
+  homeFolder world::World = Environment.GetEnvironmentVariable "HOME" (r -> w -> w) world
+]

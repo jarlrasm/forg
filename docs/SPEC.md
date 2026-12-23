@@ -1936,7 +1936,8 @@ Still different from §9.7 and §9.2:
   `forgc core <file> [--strict]` print the program (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), and the tests
   compare them for all programs and for the compiler itself.
 - **The wasm backend (`compiler/Wasm.forg`, `WasmLib.forg`, `WasmRuntime.forg`, `WasmCodegen.forg`):**
-  - `forgc build <file> --target wasm [-o dir]` gives the same bytes as `forg build --target wasm --no-eval`.
+  - `forgc build <file> --target wasm [-o dir]` gave the same bytes as `forg build --target wasm --no-eval`, until
+    `forgc` started to remove dead code.
     `--no-eval` turns off partial evaluation in the F# compiler, since it does not exist in `forgc` yet.
   - The runtime in `WasmRuntime.forg` was machine-translated from `Runtime.fs` and `Bignum.fs`. Strings and
     function references are registered in the same order as in F#, so the indexes are the same.
@@ -2429,3 +2430,17 @@ The milestones:
   F# wasm backend.
 - **Tests:** `GraphParity` builds `parallel`, `barrier`, `wait` and `continuations` for .NET and for wasm, and checks
   that for every effect the effects it waits for (through barriers and joins) are the same on .NET, wasmtime and Node.
+
+### Dead code removal (milestone 6)
+- `forgc build` gives the backends only the top-level definitions that `main` reaches (`Core.withoutDeadCode`,
+  through `Core.reachable`), from all modules of the program: the file, its imports and the libraries.
+- **When:** After partial evaluation, so a definition that became a constant no longer keeps the definitions it was
+  computed from. `forgc check`, `forgc core`, the compile-time tests and `Syntax.expand` still see every definition,
+  and a module without `main` is still `NO MAIN`.
+- **Why:** Most of a library is not used by a given program. Without it `Barrier` goes from 37 888 to 4 096 bytes on
+  .NET and from 53 125 to 33 787 bytes on wasm, `Calculator` from 105 984 to 53 760 and from 102 838 to 66 289. An
+  unused definition that wasm cannot run (a .NET import) no longer stops a wasm build with `NOT AVAILABLE ON WASM`.
+- **Not yet:** Unused `let` bindings and branches inside a definition stay, and so do unused parts of the wasm runtime.
+  The F# compiler does not remove dead code, so `forgc build` no longer gives the same bytes as `forg build`.
+- **Tests:** `tests/programs/deadcode` has an unused definition with a .NET import. It builds and runs on .NET,
+  wasmtime and Node, and its .NET assembly has no trace of the unused definition.
