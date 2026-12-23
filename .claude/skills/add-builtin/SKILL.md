@@ -66,7 +66,7 @@ The F# compiler is being replaced by the self-hosted `forgc`, so new builtins mu
   `BuiltinLists`), because `compiler/Prelude.forg` is generated from it. Its page tests go in `tests/pages`, which
   only `ForgcBrowser` runs.
 
-`compiler/Prelude.forg` is generated from `Prelude.fs`: run `FORG_UPDATE_GOLDEN=1 dotnet test --filter GeneratedForg`
+`compiler/Prelude.forg` is generated from `Prelude.fs`: run `FORG_UPDATE_GOLDEN=1 dotnet test tests/Forg.Tests --filter GeneratedForg`
 after changing either list, and add new `Event` constructors to `eventCtors` in `compiler/Check.forg` too.
 
 ## 5. Spec: `docs/SPEC.md`
@@ -83,13 +83,13 @@ after changing either list, and add new `Event` constructors to `eventCtors` in 
 - Pure builtins: a compile-time `test "…" = …` is often enough.
 - Target-only: an error test in `tests/errors/<name>.forg` whose first line is `# target: <target>`
   for a target that lacks it, with the expected message in `<name>.txt`.
-- New golden files are written on the first run if missing; `FORG_UPDATE_GOLDEN=1 dotnet test`
+- New golden files are written on the first run if missing; `FORG_UPDATE_GOLDEN=1 dotnet test tests/Forg.Tests`
   rewrites all of them, so read the diff afterwards.
 
 ## 7. Verify
 
 ```bash
-dotnet test
+dotnet test tests/Forg.Tests
 ```
 
 Then try `forg check <file> --target browser` (and `wasm`) on a program that uses the builtin.
