@@ -26,7 +26,9 @@ Wasm = module where [
     | Call Int | CallRef Int | ReturnCall Int | ReturnCallRef Int
     | Drop | Select
     | LocalGet Int | LocalSet Int | LocalTee Int | GlobalGet Int | GlobalSet Int
-    | I32Load8U Int | I32Load Int | I64Load Int | I32Store8 Int | I32Store16 Int | I32Store Int | I64Store Int
+    | I32Load8U Int | I32Load8S Int | I32Load16U Int | I32Load16S Int | I32Load Int | I64Load Int | F32Load Int | F64Load Int
+    | I32Store8 Int | I32Store16 Int | I32Store Int | I64Store Int | F32Store Int | F64Store Int
+    | F32DemoteF64 | F64PromoteF32 | I32ReinterpretF32 | F32ReinterpretI32 | I32Extend8S | I32Extend16S
     | MemorySize | MemoryGrow
     | I32Const Int | I64Const Int | F64Const Float
     | I32Eqz | I32Clz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS | I32GeU
@@ -158,6 +160,19 @@ Wasm = module where [
       I64Store o -> join (op 55) (mem 3 o);
       I32Store8 o -> join (op 58) (mem 0 o);
       I32Store16 o -> join (op 59) (mem 1 o);
+      I32Load8S o -> join (op 44) (mem 0 o);
+      I32Load16U o -> join (op 47) (mem 1 o);
+      I32Load16S o -> join (op 46) (mem 1 o);
+      F32Load o -> join (op 42) (mem 2 o);
+      F64Load o -> join (op 43) (mem 3 o);
+      F32Store o -> join (op 56) (mem 2 o);
+      F64Store o -> join (op 57) (mem 3 o);
+      F32DemoteF64 -> op 182;
+      F64PromoteF32 -> op 187;
+      I32ReinterpretF32 -> op 188;
+      F32ReinterpretI32 -> op 190;
+      I32Extend8S -> op 192;
+      I32Extend16S -> op 193;
       MemorySize -> join (op 63) (op 0);
       MemoryGrow -> join (op 64) (op 0);
       I32Const v -> join (op 65) (s64 v);
