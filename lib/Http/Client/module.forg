@@ -35,9 +35,12 @@ Client = module where [
 
   expectText client::HttpClient request::ClientRequest k world::World =
     send client request (r -> k (match r [
-      Ok resp -> if resp.status >= 200 && resp.status < 300 then Ok (readText resp) else Err (BadStatus resp.status (readText resp));
+      Ok resp -> successText resp;
       Err e -> Err e
     ])) world;
+
+  private successText resp::Http.Response =
+    if resp.status >= 200 && resp.status < 300 then Ok (readText resp) else Err (BadStatus resp.status (readText resp));
 
   getText client::HttpClient url::String k world::World = expectText client (get url) k world;
 
@@ -121,7 +124,9 @@ Client = module where [
 
   private contentType = Http.pureHandler (r::Http.Request -> Http.text 200 (match Http.header "Content-Type" r [ Just v -> v; Nothing -> "none" ]));
 
-  private textOf r = match r [ Just (Ok resp) -> "{resp.status} {readText resp}"; Just (Err e) -> "{e}"; Nothing -> "nothing" ];
+  private textOf r = match r [ Just (Ok resp) -> statusAndText resp; Just (Err e) -> "{e}"; Nothing -> "nothing" ];
+
+  private statusAndText resp::Http.Response = "{resp.status} {readText resp}";
 
   test "a GET reaches the handler with its path and headers" =
     textOf (asking echo (get "http://example.com/users/42?x=1" |> withHeader "X-Name" "ada")) == "200 GET users/42 ada";
