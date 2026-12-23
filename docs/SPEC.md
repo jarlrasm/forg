@@ -2181,6 +2181,14 @@ Still different from §9.7 and §9.2:
   effects that give `Result` (see `lib/Crypto/README.md`). `Forg.Runtime` has `Signatures.VerifyRs256` and
   `VerifyEs256`, because forg cannot fill `RSAParameters` or `ECParameters`. `Http.Auth` reads Basic credentials
   with `Crypto.fromBase64`.
+- **`Http.Client`** (`lib/Http/Client/`) sends requests on .NET and Node and has `Client.fromHandler` for tests
+  (see the Http README). On .NET it goes through `HttpExchange` and `ClientResponse` in `Forg.Runtime`, so that forg
+  does not have to map `HttpRequestMessage`, `HttpHeaders` and `HttpContent`. The forg type is `HttpClient`, so the
+  helper hands out a `ClientHandle` instead of a .NET `HttpClient`.
+- **Field names of records should not repeat across modules:** inference picks a record type by its fields, so a
+  library record with a field like `body` or `send` makes `resp.body` ambiguous in every module that imports it
+  (`AMBIGUOUS RECORD`). `Http.Client`'s `ClientRequest` therefore has `verb`, `url`, `sentHeaders` and `payload`,
+  and `HttpClient` has `exchange`.
 - **JS import names are global to the program:** an alias (`NodeCrypto`) and an opaque type (`Hash`) declared in
   one module are the same name in every other module, and one module's member types replace another's. So each
   library's target file uses its own prefix (`CryptoNode`, `CryptoHash`).

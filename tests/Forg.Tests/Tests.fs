@@ -575,6 +575,10 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             r.Content <- new System.Net.Http.StringContent("hæ 😀")
             send r
 
+        let proxied = get "/proxy"
+        let proxiedHeader = get "/proxy-header"
+        let refused = get "/refused"
+
         let json (text: string) =
             let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/double")
             r.Content <- new System.Net.Http.StringContent(text)
@@ -760,6 +764,9 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let _, _, firstSession = sessions.Head
         Assert.Matches("^session=[0-9a-f]{32}; Path=/; HttpOnly; SameSite=Lax$", Seq.exactlyOne (firstSession.Headers.GetValues "Set-Cookie"))
         Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
+        Assert.Equal((200, "proxied 200: echo: via the client"), (status proxied, body proxied))
+        Assert.Equal((200, "header client, type Just \"text/plain; charset=utf-8\""), (status proxiedHeader, body proxiedHeader))
+        Assert.Equal((502, "connect error"), (status refused, body refused))
         Assert.Equal((413, "The body is larger than 1000 bytes."), (status tooLarge, body tooLarge))
         Assert.Equal((200, [| 0xC3uy; 255uy; 128uy; 1uy; 0uy |], "application/octet-stream"), reversed)
         Assert.Equal((200, "Hello from a file ✓\n"), (status file, body file))

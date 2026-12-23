@@ -310,6 +310,31 @@ socket is closed when the session effect is done. A request that is not an upgra
 The README first sketched incoming messages as a lazy list. That needs a lazy list that effects fill (see
 "Streaming"), so `receive` is an effect, like `Console.readLine`.
 
+**HTTP client:** `import Http.Client` sends requests from forg, with the same `Header`, `Body` and `Response` as
+the server.
+
+```
+Client.start Client.defaults (client ->
+  Client.send client (Client.get "https://example.com/users/1" |> Client.withHeader "Accept" "application/json") (r ->
+    match r [
+      Ok resp -> Console.print "{resp.status}: {Client.readText resp}";
+      Err e -> Console.printError "{e}"
+    ]))
+```
+
+- `Client.start config k` makes one client: an `HttpClient` from a `Forg.Runtime` helper (`HttpExchange`) on .NET,
+  and `fetch` on Node. `Client.defaults` has `maxBytes = 0` (no limit) and `followRedirects = False`, so a 3xx comes
+  back as it is.
+- `Client.get`, `Client.post` (text), `Client.postBytes`, `Client.postForm`, `Client.withHeader` and
+  `Client.withMethod` make a `ClientRequest`. `Client.send` gives `Result<Http.Response, ClientError>`, where
+  `ClientError` is `ConnectError String`, `TooLarge Int` or `InvalidUrl String` (only `http://` and `https://`). The
+  body of the response is `Bytes`; `Client.readText` decodes it as UTF-8 and `Client.header` finds a header.
+- `Client.fromHandler handler` is a client that calls an `Http.Handler` directly, for tests at compile time:
+  `simulateValue [] (k -> Client.send (Client.fromHandler fakeProvider) request k)`. `Client.withLimit n` puts a
+  `maxBytes` limit on any client.
+- Whole bodies only. Streaming responses, cancelling a request on the wire when its call is cancelled, and a browser
+  target are left for later.
+
 **Deferred: OIDC.** `Http.Oidc` needs three things forg does not have yet: an HTTP client for discovery, the token
 exchange and the provider's keys (JWKS); a `Crypto` module that checks RS256 and ES256 signatures on the ID token;
 and a clock for `exp` and `nbf`. `Http.Sessions` and `Http.Cookies` already cover the state and the redirect. It
