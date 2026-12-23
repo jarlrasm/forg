@@ -1,11 +1,15 @@
 HttpServerDo = module where [
   import Http;
   import HttpJson;
+  import Http.Sessions;
+  import Http.Static;
+  import Http.WebSocket;
+  import Http.Client;
   import Do;
 
   grammar syntax = syntax |> Do.notation;
 
-  handle visits req::Http.Request respond =
+  handle client store visits kept req::Http.Request respond =
     match List.cons req.method req.path [
       ["GET"] -> respond (Http.text 200 "Hei fra forg");
       ["GET", "visits"] -> do Eff [
@@ -14,11 +18,24 @@ HttpServerDo = module where [
       ];
       ["GET", "users", id] -> respond (Http.text 200 "user {id}" |> Http.withContentType "application/json" |> Http.withHeader "X-Forg" "yes");
       ["GET", "query"] -> respond (Http.text 200 (String.join "," (List.map (h::Http.Header -> "{h.name}={h.value}") req.query)));
+      ["GET", "keep"] -> do Eff [
+        Ref.write kept "{String.join "," (List.map (h::Http.Header -> h.value) req.query)} {Http.header "x-name" req}";
+        respond (Http.text 200 "kept")
+      ];
+      ["GET", "kept"] -> do Eff [
+        k <- Ref.read kept;
+        respond (Http.text 200 k)
+      ];
       ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
       ["POST", "echo"] -> do Eff [
         r <- Http.readText req;
         try respond (Http.text 200 "echo: {r?}") catch (e -> respond (Http.problem e))
       ];
+      ["POST", "reverse"] -> Http.readBytes req (r ->
+        match r [
+          Ok data -> respond (Http.bytes 200 (Bytes.fromList (List.reverse (Bytes.toList data))));
+          Err e -> respond (Http.problem e)
+        ]);
       ["POST", "double"] -> do Eff [
         r <- HttpJson.read req;
         match (r :: Result<List<Int>, Http.HttpError>) [
@@ -26,6 +43,19 @@ HttpServerDo = module where [
           Err e -> respond (Http.text 400 "{e}")
         ]
       ];
+      ["GET", "session"] -> Sessions.use store (session::Sessions.Session<Int> r::Http.Request answer ->
+        Sessions.save store session (session.value + 1)
+          wait answer (Http.text 200 "session {session.value + 1}, id of {String.length session.id}")) req respond;
+      ["GET", "events"] -> respond (Http.sse (send ->
+        send (Http.event "one") wait Time.sleep 400 wait send { Http.event "two\nlines" | event = "note", id = "2" }));
+      ["GET", "count"] -> respond (Http.stream 200 "text/plain; charset=utf-8" (write ->
+        Http.writeText write "1 " wait Time.sleep 100 wait Http.writeText write "2 " wait Http.writeText write "3"));
+      ["GET", "ws"] -> Http.webSocket (socket ->
+        WebSocket.each socket (m ->
+          match m [
+            Http.TextMessage t -> if t == "bye" then WebSocket.close socket else WebSocket.sendText socket "echo: {t}";
+            Http.BinaryMessage b -> WebSocket.send socket (Http.BinaryMessage (Bytes.fromList (List.reverse (Bytes.toList b))))
+          ])) req respond;
       ["GET", "silent"] -> (w -> w);
       ["GET", "slow"] -> do Eff [
         Call.onCancel (Console.print "cancelled slow");
@@ -37,7 +67,26 @@ HttpServerDo = module where [
         Time.sleep 800;
         respond (Http.text 200 "paused")
       ];
+      ["GET", "hold"] -> Time.sleep 60000 wait respond (Http.text 200 "held");
       ["GET", "crash"] -> respond (Http.text 200 "{selfDependent 1}");
+      ["GET", "proxy"] -> do Eff [
+        r <- Client.send client (Client.post "http://localhost:18766/echo" "via the client");
+        match r [
+          Ok resp -> respond (Http.text 200 "proxied {resp.status}: {Client.readText resp}");
+          Err e -> respond (Http.text 502 "{e}")
+        ]
+      ];
+      ["GET", "proxy-header"] -> Client.send client (Client.get "http://localhost:18766/header" |> Client.withHeader "X-Name" "client") (r ->
+        match r [
+          Ok resp -> respond (Http.text 200 "header {Client.readText resp}, type {Client.header "content-type" resp}");
+          Err e -> respond (Http.text 502 "{e}")
+        ]);
+      ["GET", "refused"] -> Client.send client (Client.get "http://localhost:1/") (r ->
+        match r [
+          Ok resp -> respond (Http.text 200 "unexpected {resp.status}");
+          Err (Client.ConnectError _) -> respond (Http.text 502 "connect error");
+          Err e -> respond (Http.text 500 "{e}")
+        ]);
       _ -> respond Http.notFound
     ];
 
@@ -46,7 +95,9 @@ HttpServerDo = module where [
   withVisits req respond =
     do Eff [
       visits <- Ref.new 0;
-      handle visits req respond
+      kept <- Ref.new "";
+      store <- Sessions.start (k -> k "test") 0 0;
+      handle (Client.fromHandler (Http.pureHandler (r::Http.Request -> Http.text 200 "fake"))) store visits kept req respond
     ];
 
   test "root answers" = (Http.simulate [] withVisits (Http.get "/")).status == 200;
@@ -60,12 +111,38 @@ HttpServerDo = module where [
       ["/users/a%2Fb", "/users/a%252Fb", "/users/a+b%20c", "/query?q=a+b&r=%2B&s=x%2Fy"]
       == [Http.Text "user a/b", Http.Text "user a/b", Http.Text "user a+b c", Http.Text "q=a b,r=+,s=x/y"];
 
+  test "a session is kept" = (Http.simulate [] withVisits (Http.get "/session")).body == Http.Text "session 1, id of 4";
+
+  test "bytes are reversed" =
+    match (Http.simulate [] withVisits (Http.postBytes "/reverse" (Bytes.fromList [0, 255, 7]))).body [
+      Http.Bytes data -> Bytes.toList data == [7, 255, 0];
+      _ -> False
+    ];
+
+  test "events are streamed" =
+    simulateValue [] (k -> Http.chunkTexts (Http.simulate [] withVisits (Http.get "/events")) k)
+      == Just ["data: one\n\n", "event: note\nid: 2\ndata: two\ndata: lines\n\n"];
+
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 
   main =
     do Eff [
+      args <- Process.args;
       visits <- Ref.new 0;
-      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } (handle visits);
+      kept <- Ref.new "";
+      store <- Sessions.start Http.randomToken 0 0;
+      client <- Client.start Client.defaults;
+      app = Static.filesAt "static" "tests/servers/public" (handle client store visits kept);
+      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000, compression = True } app
+        also secure args app;
       Console.print "stopped"
     ];
+
+  secure args::List<String> app::Http.Handler =
+    match List.reverse args [
+      [key, cert, ..._] ->
+        if String.endsWith ".pem" key then Http.serveWith { Http.defaults | port = 18767, shutdownTimeout = 5000, tls = Http.certFile cert key, compression = True, compressionOverTls = True } app
+        else (w -> w);
+      _ -> (w -> w)
+    ]
 ]
