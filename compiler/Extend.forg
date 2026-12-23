@@ -1,12 +1,15 @@
 Extend = module where [
   import Ast;
+  import Binary;
   import Check;
   import CilCodegen;
   import Core;
   import Diagnostics exposing [ Diagnostic; Span ];
+  import Digest;
   import DotNet;
   import Encoded;
   import Eval exposing [ Value; E; St ];
+  import Host;
   import Loader;
   import Modules;
   import Parse;
@@ -44,7 +47,9 @@ Extend = module where [
           (grammarSpan name checked.program)
           (templatesIn checked.program)
           (PartialEval.startState lowered)
-          (readLanguage reader assembly)
+          (readLanguage
+            reader
+            (match assembly [ Just bytes -> Just (Util.pair loaded.sources bytes); Nothing -> Nothing ]))
     ];
 
   private grammarSpan name::String program::Ast.Module =
@@ -228,7 +233,7 @@ Extend = module where [
       [Diagnostics.Text "The language decides everything in the module, so the forms could never be used."]
       Nothing;
 
-  private readLanguage reader::String assembly::Maybe<List<Int>> ready::Ready body::Modules.Body k world::World =
+  private readLanguage reader::String assembly::Maybe<Util.Pair<Map<String, String>, List<Int>>> ready::Ready body::Modules.Body k world::World =
     let inEvaluator =
       PartialEval.attempt
         PartialEval.testBudget
@@ -236,20 +241,56 @@ Extend = module where [
         ready.state in
     match assembly [
       Nothing -> k (languageOutcome body inEvaluator.first) world;
-      Just bytes ->
-        Loader.run bytes reader body.bodyText languageLimit (answer ->
-          match answer [
-            Nothing -> k (languageOutcome body inEvaluator.first);
-            Just (Err message) -> k (Err [languageCrash body message]);
-            Just (Ok text) ->
-              let decoded =
-                PartialEval.attempt
-                  PartialEval.testBudget
-                  (languageResult ready body (Encoded.value text))
-                  ready.state in
-              k (languageOutcome body decoded.first)
-          ]) world
+      Just compiled ->
+        cachedAssembly reader compiled.first body compiled.second (bytes ->
+          Loader.run bytes reader body.bodyText languageLimit (answer ->
+            match answer [
+              Nothing -> k (languageOutcome body inEvaluator.first);
+              Just (Err message) -> k (Err [languageCrash body message]);
+              Just (Ok text) ->
+                let decoded =
+                  PartialEval.attempt
+                    PartialEval.testBudget
+                    (languageResult ready body (Encoded.value text))
+                    ready.state in
+                k (languageOutcome body decoded.first)
+            ])) world
     ];
+
+  private cachedAssembly reader::String sources::Map<String, String> body::Modules.Body compiled::List<Int> k =
+    Host.compilerStamp (stamp ->
+      if stamp == "" || Digest.available == False then k compiled
+      else Host.cacheFolder (folder ->
+        let languages = folder ++ "/languages" in
+        let base = languages ++ "/" ++ hexOf (Binary.utf8 (assemblyKey stamp reader sources body)) in
+        File.readText (base ++ ".sha256") (digest ->
+          File.readBytes (base ++ ".dll") (found ->
+            match found [
+              Ok b ->
+                let bytes = Bytes.toList b in
+                if match digest [ Ok d -> d == hexOf bytes; Err _ -> False ] then k bytes
+                else storeAssembly languages base compiled k;
+              Err _ -> storeAssembly languages base compiled k
+            ]))));
+
+  private storeAssembly languages::String base::String compiled::List<Int> k world::World =
+    File.createFolder languages world
+      wait File.writeBytes (base ++ ".dll") compiled
+      wait File.writeText (base ++ ".sha256") (hexOf compiled)
+      wait k compiled;
+
+  private hexOf bytes::List<Int> = Digest.hex (Digest.sha256 bytes);
+
+  private assemblyKey stamp::String reader::String sources::Map<String, String> body::Modules.Body =
+    String.join
+      ""
+      (List.map
+        (part -> "{String.length part}:{part}")
+        ([stamp, reader]
+          ++ Util.concatMap
+            (x::Map.Entry<String, String> ->
+              [x.key, if x.key == body.bodyFile then String.replace body.bodyText "" x.value else x.value])
+            (Map.toList sources)));
 
   private wholeBody body::Modules.Body =
     let start = Diagnostics.pos body.bodyLine body.bodyColumn in Diagnostics.point body.bodyFile start;

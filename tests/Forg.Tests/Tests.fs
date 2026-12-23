@@ -2706,6 +2706,51 @@ type CustomSyntax() =
         Assert.Equal(2, entries().Length)
 
     [<Fact>]
+    member _.``a compiled language is kept on disk and used again when only the body changes``() =
+        // arrange
+        let work = workDir "language-cache"
+        let cache = Path.Combine(work, "cache")
+        let family = Path.Combine(work, "Family.forg")
+        let logic = Path.Combine(work, "logic.forg")
+        File.Copy("tests/syntax/Family.forg", family)
+        File.Copy("tests/syntax/logic.forg", logic)
+        let check () =
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add(forgcDll.Force())
+
+            for a in [ "check"; logic; "-I"; Path.GetFullPath "lib" ] do
+                psi.ArgumentList.Add a
+
+            psi.Environment["FORG_CACHE"] <- cache
+            let output, err, code, _ = execute psi None
+            Assert.True((code = 0), err)
+            output
+        let assemblies () = Directory.GetFiles(Path.Combine(cache, "languages"), "*.dll")
+        let edit (before: string) (after: string) = File.WriteAllText(family, File.ReadAllText(family).Replace(before, after))
+
+        // act
+        let cold = check ()
+        let written = assemblies ()
+        let size = FileInfo(written[0]).Length
+        edit "% who is whose parent" "% who is whose parent, again"
+        let bodyChanged = check ()
+        File.WriteAllBytes(written[0], [| 77uy; 90uy |])
+        edit ", again" ", once more"
+        let damaged = check ()
+        let rewritten = FileInfo(written[0]).Length
+        edit "grammar _ = Logic.language;" "grammar _  =  Logic.language;"
+        let headChanged = check ()
+
+        // assert
+        Assert.Contains("1 test passed", cold)
+        Assert.Single(written) |> ignore
+        Assert.Contains("1 test passed", bodyChanged)
+        Assert.Contains("1 test passed", damaged)
+        Assert.Equal(size, rewritten)
+        Assert.Contains("1 test passed", headChanged)
+        Assert.Equal(2, assemblies().Length)
+
+    [<Fact>]
     member _.``forgc on wasm reads a language in the evaluator``() =
         match findExe "wasmtime" with
         | None -> ()

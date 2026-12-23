@@ -903,6 +903,16 @@ back as text and goes through the same checks as the result of a form.
   evaluator, which cannot call them.
 - **On wasm** `forgc` cannot load code, so a language runs in the evaluator. The result is the same, but a large module can
   reach the limits of the evaluator (`compiler/Loader/`).
+- **The compiled language is kept on disk** in `$FORG_CACHE/languages/` (or `$HOME/.cache/forg/languages/`), as
+  `<key>.dll` with the sha256 of its bytes in `<key>.sha256` (`Extend.cachedAssembly`). The key is the sha256 of
+  `forgc`'s stamp (as for the grammar cache), the name of the reader, and the path and text of every file of the
+  grammar's program, with the body taken out of the module's own text. So a module whose body changed, which misses
+  the grammar cache, still finds its language compiled; a change in its head or in the language gives another file.
+  A file whose bytes do not match the `.sha256` file is compiled and written again. The grammar's program is still
+  checked, since the evaluator needs it for the forms and for the result. Measured with `tests/syntax/logic.forg`:
+  2.9 s with an empty cache, 1.7 s when only the language is in the cache, 1.3 s when the module is too.
+  `CustomSyntax` tests that a changed body uses the same file, a damaged file is written again, and a changed head
+  gives a second file.
 
 Measured in December 2026 with `forgc` on .NET:
 
@@ -1655,8 +1665,8 @@ forg itself is distributed like a signed package, so the same checks apply to it
 - **Packages:** central registry, shared log of releases and restricted World (`World<Console>`). The rest of the
   design is in §13.
 - **Host imports in ordinary projects:** whether `import dotnet "System"` should also require a wrapper.
-- **Custom syntax (§8.3):** how `forgc` on wasm could load a compiled grammar, a cache for compiled grammars, and whether
-  a syntax may later see types.
+- **Custom syntax (§8.3):** how `forgc` on wasm could load a compiled grammar, and whether a syntax may later see
+  types.
 - **Strictness analysis:** the details are deferred.
 - **Exact semantics of `also`** when branches fork from different World ancestors.
 - **Representation of dynamic module values** in the runtime.
