@@ -590,14 +590,9 @@ Forgc = module where [
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     if o.target != "wasi" && o.target != "dotnet" && o.target != "browser" then w -> Console.printError "forgc: only .NET, `--target wasm` and `--target browser` can be built so far." w wait Process.exit 1
     else match compileProgram o u loaded [
-      Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w wait emitProgram o loaded (withoutTestModules o.workspace.testFiles program) frameworks;
+      Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w wait emitProgram o loaded program frameworks;
       Failed ds -> report o loaded.sources ds
     ];
-
-  private withoutTestModules testFiles::List<String> program::Core.Program =
-    let prefixes = List.map (f -> Modules.testModuleName f ++ ".") testFiles in
-    let isTestCode = g::Core.Global -> Util.any (p -> String.startsWith p g.globalName) prefixes in
-    { program | globals = List.filter (g -> isTestCode g == False) program.globals };
 
   private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
     if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then
@@ -607,9 +602,10 @@ Forgc = module where [
     else w -> emitFor o loaded program frameworks w wait (if o.command == "run" then launch o program else (x -> x));
 
   private emitFor o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
-    if o.target == "wasi" then emitWasm o loaded program
-    else if o.target == "browser" then emitPage o loaded program
-    else emitDotnet o program frameworks;
+    let live = Core.withoutDeadCode "main" program in
+    if o.target == "wasi" then emitWasm o loaded live
+    else if o.target == "browser" then emitPage o loaded live
+    else emitDotnet o live frameworks;
 
   private built o::Options file::String = if o.command == "run" then (w -> w) else Console.print "Built {file}";
 

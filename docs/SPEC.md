@@ -2632,6 +2632,19 @@ JavaScript calls.
 - **Tests:** `GraphParity` builds `parallel`, `barrier`, `wait` and `continuations` for .NET and for wasm, and checks
   that for every effect the effects it waits for (through barriers and joins) are the same on .NET, wasmtime and Node.
 
+### Dead code removal (milestone 6)
+- `forgc build` gives every backend only the top-level definitions that `main` reaches (`Core.withoutDeadCode`,
+  through `Core.reachable`), from all modules of the program: the file, its imports and the libraries. The wasm
+  backend did this on its own before; now it happens once in `Forgc.emitFor`, so .NET, wasm and pages all get it.
+- **When:** After partial evaluation, so a definition that became a constant no longer keeps the definitions it was
+  computed from. `forgc check`, `forgc core`, the compile-time tests and `Syntax.expand` still see every definition,
+  and a module without `main` is still `NO MAIN`.
+- **Why:** Most of a library is not used by a given program. On .NET `Barrier` goes from 37 888 to 4 096 bytes and
+  `Calculator` from 105 984 to 53 760.
+- **Not yet:** Unused `let` bindings and branches inside a definition stay, and so do unused parts of the wasm runtime.
+- **Tests:** `tests/programs/deadcode` has an unused definition with a .NET import. It builds and runs on .NET,
+  wasmtime and Node, and its .NET assembly has no trace of the unused definition.
+
 ### Test folders (milestone 6)
 - `tests = ["tests"]` in `Project.forg` (§13.1). `Packages.open` lists the folders of the root project only, and
   `Forgc.runTargets` puts the files in `Workspace.testFiles` for a whole-project `check` or `build`, together with
@@ -2641,8 +2654,7 @@ JavaScript calls.
 - A test module can import the root module. The root's names have no module prefix in the program, so in a module
   that imports the root, the renamer drops the root's prefix from qualified names (`Main.greeting` becomes
   `greeting`). The root itself is left alone, so a root called `Process` can still use `Process.args`.
-- No backend leaves out unused code, so `buildOf` removes the globals of the test modules before it emits the
-  program.
+- `build` leaves the test modules out through the dead code removal: `main` does not reach them.
 - Every skeleton of `forgc new` has `tests = ["tests"]`, and its tests moved from the main module to a test module in
   `tests/`.
 - `forgc run` without a file runs the test folders too, since it builds the program. With `mains`, the folder of the

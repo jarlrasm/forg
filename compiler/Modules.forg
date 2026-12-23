@@ -716,7 +716,7 @@ Modules = module where [
     let at = Diagnostics.span path (Diagnostics.pos 1 1) (Diagnostics.pos 1 1) in
     ({ path = [Ast.name (testModuleName path) at], exposed = [], moduleImportSpan = at } :: Ast.ModuleImport);
 
-  testModuleName path::String = Util.withDefault path (List.head (String.split "." (Util.withDefault path (Util.last (String.split "/" path)))));
+  private testModuleName path::String = Util.withDefault path (List.head (String.split "." (Util.withDefault path (Util.last (String.split "/" path)))));
 
   test "a test module is named after its file" = List.map testModuleName ["tests/MainTests.forg", "ShapesTests.forg"] == ["MainTests", "ShapesTests"];
 
