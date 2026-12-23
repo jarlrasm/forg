@@ -90,7 +90,7 @@ LlvmCodegen = module where [
 
   private argList args::List<String> = String.join ", " (List.map (a -> "ptr " ++ a) args);
 
-  private force op::String = callPtr "@forg_force" [op];
+  private force op::String = callPtr "@forg_force_here" [op];
 
   private offsetPtr op::String offset::Int =
     if offset == 0 then ret op else assign "getelementptr inbounds i8, ptr {op}, i64 {offset}";
@@ -243,8 +243,8 @@ LlvmCodegen = module where [
 
   private primFn op =
     match op [
-      Core.Add -> "@forg_add";
-      Core.Sub -> "@forg_sub";
+      Core.Add -> "@forg_add_here";
+      Core.Sub -> "@forg_sub_here";
       Core.Mul -> "@forg_mul";
       Core.Div -> "@forg_div";
       Core.Mod -> "@forg_mod";
@@ -464,12 +464,12 @@ LlvmCodegen = module where [
 
   private comparison op =
     match op [
-      Core.Eq -> Just ({ checkFn = "@forg_equal", checkCmp = "ne" } :: CmpCheck);
-      Core.Neq -> Just ({ checkFn = "@forg_equal", checkCmp = "eq" } :: CmpCheck);
-      Core.Lt -> Just ({ checkFn = "@forg_compare", checkCmp = "slt" } :: CmpCheck);
-      Core.Le -> Just ({ checkFn = "@forg_compare", checkCmp = "sle" } :: CmpCheck);
-      Core.Gt -> Just ({ checkFn = "@forg_compare", checkCmp = "sgt" } :: CmpCheck);
-      Core.Ge -> Just ({ checkFn = "@forg_compare", checkCmp = "sge" } :: CmpCheck);
+      Core.Eq -> Just ({ checkFn = "@forg_equal_here", checkCmp = "ne" } :: CmpCheck);
+      Core.Neq -> Just ({ checkFn = "@forg_equal_here", checkCmp = "eq" } :: CmpCheck);
+      Core.Lt -> Just ({ checkFn = "@forg_compare_here", checkCmp = "slt" } :: CmpCheck);
+      Core.Le -> Just ({ checkFn = "@forg_compare_here", checkCmp = "sle" } :: CmpCheck);
+      Core.Gt -> Just ({ checkFn = "@forg_compare_here", checkCmp = "sgt" } :: CmpCheck);
+      Core.Ge -> Just ({ checkFn = "@forg_compare_here", checkCmp = "sge" } :: CmpCheck);
       _ -> Nothing
     ];
 
@@ -704,11 +704,12 @@ LlvmCodegen = module where [
       Core.CPBool b -> assign "icmp eq ptr {v}, {if b then trueOp else falseOp}" |> andThen (c -> branchIf c failed);
       Core.CPInt i ->
         (if i >= smallMin && i <= smallMax then assign "icmp eq ptr {v}, {immediate (2 * i + 1)}"
-        else intLit i |> andThen (ci -> compareOps ({ checkFn = "@forg_equal", checkCmp = "ne" } :: CmpCheck) v ci))
+        else intLit i
+          |> andThen (ci -> compareOps ({ checkFn = "@forg_equal_here", checkCmp = "ne" } :: CmpCheck) v ci))
           |> andThen (c -> branchIf c failed);
       Core.CPString s ->
         str s
-          |> andThen (cs -> compareOps ({ checkFn = "@forg_equal", checkCmp = "ne" } :: CmpCheck) v cs)
+          |> andThen (cs -> compareOps ({ checkFn = "@forg_equal_here", checkCmp = "ne" } :: CmpCheck) v cs)
           |> andThen (c -> branchIf c failed);
       Core.CPCon tag _ args ->
         offsetPtr v 4
@@ -1060,6 +1061,70 @@ LlvmCodegen = module where [
         "declare ptr {cName p.first}({String.join ", " (List.map (_ -> "ptr") (List.range 1 p.second))})") builtins
       ++ [""];
 
+  private bothSmall = [
+    "  %x = ptrtoint ptr %a to i64", "  %y = ptrtoint ptr %b to i64", "  %xy = and i64 %x, %y",
+    "  %low = and i64 %xy, 1", "  %small = icmp ne i64 %low, 0", "  br i1 %small, label %fast, label %slow"
+  ];
+
+  private arithmeticInPlace name::String operation::String =
+    ["define internal ptr @forg_{name}_here(ptr %a, ptr %b) alwaysinline \{", "entry:"]
+      ++ bothSmall
+      ++ [
+        "fast:",
+        "  %y0 = sub i64 %y, 1",
+        "  %r = call \{ i64, i1 } @llvm.{operation}.with.overflow.i64(i64 %x, i64 %y0)",
+        "  %over = extractvalue \{ i64, i1 } %r, 1",
+        "  br i1 %over, label %slow, label %fits",
+        "fits:",
+        "  %n = extractvalue \{ i64, i1 } %r, 0",
+        "  %p = inttoptr i64 %n to ptr",
+        "  ret ptr %p",
+        "slow:",
+        "  %q = call ptr @forg_{name}(ptr %a, ptr %b)",
+        "  ret ptr %q",
+        "}",
+        ""
+      ];
+
+  private inPlace =
+    [
+      "declare \{ i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)",
+      "declare \{ i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)",
+      "",
+      "define internal ptr @forg_force_here(ptr %v) alwaysinline \{",
+      "entry:",
+      "  %bits = ptrtoint ptr %v to i64",
+      "  %low = and i64 %bits, 7",
+      "  %immediate = icmp ne i64 %low, 0",
+      "  br i1 %immediate, label %done, label %heap",
+      "heap:",
+      "  %kind = load i32, ptr %v",
+      "  %thunk = icmp eq i32 %kind, {kindThunk}",
+      "  br i1 %thunk, label %slow, label %done",
+      "slow:",
+      "  %r = call ptr @forg_force(ptr %v)",
+      "  ret ptr %r",
+      "done:",
+      "  ret ptr %v",
+      "}",
+      ""
+    ]
+      ++ arithmeticInPlace "add" "sadd"
+      ++ arithmeticInPlace "sub" "ssub"
+      ++ ["define internal i32 @forg_equal_here(ptr %a, ptr %b) alwaysinline \{", "entry:"]
+      ++ bothSmall
+      ++ [
+        "fast:", "  %same = icmp eq i64 %x, %y", "  %e = zext i1 %same to i32", "  ret i32 %e", "slow:",
+        "  %q = call i32 @forg_equal(ptr %a, ptr %b)", "  ret i32 %q", "}", "",
+        "define internal i32 @forg_compare_here(ptr %a, ptr %b) alwaysinline \{", "entry:"
+      ]
+      ++ bothSmall
+      ++ [
+        "fast:", "  %more = icmp sgt i64 %x, %y", "  %less = icmp slt i64 %x, %y", "  %m = zext i1 %more to i32",
+        "  %l = zext i1 %less to i32", "  %c = sub i32 %m, %l", "  ret i32 %c", "slow:",
+        "  %q = call i32 @forg_compare(ptr %a, ptr %b)", "  ret i32 %q", "}", ""
+      ];
+
   private glue =
     String.join "\n" [
       "define ptr @forg_apply(ptr %f, ptr %x) \{", "entry:", "  %g = call ptr @forg_force(ptr %f)",
@@ -1073,4 +1138,6 @@ LlvmCodegen = module where [
       "entry:", "  %p = getelementptr inbounds i8, ptr %self, i64 32", "  %c = load ptr, ptr %p",
       "  %r = call ptr %c(ptr %self)", "  ret ptr %r", "}", ""
     ]
+      ++ "\n"
+      ++ String.join "\n" inPlace
 ]

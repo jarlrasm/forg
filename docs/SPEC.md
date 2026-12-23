@@ -3228,3 +3228,18 @@ A program compiled by `forgc` for .NET now has `"System.Runtime.TieredCompilatio
 - **To get tiers back** for one run, set the environment variable `DOTNET_TieredCompilation=1`; it wins over the file.
 - **Measured** (December 2026): `List.foldl` over `List.range 1 5000000` went from 2.0 s and 536 MB to 0.9 s and 69 MB,
   and `tests/programs/loops.forg` from 0.63 s to 0.38 s. `chains.forg` and `forgc` checking itself take the same time.
+
+### Forcing and small integers in place on LLVM (milestone 7)
+Generated LLVM code called the C runtime for every force, addition, subtraction and comparison, and clang cannot
+inline across the two files without `--lto`. `forgc` now writes five small functions into each `.ll`, marked
+`alwaysinline`, and calls them instead:
+
+- **`forg_force_here`** returns its argument when it is an immediate (a small integer or a boolean) or a heap value
+  that is not a thunk, and calls `forg_force` only for a thunk.
+- **`forg_add_here` and `forg_sub_here`** compute on the tagged words when both sides are small integers, with
+  LLVM's overflow-checked add and subtract, and call `forg_add` or `forg_sub` for anything else or on overflow.
+- **`forg_equal_here` and `forg_compare_here`** compare the tagged words when both sides are small integers, and call
+  `forg_equal` or `forg_compare` otherwise.
+- **Measured** (December 2026, without `--lto`): a loop of 20 million additions went from 0.20 s to 0.04 s, and three
+  million constructors built and matched from 2.0 s and 811 MB to 0.66 s and 325 MB. The native `forgc` links in 29 s
+  instead of 24 s and checks itself in 18.6 s instead of 21.2 s.
