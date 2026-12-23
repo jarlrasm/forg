@@ -22,9 +22,6 @@ Http = module where [
     pure TimeSpan.FromMilliseconds :: Float -> TimeSpan;
     pure DateTime.Ticks :: DateTime -> Int
   ];
-  import dotnet "Microsoft.Extensions.Logging" where [
-    LoggingBuilderExtensions.ClearProviders
-  ];
   import dotnet "Microsoft.AspNetCore.Http" where [
     pure HttpContext.Request;
     pure HttpContext.Response;
@@ -74,6 +71,7 @@ Http = module where [
   ];
   import dotnet "Forg.Runtime" where [
     ResponseCompressionSetup.Add :: IServiceCollection -> Bool -> IServiceCollection;
+    CrashLog.Add :: ILoggingBuilder -> ILoggingBuilder;
     WebSocketReceiver.new :: WebSocket -> Int -> WebSocketReceiver;
     WebSocketReceiver.ReceiveAsync :: WebSocketReceiver -> WebSocketMessage;
     WebSocketSender.new :: WebSocket -> WebSocketSender;
@@ -99,7 +97,7 @@ Http = module where [
 
   private serveHooked onBuilder onApp cfg::Config handler::Handler world::World =
     WebApplication.CreateSlimBuilder (orFail (builder ->
-      LoggingBuilderExtensions.ClearProviders (WebApplicationBuilder.Logging builder) (orFail (_ ->
+      CrashLog.Add (WebApplicationBuilder.Logging builder) (orFail (_ ->
         HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout (WebApplicationBuilder.WebHost builder) (TimeSpan.FromMilliseconds (Int.toFloat cfg.shutdownTimeout)) (orFail (_ ->
           withTls cfg builder (withCompression cfg builder (onBuilder builder wait WebApplicationBuilder.Build builder (orFail (app ->
             useCompression cfg app (WebSocketMiddlewareExtensions.UseWebSockets app (orFail (pipeline -> onApp pipeline wait RunExtensions.Run app (ctx -> onRequest cfg handler ctx))))
@@ -140,7 +138,7 @@ Http = module where [
     ];
 
   private onRequest cfg::Config handler::Handler ctx world::World =
-    let req = limited cfg (toRequest ctx) in
+    let req = (limited cfg (toRequest ctx))! in
     Ref.new 0 (answers -> w ->
       let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse cfg ctx resp else (x -> x)) in
       w
@@ -154,13 +152,25 @@ Http = module where [
   private toRequest ctx =
     let req = HttpContext.Request ctx in
     ({
-      method = HttpRequest.Method req,
-      path = splitPath (PathString.ToUriComponent (HttpRequest.Path req)),
-      query = List.map (k -> entry k (StringValues.ToString (IQueryCollection.get_Item (HttpRequest.Query req) k))) (IQueryCollection.Keys (HttpRequest.Query req)),
-      headers = List.map (k -> entry k (StringValues.ToString (IHeaderDictionary.get_Item (HttpRequest.Headers req) k))) (IHeaderDictionary.Keys (HttpRequest.Headers req)),
+      method = (HttpRequest.Method req)!,
+      path = (settledTexts (splitPath (PathString.ToUriComponent (HttpRequest.Path req))))!,
+      query = (settledEntries (List.map (k -> entry k (StringValues.ToString (IQueryCollection.get_Item (HttpRequest.Query req) k))) (IQueryCollection.Keys (HttpRequest.Query req))))!,
+      headers = (settledEntries (List.map (k -> entry k (StringValues.ToString (IHeaderDictionary.get_Item (HttpRequest.Headers req) k))) (IHeaderDictionary.Keys (HttpRequest.Headers req))))!,
       readBody = k -> readBody req k,
       readBodyBytes = k -> readBodyBytes req k
     } :: Request);
+
+  private settledTexts texts =
+    match texts [
+      [] -> [];
+      [t, ...rest] -> List.cons t! (settledTexts rest)!
+    ];
+
+  private settledEntries entries::List<Header> =
+    match entries [
+      [] -> [];
+      [e, ...rest] -> List.cons (entry e.name! e.value!)! (settledEntries rest)!
+    ];
 
   private readBody req k world::World =
     StreamReader.new (HttpRequest.Body req) (r ->

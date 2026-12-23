@@ -83,8 +83,7 @@ Oidc = module where [
     let deps = oidc.deps in
     deps.randomText (fresh -> deps.randomText (state -> deps.randomText (nonce -> deps.randomText (verifier -> deps.challengeOf verifier (challenge ->
       let id = match Cookies.get cookieName req [ Just existing -> existing; Nothing -> fresh ] in
-      let path = returnTo! in
-      Ref.modify oidc.logins (m -> Map.insert id (Pending ({ expectedState = state, expectedNonce = nonce, codeVerifier = verifier, returnPath = path } :: PendingLogin)) m) (_ ->
+      Ref.modify oidc.logins (m -> Map.insert id (Pending ({ expectedState = state, expectedNonce = nonce, codeVerifier = verifier, returnPath = returnTo } :: PendingLogin)) m) (_ ->
         respond (redirect (authorizeUrl oidc state nonce challenge) |> Cookies.set cookieName id))))))) world;
 
   authorizeUrl oidc::OidcClient state::String nonce::String challenge::String =

@@ -2152,8 +2152,8 @@ Still different from §9.7 and §9.2:
   reason user code should not make `Request` literals.
 - **`Config`** also has `address` (default `0.0.0.0`). `HttpError` is `ReadError String | InvalidBody String`.
 - **500:** A handler that never responds gives 500 with the text "The handler did not respond.". A handler that
-  crashes before it responds gives 500 from ASP.NET with an empty body. If the server cannot start, the program
-  exits with code 1.
+  crashes before it responds gives 500 from ASP.NET with an empty body, and the server prints `forg: <message>`. If
+  the server cannot start, the program exits with code 1.
 - **Paths and query:** `req.path` is URL-decoded, including `%2F`. Kestrel decodes `%25` before the rest, so
   `%252F` also becomes `/`; the library does not see the raw path, because `IHttpRequestFeature.RawTarget` requires
   a generic method. In the query, `+` is a space. `Http.simulate` decodes the same way, and the tests check both.
@@ -2194,10 +2194,17 @@ Still different from §9.7 and §9.2:
   (see the Http README). It is tested at compile time with `Oidc.startWith` and a fake provider, and end to end by
   `ForgcOidc`, where the C# test runs a provider on port 18769 that signs RS256 ID tokens and checks PKCE, and the
   forg app (`tests/servers/oidc.forg`, port 18768) runs on .NET and Node.
-- **Request fields are read lazily on ASP.NET Core:** a value computed from a `Request` and kept past the end of
-  the request (in a `Ref`, say) can fail when it is first needed later, because the `HttpContext` is gone by then.
-  Node keeps its request objects, so it only shows on .NET. `Http.Oidc` evaluates the path it returns to with `!`
-  while the login request runs.
+- **Fixed bug: request fields outlived their request on ASP.NET Core.** `toRequest` in `lib/Http/dotnet.forg` built
+  `query`, `headers` and `path` as lazy lists of .NET calls on the `HttpRequest`. A value made from them and kept
+  past the end of the request (in a `Ref`, say) failed when it was first needed in a later request, because the
+  `HttpContext` was gone by then. A `!` on the list did not help: it evaluates only the first cell. `toRequest` now
+  copies every name and value while the request runs (`settledTexts`, `settledEntries`), and `Http.Oidc` no longer
+  needs its own `!`. Node keeps its request objects, so it never showed there. `ForgcServers` keeps a query and a
+  header from one request and reads them in the next.
+- **Fixed bug: a crashing handler on .NET printed nothing.** `serveWith` removed every ASP.NET log provider, so the
+  exception Kestrel logs before it answers 500 went nowhere. `Forg.Runtime.CrashLog` now replaces them with one
+  provider that prints `forg: <message>` for each logged error with an exception, once per distinct message (a
+  failure reaches Kestrel once for every effect branch it ended). Node already printed the same line.
 - **Layer-3 hooks are functions, not a submodule:** the plan had `Http.Dotnet.serveWith hooks`, but a nested
   module needs a signature, and neither a signature nor a record type in a target file can name a .NET type such
   as `WebApplicationBuilder`. So `dotnet.forg` has `Http.serveOnDotnet onBuilder onApp` and `wasi.node.forg` has

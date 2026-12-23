@@ -539,6 +539,9 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
     let printed = Collections.Generic.List<string * TimeSpan>()
     server.OutputDataReceived.Add(fun e -> if not (isNull e.Data) then lock printed (fun () -> printed.Add((e.Data.Trim(), clock.Elapsed))))
     server.BeginOutputReadLine()
+    let errors = Collections.Generic.List<string>()
+    server.ErrorDataReceived.Add(fun e -> if not (isNull e.Data) then lock errors (fun () -> errors.Add(e.Data.Trim())))
+    server.BeginErrorReadLine()
 
     try
         use client = new System.Net.Http.HttpClient()
@@ -714,6 +717,11 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let silent = get "/silent"
         let crash = get "/crash"
         let afterCrash = get "/"
+        let keep =
+            use request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/keep?a=1&b=2")
+            request.Headers.Add("X-Name", "later")
+            send request
+        let kept = get "/kept"
 
         let second =
             use p = Process.Start(startInfo ())
@@ -811,7 +819,10 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal(404, status missing)
         Assert.Equal((500, "The handler did not respond."), (status silent, body silent))
         Assert.Equal(500, status crash)
+        Assert.Contains("forg: This value depends on itself (an infinite loop).", lock errors (fun () -> List.ofSeq errors))
         Assert.Equal(200, status afterCrash)
+        Assert.Equal((200, "kept"), (status keep, body keep))
+        Assert.Equal((200, "1,2 Just \"later\""), (status kept, body kept))
         let exited, code, err = second
         Assert.True(exited, "a second server on the same port should stop")
         Assert.NotEqual(0, code)
