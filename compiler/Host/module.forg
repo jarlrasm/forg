@@ -1,0 +1,25 @@
+Host = module where [
+  HostSig = sig where [
+    available :: Bool;
+    tempFolder :: (String -> World -> World) -> World -> World;
+    run :: String -> List<String> -> (Int -> World -> World) -> World -> World;
+    serve :: String -> Int -> World -> World
+  ];
+
+  contentType path::String =
+    if String.endsWith ".html" path then "text/html; charset=utf-8"
+    else if String.endsWith ".mjs" path || String.endsWith ".js" path then "text/javascript"
+    else if String.endsWith ".wasm" path then "application/wasm"
+    else if String.endsWith ".css" path then "text/css"
+    else "application/octet-stream";
+
+  localPath urlPath::String =
+    let trimmed = if String.startsWith "/" urlPath then String.slice 1 (String.length urlPath) urlPath else urlPath in
+    if List.length (List.filter (part -> part == "..") (String.split "/" trimmed)) > 0 then Nothing
+    else if trimmed == "" then Just "index.html"
+    else Just trimmed;
+
+  test "the root is the index page" = localPath "/" == Just "index.html";
+  test "a path leaving the folder is refused" = localPath "/a/../../etc/passwd" == Nothing;
+  test "wasm gets its type" = contentType "Counter.wasm" == "application/wasm"
+]

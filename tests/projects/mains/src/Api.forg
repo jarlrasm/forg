@@ -1,0 +1,5 @@
+Api = module where [
+  greeting name::String = "Hello, {name}!";
+
+  test "greets" = greeting "Ada" == "Hello, Ada!"
+]

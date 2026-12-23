@@ -6,8 +6,16 @@ const escape = (s, attr) => {
   return attr ? e.replaceAll('"', '&quot;') : e;
 };
 
+let moved = 0;
+
 class Node {
   parent = null;
+  get parentNode() { return this.parent; }
+  get nextSibling() {
+    if (!this.parent) return null;
+    const siblings = this.parent.children;
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
   remove() {
     if (!this.parent) return;
     const siblings = this.parent.children;
@@ -35,6 +43,14 @@ class Element extends Node {
   removeAttribute(name) { this.attributes.delete(name); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   appendChild(child) { child.remove(); this.children.push(child); child.parent = this; return child; }
+  insertBefore(child, before) {
+    if (child.parent) moved++;
+    child.remove();
+    const at = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(at, 0, child);
+    child.parent = this;
+    return child;
+  }
   replaceChildren(...nodes) {
     for (const c of this.children) c.parent = null;
     this.children = [];
@@ -73,25 +89,51 @@ globalThis.document = {
   createTextNode: (data) => (created++, new Text(data)),
 };
 const show = () => {
-  console.log(`${body.outerHTML} (${created} new nodes)`);
+  console.log(`${body.outerHTML} (${created} new nodes${moved ? `, ${moved} moved` : ''})`);
   created = 0;
+  moved = 0;
 };
 
-const [moduleFile, eventsFile] = process.argv.slice(2);
+const nodeFetch = globalThis.fetch;
+globalThis.fetch = async (url, init = {}) => {
+  if (!String(url).startsWith('/')) return nodeFetch(url, init);
+  const method = init.method ?? 'GET';
+  const headers = [...new Headers(init.headers ?? [])].map(([k, v]) => `${k}: ${v}`);
+  console.log(`fetch ${method} ${url}${init.body ? ` body=${init.body}` : ''}${headers.length ? ` [${headers.join(', ')}]` : ''}`);
+  if (url === '/missing') return new Response('not here', { status: 404 });
+  return new Response(`${method} ${url}${init.body ? ` ${init.body}` : ''}`, { status: 200 });
+};
+const args = process.argv.slice(2);
+if (args.includes('--no-jspi')) {
+  delete WebAssembly.Suspending;
+  delete WebAssembly.promising;
+}
+const [moduleFile, eventsFile] = args.filter((a) => a !== '--no-jspi');
 await import(pathToFileURL(moduleFile).href);
 if (eventsFile === '--no-page') process.exit(0);
 show();
 
 const events = eventsFile ? readFileSync(eventsFile, 'utf8').split('\n').filter((l) => l.trim() !== '') : [];
+const checks = { check: true, uncheck: false };
 for (const line of events) {
-  const [type, selector, ...rest] = line.split(' ');
+  const [verb, selector, ...rest] = line.split(' ');
+  if (verb === 'wait') {
+    console.log(`> ${line}`);
+    await new Promise((resolve) => setTimeout(resolve, Number(selector)));
+    show();
+    continue;
+  }
+  const type = verb in checks ? 'change' : verb;
   const target = [...body.elements()].find((e) => e.matches(selector) && e.listeners[type]);
   console.log(`> ${line}`);
   if (!target) {
     console.log(`nothing matches ${selector} and listens for ${type}`);
     continue;
   }
-  if (type === 'input') target.value = rest.join(' ');
-  target.dispatchEvent({ type, target });
+  if (type === 'input' || (type === 'change' && !(verb in checks))) target.value = rest.join(' ');
+  if (verb in checks) target.checked = checks[verb];
+  let prevented = false;
+  target.dispatchEvent({ type, target, key: rest.join(' '), preventDefault: () => { prevented = true; } });
+  if (prevented) console.log('(default prevented)');
   show();
 }

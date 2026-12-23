@@ -1,0 +1,10 @@
+-- MAIN NOT USED --------------------------------------------------- Project.forg
+
+There is a program for browser in `mains`, but browser is not in `targets`:
+
+4│   mains   = [on DotNet "Server.forg", on Browser "Page.forg"]
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Hint: Add `Browser` to `targets`, or remove its program from `mains`.
+
+Found 1 error.

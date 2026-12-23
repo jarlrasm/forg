@@ -1,0 +1,10 @@
+-- TWO MAINS FOR TARGET -------------------------------------------- Project.forg
+
+There are two programs for dotnet in `mains`:
+
+3│   mains = [on DotNet "Server.forg", on DotNet "Other.forg"]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Hint: A target has one program. Keep one of them.
+
+Found 1 error.

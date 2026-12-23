@@ -1,0 +1,6 @@
+UnknownEvent = module where [
+  Msg = type | Inc;
+  view n::Int = Html.button [Html.onClick Inc] [Html.text "{n}"];
+  app msgs::List<Msg> = Dom.render (List.scan (m n -> n + 1) 0 msgs |> List.map view);
+  test "double-clicks the button" = simulate ["dblclick button"] (Dom.app "#root" app) == []
+]

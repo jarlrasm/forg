@@ -715,6 +715,169 @@ Eval = module where [
 
   private char predicate v::Value = int v |> map (c -> VBool (predicate c));
 
+  private forceAttr a::Value =
+    whnf a |> andThen (x -> match x [
+      VData 0 n [name, value] ns -> whnf name |> andThen (nm -> whnf value |> map (v -> VData 0 n [nm, v] ns));
+      VData t n [name, f] ns -> whnf name |> map (nm -> VData t n [nm, f] ns);
+      _ -> ret x
+    ]);
+
+  private element tag::Value attrs::Value children::Value = VData 0 "Element" [tag, attrs, children] Nothing;
+
+  private plainAttr name::Value value::Value = VData 0 "Attr" [name, value] Nothing;
+
+  private recordIn id::Int ev::Value =
+    get |> andThen (s::St -> match Map.get id s.sims [
+      Just sim -> setSim id (record (Just ev) sim);
+      Nothing -> ret True
+    ]);
+
+  PageSim = type simId::Int, page::Int, sent::Int, effects::Maybe<Value>;
+
+  private domApp app::Value effects::Maybe<Value> w::Value =
+    simOf w |> andThen (p::Util.Pair<Int, Sim> ->
+      if p.second.cancelled then ret (VWorld p.first)
+      else newRef nothing |> andThen refOf |> andThen (page -> newRef nil |> andThen refOf |> andThen (sent ->
+        let ps = ({ simId = p.first, page = page, sent = sent, effects = effects } :: PageSim) in
+        delayed (nextMessage ps) |> andThen (msgs ->
+          call app msgs |> andThen whnf |> andThen (shown -> match shown [
+            VData _ _ [views] _ -> renderViews p.first page views;
+            _ -> crash "Internal error: expected an App."
+          ]))))
+        |> next (ret (VWorld p.first)));
+
+  private renderViews id::Int page::Int views::Value =
+    whnf views |> andThen (d -> match d [
+      VData 1 _ [view, rest] _ -> whnf view |> andThen (html ->
+        writeRef page (just html)
+          |> next (htmlText html)
+          |> andThen (text -> recordIn id (event 12 "Render" [VStr text]))
+          |> next (renderViews id page rest));
+      _ -> ret True
+    ]);
+
+  private nextMessage ps::PageSim =
+    readRef ps.sent |> andThen toList |> andThen (pending -> match pending [
+      [m, ...rest] -> writeRef ps.sent (fromList rest) |> next (emit ps m);
+      [] -> get |> andThen (s::St -> match Map.get ps.simId s.sims [
+        Just sim -> match sim.input [
+          [line, ...rest] -> setSim ps.simId { sim | input = rest } |> next (pageMessage ps.page line) |> andThen (emit ps);
+          [] -> ret nil
+        ];
+        Nothing -> ret nil
+      ])
+    ]);
+
+  private emit ps::PageSim msg::Value =
+    (match ps.effects [
+      Just f -> call f msg |> andThen (g -> call g (sendTo ps)) |> andThen (h -> call h (VWorld ps.simId)) |> andThen whnf |> next (ret True);
+      Nothing -> ret True
+    ]) |> next (delayed (nextMessage ps)) |> map (rest -> cons msg rest);
+
+  private sendTo ps::PageSim =
+    VFn (Native (m -> ret (VFn (Native (w ->
+      readRef ps.sent |> andThen toList |> andThen (pending -> writeRef ps.sent (fromList (pending ++ [m]))) |> next (ret w))))));
+
+  private notUnderstood line::String =
+    crash "simulate: I do not understand the page event \"{line}\". Use \"click <selector>\", \"input <selector> <text>\", \"change <selector> <text>\", \"keydown <selector> <key>\", \"submit <selector>\", \"focus <selector>\", \"blur <selector>\", \"check <selector>\" or \"uncheck <selector>\".";
+
+  PageEvent = type event::String, text::String;
+
+  private pageEvent verb::String rest::String =
+    if verb == "click" || verb == "submit" || verb == "focus" || verb == "blur" then Just ({ event = verb, text = "" } :: PageEvent)
+    else if verb == "input" || verb == "change" || verb == "keydown" then Just ({ event = verb, text = rest } :: PageEvent)
+    else if verb == "check" then Just ({ event = "check", text = "true" } :: PageEvent)
+    else if verb == "uncheck" then Just ({ event = "check", text = "false" } :: PageEvent)
+    else Nothing;
+
+  private pageMessage page::Int line::String =
+    match String.split " " line [
+      [verb, selector, ...more] -> match pageEvent verb (String.join " " more) [
+        Just ev -> readRef page |> andThen whnf |> andThen (current -> match current [
+          VData 0 "Just" [html] _ -> findHandler html selector ev.event |> andThen (found -> match found [
+            Just handler -> messageOf handler ev.text;
+            Nothing -> crash "simulate: nothing on the page matches `{selector}` and listens for {verb}."
+          ]);
+          _ -> crash "simulate: the page has not been rendered yet."
+        ]);
+        Nothing -> notUnderstood line
+      ];
+      _ -> notUnderstood line
+    ];
+
+  private messageOf handler::Value text::String =
+    match handler [
+      VData 1 _ [_, msg] _ -> ret msg;
+      VData 3 _ [_, f] _ -> call f (VBool (text == "true"));
+      VData _ _ [_, f] _ -> call f (VStr text);
+      _ -> crash "Internal error: expected a handler."
+    ];
+
+  private findHandler html::Value selector::String ev::String =
+    whnf html |> andThen (h -> match h [
+      VData 0 _ [tag, attrs, children] _ ->
+        toList attrs |> andThen (mapE forceAttr) |> andThen (as -> str tag |> andThen (t ->
+          (if matchesSelector t as selector then handlerIn as ev else ret Nothing) |> andThen (found -> match found [
+            Just a -> ret (Just a);
+            Nothing -> toList children |> andThen (cs -> firstHandler cs selector ev)
+          ])));
+      _ -> ret Nothing
+    ]);
+
+  private firstHandler children::List<Value> selector::String ev::String =
+    match children [
+      [] -> ret Nothing;
+      [c, ...rest] -> findHandler c selector ev |> andThen (found -> match found [
+        Just a -> ret (Just a);
+        Nothing -> firstHandler rest selector ev
+      ])
+    ];
+
+  private handlerIn attrs::List<Value> ev::String =
+    match attrs [
+      [] -> ret Nothing;
+      [a, ...rest] -> match a [
+        VData 0 _ _ _ -> handlerIn rest ev;
+        VData _ _ [name, _] _ -> str name |> andThen (n -> if n == ev then ret (Just a) else handlerIn rest ev);
+        _ -> handlerIn rest ev
+      ]
+    ];
+
+  private attrValue attrs::List<Value> name::String =
+    List.foldl (a found -> match a [
+      VData 0 _ [VStr n, VStr v] _ -> if n == name then Just v else found;
+      _ -> found
+    ]) Nothing attrs;
+
+  private matchesSelector tag::String attrs::List<Value> selector::String =
+    match String.codePoints selector [
+      [35, ..._] -> attrValue attrs "id" == Just (String.slice 1 1000000 selector);
+      [46, ..._] -> List.length (List.filter (c -> c == String.slice 1 1000000 selector)
+        (String.split " " (Util.withDefault "" (attrValue attrs "class")))) > 0;
+      _ -> tag == selector
+    ];
+
+  private escape attribute::Bool t::String =
+    let e = String.replace ">" "&gt;" (String.replace "<" "&lt;" (String.replace "&" "&amp;" t)) in
+    if attribute then String.replace "\"" "&quot;" e else e;
+
+  private htmlText html::Value =
+    whnf html |> andThen (h -> match h [
+      VData 1 _ [text] _ -> str text |> map (escape False);
+      VData 0 _ [tag, attrs, children] _ ->
+        str tag |> andThen (t ->
+          toList attrs |> andThen (mapE forceAttr) |> andThen (as -> mapE attrText as) |> andThen (shownAttrs ->
+            toList children |> andThen (mapE htmlText) |> map (inner ->
+              "<" ++ t ++ String.join "" shownAttrs ++ ">" ++ String.join "" inner ++ "</" ++ t ++ ">")));
+      _ -> crash "Internal error: expected Html."
+    ]);
+
+  private attrText a::Value =
+    match a [
+      VData 0 _ [name, value] _ -> str name |> andThen (n -> str value |> map (v -> " " ++ n ++ "=\"" ++ escape True v ++ "\""));
+      _ -> ret ""
+    ];
+
   builtin name::String args::List<Value> =
     match args [
       [a] -> unary name a;
@@ -723,6 +886,9 @@ Eval = module where [
       [a, b, c, d] -> match name [
         "Ref.modify" -> withResult d c (sim::Sim ->
           refOf a |> andThen (i -> readRef i |> andThen (old -> call b old |> andThen (updated -> writeRef i updated |> next (ret (Util.pair (Util.pair Nothing updated) sim))))));
+        "Dom.appWith" -> domApp b (Just c) d;
+        "Node.setAttribute" -> effect d (sim::Sim -> str b |> andThen (n -> str c |> map (v ->
+          Util.pair (Just (event 13 "Dom" [VStr "setAttribute {n} {v}"])) sim)));
         _ -> crash "Internal error: unknown builtin {name}."
       ];
       _ -> crash "Internal error: unknown builtin {name}."
@@ -758,6 +924,19 @@ Eval = module where [
       "List.head" -> whnf a |> map (d -> match d [ VData 1 _ [h, _] _ -> just h; _ -> nothing ]);
       "List.reverse" -> toList a |> map (xs -> fromList (List.reverse xs));
       "List.sum" -> toList a |> andThen (xs -> foldE xs (VInt 0) (acc x -> whnf x |> andThen (y -> number Core.Add acc y)));
+      "Html.text" -> ret (VData 1 "Text" [a] Nothing);
+      "Html.id" -> ret (plainAttr (VStr "id") a);
+      "Html.class" -> ret (plainAttr (VStr "class") a);
+      "Html.onClick" -> ret (VData 1 "On" [VStr "click", a] Nothing);
+      "Html.onInput" -> ret (VData 2 "OnValue" [VStr "input", a] Nothing);
+      "Html.onChange" -> ret (VData 2 "OnValue" [VStr "change", a] Nothing);
+      "Html.onSubmit" -> ret (VData 1 "On" [VStr "submit", a] Nothing);
+      "Html.onKeyDown" -> ret (VData 2 "OnValue" [VStr "keydown", a] Nothing);
+      "Html.onFocus" -> ret (VData 1 "On" [VStr "focus", a] Nothing);
+      "Html.onBlur" -> ret (VData 1 "On" [VStr "blur", a] Nothing);
+      "Html.onCheck" -> ret (VData 3 "OnChecked" [VStr "check", a] Nothing);
+      "Html.key" -> ret (VData 4 "Key" [a] Nothing);
+      "Dom.render" -> ret (VData 0 "App" [a] Nothing);
       _ -> crash "Internal error: unknown builtin {name}."
     ];
 
@@ -796,7 +975,9 @@ Eval = module where [
       ]);
       "Console.lines" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (stringList sim.input)) sim));
       "Process.args" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing nil) sim));
-      _ -> crash "Internal error: unknown builtin {name}."
+      "Html.attr" -> ret (plainAttr a b);
+      _ -> if String.startsWith "Html." name then ret (element (VStr (String.slice 5 1000000 name)) a b)
+        else crash "Internal error: unknown builtin {name}."
     ];
 
   private ternary name::String a::Value b::Value c::Value =
@@ -805,6 +986,10 @@ Eval = module where [
       "String.replace" -> str a |> andThen (x -> str b |> andThen (y -> str c |> map (t -> VStr (String.replace x y t))));
       "List.foldl" -> foldlV a b c;
       "List.scan" -> lazyScan a b c;
+      "Html.node" -> ret (element a b c);
+      "Dom.app" -> domApp b Nothing c;
+      "Dom.query" -> withResult c b (sim::Sim -> str a |> map (selector ->
+        Util.pair (Util.pair (Just (event 13 "Dom" [VStr "query {selector}"])) nothing) sim));
       "Ref.new" -> withResult c b (sim::Sim -> newRef a |> map (r -> Util.pair (Util.pair Nothing r) sim));
       "Ref.read" -> withResult c b (sim::Sim -> refOf a |> andThen readRef |> map (v -> Util.pair (Util.pair Nothing v) sim));
       "Ref.write" -> effect c (sim::Sim -> refOf a |> andThen (i -> writeRef i b) |> next (same sim Nothing));

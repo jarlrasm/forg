@@ -577,7 +577,9 @@ main world::World = Http.serve 8080 handle world;
   After `shutdownTimeout` (30 s by default) the remaining connections are closed, which cancels their requests. Then
   `Http.serve` is done, so `Http.serve 8080 handle wait Console.print "stopped"` prints when the server has stopped.
 - Middleware is `Handler -> Handler`. Values such as the logged-in user are passed on as typed arguments.
-  The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README.
+  The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README. Middleware
+  for CORS, security headers, logging, cookies, Bearer and Basic auth and rate limiting, and `Config.maxBodyBytes`,
+  are done (README, "Middleware and limits").
 
 ---
 
@@ -1011,6 +1013,7 @@ main world::World =
 | Built-in | Type |
 |---|---|
 | `Dom.app` | `String -> (List<msg> -> App<msg>) -> World -> World` |
+| `Dom.appWith` | `String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World` |
 | `Dom.render` | `List<Html<msg>> -> App<msg>` |
 | `Dom.query` | `String -> (Maybe<Node> -> World -> World) -> World -> World` |
 | `Node.setAttribute` | `Node -> String -> String -> World -> World` |
@@ -1020,11 +1023,36 @@ main world::World =
 | `Html.attr` | `String -> String -> Attr<msg>`; `Html.id` and `Html.class` are short forms |
 | `Html.onClick` | `msg -> Attr<msg>` |
 | `Html.onInput` | `(String -> msg) -> Attr<msg>`, given the input's value |
+| `Html.onChange` | `(String -> msg) -> Attr<msg>`, given the value when it is committed (`change`) |
+| `Html.onKeyDown` | `(String -> msg) -> Attr<msg>`, given the key (`KeyboardEvent.key`, like `Enter`) |
+| `Html.onSubmit` | `msg -> Attr<msg>`; the page does not submit the form itself |
+| `Html.onFocus`, `Html.onBlur` | `msg -> Attr<msg>` |
+| `Html.onCheck` | `(Bool -> msg) -> Attr<msg>`, given whether a checkbox is checked (`change`) |
+| `Html.key` | `String -> Attr<msg>`: the element keeps its DOM node when its place among its siblings changes |
+
+**Effects from messages.** `Dom.appWith "#root" app effects` is `Dom.app` with an effect for every message:
+`effects msg send` runs as a call of its own each time a message comes, and `send m` puts a new message `m` on the
+page's message list, which runs `effects` for it too. So a click can load data and show it when it comes:
+
+```
+effects msg send = match msg [
+  Load -> HttpClient.text "/data" (r -> send (Loaded r));          # lib/HttpClient
+  _ -> (w -> w)
+];
+
+main world::World = Dom.appWith "#root" app effects world;
+```
+
+`view` and `update` stay pure. In `simulate` the effects run in the simulated World, so their events are in the
+list, and a message they send comes before the next scripted action.
+
+The handlers after `Html.onInput`, `Html.key` and `Dom.appWith` only exist in `forgc` (see "The browser target in forgc" in §15).
 
 `List.scan f start xs` (core) is `start` followed by each step of `List.foldl`, lazily, so it works on endless lists.
 
-**Testing pages at compile time.** `simulate` takes user actions as its input lines: `click <selector>` and
-`input <selector> <text>`. The selector is a tag name, `#id` or `.class`, and the action goes to the first element in
+**Testing pages at compile time.** `simulate` takes user actions as its input lines: `click <selector>`,
+`input <selector> <text>`, `change <selector> <text>`, `keydown <selector> <key>`, `submit <selector>`,
+`focus <selector>`, `blur <selector>`, `check <selector>` and `uncheck <selector>`. The selector is a tag name, `#id` or `.class`, and the action goes to the first element in
 document order that matches and listens for the event. Each view becomes a `Render` event with its HTML (without
 handlers), and direct DOM effects become `Dom` events (`Dom.query` gives `Nothing` in a simulation):
 
@@ -1274,7 +1302,7 @@ file as it is.
 
 ## 13. Projects and packages
 
-> Partly implemented, only in `forgc`: the project file, `path` dependencies, `grammar`, `tests` and `forgc new`. Everything else is
+> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `mains`, `grammar`, `tests` and `forgc new`. Everything else is
 > design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
@@ -1305,19 +1333,33 @@ Project = module where [
 - An app needs `main`. A library needs `modules = ["Json"]` instead, the names of the modules that others can import. The rest
   of its modules are internal, and importing one from outside is the error `INTERNAL MODULE`.
 - `targets` uses the same targets as the compiler.
+- `mains` gives each target a program of its own, instead of one `main` for all of them:
+
+  ```
+  mains = [on DotNet "src/Server.forg", on Browser "src/Page.forg"];
+  ```
+
+  Without `targets`, the targets are those in `mains`. With `targets`, every target needs a program, and every program
+  a target (`NO MAIN FOR TARGET`, `MAIN NOT USED`). A target has one program (`TWO MAINS FOR TARGET`), and a project
+  has `main` or `mains`, not both (`TWO KINDS OF MAIN`). The programs can import the same modules, such as an `Api`
+  module with the types they send each other, and each module is checked for every target that uses it.
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
+- `forgLib` in `deps` is the libraries that come with the compiler (`lib/`). They are installed in the folder `lib`
+  next to `Forg.Runtime.dll`, and `forgc` looks for them there, so a project does not have to know where forg is.
+  `--lib <folder>` names another folder. If the folder is missing, the error is `PACKAGE NOT FOUND` with a hint
+  about both.
 - `tests = ["tests"]` names folders of test modules. It is optional. Each `.forg` file directly in such a folder is
   a test module: it is compiled with the program and its compile-time tests run (§8.2), but nothing imports it.
   - The folders are not searched below that level, so a subfolder has to be listed too (`["tests", "tests/http"]`).
     The files are read in the order of their names. A folder that does not exist is `FOLDER NOT FOUND`, and one
     outside the project is `OUTSIDE THE PROJECT`.
-  - Test modules are only loaded when the whole project is checked or built: `forgc check` and `forgc build` without a
-    file. `forgc check src/Other.forg`, the language server and the other commands leave them out.
+  - Test modules are only loaded when the whole project is checked, built or run: `forgc check`, `forgc build` and
+    `forgc run` without a file. `forgc check src/Other.forg`, the language server and the other commands leave them out.
   - A test module belongs to the project, so it is read with the project's grammar, can import its `deps` and can import
     the internal modules of a library. An import is looked for next to the test module, then in the folder of the
-    code (the folder of `main` for an app, the project folder for a library), then in the packages.
+    code (the folder of `main`, or of the target's program in `mains`, for an app; the project folder for a library), then in the packages.
   - A test module is an ordinary module: it only sees the names that are not `private`, and its name must be
     different from the other modules (`ShapesTests`). It can import the module with `main` (`import Main;`), whose
     names are then written `Main.greeting`.
@@ -1328,10 +1370,16 @@ Project = module where [
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
 - `forgc check` and `forgc build` need no file. They go through all of `targets`, and `--target` picks one of them. `build` puts
   each target in a folder of its own, like `out/dotnet`. For a library, `check` checks everything in `modules`.
+  With `mains`, each target is checked and built with its own program.
+- `forgc run` runs the first target that is not `Browser`. When the project has `mains` with a page and a program on
+  another target, `run` first builds the page into `out/browser`, so a server can serve it from there, and then runs
+  the other program. A project with only a page serves it, as before.
 - `forgc check src/Other.forg` in the folder also uses the project file, so a file is always read with the same grammar and
   packages. A file outside the folder does not.
 - `-I` and `--grammar` still work, and `--grammar` replaces the grammar in the project file.
 - `kind = Wrapper`, `native` and `git` are the error `NOT SUPPORTED YET`.
+- `compiler/` is a project itself (`compiler/Project.forg`, with `path "../lib"`), so `forgc check` and `forgc build` work in
+  that folder. The F# compiler does not read project files, so it still builds forgc with `-I lib`.
 - `compiler/Packages.forg` reads the project file. `Check.projectTarget` is the target it is checked for, where `main` can be a
   string and no effect that needs a host exists.
 
@@ -1428,13 +1476,32 @@ publisher signs the whole list every time it changes.
 
 ### 13.9 Commands
 ```
-forg new <name> [--wrapper]       create a new project (`forgc new <name>` works)
+forg new [<skeleton>] <name>      create a new project (`forgc new` works, without --wrapper)
+         [--wrapper]
 forg add <source>@<version>       add a dependency and update forg.lock
 forg fetch | update | vendor
 forg build | run | check          without a file argument: the whole project
 forg diff | publish               signature-based versioning and signing
 forg why <package>                why the package is included, and whether it is effectful
 ```
+
+**Skeletons.** `forg new` writes a `Project.forg` and the first source file from a skeleton:
+
+| Skeleton | Targets | What it has |
+|---|---|---|
+| `console` (the default) | `DotNet`, `Wasi` | `main` prints a greeting, and a test of the greeting |
+| `server` | `DotNet` | `deps = [forgLib]`, a router for `Http.serve`, and tests through `Http.simulate` |
+| `browser` | `Browser` | a counter with `Dom.app`, and tests of `update` and of clicks through `simulate` |
+| `library` | `DotNet`, `Wasi`, `Browser` | `kind = Library` with one module, named after the project (`me/my-lib` gives `MyLib`) |
+
+- Every skeleton has `tests = ["tests"]` (§13.1), and its tests are in a test module: `tests/MainTests.forg`, or
+  `tests/MyLibTests.forg` for a library.
+- The skeletons are strings in `compiler/Skeletons.forg`, not files, so `forgc new` also works on wasm, where
+  `forgc` only sees the folders it is given.
+- `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
+  nothing is written.
+- A server and a page in one project is not a skeleton yet: `Http` has no binary bodies or static files to send the
+  page with. `lib/HttpClient` lets the page call the server, and `mains` gives the project a program per target.
 
 ---
 
@@ -1946,17 +2013,17 @@ Still different from §9.7 and §9.2:
     (`Ast.exprId`), which `compiler/Number.forg` gives every expression before type checking.
   - `forg types <file>` and `forgc types <file>` print the type of each global name, or the errors. The tests
     compare them for all programs and error tests that do not import from .NET.
-  - **Remaining:** import from .NET. It will come via a reader for .NET metadata written in forg, so that it also
-    works when `forgc` runs on wasm.
+  - Import from .NET is done with a metadata reader written in forg (see "Import from .NET in forgc").
 - **Lowering and strictness (`compiler/Core.forg`, `compiler/Strictness.forg`):** They produce the same Core program
   as `Forg.Core` and `Forg.Strictness`, with the same variable numbers too. `forg core <file> [--strict]` and
   `forgc core <file> [--strict]` print the program (`src/forg/CoreText.fs`, `compiler/CoreText.forg`), and the tests
   compare them for all programs and for the compiler itself.
 - **The wasm backend (`compiler/Wasm.forg`, `WasmLib.forg`, `WasmRuntime.forg`, `WasmCodegen.forg`):**
-  - `forgc build <file> --target wasm [-o dir]` gives the same bytes as `forg build --target wasm --no-eval`.
-    `--no-eval` turns off partial evaluation in the F# compiler, since it does not exist in `forgc` yet.
-  - The runtime in `WasmRuntime.forg` was machine-translated from `Runtime.fs` and `Bignum.fs`. Strings and
-    function references are registered in the same order as in F#, so the indexes are the same.
+  - `forgc build <file> --target wasm [-o dir]` builds a WASI command, and `--target browser` a page (see "The
+    browser target in forgc").
+  - The runtime in `WasmRuntime.forg` was machine-translated from `Runtime.fs` and `Bignum.fs`. The two have grown
+    apart since then (`forgc` has the page runtime and the loop that returns to the page), so the bytes are no
+    longer the same as from `forg build --target wasm`.
   - The `-o` directory must already exist.
 - **Bootstrap on wasm:** `forgc`, compiled by itself to wasm and run on wasmtime, compiles itself to
   exactly the same bytes. The `Bootstrap` test checks the fixed point: stage 2 and stage 3 must be equal.
@@ -2133,9 +2200,8 @@ Still different from §9.7 and §9.2:
 
 ### JS import, JSPI and Http on Node (milestone 5)
 - **`import js "module" as Alias where [ … ]`** (§9.2) works on wasm when the host is Node (`--target wasm --host
-  node`). Both parsers read the form, and the tests compare the trees. `forgc` reports `NOT SUPPORTED YET` for it,
-  while it does type check `import dotnet`. On .NET it gives `NOT ON THIS TARGET`, and on wasm without `--host node`
-  it gives `NOT AVAILABLE ON WASM`.
+  node`). Both parsers read the form, and the tests compare the trees. `forgc` has it too (see "JS import in forgc").
+  On .NET it gives `NOT ON THIS TARGET`, and on wasm without `--host node` it gives `NOT AVAILABLE ON WASM`.
 - **Glue in `.mjs`:** With `--host node` the compiler makes an `.mjs` that loads the JS modules, converts values at
   the boundary and starts the program. The wasm module exports small helpers (strings via linear memory, numbers,
   lists, `Maybe`, `Result`, `apply` and running a branch). Without `--host node`, the `.wasm` and `.mjs` are as before
@@ -2275,19 +2341,67 @@ Still different from §9.7 and §9.2:
   The counter and todo apps were also checked by hand in a browser with `forg run --target browser`.
 
 ### Deviations for the browser
-- **JSPI:** `Time.sleep` needs a browser with JS promise integration (`WebAssembly.Suspending`). Without it the
-  program runs, and a `Time.sleep` stops it with an error on the console.
+- **JSPI in the F# compiler:** A page built by `forg` needs JS promise integration (`WebAssembly.Suspending`) for
+  `Time.sleep`. Without it the program runs, and a `Time.sleep` stops it with an error on the console. A page built
+  by `forgc` does not need it (see "The browser target in forgc").
 - **Messages from handlers are not graph nodes:** `step` and `dispatch` run directly from the event handler, not as
   nodes in the loop. They only evaluate views (pure code) and change the DOM, so they need nothing from the loop, and
   they run while `main` waits in `poll_oneoff`. Forcing the message list happens in pure code, which cannot be
   suspended (as for `Console.lines`), so the throw, `unwind` and retry stay. A view cannot start effects, so there is
   nothing yet that would need a handler to wake the loop.
-- **Few events:** Only `click` and `input` have handlers (`Html.onClick`, `Html.onInput`).
-- **Children by position:** There are no keys, so inserting at the front of a list changes every item after it.
+- **Few events in the F# compiler:** `forg` only has `Html.onClick` and `Html.onInput`; the other handlers are in
+  `forgc`.
+- **Children by position in the F# compiler:** `forg` has no keys, so inserting at the front of a list changes every
+  item after it. `forgc` has `Html.key`.
 - **Messages are kept** in the log until the message list has read them.
-- **forgc:** The self-hosted compiler knows the types of `Dom.*` and `Html.*` (from the generated prelude), but has no
-  browser target, and its evaluator does not run them, so compile-time tests of pages only run in the F# compiler. `ForgcErrors` leaves such tests out.
-  `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
+- `List.scan` works in `forgc` too (evaluator and wasm runtime), and `tests/programs/scan.forg` checks it on every host.
+
+### The browser target in forgc (milestone 6)
+The F# compiler is to be replaced by `forgc`, so the browser target goes on in `forgc`. The F# backend keeps the
+browser support described above.
+
+- **Compile-time tests:** The evaluator in `compiler/Eval.forg` runs `Dom.app`, `Dom.query`, `Node.setAttribute` and
+  `Html.*` the way `src/Forg.Runtime/Dom.cs` does, with the same `Render` and `Dom` events and the same error texts.
+  `ForgcErrors` checks `tests/errors/simulate-page-event.forg`, and `forgc eval --target browser` evaluates page code.
+- **`forgc build --target browser`** writes `<Name>.wasm`, `<Name>.mjs` and `index.html`, like `forg build --target
+  browser`. `compiler/WasmDom.forg` is the virtual DOM, the message log, `step`, `dispatch` and `unwind`, ported
+  from `src/Forg.Backend.Wasm/Dom.fs`, with the same value shapes and the same page functions. `WasmDom.pageRunner`
+  is the glue.
+- **One list of functions for both builds:** Function indexes come from the one list `WasmRuntime.allDeclarations`,
+  and imports must come first. The page functions (`query`, `create` …) are `PageDecl`s right after the WASI
+  imports. In a page they are imports from the module `dom`; in a WASI build they are functions that trap, which
+  are never called, because the type checker only allows `Dom.*` and `Html.*` in the browser. The DOM runtime is in
+  every build. `trackEval` is a global that is 1 only in a page; while it is set, forcing a thunk records it for
+  `unwind`.
+- **More events:** `Html.onChange`, `Html.onKeyDown`, `Html.onSubmit`, `Html.onFocus`, `Html.onBlur` and
+  `Html.onCheck` are `On` and `OnValue` attributes like the first two, and `Html.onCheck` is a new shape,
+  `OnChecked "check" f` (tag 3), whose function gets a `Bool`. The page listens for `change` for it, and the
+  event name `check` keeps it apart from an `Html.onChange` on the same element. The glue sends the value for
+  `input` and `change`, `"true"` or `"false"` for `check` and the key for `keydown`, and calls `preventDefault` for
+  `submit`. `tests/pages/form.forg` uses all of them, and `tests/pages/errors` has the error for an action
+  `simulate` does not know.
+- **Keys:** `Html.key k` is the attribute shape `Key k` (tag 4). It is not set on the DOM and not shown in `Render`.
+  When children are compared, a new child with a key takes the old child with the same key, wherever it is, and a
+  new child without a key takes the old child at the same place if that one has no key either. The old children
+  that were not taken are removed, and the others are patched. Then the children are put in order from the last
+  one to the first with the page function `place`, which only moves a node that is not already right before the
+  next one. Without keys this is the same as comparing by position. `tests/pages/keyed.forg` adds at the front,
+  reverses and drops, and `harness.mjs` prints how many nodes were moved.
+- **`Dom.appWith`:** The app state has a sixth slot with the effects function (`Dom.app` leaves it empty).
+  `dom.push` appends a message to the log, and when there are effects it starts `effects msg send` as a call of its
+  own. `send` is a partial application of the internal builtin `dom.send` to the app; its action pushes the message
+  and asks the page to step, and a handler's message goes through the same push in `dispatch`. After a handler the
+  glue ticks the loop, so the effects run. `tests/pages/effects.forg` loads after a sleep, and `harness.mjs` has the
+  action `wait <ms>` to show the page after a sent message.
+- **No JSPI:** In a page, `_start` only sets the loop up (`pageSetup`). The page then calls the export `forg_tick`:
+  it wakes the sleeping nodes whose time has come (`wakeDue`), runs nodes until the loop is idle (`drive`), and
+  returns the next deadline in nanoseconds, or -1 when `main` is done. The page calls it again with `setTimeout`.
+  The loop never blocks, so `poll_oneoff` is not needed, and sleeps overlap as on the other hosts. `step` and
+  `dispatch` run between ticks.
+- **Tests:** `ForgcBrowser` builds every page in `tests/browser`, the graph viewer and every program in
+  `tests/programs` with `forgc`, runs them in `tests/browser/harness.mjs` and compares them with the same golden
+  files as the F# compiler. Each one runs twice, the second time with `--no-jspi`, which removes
+  `WebAssembly.Suspending` and `WebAssembly.promising` before the page loads.
 
 The milestones:
 
@@ -2326,6 +2440,77 @@ The milestones:
 - **Tests:** `tests/programs/timeouts` (all targets and `forgc`), the graph and kept-World tests in `Programs`, and
   `tests/servers/http.forg` with a timed out request, an aborted request and a shutdown while a request is running,
   on ASP.NET Core and on Node.
+
+### JS import in forgc (milestone 6)
+`forgc build --target wasm --host node` runs `import js` programs and `lib/Http` on Node. The language is the same
+as with the F# compiler; the way the host drives the program is the one forgc pages use, so it needs no JSPI for
+JavaScript calls.
+
+- **Checking:** `Check.forg` does what F# `DeclareJsImport` does, with the same errors and the same descriptor
+  `js:<arity>:<form>:<json>`. A program that only imports from JavaScript does not look for the .NET runtime.
+- **Only what `main` reaches** is compiled to wasm (`Core.reachable`), as in F#. So `Http.simulate`, which uses
+  `simulateValue`, does not stop a server from being built.
+- **One import for all JavaScript calls:** Function indexes come from one static list, so the imports cannot depend
+  on the program. Every JavaScript import is a small generated function that calls the one import `forg.call
+  (index, arguments, node)`. The runner keeps the descriptors in a list and looks the call up by index. A pure call
+  (`p`) returns its value at once. An effect (`v` or `e`) is a node of kind `kJsCall`: the call starts, the node
+  stays started, and when the promise settles the runner calls `forg_settle`, which completes the node (or fails it
+  for `v`) and the loop goes on.
+- **Driven by the host:** With `--host node` the program is built like a page: `_start` only sets the loop up, and
+  the runner calls `forg_tick`. It returns the next deadline, -2 when it waits for the host (a JavaScript call or
+  stdin), or -1 when `main` is done and nothing waits. Stdin is read without blocking, and a waiting
+  `Console.readLine` is served when data comes. `Console.lines`, which blocks inside pure code, still uses
+  `poll_oneoff` with JSPI, so the runner calls `forg_tick` through `WebAssembly.promising`.
+- **Callbacks:** A JavaScript callback starts a call of its own (`forg_run`, or `forg_run_eff` for an `Eff<B>`),
+  and the runner ticks the loop. It keeps a promise per call that settles when the call's barrier is done, or
+  for `forg_run_eff` when the continuation has been called, so the rules of §9.2 hold.
+- **Panics fail a node, not the program:** In a driven build `panic` calls the import `forg.panic`, which throws.
+  The runner calls `forg_abort`, which resets the thunks that were being evaluated (the tracking pages use for
+  `unwind`) and fails the node that was running, and the loop goes on. Only a failed `main` ends the program.
+  `tests/servers/http.forg` checks this with `/crash`.
+- **In pages:** The page glue has the same host code, so `import js` works in a page built by forgc too (the F#
+  compiler has no JavaScript imports in pages). Modules are loaded with `import()` relative to the glue, and
+  `"globalThis"` is the page's global object. `tests/pages/jsimport.forg` uses a pure call in a view, a timer callback
+  and a promise with an `Eff` callback, with and without JSPI.
+- **Tests:** `ForgcServers` runs `tests/node/jsimport.forg` against its golden file and `tests/servers/http.forg`
+  on ASP.NET Core and on Node, all built by forgc. `ForgcErrors` runs the JavaScript import errors.
+
+### `forgc run` (milestone 6)
+- `forgc run [<file.forg>] [--target wasm|browser] [--host node] [--port <port>] [<argument>...]` builds the program
+  into `<temp>/forgc-run/<name>-<target>` and runs it: `dotnet <Name>.dll` on .NET, `wasmtime run` for wasm, `node
+  <Name>.mjs` with `--host node`. The arguments after the file go to the program, and forgc exits with its exit
+  code. In a project it runs the project's first target.
+- With `--target browser` it serves the folder at `http://localhost:<port>/` (8080 by default) until it is
+  stopped. Paths with `..` give 404, and `.html`, `.mjs`, `.wasm` and `.css` get their content types.
+- **`compiler/Host`** does the work, like `compiler/Stdio`: `dotnet.forg` starts processes with `Process` and
+  serves with `HttpListener` through `import dotnet`, and `wasi.forg` says that `run` only works when forgc runs on
+  .NET. `lib/Http` is not used here, since its bodies are text and a page needs to send `.wasm` files.
+- **Tests:** `ForgcRun` checks the arguments and the exit code of a program, and that a page is served.
+
+### `lib/HttpClient` (milestone 6)
+`lib/HttpClient` is an HTTP client for pages, .NET and Node, written in forg on top of JS import and .NET import (§9.2). Its API is in
+[lib/HttpClient/README.md](../lib/HttpClient/README.md).
+
+- **Target files:** `module.forg` has the types, the signature `HttpClientSig` and everything pure. Only `send` is
+  per target: `browser.forg` and `wasi.node.forg` call `fetch` (the same code), and `dotnet.forg` uses
+  `System.Net.Http.HttpClient`. There is nothing for wasmtime.
+- **The same requests on every host:** `sentHeaders` in `module.forg` adds `Content-Type: text/plain; charset=utf-8`
+  to a request with a body and no content type. On .NET the content type goes on the `StringContent` through
+  `MediaTypeHeaderValue.Parse`, so .NET does not add a charset of its own, and the other headers go on the request with
+  `TryAddWithoutValidation`.
+- **The status on .NET:** forg cannot turn the enum `HttpStatusCode` into an `Int`, so `send` reads
+  `HttpStatusCode.ToString "D"`, which is the number as text.
+- **No object literals in forg:** The second argument of `fetch` is built with `Object.fromEntries` from a list of
+  pairs, and the headers are put on it with `Reflect.set` as a list of pairs, which `fetch` takes as `HeadersInit`.
+  A GET or HEAD gets no `body` entry, because `fetch` refuses a body on them even when it is empty.
+- **The client is a value:** `Client` is the type of `send`. Code that fetches takes a `Client`, so compile-time
+  tests can pass `HttpClient.fake`, which answers with a pure function. `fetch` cannot run in `simulate`.
+- **Tests:** `tests/pages/httpclient.forg` clicks through a GET, a 404 and a POST with a header. `harness.mjs` answers
+  `fetch` for paths that start with `/` and prints each request, and passes other URLs to Node's own `fetch`.
+  `lib/HttpClient/module.forg` and `lib/HttpClientJson.forg` have compile-time tests with `HttpClient.fake`.
+  `ForgcClients` builds `tests/clients/httpclient.forg` for .NET and for Node, runs it against an echo server in the
+  test (`HttpListener`), and both must print `tests/clients/httpclient.out`: GET, POST with UTF-8 and a header, PUT
+  with its own content type, 404, a refused connection and JSON.
 
 ### Formatter (milestone 6)
 - **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that
@@ -2458,7 +2643,10 @@ The milestones:
   `greeting`). The root itself is left alone, so a root called `Process` can still use `Process.args`.
 - No backend leaves out unused code, so `buildOf` removes the globals of the test modules before it emits the
   program.
-- `forgc new` writes `tests = ["tests"]` and `tests/MainTests.forg` with the test that used to be in `src/Main.forg`.
+- Every skeleton of `forgc new` has `tests = ["tests"]`, and its tests moved from the main module to a test module in
+  `tests/`.
+- `forgc run` without a file runs the test folders too, since it builds the program. With `mains`, the folder of the
+  code is the folder of the target's program.
 - **Tests:** `tests/projects/shapes/tests` (internal modules, the grammar and a package), `tests/projects/shop/tests`
   (the main module; the test folder of the `shapes` package does not run), a build without the test code, and
   `tests/projects/errors/` with `tests-folder-missing`, `tests-outside`, `tests-private` and `failing-test`.

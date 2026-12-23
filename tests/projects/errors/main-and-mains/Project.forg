@@ -1,0 +1,5 @@
+Project = module where [
+  name  = "test/bad";
+  main  = "Main.forg";
+  mains = [on DotNet "Server.forg"]
+]

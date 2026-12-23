@@ -69,7 +69,7 @@ Http = module where [
     ];
 
   private onRequest cfg::Config handler::Handler ctx world::World =
-    let req = toRequest ctx in
+    let req = limited cfg (toRequest ctx) in
     Ref.new 0 (answers -> w ->
       let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse ctx resp else (x -> x)) in
       w

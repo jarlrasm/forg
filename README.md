@@ -80,8 +80,14 @@ node out/HelloWorld.mjs
 syntax. Build it with the F# compiler, and again whenever `compiler/` or `src/Forg.Runtime` changes:
 
 ```bash
-dotnet run --project src/forg -- build compiler/Forgc.forg -I lib -o out/forgc
+dotnet run --project src/forg -- build compiler/Forgc.forg -I lib -o out/forgc && cp -r lib out/forgc/
 ```
+
+The libraries go next to `Forg.Runtime.dll`, because that is where `forgLib` in a project file points (pass
+`--lib <folder>` to use another folder).
+
+`compiler/` also has a `Project.forg`, so once `forgc` is installed, `cd compiler && forgc check` checks the compiler
+with itself.
 
 To run it as `forgc` from any folder, save this as `~/.local/bin/forgc`, with the path to your copy of this
 repository, and make it executable with `chmod +x ~/.local/bin/forgc`:
@@ -103,7 +109,16 @@ dotnet out/dotnet/Main.dll
 ```
 
 ```bash
-wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/HelloWorld.wasm
+wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/wasi/Main.wasm
+```
+
+`forgc new` makes a console program, with its tests in `tests/MainTests.forg`. Give a skeleton first for another kind
+of project:
+
+```
+forgc new server me/web       # an HTTP server on .NET with lib/Http, and tests through Http.simulate
+forgc new browser me/page     # a web page with Dom.app; forgc run serves it on localhost
+forgc new library me/shapes   # a library with one module, for `path` in the deps of other projects
 ```
 
 ### Tools
@@ -345,7 +360,8 @@ Service = module where [
 ]
 ```
 
-[lib/Json](lib/Json/README.md) reads and writes JSON in pure forg, and `lib/HttpJson.forg` joins the two.
+[lib/Json](lib/Json/README.md) reads and writes JSON in pure forg, and `lib/HttpJson.forg` joins the two. [lib/HttpClient](lib/HttpClient/README.md)
+sends requests from pages, .NET and Node, and `lib/HttpClientJson.forg` joins it with Json.
 
 ### Calling .NET
 
@@ -479,7 +495,7 @@ Project = module where [
 `kind` is `App`, `Library` or `Wrapper`. A library has `modules = ["Json"]` instead of `main`, the modules that others can
 import. `grammar = "src/Grammar.forg"` gives the whole project a custom syntax. `tests = ["tests"]` names folders of
 test modules: their compile-time tests run with `forgc check` and `forgc build`, but they are not part of the built
-program. `forgc new` makes a project with `tests/MainTests.forg`. Without a project file,
+program. Every skeleton of `forgc new` keeps its tests in `tests/`. Without a project file,
 `forg build file.forg` works as before.
 
 ### Using packages
@@ -626,7 +642,7 @@ src/                  the bootstrap compiler in F# and the runtime in C#
 compiler/             forgc, the compiler written in forg
 editors/vscode/       VS Code extension: highlighting and the forgc language server
 tools/graph/          a browser app that shows the effect graph of a run
-lib/                  libraries: Combinators, Json, Http, HttpJson
+lib/                  libraries: Combinators, Json, Http, HttpJson, HttpClient, HttpClientJson
 tests/                golden tests: programs/, errors/, errors-wasm/, servers/
 docs/SPEC.md          the language design and the implementation status
 ```

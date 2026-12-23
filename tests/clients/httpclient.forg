@@ -1,0 +1,21 @@
+Client = module where [
+  import HttpClient;
+  import HttpClientJson;
+
+  shown r = match r [ Ok text -> text; Err e -> HttpClient.describe e ];
+
+  kind r = match r [
+    Ok _ -> "Ok";
+    Err e -> match e [ HttpClient.NetworkError _ -> "NetworkError"; HttpClient.BadStatus s _ -> "BadStatus {s}"; HttpClient.InvalidBody _ -> "InvalidBody" ]
+  ];
+
+  ask base::String world::World =
+    HttpClient.text "{base}/hello" (r -> Console.print "get: {shown r}") world
+      wait HttpClient.expectText HttpClient.send (HttpClient.post "{base}/echo" "h\u{e6} \u{1f600}" |> HttpClient.withHeader "X-Name" "Ada") (r -> Console.print "post: {shown r}")
+      wait HttpClient.expectText HttpClient.send (HttpClient.request "PUT" "{base}/things/7" "seven" |> HttpClient.withHeader "Content-Type" "application/x-seven") (r -> Console.print "put: {shown r}")
+      wait HttpClient.text "{base}/missing" (r -> Console.print "missing: {kind r}")
+      wait HttpClient.text "http://127.0.0.1:1/nothing" (r -> Console.print "refused: {kind r}")
+      wait HttpClientJson.post HttpClient.send "{base}/double" [1, 2, 3] (r::Result<List<Int>, HttpClient.ClientError> -> Console.print "json: {r}");
+
+  main world::World = Process.args (args -> ask (match List.head args [ Just a -> a; Nothing -> "http://127.0.0.1:18795" ])) world
+]

@@ -1,0 +1,12 @@
+Server = module where [
+  import Http;
+  import Api;
+
+  answer req::Http.Request =
+    match List.cons req.method req.path [
+      ["GET", "api", "hello", name] -> Http.text 200 (Api.greeting name);
+      _ -> Http.notFound
+    ];
+
+  main world::World = Console.print "listening" world wait Http.serve 18798 (Http.pureHandler answer)
+]

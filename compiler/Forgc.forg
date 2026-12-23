@@ -10,6 +10,8 @@ Forgc = module where [
   import CoreText;
   import Strictness;
   import WasmCodegen;
+  import WasmDom;
+  import WasmHost;
   import CilCodegen;
   import DotNet;
   import Metadata;
@@ -23,27 +25,31 @@ Forgc = module where [
   import Query;
   import Lsp;
   import Repl;
+  import Skeletons;
   import Stdio;
+  import Host;
   import Diagnostics exposing [ Diagnostic ];
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, port::Int, forgLib::Maybe<String>;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, port = 8080, forgLib = Nothing } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
       ["-I", dir, ...rest] -> optionsFrom rest { o | libraries = o.libraries ++ [dir] };
       ["-o", dir, ...rest] -> optionsFrom rest { o | outDir = dir };
       ["--runtime", file, ...rest] -> optionsFrom rest { o | runtime = file };
+      ["--lib", dir, ...rest] -> optionsFrom rest { o | forgLib = Just dir };
       ["--dotnet", dir, ...rest] -> optionsFrom rest { o | dotnet = dir };
       ["--target", t, ...rest] -> optionsFrom rest { o | target = if t == "wasm" then "wasi" else t };
       ["--grammar", file, ...rest] -> optionsFrom rest { o | grammar = Just file };
       ["--load", file, ...rest] -> optionsFrom rest { o | loadFile = Just file };
       ["--host", h, ...rest] -> optionsFrom rest { o | host = Just h };
+      ["--port", p, ...rest] -> optionsFrom rest { o | port = Util.withDefault o.port (String.toInt p) };
       [a, ...rest] ->
         if String.startsWith "--" a then optionsFrom rest { o | flags = o.flags ++ [a] }
         else if o.command == "" then optionsFrom rest { o | command = a }
@@ -53,9 +59,9 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new [<skeleton>] <name>           make a folder with a new project; the skeletons are\n                                          console (the default), server, browser and library\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|browser] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, for WebAssembly with --target wasm,\n                                          or for a web page with --target browser;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n  forgc run [<file.forg>] [--target wasm|browser] [--host node] [--port <port>] [<argument>...]\n                                          build a program and run it; a page is served on localhost (.NET only)\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module\n\n  --lib <folder>                          where `forgLib` in a project file points; the folder `lib` next to\n                                          the runtime if it is left out";
 
-  private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def"];
+  private projectCommands = ["check", "build", "run", "expand", "types", "core", "resolve", "type", "def"];
 
   private queries = ["type", "def"];
 
@@ -68,7 +74,7 @@ Forgc = module where [
     else startAt o world;
 
   private startAt o::Options world::World =
-    if o.command == "new" && o.file != "" then newProject o.file world
+    if o.command == "new" && o.file != "" then newProject o world
     else if o.command == "parse" && o.file != "" then
       readFirst [o.file] (found ->
         match found [
@@ -122,7 +128,7 @@ Forgc = module where [
         Err message -> w -> Console.printError message w wait Process.exit 1
       ]) world;
 
-  private evalOptions o::Options = { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing };
+  private evalOptions o::Options = { o | target = if o.target == "" then "dotnet" else o.target, workspace = workspaceOf o.libraries Nothing };
 
   Base = type baseFile::String, baseText::String;
 
@@ -229,7 +235,7 @@ Forgc = module where [
     else File.readText Packages.projectFile (r ->
       match r [
         Err _ -> Lsp.serve (servicesFor plain);
-        Ok text -> Packages.open preludeModules Nothing text (result ->
+        Ok text -> Packages.open preludeModules (forgLibOf o) Nothing text (result ->
           match result [
             Err _ -> w -> Console.printError "forgc: {Packages.projectFile} has errors, so the language server reads files without it." w wait Lsp.serve (servicesFor plain);
             Ok project -> Lsp.serve (servicesFor { plain |
@@ -311,7 +317,7 @@ Forgc = module where [
     ];
 
   private openProject o::Options text::String world::World =
-    Packages.open preludeModules (if o.target == "" then Nothing else Just o.target) text (result ->
+    Packages.open preludeModules (forgLibOf o) (if o.target == "" then Nothing else Just o.target) text (result ->
       match result [
         Err f -> report o f.failedSources f.problems;
         Ok project -> grammarFrom o.grammar (grammar -> runTargets o (withGrammar grammar project))
@@ -325,24 +331,40 @@ Forgc = module where [
 
   private runTargets o::Options project::Packages.Opened =
     let settings = project.settings in
-    let all = settings.targets in
-    let targets = if o.command == "check" || o.command == "build" then all else Util.concatMap Util.maybeToList [List.head all] in
-    let isWhole = o.file == "" && Util.isJust settings.main == False in
+    let isWhole = o.file == "" && isLibrary settings in
     if isWhole && o.command != "check" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
     else
       let ready = { o |
-        file = if o.file != "" then o.file else Util.withDefault Packages.projectFile settings.main,
         library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
         subject = if isWhole then settings.projectName else "",
         sources = project.sources,
+        workspace = ({ packages = project.packages, shared = o.libraries, testFiles = [], codeFolder = "" } :: Modules.Workspace) } in
+      let targets = targetsFor o settings.targets in
+      let forTarget = t -> { ready |
+        target = t,
+        file = if o.file != "" then o.file else Util.withDefault Packages.projectFile (Packages.mainOf settings t),
+        scope = if List.length targets > 1 then " for {t}" else "",
+        outDir = o.outDir ++ "/" ++ t,
         workspace = ({
           packages = project.packages, shared = o.libraries,
-          testFiles = if runsTestFolders o then settings.testFiles else [], codeFolder = Packages.codeFolder settings
+          testFiles = if runsTestFolders o then settings.testFiles else [],
+          codeFolder = Packages.codeFolderOf settings (Packages.mainOf settings t)
         } :: Modules.Workspace) } in
-      inOrder (List.map (t -> runCommand { ready |
-        target = t, scope = if List.length targets > 1 then " for {t}" else "", outDir = o.outDir ++ "/" ++ t }) targets);
+      inOrder (List.map (t -> runCommand { (forTarget t) | command = "build" }) (pagesBeforeRun o settings)
+        ++ List.map (t -> runCommand (forTarget t)) targets);
 
-  private runsTestFolders o::Options = o.file == "" && (o.command == "check" || o.command == "build");
+  private isLibrary settings::Packages.Settings = match settings.kind [ Packages.Library -> True; _ -> False ];
+
+  private targetsFor o::Options all::List<String> =
+    if o.command == "check" || o.command == "build" then all
+    else if o.command == "run" && List.length all > 1 then Util.concatMap Util.maybeToList [List.head (List.filter (t -> t != "browser") all)]
+    else Util.concatMap Util.maybeToList [List.head all];
+
+  private pagesBeforeRun o::Options settings::Packages.Settings =
+    if o.command == "run" && o.file == "" && settings.mains != [] && List.length settings.targets > 1 && Util.contains "browser" settings.targets then ["browser"]
+    else [];
+
+  private runsTestFolders o::Options = o.file == "" && Util.contains o.command ["check", "build", "run"];
 
   private inOrder effects =
     match effects [
@@ -381,24 +403,44 @@ Forgc = module where [
       match o.command [
         "core" -> coreOf o u loaded;
         "build" -> buildOf o u loaded;
+        "run" -> runOf o u loaded;
         "check" -> checkOf o u loaded;
         "type" -> typeAtPlace o u loaded;
         _ -> typesOf o u loaded
       ])) world;
 
-  private newProject name::String world::World =
+  private newProject o::Options =
+    match o.moreFiles [
+      [] -> newFrom Skeletons.standard o.file;
+      [name, ..._] -> match Skeletons.named o.file [
+        Just skeleton -> newFrom skeleton name;
+        Nothing -> stop "I do not know the skeleton {o.file}. The skeletons are:\n\n{skeletonList}"
+      ]
+    ];
+
+  private forgLibOf o::Options =
+    Util.withDefault (String.join "/" (Util.dropLast (String.split "/" o.runtime) ++ ["lib"])) o.forgLib;
+
+  private skeletonList = String.join "\n" (List.map (s::Skeletons.Skeleton -> "  {s.name}{Util.spaces (10 - String.length s.name)}{s.summary}") Skeletons.all);
+
+  private newFrom skeleton::Skeletons.Skeleton name::String world::World =
     let folder = Util.withDefault "" (Util.last (String.split "/" name)) in
     if isProjectName name == False then stop "{name} cannot be the name of a project. Use letters, digits and `-`, like `my-app` or `me/my-app`." world
     else File.readText (folder ++ "/" ++ Packages.projectFile) (existing ->
       match existing [
         Ok _ -> stop "There is already a project in the folder {folder}.";
-        Err _ -> w -> File.createFolder (folder ++ "/src") w
-          wait File.createFolder (folder ++ "/tests")
-          wait File.writeText (folder ++ "/" ++ Packages.projectFile) "Project = module where [\n  name    = \"{name}\";\n  version = \"0.1.0\";\n  kind    = App;\n  targets = [DotNet];\n  main    = \"src/Main.forg\";\n  tests   = [\"tests\"]\n]\n"
-          wait File.writeText (folder ++ "/src/Main.forg") "Main = module where [\n  greeting name::String = \"Hello, \{name}!\";\n\n  main world::World = Console.print (greeting \"world\") world\n]\n"
-          wait File.writeText (folder ++ "/tests/MainTests.forg") "MainTests = module where [\n  import Main;\n\n  test \"greets by name\" = Main.greeting \"Ada\" == \"Hello, Ada!\"\n]\n"
-          wait Console.print "Made {folder}. Check it with `forgc check` in that folder."
+        Err _ -> writeAll folder (skeleton.files name) wait Console.print "Made {folder}. {skeleton.next}"
       ]) world;
+
+  private writeAll folder::String files::List<Skeletons.File> world::World =
+    match files [
+      [] -> world;
+      [f, ...rest] ->
+        let path = folder ++ "/" ++ f.path in
+        File.createFolder (String.join "/" (Util.dropLast (String.split "/" path))) world
+          wait File.writeText path f.text
+          wait writeAll folder rest
+    ];
 
   private isProjectName name::String =
     let parts = String.split "/" name in
@@ -413,7 +455,7 @@ Forgc = module where [
   private programOf loaded::Modules.Loaded = loaded.program;
 
   private importedNamespaces program::Ast.Module =
-    Util.distinct (Util.concatMap (d -> match d [ Ast.DImport i -> [i.namespace]; _ -> [] ]) program.decls);
+    Util.distinct (Util.concatMap (d -> match d [ Ast.DImport i -> if i.kind == "dotnet" then [i.namespace] else []; _ -> [] ]) program.decls);
 
   private extend o::Options =
     Modules.Extend (grammars loaded k -> withUniverse o loaded (u -> k (Extend.extension o.target u grammars loaded)));
@@ -436,7 +478,7 @@ Forgc = module where [
 
   private importedTypes program::Ast.Module =
     Util.concatMap (d -> match d [
-      Ast.DImport i -> List.map (e::Ast.Entry -> Util.pair i.namespace (String.slice 0 (Util.indexOf 46 e.entryName.text) e.entryName.text)) i.entries;
+      Ast.DImport i -> if i.kind != "dotnet" then [] else List.map (e::Ast.Entry -> Util.pair i.namespace (String.slice 0 (Util.indexOf 46 e.entryName.text) e.entryName.text)) i.entries;
       _ -> []
     ]) program.decls;
 
@@ -546,7 +588,7 @@ Forgc = module where [
     ];
 
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
-    if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w wait Process.exit 1
+    if o.target != "wasi" && o.target != "dotnet" && o.target != "browser" then w -> Console.printError "forgc: only .NET, `--target wasm` and `--target browser` can be built so far." w wait Process.exit 1
     else match compileProgram o u loaded [
       Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w wait emitProgram o loaded (withoutTestModules o.workspace.testFiles program) frameworks;
       Failed ds -> report o loaded.sources ds
@@ -562,8 +604,29 @@ Forgc = module where [
       report o loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
         "This module has no `main` definition, so there is nothing to run." []
         (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
-    else if o.target == "wasi" then emitWasm o loaded program
+    else w -> emitFor o loaded program frameworks w wait (if o.command == "run" then launch o program else (x -> x));
+
+  private emitFor o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
+    if o.target == "wasi" then emitWasm o loaded program
+    else if o.target == "browser" then emitPage o loaded program
     else emitDotnet o program frameworks;
+
+  private built o::Options file::String = if o.command == "run" then (w -> w) else Console.print "Built {file}";
+
+  private runOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
+    if Host.available == False then stop "`forgc run` only runs on .NET for now. Build with `forgc build`, and run the result."
+    else Host.tempFolder (temp -> buildOf { o | outDir = temp ++ "forgc-run/" ++ runName o } u loaded);
+
+  private runName o::Options =
+    String.replace ".forg" "" (Util.withDefault "program" (Util.last (String.split "/" o.file))) ++ "-" ++ o.target;
+
+  private launch o::Options program::Core.Program =
+    let base = o.outDir ++ "/" ++ program.programName in
+    if o.target == "browser" then Host.serve o.outDir o.port
+    else if o.target == "wasi" then
+      (if o.host == Just "node" then Host.run "node" (["--no-warnings", base ++ ".mjs"] ++ o.moreFiles) Process.exit
+      else Host.run "wasmtime" (["run", "-W", "gc=y,function-references=y,tail-call=y", "--dir", ".", base ++ ".wasm"] ++ o.moreFiles) Process.exit)
+    else Host.run "dotnet" ([base ++ ".dll"] ++ o.moreFiles) Process.exit;
 
   private emitDotnet o::Options program::Core.Program frameworks::List<String> =
     File.readBytes o.runtime (r ->
@@ -573,21 +636,38 @@ Forgc = module where [
           File.createFolder o.outDir wait File.writeBytes dll (CilCodegen.compile program)
             wait File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") (CilCodegen.runtimeConfig frameworks)
             wait File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
-            wait Console.print "Built {dll}";
+            wait built o dll;
         Err _ -> w -> Console.printError "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`." w wait Process.exit 1
       ]);
 
   private emitWasm o::Options loaded::Modules.Loaded program::Core.Program =
-        match WasmCodegen.compileWith (Util.contains "--dump-graph" o.flags) program [
-          WasmCodegen.Compiled bytes ->
+        let onNode = o.host == Just "node" in
+        let dumpGraph = Util.contains "--dump-graph" o.flags in
+        match (if onNode then WasmCodegen.compileNode dumpGraph program else WasmCodegen.compileWith dumpGraph program) [
+          WasmCodegen.Compiled bytes specs ->
             let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+            let wasmFile = program.programName ++ ".wasm" in
             File.createFolder o.outDir wait File.writeBytes wasm bytes
-              wait File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (WasmCodegen.nodeRunner (program.programName ++ ".wasm"))
-              wait Console.print "Built {wasm}";
+              wait File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (if onNode then WasmHost.nodeRunner wasmFile specs else WasmCodegen.nodeRunner wasmFile)
+              wait built o wasm;
           WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
-            (Just "Build it for .NET instead (without `--target wasm`).")]
+            (Just (if String.contains "--host node" message then "Add `--host node` to the command, so the program runs on Node." else "Build it for .NET instead (without `--target wasm`)."))]
         ];
+
+  private emitPage o::Options loaded::Modules.Loaded program::Core.Program =
+    match WasmCodegen.compilePage (Util.contains "--dump-graph" o.flags) program [
+      WasmCodegen.Compiled bytes specs ->
+        let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+        let script = program.programName ++ ".mjs" in
+        File.createFolder o.outDir wait File.writeBytes wasm bytes
+          wait File.writeText (o.outDir ++ "/" ++ script) (WasmDom.pageRunner (program.programName ++ ".wasm") specs)
+          wait File.writeText (o.outDir ++ "/index.html") (WasmDom.indexPage program.programName script)
+          wait built o wasm;
+      WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+        "This program uses something a page does not support:" [Diagnostics.Text message]
+        (Just "Build it for .NET instead (without `--target browser`).")]
+    ];
 
   private placeOf o::Options = Util.withDefault (Query.location o.file 1 1) o.queryAt;
 
