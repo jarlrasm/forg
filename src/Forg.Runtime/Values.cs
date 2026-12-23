@@ -45,45 +45,54 @@ public class Thunk
     private const int MostWaiting = 100_000;
     private const int MostStops = 4;
 
-    [ThreadStatic] private static int _depth;
-    [ThreadStatic] private static long _effects;
-    [ThreadStatic] private static long _effectsAtAttempt;
-    [ThreadStatic] private static bool _restartsOff;
+    private sealed class Forcing
+    {
+        public readonly int Thread = Environment.CurrentManagedThreadId;
+        public int Depth;
+        public long Effects;
+        public long EffectsAtAttempt;
+        public bool RestartsOff;
+    }
 
-    public static void NoteEffect() => _effects++;
+    [ThreadStatic] private static Forcing? _forcing;
+
+    private static Forcing OnThisThread => _forcing ??= new Forcing();
+
+    public static void NoteEffect() => OnThisThread.Effects++;
 
     private object Eval()
     {
         if (Volatile.Read(ref _state) == Done) return _codeOrValue!;
-        return _depth == 0 || _depth == CatchDepth ? Catching() : Run();
+        var forcing = OnThisThread;
+        return forcing.Depth == 0 || forcing.Depth == CatchDepth ? Catching(forcing) : Run(forcing);
     }
 
-    private object Catching()
+    private object Catching(Forcing forcing)
     {
-        var outer = _effectsAtAttempt;
+        var outer = forcing.EffectsAtAttempt;
         try
         {
-            return Restarting();
+            return Restarting(forcing);
         }
         finally
         {
-            _effectsAtAttempt = outer;
+            forcing.EffectsAtAttempt = outer;
         }
     }
 
-    private object Restarting()
+    private object Restarting(Forcing forcing)
     {
         Stack<(Thunk Thunk, int Stops)>? waiting = null;
         var target = this;
         var stops = 0;
         while (true)
         {
-            _effectsAtAttempt = _effects;
+            forcing.EffectsAtAttempt = forcing.Effects;
             Thunk deeper;
             object value;
             try
             {
-                value = target.Run();
+                value = target.Run(forcing);
             }
             catch (DeepForce deep)
             {
@@ -96,10 +105,10 @@ public class Thunk
             continue;
 
             stopped:
-            if (ReferenceEquals(deeper, target) && _depth > 0) throw new DeepForce(deeper);
+            if (ReferenceEquals(deeper, target) && forcing.Depth > 0) throw new DeepForce(deeper);
             if (ReferenceEquals(deeper, target) || ++stops > MostStops)
             {
-                value = target.RunWithoutRestarts();
+                value = target.RunWithoutRestarts(forcing);
                 if (waiting is null || waiting.Count == 0) return value;
                 (target, stops) = waiting.Pop();
                 continue;
@@ -114,31 +123,31 @@ public class Thunk
         }
     }
 
-    private object RunWithoutRestarts()
+    private object RunWithoutRestarts(Forcing forcing)
     {
-        var before = _restartsOff;
-        _restartsOff = true;
+        var before = forcing.RestartsOff;
+        forcing.RestartsOff = true;
         try
         {
-            return Run();
+            return Run(forcing);
         }
         finally
         {
-            _restartsOff = before;
+            forcing.RestartsOff = before;
         }
     }
 
-    private static bool TooDeep() =>
-        !_restartsOff
-        && (_depth >= DeepLimit || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
-        && _effects == _effectsAtAttempt;
+    private static bool TooDeep(Forcing forcing) =>
+        !forcing.RestartsOff
+        && (forcing.Depth >= DeepLimit || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        && forcing.Effects == forcing.EffectsAtAttempt;
 
-    private object Run()
+    private object Run(Forcing forcing)
     {
         if (Volatile.Read(ref _state) == Done) return _codeOrValue!;
         Budget.Tick?.Invoke();
-        if (TooDeep()) throw new DeepForce(this);
-        var me = Environment.CurrentManagedThreadId;
+        if (TooDeep(forcing)) throw new DeepForce(this);
+        var me = forcing.Thread;
         while (true)
         {
             var seen = Interlocked.CompareExchange(ref _state, me, Pending);
@@ -151,7 +160,7 @@ public class Thunk
         }
 
         var code = (Func<Thunk, object>)_codeOrValue!;
-        _depth++;
+        forcing.Depth++;
         var finished = false;
         try
         {
@@ -164,7 +173,7 @@ public class Thunk
         }
         finally
         {
-            _depth--;
+            forcing.Depth--;
             if (!finished) Volatile.Write(ref _state, Pending);
         }
     }

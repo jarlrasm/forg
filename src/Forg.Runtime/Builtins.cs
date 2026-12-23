@@ -201,22 +201,17 @@ public static class Builtins
             var o => throw new ForgRuntimeException($"Internal error: cannot negate {o.GetType().Name}")
         }),
 
-        ["List.length"] = Fn.Of(xs => Prims.IntOf(Data.Enumerate(xs).Count())),
+        ["List.length"] = Fn.Of(Length),
         ["List.head"] = Fn.Of(xs => F(xs) is Data { Tag: 1 } d ? Data.Just(d[0]) : Data.Nothing),
         ["List.map"] = Fn.Of((f, xs) => Map(f, xs)),
         ["List.filter"] = Fn.Of((p, xs) => Filter(p, xs)),
-        ["List.foldl"] = Fn.Of((f, acc, xs) =>
-        {
-            var a = acc;
-            foreach (var x in Data.Enumerate(xs)) a = F(Fn.Call(Fn.Call(f, x), a));
-            return a;
-        }),
+        ["List.foldl"] = Fn.Of(FoldLeft),
         ["List.range"] = Fn.Of((from, to) => Range(Int(from), Int(to))),
         ["List.repeat"] = Fn.Of((n, x) => Data.FromEnumerable(Enumerable.Repeat(x, (int)Int(n)))),
         ["List.reverse"] = Fn.Of(Data.Reversed),
         ["List.take"] = Fn.Of((n, xs) => Take(Int(n), xs)),
         ["List.cons"] = Fn.Of((x, xs) => Data.Cons(x, xs)),
-        ["List.sum"] = Fn.Of(xs => Data.Enumerate(xs).Aggregate(Prims.IntOf(0), Prims.Add)),
+        ["List.sum"] = Fn.Of(Sum),
         ["List.scan"] = Fn.Of((f, acc, xs) => Scan(f, acc, xs)),
     };
 
@@ -460,6 +455,47 @@ public static class Builtins
     {
         var i = Int(c);
         return i >= 0 && i < 128 && test((char)(int)i);
+    }
+
+    private static object FoldLeft(object f, object acc, object xs)
+    {
+        var d = (Data)F(xs);
+        while (d.Tag == 1)
+        {
+            Budget.Tick?.Invoke();
+            acc = F(Fn.Call2(f, d[0], acc));
+            d = (Data)F(d[1]);
+        }
+
+        return acc;
+    }
+
+    private static object Length(object xs)
+    {
+        var count = 0;
+        var d = (Data)F(xs);
+        while (d.Tag == 1)
+        {
+            Budget.Tick?.Invoke();
+            count++;
+            d = (Data)F(d[1]);
+        }
+
+        return Prims.IntOf(count);
+    }
+
+    private static object Sum(object xs)
+    {
+        var sum = Prims.IntOf(0);
+        var d = (Data)F(xs);
+        while (d.Tag == 1)
+        {
+            Budget.Tick?.Invoke();
+            sum = Prims.Add(sum, d[0]);
+            d = (Data)F(d[1]);
+        }
+
+        return sum;
     }
 
     private static object Map(object f, object xs)
