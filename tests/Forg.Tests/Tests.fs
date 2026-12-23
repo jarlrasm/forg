@@ -45,6 +45,15 @@ let private workDir (name: string) =
     Directory.CreateDirectory d |> ignore
     d
 
+let rec private copyFolder (source: string) (target: string) =
+    Directory.CreateDirectory target |> ignore
+
+    for file in Directory.GetFiles source do
+        File.Copy(file, Path.Combine(target, Path.GetFileName file))
+
+    for folder in Directory.GetDirectories source do
+        copyFolder folder (Path.Combine(target, Path.GetFileName folder))
+
 let private relative (path: string) = Path.GetRelativePath(repoRoot, path).Replace('\\', '/')
 
 let private build (name: string) =
@@ -1857,6 +1866,8 @@ type Projects() =
         Assert.True((code = 0), err)
         output
 
+    static let forgLib = [ "--lib"; Path.Combine(repoRoot, "lib") ]
+
     static member Errors =
         Directory.GetDirectories(Path.Combine(folder, "errors")) |> Array.sort |> Array.map (fun d -> [| box (Path.GetFileName d) |])
 
@@ -1903,23 +1914,88 @@ type Projects() =
         | None -> ()
 
     [<Theory>]
-    [<InlineData("dotnet")>]
-    [<InlineData("wasmtime")>]
-    member _.``a new project checks without errors``(host: string) =
+    [<InlineData("dotnet", "console", "No errors in src/Main.forg for dotnet. 1 test passed.")>]
+    [<InlineData("wasmtime", "console", "No errors in src/Main.forg for wasi. 1 test passed.")>]
+    [<InlineData("dotnet", "server", "No errors in src/Main.forg.")>]
+    [<InlineData("dotnet", "browser", "No errors in src/Main.forg. 2 tests passed.")>]
+    [<InlineData("wasmtime", "browser", "No errors in src/Main.forg. 2 tests passed.")>]
+    [<InlineData("dotnet", "library", "No errors in me/hello for dotnet. 1 test passed.")>]
+    [<InlineData("wasmtime", "library", "No errors in me/hello for browser. 1 test passed.")>]
+    member _.``a new project from a skeleton checks without errors``(host: string, skeleton: string, expected: string) =
         // arrange
-        let out = workDir ("project-new-" + host)
+        let out = workDir ("project-new-" + skeleton + "-" + host)
 
-        match forgcIn host out [ "new"; "me/hello" ] with
+        match forgcIn host out [ "new"; skeleton; "me/hello" ] with
         | None -> ()
         | Some(_, newErr, newCode, _) ->
             Assert.True((newCode = 0), newErr)
 
             // act
-            let output, err, code, _ = (forgcIn host (Path.Combine(out, "hello")) [ "check" ]).Value
+            let output, err, code, _ = (forgcIn host (Path.Combine(out, "hello")) ("check" :: forgLib)).Value
 
             // assert
             Assert.True((code = 0), err)
-            Assert.Contains("No errors in src/Main.forg. 1 test passed.", output)
+            Assert.Contains(expected, normalize output)
+
+    [<Fact>]
+    member _.``new without a skeleton makes a console program that runs``() =
+        // arrange
+        let out = workDir "project-new-default"
+        succeeds out [ "new"; "me/hello" ] |> ignore
+        let project = Path.Combine(out, "hello")
+        succeeds project [ "build"; "--target"; "dotnet"; "--runtime"; runtimeDll ] |> ignore
+
+        // act
+        let output, err, code, _ = runIn project "dotnet" [ Path.Combine(project, "out", "dotnet", "Main.dll") ] ""
+
+        // assert
+        Assert.True((code = 0), err)
+        Assert.Equal("Hello, world!\n", normalize output)
+
+    [<Fact>]
+    member _.``the server skeleton builds with the libraries next to the runtime``() =
+        // arrange
+        let out = workDir "project-new-server-build"
+        let runtime = Path.Combine(out, "forgc", "Forg.Runtime.dll")
+        Directory.CreateDirectory(Path.GetDirectoryName runtime) |> ignore
+        File.Copy(runtimeDll, runtime)
+        copyFolder (Path.Combine(repoRoot, "lib")) (Path.Combine(out, "forgc", "lib"))
+        succeeds out [ "new"; "server"; "me/web" ] |> ignore
+
+        // act
+        let _, err, code, _ = onDotnet (Path.Combine(out, "web")) [ "build"; "--runtime"; runtime ]
+
+        // assert
+        Assert.True((code = 0), err)
+        Assert.True(File.Exists(Path.Combine(out, "web", "out", "dotnet", "Main.dll")))
+
+    [<Fact>]
+    member _.``forgLib without the libraries names the folder it looked in``() =
+        // arrange
+        let out = workDir "project-new-server-nolib"
+        succeeds out [ "new"; "server"; "me/web" ] |> ignore
+
+        // act
+        let _, err, code, _ = onDotnet (Path.Combine(out, "web")) [ "check"; "--lib"; "/nowhere/lib" ]
+
+        // assert
+        Assert.Equal(1, code)
+        Assert.Contains("PACKAGE NOT FOUND", err)
+        Assert.Contains("/nowhere/lib", err)
+
+    [<Fact>]
+    member _.``new with an unknown skeleton lists the skeletons and writes nothing``() =
+        // arrange
+        let out = workDir "project-new-unknown"
+
+        // act
+        let _, err, code, _ = onDotnet out [ "new"; "game"; "me/hello" ]
+
+        // assert
+        Assert.Equal(1, code)
+        Assert.Contains("I do not know the skeleton game", err)
+        Assert.Contains("library", err)
+        Assert.False(Directory.Exists(Path.Combine(out, "hello")))
 
     [<Theory>]
     [<InlineData("me/hello")>]
