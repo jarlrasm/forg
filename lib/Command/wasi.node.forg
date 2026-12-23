@@ -1,0 +1,31 @@
+Command = module where [
+  import js "node:child_process" as ChildProcess where [
+    ChildProcess.spawn :: String -> List<String> -> SpawnOptions -> Child
+  ];
+  import js "node:events" as Events where [
+    Events.once :: Child -> String -> ExitArguments
+  ];
+  import js "globalThis" as Global where [
+    pure Global.get_Object :: ObjectClass;
+    pure ObjectClass.fromEntries :: ObjectClass -> List<List<String>> -> SpawnOptions;
+    pure ExitArguments.at :: ExitArguments -> Int -> Maybe<Int>
+  ];
+
+  run program::String args::List<String> k world::World =
+    ChildProcess.spawn program args inherited (started ->
+      match started [
+        Ok child -> Events.once child "exit" (exited -> k (exitCode program exited));
+        Err message -> k (Err message)
+      ]) world;
+
+  private inherited = ObjectClass.fromEntries Global.get_Object [["stdio", "inherit"]];
+
+  private exitCode program::String exited::Result<ExitArguments, String> =
+    match exited [
+      Ok arguments -> match ExitArguments.at arguments 0 [
+        Just code -> Ok code;
+        Nothing -> Err "{program} was stopped by a signal."
+      ];
+      Err message -> Err message
+    ]
+]

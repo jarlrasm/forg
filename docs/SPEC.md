@@ -1378,6 +1378,10 @@ Project = module where [
     names are then written `Main.greeting`.
   - `build` leaves the code of the test modules out of the program.
   - Only the test folders of the project being compiled are used. Those of its packages are not.
+- `testsFor = [on DotNet "tests/server", on Browser "tests/page"]` names test folders for one target only, with the
+  same rules as `tests`. With `mains`, a test of the server can use `Http` and a test of the page `Dom`, which only
+  exist on their own targets, while `tests` holds the tests every target runs, such as those of a shared module. A
+  target in `testsFor` that is not in `targets` is `TESTS NOT USED`.
 
 **How `forgc` uses it:**
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
@@ -1505,6 +1509,7 @@ forg why <package>                why the package is included, and whether it is
 | `console` (the default) | `DotNet`, `Wasi` | `main` prints a greeting, and a test of the greeting |
 | `server` | `DotNet` | `deps = [forgLib]`, a router for `Http.serve`, and tests through `Http.simulate` |
 | `browser` | `Browser` | a counter with `Dom.app`, and tests of `update` and of clicks through `simulate` |
+| `web` | `DotNet`, `Browser` | `mains` with a server and its page and a shared `Api` module; the server serves `out/browser` with `Http.Static` and a count through `HttpJson`, the page loads and changes it through `HttpClientJson`; tests for both in `testsFor` |
 | `library` | `DotNet`, `Wasi`, `Browser` | `kind = Library` with one module, named after the project (`me/my-lib` gives `MyLib`) |
 
 - Every skeleton has `tests = ["tests"]` (§13.1), and its tests are in a test module: `tests/MainTests.forg`, or
@@ -1513,8 +1518,9 @@ forg why <package>                why the package is included, and whether it is
   `forgc` only sees the folders it is given.
 - `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
   nothing is written.
-- A server and a page in one project is not a skeleton yet: `Http` has no binary bodies or static files to send the
-  page with. `lib/HttpClient` lets the page call the server, and `mains` gives the project a program per target.
+- In `web`, `Server.api` takes the handler for the other paths, so its tests pass one that answers 404, and
+  `main` passes `Static.files "out/browser"`. The page takes the `HttpClient.Client` the same way. A page gets no
+  first message, so `main` loads the count before it starts `Dom.appWith`.
 
 ---
 
@@ -2694,7 +2700,8 @@ JavaScript calls.
 - `forgc build <file> --target llvm --runtime <forg_runtime.c>` writes `<Module>.ll` (textual LLVM IR) and the runtime
   `forg_runtime.c` to the out folder, and links them with clang into the program `<Module>`:
   `clang -O2 <Module>.ll forg_runtime.c -lgc -lgmp -lm -lpthread`. It tries `clang`, then `clang-21` down to `clang-18`.
-  `--emit-ll` stops before linking, and forgc on wasm, which cannot start clang, prints the command instead. Without
+  `--emit-ll` stops before linking. forgc on wasmtime cannot start clang, so it prints the command instead; forgc built
+  with `--target wasm --host node` starts it through `node:child_process` and links. Without
   clang the message says what to install: clang, libgc and libgmp (on Ubuntu `clang-21 libgc-dev libgmp-dev`).
 - **Code generator** (`compiler/LlvmCodegen.forg`): it reads the same `Core.Program` as the wasm backend and follows its
   structure: a worklist of lambdas, thunks, direct functions and curried steps, closure conversion with
@@ -2721,6 +2728,13 @@ JavaScript calls.
   objects.
 - **`Process.run`** (dotnet and llvm, §9.1) starts a program. forgc uses it for clang through `compiler/Spawn`, and
   programs use it through `lib/Command`.
+- **Starting programs on Node:** `compiler/Spawn` and `lib/Command` have a `wasi.node.forg` that uses `import js`:
+  `child_process.spawn` with `stdio: "inherit"`, so the child writes straight to the same stdout and stderr, and then
+  `events.once(child, "exit")` for the exit code. A program that cannot start gives `Err` with Node's message (`spawn x
+  ENOENT`), and one stopped by a signal gives `Err` too. forgc on Node only reaches files below the folder it runs in
+  (the `.mjs` opens `.`), like forgc on wasmtime with `--dir .`.
+- **Tests:** `ForgcProcessesOnNode` runs `tests/programs/command.forg` on Node, and builds forgc for Node, which then
+  builds and links `tests/programs/barrier.forg` with clang.
 - **Tests:** `ForgcPrograms` runs every golden program natively too (a `<name>.llvm.out` replaces `<name>.out`).
   `GraphParity` compares the order of the effects with .NET, and `Bootstrap` checks that the native forgc gives the
   same `Forgc.ll` as forgc on .NET. They are skipped when clang is not installed.

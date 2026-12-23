@@ -75,7 +75,7 @@ lib/
 | Library | dotnet | wasi (wasmtime) | wasi (node) | browser | llvm | Status |
 |---|---|---|---|---|---|---|
 | `Combinators` | ✓ | ✓ | ✓ | ✓ | ✓ | works |
-| [`Command`](Command/README.md) | ✓ | – | planned | – | ✓ | works (`Process.run`) |
+| [`Command`](Command/README.md) | ✓ | – | ✓ `node:child_process` | – | ✓ | works |
 | [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | – | works |
 | [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
 | `HttpJson` | ✓ | – | ✓ | – | – | works (intersection of Http and Json) |

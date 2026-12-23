@@ -15,7 +15,7 @@ main world::World =
 |---|---|
 | `dotnet` | works (`Process.run`) |
 | `llvm` | works (`Process.run`, `posix_spawnp`) |
-| `wasi` on Node | planned: `node:child_process` through `import js`, once `forgc` can import JavaScript |
+| `wasi` on Node | works (`node:child_process` through `import js`, with `--host node`) |
 | `wasi` on wasmtime, `browser` | not possible: WASI and web pages cannot start processes |
 
 In `simulate`, `run` gives the event `RunProcess program args` and `Ok 0`.

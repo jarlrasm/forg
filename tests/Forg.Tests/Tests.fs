@@ -1519,6 +1519,53 @@ type ForgcServers() =
             Assert.True((runCode = 0), runErr)
             Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
 
+type ForgcProcessesOnNode(output: Xunit.Abstractions.ITestOutputHelper) =
+    [<Fact>]
+    member _.``lib/Command built by forgc runs programs on Node``() =
+        // arrange
+        let out = workDir "forgc-command-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/programs/command.forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let printed, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+
+            // assert
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText "tests/programs/command.out"), normalize printed)
+
+    [<Fact>]
+    member _.``forgc on Node links a native program with clang``() =
+        // arrange
+        let compiler = workDir "forgc-on-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; forgcSource; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; compiler ]).Value
+        Assert.True((code = 0), err)
+        let out = workDir "forgc-on-node-llvm"
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let root = Path.GetPathRoot repoRoot
+            let fromRoot (path: string) = Path.GetRelativePath(root, path)
+
+            let _, buildErr, buildCode, _ =
+                runIn root node [ "--no-warnings"; Path.Combine(compiler, "Forgc.mjs"); "build"; fromRoot (Path.Combine(dir "programs", "barrier.forg"))
+                                  "-I"; fromRoot (Path.Combine(repoRoot, "lib")); "-o"; fromRoot out; "--target"; "llvm"; "--runtime"; fromRoot llvmRuntime ] ""
+
+            // assert
+            Assert.True((buildCode = 0), buildErr)
+
+            match llvmProgram out with
+            | None -> output.WriteLine "clang is not installed; skipped."
+            | Some native ->
+                let printed, runErr, runCode, _ = runIn out native [] ""
+                Assert.True((runCode = 0), runErr)
+                Assert.Equal(normalize (File.ReadAllText "tests/programs/barrier.out"), normalize printed)
+
 let private echoServer (port: int) =
     let listener = new Net.HttpListener()
     listener.Prefixes.Add(sprintf "http://127.0.0.1:%d/" port)
@@ -2258,6 +2305,7 @@ type Projects() =
     [<InlineData("wasmtime", "browser", "No errors in src/Main.forg. 2 tests passed.")>]
     [<InlineData("dotnet", "library", "No errors in me/hello for dotnet. 1 test passed.")>]
     [<InlineData("wasmtime", "library", "No errors in me/hello for browser. 1 test passed.")>]
+    [<InlineData("dotnet", "web", "No errors in src/Page.forg for browser.")>]
     member _.``a new project from a skeleton checks without errors``(host: string, skeleton: string, expected: string) =
         // arrange
         let out = workDir ("project-new-" + skeleton + "-" + host)
@@ -2306,6 +2354,52 @@ type Projects() =
         // assert
         Assert.True((code = 0), err)
         Assert.True(File.Exists(Path.Combine(out, "web", "out", "dotnet", "Main.dll")))
+
+    [<Fact>]
+    member _.``the web skeleton serves its page and its api``() =
+        // arrange
+        let out = workDir "project-new-web-serve"
+        let runtime = Path.Combine(out, "forgc", "Forg.Runtime.dll")
+        Directory.CreateDirectory(Path.GetDirectoryName runtime) |> ignore
+        File.Copy(runtimeDll, runtime)
+        copyFolder (Path.Combine(repoRoot, "lib")) (Path.Combine(out, "forgc", "lib"))
+        succeeds out [ "new"; "web"; "me/web" ] |> ignore
+        let project = Path.Combine(out, "web")
+        let serverFile = Path.Combine(project, "src", "Server.forg")
+        File.WriteAllText(serverFile, File.ReadAllText(serverFile).Replace("8080", "18799"))
+        succeeds project [ "build"; "--runtime"; runtime ] |> ignore
+        let psi = limit (ProcessStartInfo("dotnet"))
+        psi.ArgumentList.Add(Path.Combine(project, "out", "dotnet", "Server.dll"))
+        psi.WorkingDirectory <- project
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        use server = Process.Start psi
+
+        try
+            use client = new System.Net.Http.HttpClient()
+            let url (path: string) = "http://localhost:18799" + path
+
+            let rec first attempts =
+                try
+                    client.GetAsync(url "/").Result
+                with _ when attempts > 0 ->
+                    Threading.Thread.Sleep 200
+                    first (attempts - 1)
+
+            // act
+            let page = first 50
+            let wasm = client.GetAsync(url "/Page.wasm").Result
+            let posted = client.PostAsync(url "/api/count", new System.Net.Http.StringContent("2")).Result.Content.ReadAsStringAsync().Result
+            let count = client.GetStringAsync(url "/api/count").Result
+
+            // assert
+            Assert.Equal(200, int page.StatusCode)
+            Assert.Contains("Page.mjs", page.Content.ReadAsStringAsync().Result)
+            Assert.Equal("application/wasm", string wasm.Content.Headers.ContentType)
+            Assert.Equal("2", posted)
+            Assert.Equal("2", count)
+        finally
+            server.Kill true
 
     [<Fact>]
     member _.``forgLib without the libraries names the folder it looked in``() =
