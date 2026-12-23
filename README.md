@@ -658,3 +658,7 @@ so that a program that loops while allocating fails its own test instead of fill
   `tests/Forg.Tests/Tests.fs`).
 
 A full test run can still use several GB, so avoid running more than one or two full runs on the same machine at once.
+
+## License
+
+forg is released under the MIT license; see [LICENSE](LICENSE).
