@@ -10,7 +10,7 @@ WasmRuntime = module where [
     (Util.sortBy (x::Util.Pair<String, Int> y::Util.Pair<String, Int> -> compare x.first y.first < 0) builtinArity)
     ++ List.map (n::String -> typedDecl ("action:" ++ n) ("action:" ++ n) tImpl) actionNames;
 
-  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute"];
+  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend"];
 
   action name::String = fnIndex ("action:" ++ name);
 
@@ -26,7 +26,7 @@ WasmRuntime = module where [
   inEof = 6; acc = 7; accLen = 8; accStarted = 9; lineOut = 10; inBlocking = 11;
   readyHead = 12; readyTail = 13; waitHead = 14; waitTail = 15; sleeps = 16; epoch = 17; loopActive = 18; awaiting = 19; callCount = 20;
   graphOn = 21; nodeCount = 22; graphNodes = 23; graphEdges = 24;
-  evalStack = 25; evalDepth = 26; trackEval = 27; stepBase = 28; mainBarrier = 29;
+  evalStack = 25; evalDepth = 26; trackEval = 27; stepBase = 28; mainBarrier = 29; jsPending = 30; mainReported = 31; currentNode = 32; hostDriven = 33;
 
   kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6; kCancel = 7; kTimeout = 8; kTimer = 9;
 
@@ -116,6 +116,7 @@ WasmRuntime = module where [
 
   pageArity = [
     Util.pair "Dom.app" 3,
+    Util.pair "Dom.appWith" 4,
     Util.pair "Dom.render" 1,
     Util.pair "Dom.query" 3,
     Util.pair "Node.setAttribute" 4,
@@ -149,25 +150,28 @@ WasmRuntime = module where [
     importDecl "fdPrestatGet" "wasi_snapshot_preview1" "fd_prestat_get" [I32, I32] [I32],
     importDecl "fdPrestatDirName" "wasi_snapshot_preview1" "fd_prestat_dir_name" [I32, I32, I32] [I32],
     importDecl "clockTimeGet" "wasi_snapshot_preview1" "clock_time_get" [I32, I64, I32] [I32],
-    pageDecl "pageQuery" "query" [I32, I32] [externref],
-    pageDecl "pageCreate" "create" [I32, I32] [externref],
-    pageDecl "pageText" "text" [I32, I32] [externref],
-    pageDecl "pageSetAttr" "setAttr" [externref, I32, I32, I32, I32] [],
-    pageDecl "pageRemoveAttr" "removeAttr" [externref, I32, I32] [],
-    pageDecl "pageSetText" "setText" [externref, I32, I32] [],
-    pageDecl "pageAppend" "append" [externref, externref] [],
-    pageDecl "pageReplace" "replace" [externref, externref] [],
-    pageDecl "pageRemove" "remove" [externref] [],
-    pageDecl "pageListen" "listen" [externref, I32, I32, externref] [],
-    pageDecl "pageUnlisten" "unlisten" [externref, I32, I32] [],
-    pageDecl "pageMount" "mount" [externref, externref] [],
-    pageDecl "pageStart" "start" [externref] [],
-    pageDecl "pagePending" "pending" [] [],
-    pageDecl "pagePlace" "place" [externref, externref, externref] [],
+    pageDecl "hostCall" "forg" "call" [I32, a, a] [a],
+    pageDecl "hostPanic" "forg" "panic" [a] [],
+    pageDecl "pageQuery" "dom" "query" [I32, I32] [externref],
+    pageDecl "pageCreate" "dom" "create" [I32, I32] [externref],
+    pageDecl "pageText" "dom" "text" [I32, I32] [externref],
+    pageDecl "pageSetAttr" "dom" "setAttr" [externref, I32, I32, I32, I32] [],
+    pageDecl "pageRemoveAttr" "dom" "removeAttr" [externref, I32, I32] [],
+    pageDecl "pageSetText" "dom" "setText" [externref, I32, I32] [],
+    pageDecl "pageAppend" "dom" "append" [externref, externref] [],
+    pageDecl "pageReplace" "dom" "replace" [externref, externref] [],
+    pageDecl "pageRemove" "dom" "remove" [externref] [],
+    pageDecl "pageListen" "dom" "listen" [externref, I32, I32, externref] [],
+    pageDecl "pageUnlisten" "dom" "unlisten" [externref, I32, I32] [],
+    pageDecl "pageMount" "dom" "mount" [externref, externref] [],
+    pageDecl "pageStart" "dom" "start" [externref] [],
+    pageDecl "pagePending" "dom" "pending" [] [],
+    pageDecl "pagePlace" "dom" "place" [externref, externref, externref] [],
     fnDecl "force" "force" [a] [a],
     fnDecl "thunkEval" "thunkEval" [a] [a],
     fnDecl "apply" "apply" [a, a] [a],
     fnDecl "panic" "panic" [str] [],
+    fnDecl "fatal" "fatal" [str] [],
     fnDecl "writeStr" "writeStr" [I32, str] [],
     fnDecl "concat2" "concat2" [str, str] [(refOf tStr)],
     fnDecl "strOf" "strOf" [a] [str],
@@ -326,6 +330,24 @@ WasmRuntime = module where [
     fnDecl "bitLen" "mag.bitLen" [mag] [I32],
     fnDecl "parseFloat" "float.parse" [mag, I32, I32] [F64],
     fnDecl "pageSetup" "pageSetup" [a] [],
+    fnDecl "startCall" "startCall" [a] [(refNull tNode)],
+    fnDecl "failNode" "failNode" [(refNull tNode), a] [],
+    fnDecl "jsScratch" "forg_scratch" [I32] [I32],
+    fnDecl "jsStrOut" "forg_str_out" [a] [I32],
+    fnDecl "jsStrIn" "forg_str_in" [I32] [a],
+    fnDecl "jsMkBool" "forg_mk_bool" [I32] [a],
+    fnDecl "jsTag" "forg_tag" [a] [I32],
+    fnDecl "jsField" "forg_field" [a, I32] [a],
+    fnDecl "jsSlot" "forg_slot" [a, I32] [a],
+    fnDecl "jsRun" "forg_run" [a] [a],
+    fnDecl "jsRunEff" "forg_run_eff" [a] [a],
+    typedDecl "captureCode" "captureCode" tCode,
+    typedDecl "worldIdCode" "worldIdCode" tCode,
+    fnDecl "jsState" "forg_state" [a] [I32],
+    fnDecl "jsFailure" "forg_failure" [a] [a],
+    fnDecl "jsRefGet" "forg_ref_get" [a] [a],
+    fnDecl "jsSettle" "forg_settle" [a, a, I32] [],
+    fnDecl "jsAbort" "forg_abort" [a] [I32],
     fnDecl "drive" "drive" [] [I64],
     fnDecl "wakeDue" "wakeDue" [] [],
     fnDecl "pageTick" "forg_tick" [] [I64],
@@ -340,6 +362,8 @@ WasmRuntime = module where [
     fnDecl "domFindAttr" "dom.findAttr" [a, a] [a],
     fnDecl "domRender" "dom.render" [(refOf tEnv), a] [],
     fnDecl "domKeyOf" "dom.keyOf" [a] [a],
+    fnDecl "domPush" "dom.push" [a, a] [],
+    typedDecl "domSendImpl" "dom.send" tImpl,
     fnDecl "domSameKey" "dom.sameKey" [a, a] [I32],
     typedDecl "domEventT" "dom.eventT" tThunkCode,
     fnDecl "domStep" "step" [externref] [],
@@ -509,6 +533,25 @@ WasmRuntime = module where [
   drive = fnIndex "drive";
   wakeDue = fnIndex "wakeDue";
   pageTick = fnIndex "pageTick";
+  startCall = fnIndex "startCall";
+  failNode = fnIndex "failNode";
+  hostCall = fnIndex "hostCall";
+  fatal = fnIndex "fatal";
+  captureCode = fnIndex "captureCode";
+  worldIdCode = fnIndex "worldIdCode";
+
+  scratch = WasmLib.memoryPages * 65536;
+
+  hostExports = [
+    Util.pair "forg_tick" pageTick, Util.pair "forg_scratch" (fnIndex "jsScratch"), Util.pair "forg_str_out" (fnIndex "jsStrOut"),
+    Util.pair "forg_str_in" (fnIndex "jsStrIn"), Util.pair "forg_int" intOf, Util.pair "forg_mk_int" mkInt, Util.pair "forg_float" floatOf,
+    Util.pair "forg_mk_float" mkFloat, Util.pair "forg_bool" isTrue, Util.pair "forg_mk_bool" (fnIndex "jsMkBool"), Util.pair "forg_tag" (fnIndex "jsTag"),
+    Util.pair "forg_field" (fnIndex "jsField"), Util.pair "forg_slot" (fnIndex "jsSlot"), Util.pair "forg_cons" cons, Util.pair "forg_nil" nil,
+    Util.pair "forg_just" just, Util.pair "forg_nothing" nothing, Util.pair "forg_ok" ok, Util.pair "forg_err" err, Util.pair "forg_apply" apply,
+    Util.pair "forg_force" force, Util.pair "forg_run" (fnIndex "jsRun"), Util.pair "forg_run_eff" (fnIndex "jsRunEff"),
+    Util.pair "forg_state" (fnIndex "jsState"), Util.pair "forg_failure" (fnIndex "jsFailure"), Util.pair "forg_ref_get" (fnIndex "jsRefGet"),
+    Util.pair "forg_settle" (fnIndex "jsSettle"), Util.pair "forg_abort" (fnIndex "jsAbort")
+  ];
   evalReset = fnIndex "evalReset";
   toBig = fnIndex "toBig";
   treeItems = fnIndex "treeItems";
@@ -592,7 +635,8 @@ WasmRuntime = module where [
     Util.pair "exit" "Process.exit", Util.pair "readText" "File.readText", Util.pair "readBytes" "File.readBytes",
     Util.pair "writeText" "File.writeText", Util.pair "refNew" "Ref.new", Util.pair "refRead" "Ref.read",
     Util.pair "refWrite" "Ref.write", Util.pair "refModify" "Ref.modify", Util.pair "lines" "Console.lines",
-    Util.pair "domApp" "Dom.app", Util.pair "domQuery" "Dom.query", Util.pair "nodeSetAttribute" "Node.setAttribute"
+    Util.pair "domApp" "Dom.app", Util.pair "domQuery" "Dom.query", Util.pair "nodeSetAttribute" "Node.setAttribute",
+    Util.pair "domAppWith" "Dom.appWith", Util.pair "domSend" "send"
   ];
 
   private actionCode name::String =
@@ -647,7 +691,8 @@ WasmRuntime = module where [
     def force [] [(L 0), (RefTest (Idx tThunk)), (If (Result anyref) [(L 0), (Call thunkEval)] [(L 0)])],
     def thunkEval [(refNull tThunk), anyref] ([(L 0), (RefCast (Idx tThunk)), (S 1), (L 1), (StructGet tThunk 0), (I32Const 2), I32Eq, (If NoResult [(L 1), (StructGet tThunk 3), Return] []), (L 1), (StructGet tThunk 0), (I32Const 1), I32Eq, (If NoResult (panicWith "This value depends on itself (an infinite loop).") []), (L 1), (I32Const 1), (StructSet tThunk 0), (GlobalGet trackEval), (If NoResult [(L 1), (Call evalPush)] []), (L 1), (StructGet tThunk 2), (L 1), (StructGet tThunk 1), (CallRef tThunkCode), (Call force), (S 2), (L 1), (L 2), (StructSet tThunk 3), (L 1), (I32Const 2), (StructSet tThunk 0), (GlobalGet trackEval), (If NoResult [(GlobalGet evalDepth), (I32Const 1), I32Sub, (GlobalSet evalDepth)] []), (L 1), (RefNull (Idx tThunkCode)), (StructSet tThunk 1), (L 1), (RefNull (Idx tEnv)), (StructSet tThunk 2), (L 2)]),
     def apply [(refNull tClosure)] ([(L 0), (Call force), (RefCast (Idx tClosure)), (S 2), (L 2), (StructGet tClosure 1), (L 1), (L 2), (StructGet tClosure 0), (ReturnCallRef tCode)]),
-    def panic [] ([(I32Const 2), (Seq (strI "forg: ")), (Call writeStr), (I32Const 2), (L 0), (Call writeStr), (I32Const 2), (Seq (strI "\n")), (Call writeStr), (I32Const 1), (Call procExit), Unreachable]),
+    def panic [] [(GlobalGet hostDriven), (If NoResult [(L 0), (Call (fnIndex "hostPanic")), Unreachable] []), (L 0), (Call fatal)],
+    def fatal [] ([(I32Const 2), (Seq (strI "forg: ")), (Call writeStr), (I32Const 2), (L 0), (Call writeStr), (I32Const 2), (Seq (strI "\n")), (Call writeStr), (I32Const 1), (Call procExit), Unreachable]),
     def writeStr [I32, I32, I32, I32, I32] ([(L 1), ArrayLen, (S 3), (I32Const 0), (S 2), (whileLoop [(L 2), (L 3), I32LtS] [(L 3), (L 2), I32Sub, (S 4), (L 4), (I32Const bufSize), I32GtS, (If NoResult [(I32Const bufSize), (S 4)] []), (I32Const 0), (S 5), (whileLoop [(L 5), (L 4), I32LtS] [(L 5), (I32Const outBuf), I32Add, (L 1), (L 2), (L 5), I32Add, (ArrayGetU tStr), (I32Store8 0), (L 5), (I32Const 1), I32Add, (S 5)]), (I32Const 0), (S 5), (whileLoop [(L 5), (L 4), I32LtS] [(I32Const 0), (I32Const outBuf), (L 5), I32Add, (I32Store 0), (I32Const 4), (L 4), (L 5), I32Sub, (I32Store 0), (L 0), (I32Const 0), (I32Const 1), (I32Const 8), (Call fdWrite), (S 6), (L 6), I32Eqz, (If NoResult [(L 5), (I32Const 8), (I32Load 0), I32Add, (S 5)] [(L 6), (I32Const errnoAgain), I32Eq, I32Eqz, (If NoResult [(L 4), (S 5)] [])])]), (L 2), (L 4), I32Add, (S 2)])]),
     def concat2 [(refNull tStr)] ([(L 0), ArrayLen, (L 1), ArrayLen, I32Add, (ArrayNewDefault tStr), (S 2), (L 2), (I32Const 0), (L 0), (I32Const 0), (L 0), ArrayLen, (ArrayCopy tStr tStr), (L 2), (L 0), ArrayLen, (L 1), (I32Const 0), (L 1), ArrayLen, (ArrayCopy tStr tStr), (L 2), RefAsNonNull]),
     def strOf [] [(L 0), forceI, (RefCast (Idx tStr))],
@@ -726,7 +771,8 @@ WasmRuntime = module where [
     def effect [(refNull tNode)] ([(L 0), (Call worldOf), (StructGet tWorld 2), (Call callEnded), (If NoResult (panicWith "This World belongs to a call that has ended. A World cannot be kept and used by another call.") []), (L 1), (L 2), (Call newNode), (S 3), (L 3), (L 0), (Call worldOf), (StructGet tWorld 2), (StructSet tNode 8), (L 3), (L 0), (Call worldOf), (StructGet tWorld 0), (Call addDep), (L 3), (Call arm), (L 3)]),
     def doEffect [] [(L 0), (Call worldOf), (L 0), (L 1), (L 2), (Call effect), (Call worldAdd)],
     def withResult [(refNull tNode), (refNull tWorld), (refNull tNode), (refNull tNode), (refNull tNode)] ([(L 0), (L 1), (L 2), (Call effect), (S 4), (L 0), (Call worldOf), (L 4), (Call worldAdd), (S 5)] ++ (newCont 6) ++ (newCont 7) ++ [(L 6), (L 5), (StructGet tWorld 2), (StructSet tNode 8), (L 7), (L 5), (StructGet tWorld 2), (StructSet tNode 8), (I32Const (labelled kBuild codeContinuation)), (L 3), (L 4), (L 5), (L 6), (L 7), (ArrayNewFixed tEnv 5), (Call newNode), (S 8), (L 8), (L 5), (StructGet tWorld 2), (StructSet tNode 8), (L 8), (L 4), (Call addDep), (L 8), (Call arm), (L 6), (L 7), (L 5), (StructGet tWorld 1), (StructNew tNodeList), (L 5), (StructGet tWorld 2), (StructNew tWorld)]),
-    def runNode [(refNull tEnv), I32, anyref, (refNull tRef), (refNull tWorld), (refNull tNodeList), I32, (refNull tNode)] ([(L 0), (nodeField 4), (S 1), (L 0), (nodeField 3), (S 2)] ++ skipCancelled ++ [(L 2), (I32Const kCall), I32Eq, (L 2), (I32Const kJsCall), I32Eq, I32Or, (If NoResult ([(L 0)] ++ callPartial ++ [(Call complete), Return]) [])]
+    def runNode [(refNull tEnv), I32, anyref, (refNull tRef), (refNull tWorld), (refNull tNodeList), I32, (refNull tNode)] ([(L 0), (nodeField 4), (S 1), (L 0), (nodeField 3), (S 2)] ++ skipCancelled ++ [(L 2), (I32Const kCall), I32Eq, (If NoResult ([(L 0)] ++ callPartial ++ [(Call complete), Return]) [])]
+      ++ (case kJsCall ([(GlobalGet jsPending), (I32Const 1), I32Add, (GlobalSet jsPending), (L 0), (I32Const 1), (StructSet tNode 0)] ++ (argN 0) ++ [(RefCast I31), I31GetU] ++ (argN 1) ++ [(L 0), (Call hostCall), Drop, Return]))
       ++ (case kSleep ((argN 0) ++ [(Call intOf), (I64Const 0), I64LeS, (If NoResult nodeDone [])] ++ [(L 0), (Call now)] ++ (argN 0) ++ [(Call intOf), (I64Const 1000000), I64Mul, I64Add, (StructSet tNode 7), (L 0), (I32Const 1), (StructSet tNode 0), (L 0), (GlobalGet sleeps), (StructNew tNodeList), (GlobalSet sleeps), Return]))
       ++ (case kCancel ((argN 0) ++ [forceI, (RefCast (Idx tCallInfo)), (Call callCancel)] ++ nodeDone))
       ++ (case kTimeout ((argN 0) ++ [(Call intOf), (I64Const 0), I64LeS, (If NoResult nodeDone [])] ++ [(I32Const kTimer), (RefNull (Idx tEnv)), (Call newNode), (S 8), (L 8), (Call now)] ++ (argN 0) ++ [(Call intOf), (I64Const 1000000), I64Mul, I64Add, (StructSet tNode 7), (L 8), (I32Const 1), (StructSet tNode 0), (L 8), (L 0), (nodeField 8), (StructSet tNode 8), (L 8), (GlobalGet sleeps), (StructNew tNodeList), (GlobalSet sleeps)] ++ nodeDone))
@@ -736,19 +782,55 @@ WasmRuntime = module where [
     def worldFor [(refNull tNode)] (joinLabelled codeStart ++ [(S 1), (L 1), (I32Const 2), (StructSet tNode 0), (L 1), (RefNull (Idx tNodeList)), (L 0), (StructNew tWorld)]),
     def freshWorld [] [(Call newCall), (Call worldFor)],
     def runWorld [(refNull tNode), (refNull tNode), I32] ([(L 0), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 1), (L 0), (Call worldOf), (StructGet tWorld 2), (L 1), (StructSet tCallInfo 4), (I32Const 1), (GlobalSet loopActive), (whileLoop [(L 1), (nodeField 0), (I32Const 2), I32LtS, (GlobalGet awaiting), I32Or, (GlobalGet readyHead), RefIsNull, I32Eqz, I32Or] [(Call dequeue), (S 2), (L 2), RefIsNull, (If NoResult ([(GlobalGet sleeps), RefIsNull, (GlobalGet waitHead), RefIsNull, I32And, (If NoResult (panicWith "Internal error: effects are waiting for each other and can never finish.") []), (Call waitHost)]) [(L 2), (Call runNode)])]), (I32Const 0), (GlobalSet loopActive), (L 1), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(L 1), (nodeField 5), (Call strOf), (Call panic)] [])]),
-    def pageSetup [(refNull tNode)] [(L 0), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 1), (L 0), (Call worldOf), (StructGet tWorld 2), (L 1), (StructSet tCallInfo 4), (L 1), (GlobalSet mainBarrier), (I32Const 1), (GlobalSet loopActive)],
+    def startCall [(refNull tNode)] [(L 0), (Call worldOf), (Call worldBar), (StructGet tWorld 0), (S 1), (L 0), (Call worldOf), (StructGet tWorld 2), (L 1), (StructSet tCallInfo 4), (L 1)],
+    def pageSetup [] [(L 0), (Call startCall), (GlobalSet mainBarrier), (I32Const 1), (GlobalSet loopActive)],
     def drive [(refNull tNode), I64, (refNull tNodeList), I64] [
-      (whileLoop [(GlobalGet mainBarrier), (nodeField 0), (I32Const 2), I32LtS, (GlobalGet readyHead), RefIsNull, I32Eqz, I32Or] [
-        (Call dequeue), (S 0), (L 0), RefIsNull,
-        (If NoResult ([(GlobalGet sleeps), RefIsNull, (If NoResult (panicWith "Internal error: effects are waiting for each other and can never finish.") []),
-          (I64Const 9223372036854775807), (S 1), (GlobalGet sleeps), (S 2),
+      (Block NoResult [(Loop NoResult [
+        (Call dequeue), (S 0), (L 0), RefIsNull, I32Eqz, (If NoResult [(L 0), (GlobalSet currentNode), (L 0), (Call runNode), (RefNull (Idx tNode)), (GlobalSet currentNode), (Br 1)] []),
+        (GlobalGet waitHead), RefIsNull, I32Eqz, (If NoResult [(Call fillStdin), (Call serveStdin)] []),
+        (GlobalGet readyHead), RefIsNull, I32Eqz, (BrIf 0),
+        (GlobalGet sleeps), RefIsNull, I32Eqz,
+        (If NoResult [(I64Const 9223372036854775807), (S 1), (GlobalGet sleeps), (S 2),
           (forEach 2 ((item 2) ++ [(Call deadlineOf), (S 3), (L 3), (L 1), I64LtS, (If NoResult [(L 3), (S 1)] [])])),
-          (L 1), Return]) [(L 0), (Call runNode)])]),
-      (I32Const 0), (GlobalSet loopActive),
-      (GlobalGet mainBarrier), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(GlobalGet mainBarrier), (nodeField 5), (Call strOf), (Call panic)] []),
-      (Call dumpGraph), (I64Const (-1))],
+          (L 1), Return] []),
+        (GlobalGet waitHead), RefIsNull, I32Eqz, (GlobalGet jsPending), (I32Const 0), I32GtS, I32Or, (If NoResult [(I64Const (-2)), Return] []),
+        (GlobalGet mainBarrier), (nodeField 0), (I32Const 2), I32LtS, (If NoResult (panicWith "Internal error: effects are waiting for each other and can never finish.") []),
+        (GlobalGet mainReported), (If NoResult [(I64Const (-1)), Return] []),
+        (I32Const 1), (GlobalSet mainReported), (I32Const 0), (GlobalSet loopActive),
+        (GlobalGet mainBarrier), (nodeField 0), (I32Const 3), I32Eq, (If NoResult [(GlobalGet mainBarrier), (nodeField 5), (Call strOf), (Call fatal)] []),
+        (Call dumpGraph), (I64Const (-1)), Return])]),
+      Unreachable],
     def wakeDue [I64, (refNull tNodeList), (refNull tNodeList)] [(GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(Call now), (S 0), (GlobalGet sleeps), (S 1), (RefNull (Idx tNodeList)), (S 2), (forEach 1 ((item 1) ++ [(Call deadlineOf), (L 0), I64LeS, (If NoResult ((item 1) ++ [(Call wake)]) ((item 1) ++ [(L 2), (StructNew tNodeList), (S 2)]))])), (L 2), (GlobalSet sleeps)] [])],
     def pageTick [] [(Call wakeDue), (Call drive)],
+    def failNode [(refNull tNodeList)] [(L 0), (nodeField 0), (I32Const 2), I32GeS, (If NoResult [Return] []),
+      (L 0), (I32Const 3), (StructSet tNode 0), (L 0), (L 1), (StructSet tNode 5),
+      (L 0), (nodeField 2), (S 2), (L 0), (RefNull (Idx tNodeList)), (StructSet tNode 2),
+      (forEach 2 ((item 2) ++ [(L 1), (Call failNode)]))],
+    def (fnIndex "jsScratch") [I32] [(L 0), (I32Const (scratch + 65535)), I32Add, (I32Const 16), I32ShrU, (S 1),
+      (L 1), MemorySize, I32GtU, (If NoResult [(L 1), MemorySize, I32Sub, MemoryGrow, Drop] []), (I32Const scratch)],
+    def (fnIndex "jsStrOut") [(refNull tStr), I32] [(L 0), (Call strOf), (S 1), (L 1), ArrayLen, (Call (fnIndex "jsScratch")), Drop,
+      (whileLoop [(L 2), (L 1), ArrayLen, I32LtS] [(L 2), (I32Const scratch), I32Add, (L 1), (L 2), (ArrayGetU tStr), (I32Store8 0), (L 2), (I32Const 1), I32Add, (S 2)]),
+      (L 1), ArrayLen],
+    def (fnIndex "jsStrIn") [(refNull tStr), I32] [(L 0), (ArrayNewDefault tStr), (S 1),
+      (whileLoop [(L 2), (L 0), I32LtS] [(L 1), (L 2), (L 2), (I32Const scratch), I32Add, (I32Load8U 0), (ArraySet tStr), (L 2), (I32Const 1), I32Add, (S 2)]),
+      (L 1)],
+    def (fnIndex "jsMkBool") [] [(L 0), RefI31],
+    def (fnIndex "jsTag") [] [(L 0), forceI, tagOf0, tagOf1],
+    def (fnIndex "jsField") [] [(L 0), forceI, fieldsOf0, fieldsOf1, (L 1), (ArrayGet tEnv)],
+    def (fnIndex "jsSlot") [] [(L 0), (RefCast (Idx tEnv)), (L 1), (ArrayGet tEnv)],
+    def (fnIndex "jsRun") [] [(L 0), (Call freshWorld), (Call apply), (Call startCall)],
+    def (fnIndex "jsRunEff") [(refNull tRef)] [(RefNull Any), (StructNew tRef), (S 1),
+      (L 0), (RefFunc captureCode), (L 1), (Call env1), (StructNew tClosure), (Call apply), (Call freshWorld), (Call apply), (Call startCall),
+      (L 1), (ArrayNewFixed tEnv 2)],
+    def captureCode [] [(L 0), (I32Const 0), (ArrayGet tEnv), (RefCast (Idx tRef)), (L 1), (StructSet tRef 0), (RefFunc worldIdCode), (RefNull (Idx tEnv)), (StructNew tClosure)],
+    def worldIdCode [] [(L 1)],
+    def (fnIndex "jsState") [] [(L 0), (RefCast (Idx tNode)), (StructGet tNode 0)],
+    def (fnIndex "jsFailure") [] [(L 0), (RefCast (Idx tNode)), (StructGet tNode 5)],
+    def (fnIndex "jsRefGet") [] [(L 0), (RefCast (Idx tRef)), (StructGet tRef 0)],
+    def (fnIndex "jsAbort") [] [(I32Const 0), (Call evalReset), (GlobalGet currentNode), RefIsNull, (If NoResult [(I32Const 0), Return] []),
+      (GlobalGet currentNode), (L 0), (Call failNode), (RefNull (Idx tNode)), (GlobalSet currentNode), (I32Const 1)],
+    def (fnIndex "jsSettle") [] [(GlobalGet jsPending), (I32Const 1), I32Sub, (GlobalSet jsPending),
+      (L 2), (If NoResult [(L 0), (RefCast (Idx tNode)), (L 1), (Call failNode)] [(L 0), (RefCast (Idx tNode)), (L 1), (Call complete)])],
     def now [] [(I32Const 1), (I64Const 1), (I32Const 40), (Call clockTimeGet), Drop, (I32Const 40), (I64Load 0)],
     def waitHost [I32, I64, (refNull tNodeList), I64, (refNull tNodeList), I32, I32, I32, I32] ([(I32Const 0), (S 0), (GlobalGet sleeps), RefIsNull, I32Eqz, (If NoResult [(I64Const 9223372036854775807), (S 1), (GlobalGet sleeps), (S 2), (forEach 2 ((item 2) ++ [(Call deadlineOf), (S 3), (L 3), (L 1), I64LtS, (If NoResult [(L 3), (S 1)] [])])), (L 1), (Call now), I64Sub, (S 1), (L 1), (I64Const 0), I64LtS, (If NoResult [(I64Const 0), (S 1)] []), (I32Const 256), (I64Const 0), (I64Store 0), (I32Const 264), (I32Const 0), (I32Store 0), (I32Const 272), (I32Const 1), (I32Store 0), (I32Const 280), (L 1), (I64Store 0), (I32Const 288), (I64Const 0), (I64Store 0), (I32Const 296), (I32Const 0), (I32Store 0), (I32Const 1), (S 0)] []),
       (GlobalGet waitHead), RefIsNull, I32Eqz, (GlobalGet inBlocking), I32Or, (If NoResult [(I32Const 256), (L 0), (I32Const 48), I32Mul, I32Add, (S 7), (L 7), (I64Const 1), (I64Store 0), (L 7), (I32Const 1), (I32Store 8), (L 7), (I32Const 0), (I32Store 16), (L 0), (I32Const 1), I32Add, (S 0)] []),

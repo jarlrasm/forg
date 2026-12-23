@@ -101,6 +101,7 @@ let targetOnly =
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
       "Process.exit", "Int -> World -> World", processes
       "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
+      "Dom.appWith", "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", dom
       "Dom.render", "List<Html<msg>> -> App<msg>", dom
       "Dom.query", "String -> (Maybe<Node> -> World -> World) -> World -> World", dom
       "Node.setAttribute", "Node -> String -> String -> World -> World", dom

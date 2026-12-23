@@ -1,0 +1,41 @@
+Cors = module where [
+  import Http;
+
+  allow origins::List<String> handler::Http.Handler req::Http.Request respond world::World =
+    match Http.header "Origin" req [
+      Just origin ->
+        if List.length (List.filter (o -> o == origin || o == "*") origins) == 0 then handler req respond world
+        else if req.method == "OPTIONS" then respond (preflight origin req) world
+        else handler req (resp -> respond (allowed origin resp)) world;
+      Nothing -> handler req respond world
+    ];
+
+  private allowed origin::String resp::Http.Response =
+    resp |> Http.withHeader "Access-Control-Allow-Origin" origin |> Http.withHeader "Vary" "Origin";
+
+  private preflight origin::String req::Http.Request =
+    allowed origin { Http.text 204 "" | body = Http.Empty }
+      |> Http.withHeader "Access-Control-Allow-Methods" "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+      |> Http.withHeader "Access-Control-Allow-Headers" (match Http.header "Access-Control-Request-Headers" req [ Just h -> h; Nothing -> "Content-Type, Authorization" ])
+      |> Http.withHeader "Access-Control-Max-Age" "600";
+
+  private hello = Http.pureHandler (r::Http.Request -> Http.text 200 "hello");
+
+  private headerOf name::String resp::Http.Response =
+    match List.filter (h::Http.Header -> String.toLower h.name == String.toLower name) resp.headers [
+      [h, ..._] -> Just h.value;
+      [] -> Nothing
+    ];
+
+  test "an allowed origin gets the header" =
+    headerOf "Access-Control-Allow-Origin" (Http.simulate [] (allow ["https://a.example"] hello) (Http.get "/" |> Http.withRequestHeader "Origin" "https://a.example"))
+      == Just "https://a.example";
+
+  test "another origin does not" =
+    headerOf "Access-Control-Allow-Origin" (Http.simulate [] (allow ["https://a.example"] hello) (Http.get "/" |> Http.withRequestHeader "Origin" "https://b.example"))
+      == Nothing;
+
+  test "a preflight is answered without the handler" =
+    let resp = Http.simulate [] (allow ["*"] hello) ({ Http.get "/" | method = "OPTIONS" } |> Http.withRequestHeader "Origin" "https://b.example") in
+    resp.status == 204 && headerOf "Access-Control-Allow-Methods" resp != Nothing
+]

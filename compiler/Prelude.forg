@@ -80,6 +80,7 @@ Prelude = module where [
     ({ name = "Process.args", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Process.exit", signature = "Int -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Dom.app", signature = "String -> (List<msg> -> App<msg>) -> World -> World", targets = ["browser"] } :: Builtin),
+    ({ name = "Dom.appWith", signature = "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", targets = ["browser"] } :: Builtin),
     ({ name = "Dom.render", signature = "List<Html<msg>> -> App<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Dom.query", signature = "String -> (Maybe<Node> -> World -> World) -> World -> World", targets = ["browser"] } :: Builtin),
     ({ name = "Node.setAttribute", signature = "Node -> String -> String -> World -> World", targets = ["browser"] } :: Builtin),
