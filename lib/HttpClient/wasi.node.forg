@@ -1,0 +1,31 @@
+HttpClient = module where [
+  import js "globalThis" as Browser where [
+    pure Browser.get_Object :: Objects;
+    pure Browser.get_Reflect :: Reflection;
+    Objects.fromEntries :: Objects -> List<List<String>> -> Init;
+    Reflection.set :: Reflection -> Init -> String -> List<List<String>> -> World;
+    Browser.fetch :: String -> Init -> Answer;
+    pure Answer.get_status :: Answer -> Int;
+    Answer.text :: Answer -> String
+  ];
+
+  send req::Request k world::World =
+    Objects.fromEntries Browser.get_Object (initEntries req) (made ->
+      match made [
+        Err e -> k (Err (NetworkError e));
+        Ok init ->
+          Reflection.set Browser.get_Reflect init "headers" (List.map (h::Header -> [h.name, h.value]) (sentHeaders req))
+            wait Browser.fetch req.url init (fetched ->
+              match fetched [
+                Err e -> k (Err (NetworkError e));
+                Ok answer -> Answer.text answer (read ->
+                  match read [
+                    Ok body -> k (Ok ({ status = Answer.get_status answer, body = body } :: Response));
+                    Err e -> k (Err (NetworkError e))
+                  ])
+              ])
+      ]) world;
+
+  private initEntries req::Request =
+    [["method", req.method]] ++ (if hasBody req then [["body", req.body]] else [])
+]

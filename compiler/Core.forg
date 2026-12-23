@@ -77,6 +77,10 @@ Core = module where [
     let bodies = List.foldl (g::Global acc -> Map.insert g.globalName g.globalExpr acc) Map.empty p.globals in
     reachableFrom bodies [root] Set.empty;
 
+  withoutDeadCode root::String p::Program =
+    let reached = reachable root p in
+    { p | globals = List.filter (g::Global -> Set.member g.globalName reached) p.globals };
+
   private reachableFrom bodies::Map<String, CExpr> pending::List<String> found::Set<String> =
     match pending [
       [] -> found;

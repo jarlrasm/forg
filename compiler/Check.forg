@@ -56,6 +56,7 @@ Check = module where [
     aliases::Map<String, AliasDef>,
     opaqueTypes::Map<String, Type>,
     dotnetTypes::Map<String, String>,
+    jsTypes::Set<String>,
     imports::Map<String, String>,
     memberAccess::Map<Int, Util.Pair<String, Int>>,
     moduleOf::Map<Int, RecordInfo>,
@@ -1601,15 +1602,136 @@ Check = module where [
 
   private declareImports u::DotNet.Universe decls::List<Ast.Decl> =
     Types.each (d -> match d [
-      Ast.DImport imp -> Types.each (entry::Ast.Entry ->
-          (if imp.kind == "js"
-            then report (error "NOT SUPPORTED YET" entry.entryName.span "forgc cannot import from JavaScript yet:" [] Nothing)
-              |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown))
-            else importEntry u imp.namespace entry
-              |> catching (diagnostic -> report diagnostic |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown)))))
+      Ast.DImport imp -> if imp.kind == "js" then declareJsImport imp else Types.each (entry::Ast.Entry ->
+          importEntry u imp.namespace entry |> catching (unknownEntry entry))
         imp.entries;
       _ -> ret True
     ]) decls;
+
+  private unknownEntry entry::Ast.Entry diagnostic::Diagnostic =
+    report diagnostic |> Types.next (setBuiltin entry.entryName.text (Types.mono Types.Unknown));
+
+  private declareJsImport imp::Ast.DotnetImport =
+    state |> Types.andThen (s::St ->
+      if s.target == "dotnet" then
+        report (error "NOT ON THIS TARGET" imp.importSpan "{code imp.namespace} is a JavaScript module, so it is not available on .NET:" []
+          (Just "JavaScript imports work on wasm on Node: `--target wasm --host node`."))
+          |> Types.next (Types.each (entry::Ast.Entry -> setBuiltin entry.entryName.text (Types.mono Types.Unknown)) imp.entries)
+      else Types.each (entry::Ast.Entry -> jsEntry imp entry |> catching (unknownEntry entry)) imp.entries);
+
+  private jsOpaqueNames te::Ast.TypeExpr =
+    match te [
+      Ast.TName n [] _ -> state |> Types.andThen (s::St ->
+        if Map.member n.text s.typeArity || Char.isUpper (Util.withDefault 0 (List.head (String.codePoints n.text))) == False then ret True
+        else setTypeArity n.text 0
+          |> Types.next (modify (x::St -> { x | opaqueTypes = Map.insert n.text (Types.Con n.text []) x.opaqueTypes, jsTypes = Set.insert n.text x.jsTypes })));
+      Ast.TName _ args _ -> Types.each jsOpaqueNames args;
+      Ast.TFun a b _ -> jsOpaqueNames a |> Types.next (jsOpaqueNames b);
+      _ -> ret True
+    ];
+
+  private typeExprSpan te::Ast.TypeExpr = match te [ Ast.TName _ _ sp -> sp; Ast.TVar n -> n.span; Ast.TFun _ _ sp -> sp ];
+
+  private jsonString t::String = "\"" ++ String.replace "\"" "\\\"" (String.replace "\\" "\\\\" t) ++ "\"";
+
+  private jsEntry imp::Ast.DotnetImport entry::Ast.Entry =
+    let alias = match imp.alias [ Just a -> a.text; Nothing -> "" ] in
+    let entryText = entry.entryName.text in
+    let dot = Util.indexOf 46 entryText in
+    let owner = String.slice 0 dot entryText in
+    let memberName = String.slice (dot + 1) (String.length entryText) entryText in
+    match entry.entryType [
+      Nothing -> fail (error "MISSING TYPE" entry.entryName.span "JavaScript has no types, so {code entryText} needs one:" []
+        (Just "Write the type after `::`, like `{entryText} :: String -> World`."));
+      Just te ->
+        let span = typeExprSpan te in
+        let onModule = owner == alias in
+        let access = if memberName == "new" then "new" else if String.startsWith "get_" memberName then "get" else if String.startsWith "set_" memberName then "set" else "call" in
+        let propertyName = if access == "get" || access == "set" then String.slice 4 (String.length memberName) memberName else memberName in
+        jsOpaqueNames te |> Types.next (flexible Map.empty te) |> Types.andThen (c::Converted -> Types.arrows c.converted |> Types.andThen (pr::Util.Pair<List<Type>, Type> ->
+          let ps = pr.first in
+          receiverFits access onModule owner ps |> Types.andThen (fits ->
+            if fits == False then fail (error "NOT A JAVASCRIPT MEMBER" span "The first parameter of {code entryText} has to be the object it is called on, a {code owner}:" []
+              (Just "Write it like `{entryText} :: {owner} -> ...`, or use `{alias}.{memberName}` for something in the module itself."))
+            else Types.resolve pr.second |> Types.andThen (r ->
+              let wrapped = entry.isPure && (match r [ Types.Con "Result" [_, Types.Con "String" []] -> True; _ -> False ]) in
+              let result = if wrapped then (match r [ Types.Con "Result" [ok, _] -> ok; _ -> r ]) else r in
+              Types.resolve result |> Types.andThen (resolved ->
+                let isWorld = resolved == Types.tWorld in
+                if entry.isPure && isWorld then
+                  fail (error "PURE WITHOUT RESULT" entry.entrySpan "{code entryText} does not return anything, so it cannot be `pure`:"
+                    [text "A pure function is only useful for its result. Something that returns nothing is only useful for its effect."]
+                    (Just "Remove `pure`, so that it becomes an effect that runs when the World does."))
+                else
+                  let form = if entry.isPure then "p" else if isWorld then "v" else "e" in
+                  let arity = List.length ps + (if entry.isPure then 0 else if isWorld then 1 else 2) in
+                  let forgType = if entry.isPure then arrowsTo ps (if wrapped then Types.tResult result Types.tString else result)
+                    else if isWorld then arrowsTo ps Types.tEffect
+                    else arrowsTo ps (Types.Fn (Types.Fn (Types.tResult result Types.tString) Types.tEffect) Types.tEffect) in
+                  describeAll span ps |> Types.andThen (params ->
+                    (if isWorld then ret "\"w\"" else describeJs span result) |> Types.andThen (resultText ->
+                      let json = "\{\"module\":{jsonString imp.namespace},\"owner\":{jsonString owner},\"name\":{jsonString propertyName},\"access\":\"{access}\",\"onModule\":{jsonBool onModule},\"wrap\":{jsonBool wrapped},\"params\":[{String.join "," params}],\"result\":{resultText}}" in
+                      setBuiltin entryText (Types.mono forgType)
+                        |> Types.next (modify (x::St -> { x | imports = Map.insert entryText "js:{String.fromInt arity}:{form}:{json}" x.imports })))))))))
+    ];
+
+  private jsonBool b::Bool = if b then "true" else "false";
+
+  private receiverFits access::String onModule::Bool owner::String ps::List<Type> =
+    if access == "new" || onModule then ret True
+    else match ps [
+      [p, ..._] -> Types.resolve p |> Types.map (t -> t == Types.Con owner []);
+      [] -> ret False
+    ];
+
+  private describeAll span::Span ts::List<Type> =
+    match ts [
+      [] -> ret [];
+      [t, ...rest] -> describeJs span t |> Types.andThen (d -> describeAll span rest |> Types.map (ds -> List.cons d ds))
+    ];
+
+  private describeJs span::Span t::Type =
+    Types.resolve t |> Types.andThen (r -> state |> Types.andThen (s::St ->
+      match r [
+        Types.Con "String" [] -> ret "\"s\"";
+        Types.Con "Int" [] -> ret "\"i\"";
+        Types.Con "Float" [] -> ret "\"f\"";
+        Types.Con "Bool" [] -> ret "\"b\"";
+        Types.Con "List" [x] -> describeJs span x |> Types.map (d -> "[\"l\",{d}]");
+        Types.Con "Maybe" [x] -> describeJs span x |> Types.map (d -> "[\"m\",{d}]");
+        Types.Con n [] -> if Set.member n s.jsTypes then ret "\"o\"" else notJsType span r;
+        Types.Fn _ _ -> describeCallback span r;
+        _ -> notJsType span r
+      ]));
+
+  private describeCallback span::Span f::Type =
+    Types.arrows f |> Types.andThen (pr::Util.Pair<List<Type>, Type> ->
+      Types.resolve pr.second |> Types.andThen (res ->
+        match List.reverse pr.first [
+          [last, ...revBefore] -> Types.resolve last |> Types.andThen (lastResolved ->
+            if res != Types.tWorld || lastResolved != Types.tWorld then notJsType span f
+            else
+              let ps = List.reverse revBefore in
+              match revBefore [
+                [k, ...revEarlier] -> Types.arrows k |> Types.andThen (kp::Util.Pair<List<Type>, Type> ->
+                  Types.resolve kp.second |> Types.andThen (kres ->
+                    match kp.first [
+                      [b, w] -> Types.resolve w |> Types.andThen (wr ->
+                        if kres == Types.tWorld && wr == Types.tWorld then
+                          describeAll span (List.reverse revEarlier) |> Types.andThen (before -> describeJs span b |> Types.map (bd ->
+                            "[\"e\",[{String.join "," before}],{bd}]"))
+                        else describeAll span ps |> Types.map (ds -> "[\"c\",[{String.join "," ds}]]"));
+                      _ -> describeAll span ps |> Types.map (ds -> "[\"c\",[{String.join "," ds}]]")
+                    ]));
+                [] -> ret "[\"c\",[]]"
+              ]);
+          [] -> notJsType span f
+        ]));
+
+  private notJsType span::Span t::Type =
+    Types.unifier |> Types.andThen (un ->
+      fail (error "NOT A JAVASCRIPT TYPE" span "forg cannot pass this type to or from JavaScript:" [block (Types.showIn un t)]
+        (Just "Use String, Int, Float, Bool, List, Maybe, a JavaScript object type like `Server`, or a callback that ends in `World -> World`.")));
 
   private setBuiltin name::String scheme::Scheme =
     modify (x::St -> { x | builtins = Map.insert name scheme x.builtins, builtinOrder = if Map.member name x.builtins then x.builtinOrder else x.builtinOrder ++ [name] });
@@ -1922,7 +2044,7 @@ Check = module where [
     diagnostics = [], ctors = Map.empty, ctorOrder = [], records = Map.empty, recordOrder = [], typeArity = Map.empty, typeOrder = [],
     fieldIndex = Map.empty, recordOf = Map.empty, globals = Map.empty, builtins = Map.empty, builtinOrder = [], notOnTarget = Map.empty,
     skolemId = 0, tries = [], signatures = Map.empty, preludeRecords = Set.empty, recordHint = Nothing, sigAbstract = Map.empty,
-    aliases = Map.empty, opaqueTypes = Map.empty, dotnetTypes = Map.empty, imports = Map.empty, memberAccess = Map.empty, moduleOf = Map.empty, pendingRev = [],
+    aliases = Map.empty, opaqueTypes = Map.empty, dotnetTypes = Map.empty, jsTypes = Set.empty, imports = Map.empty, memberAccess = Map.empty, moduleOf = Map.empty, pendingRev = [],
     implicitSlots = Map.empty, operatorSlots = Map.empty, deferredRev = [], deferredCount = 0, implicitModules = [], serial = 0, forced = [], stored = [],
     target = target, recording = False, seen = [],
     topLevelNames = Util.concatMap (d -> match d [ Ast.DValue v -> [v.valueName.text]; _ -> [] ]) program.decls

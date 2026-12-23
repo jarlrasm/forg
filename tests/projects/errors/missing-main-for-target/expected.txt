@@ -1,0 +1,11 @@
+-- NO MAIN FOR TARGET ---------------------------------------------- Project.forg
+
+There is no program for browser in `mains`:
+
+4│   mains   = [on DotNet "Server.forg"]
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Hint: Add `on Browser "src/Main.forg"` to `mains`, or remove `Browser` from
+`targets`.
+
+Found 1 error.

@@ -1,8 +1,11 @@
 HttpServer = module where [
   import Http;
   import HttpJson;
+  import Http.Sessions;
+  import Http.Static;
+  import Http.WebSocket;
 
-  handle visits req::Http.Request respond =
+  handle store visits req::Http.Request respond =
     match List.cons req.method req.path [
       ["GET"] -> respond (Http.text 200 "Hei fra forg");
       ["GET", "visits"] -> Ref.modify visits (n -> n + 1) (n -> respond (Http.text 200 "visitor {n}"));
@@ -11,12 +14,30 @@ HttpServer = module where [
       ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
       ["POST", "echo"] -> Http.readText req (r ->
         try respond (Http.text 200 "echo: {r?}")
-        catch (e -> respond (Http.text 400 "{e}")));
+        catch (e -> respond (Http.problem e)));
+      ["POST", "reverse"] -> Http.readBytes req (r ->
+        match r [
+          Ok data -> respond (Http.bytes 200 (Bytes.fromList (List.reverse (Bytes.toList data))));
+          Err e -> respond (Http.problem e)
+        ]);
       ["POST", "double"] -> HttpJson.read req (r::Result<List<Int>, Http.HttpError> ->
         match r [
           Ok xs -> respond (HttpJson.ok 200 (List.map (n::Int -> n * 2) xs));
           Err e -> respond (Http.text 400 "{e}")
         ]);
+      ["GET", "session"] -> Sessions.use store (session::Sessions.Session<Int> r::Http.Request answer ->
+        Sessions.save store session (session.value + 1)
+          wait answer (Http.text 200 "session {session.value + 1}, id of {String.length session.id}")) req respond;
+      ["GET", "events"] -> respond (Http.sse (send ->
+        send (Http.event "one") wait Time.sleep 400 wait send { Http.event "two\nlines" | event = "note", id = "2" }));
+      ["GET", "count"] -> respond (Http.stream 200 "text/plain; charset=utf-8" (write ->
+        Http.writeText write "1 " wait Time.sleep 100 wait Http.writeText write "2 " wait Http.writeText write "3"));
+      ["GET", "ws"] -> Http.webSocket (socket ->
+        WebSocket.each socket (m ->
+          match m [
+            Http.TextMessage t -> if t == "bye" then WebSocket.close socket else WebSocket.sendText socket "echo: {t}";
+            Http.BinaryMessage b -> WebSocket.send socket (Http.BinaryMessage (Bytes.fromList (List.reverse (Bytes.toList b))))
+          ])) req respond;
       ["GET", "silent"] -> (w -> w);
       ["GET", "slow"] -> Call.onCancel (Console.print "cancelled slow") wait (Time.sleep 3000 wait Console.print "slow finished" wait respond (Http.text 200 "slow"));
       ["GET", "pause"] -> Time.sleep 800 wait respond (Http.text 200 "paused");
@@ -26,7 +47,7 @@ HttpServer = module where [
 
   selfDependent n::Int = let x = x + n in x;
 
-  withVisits req respond = Ref.new 0 (visits -> handle visits req respond);
+  withVisits req respond = Ref.new 0 (visits -> Sessions.start (k -> k "test") 0 0 (store -> handle store visits req respond));
 
   test "root answers" = (Http.simulate [] withVisits (Http.get "/")).status == 200;
 
@@ -39,9 +60,33 @@ HttpServer = module where [
       ["/users/a%2Fb", "/users/a%252Fb", "/users/a+b%20c", "/query?q=a+b&r=%2B&s=x%2Fy"]
       == [Http.Text "user a/b", Http.Text "user a/b", Http.Text "user a+b c", Http.Text "q=a b,r=+,s=x/y"];
 
+  test "a session is kept" = (Http.simulate [] withVisits (Http.get "/session")).body == Http.Text "session 1, id of 4";
+
+  test "bytes are reversed" =
+    match (Http.simulate [] withVisits (Http.postBytes "/reverse" (Bytes.fromList [0, 255, 7]))).body [
+      Http.Bytes data -> Bytes.toList data == [7, 255, 0];
+      _ -> False
+    ];
+
+  test "events are streamed" =
+    simulateValue [] (k -> Http.chunkTexts (Http.simulate [] withVisits (Http.get "/events")) k)
+      == Just ["data: one\n\n", "event: note\nid: 2\ndata: two\ndata: lines\n\n"];
+
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 
   main world::World =
-    Ref.new 0 (visits -> Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000 } (handle visits)) world
-      wait Console.print "stopped"
+    Process.args (args ->
+      Ref.new 0 (visits -> Sessions.start Http.randomToken 0 0 (store ->
+        let app = Static.filesAt "static" "tests/servers/public" (handle store visits) in
+        Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000, compression = True } app
+          also secure args app))) world
+      wait Console.print "stopped";
+
+  secure args::List<String> app::Http.Handler =
+    match List.reverse args [
+      [key, cert, ..._] ->
+        if String.endsWith ".pem" key then Http.serveWith { Http.defaults | port = 18767, shutdownTimeout = 5000, tls = Http.certFile cert key } app
+        else (w -> w);
+      _ -> (w -> w)
+    ]
 ]

@@ -1,0 +1,5 @@
+Project = module where [
+  name    = "test/bad";
+  targets = [DotNet];
+  mains   = [on DotNet "Server.forg", on Browser "Page.forg"]
+]

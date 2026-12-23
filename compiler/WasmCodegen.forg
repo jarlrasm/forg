@@ -5,6 +5,7 @@ WasmCodegen = module where [
   import Wasm exposing [ ValType; Instr; HeapType; BlockType; CompType ];
   import WasmLib exposing [ Decl; Def; L; S; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tPartial; tLimbs; tBig; tImpl; tNodeList; a ];
   import WasmRuntime;
+  import WasmDom;
 
   Location = type | Arg | EnvSlot Int | Local Int;
 
@@ -44,7 +45,10 @@ WasmCodegen = module where [
     front::List<Job>,
     back::List<Job>,
     failure::Maybe<Util.Pair<String, String>>,
-    owner::String;
+    owner::String,
+    jsHost::Bool,
+    jsSpecs::List<String>,
+    jsImpls::Map<String, Int>;
 
   Out<x> = type | Out x Cg;
 
@@ -146,11 +150,39 @@ WasmCodegen = module where [
       match Map.get n s.builtins [
         Just g -> ret g;
         Nothing ->
-          if String.startsWith "interop:" n then fail "Imported .NET members (`import dotnet`) are not available on wasm." "import" |> next (ret 0)
+          if String.startsWith "interop:js:" n then
+            if s.jsHost then jsBuiltin n
+            else fail "JavaScript imports (`import js`) need a JavaScript host: build with `--host node`." "import" |> next (ret 0)
+          else if String.startsWith "interop:" n then fail "Imported .NET members (`import dotnet`) are not available on wasm." "import" |> next (ret 0)
           else if Util.any (p::Util.Pair<String, Int> -> p.first == n) WasmRuntime.builtinArity == False then fail "`{n}` is not available on wasm yet." n |> next (ret 0)
           else newGlobal a [RefNull Any] |> andThen (g ->
             C (x::Cg -> match Map.insert n g x.builtins [ builtins -> match (x.builtinOrder ++ [n]) [ order -> Out g { x | builtins = builtins, builtinOrder = order } ] ]))
       ]);
+
+  JsSpec = type jsArity::Int, jsForm::String, jsJson::String;
+
+  jsSpecOf n::String =
+    let rest = String.slice 11 (String.length n) n in
+    let colon = Util.indexOf 58 rest in
+    let arity = Util.withDefault 0 (String.toInt (String.slice 0 colon rest)) in
+    let afterArity = String.slice (colon + 1) (String.length rest) rest in
+    ({ jsArity = arity, jsForm = String.slice 0 1 afterArity, jsJson = String.slice 2 (String.length afterArity) afterArity } :: JsSpec);
+
+  private jsBody index::Int spec::JsSpec =
+    let arg = i::Int -> [LocalGet 0, I32Const i, ArrayGet tEnv] in
+    let callNode = [I32Const WasmRuntime.kJsCall, I32Const index, RefI31, LocalGet 0, ArrayNewFixed tEnv 2] in
+    if spec.jsForm == "p" then [I32Const index, LocalGet 0, RefNull Any, Call WasmRuntime.hostCall]
+    else if spec.jsForm == "v" then arg (spec.jsArity - 1) ++ callNode ++ [Call WasmRuntime.doEffect]
+    else arg (spec.jsArity - 1) ++ callNode ++ arg (spec.jsArity - 2) ++ [Call WasmRuntime.withResult];
+
+  private jsBuiltin n::String =
+    get |> andThen (s::Cg ->
+      let index = List.length s.jsSpecs in
+      let spec = jsSpecOf n in
+      declareTyped ("js$" ++ String.fromInt index) (if spec.jsArity == 0 then tThunkCode else tImpl) |> andThen (fnIndex ->
+        modify (x::Cg -> { x | bodies = Map.insert fnIndex (Util.pair [] (jsBody index spec)) x.bodies, jsSpecs = x.jsSpecs ++ ["\{\"form\":\"{spec.jsForm}\"," ++ String.slice 1 (String.length spec.jsJson) spec.jsJson], jsImpls = Map.insert n fnIndex x.jsImpls })
+          |> next (newGlobal a [RefNull Any]) |> andThen (g ->
+            C (x::Cg -> match Map.insert n g x.builtins [ builtins -> match (x.builtinOrder ++ [n]) [ order -> Out g { x | builtins = builtins, builtinOrder = order } ] ]))));
 
   private constant key::String t::ValType empty::Instr make::C<List<Instr>> =
     get |> andThen (s::Cg ->
@@ -589,6 +621,7 @@ WasmCodegen = module where [
         match d [
           WasmLib.FnDecl _ _ ps rs -> (WasmLib.funcType acc (FuncT ps rs)).first;
           WasmLib.ImportDecl _ _ _ ps rs -> (WasmLib.funcType acc (FuncT ps rs)).first;
+          WasmLib.PageDecl _ _ _ ps rs -> (WasmLib.funcType acc (FuncT ps rs)).first;
           _ -> acc
         ]) WasmLib.baseTypes WasmRuntime.allDeclarations;
 
@@ -596,6 +629,7 @@ WasmCodegen = module where [
     match d [
       WasmLib.FnDecl _ _ ps rs -> (WasmLib.funcType types (FuncT ps rs)).second;
       WasmLib.ImportDecl _ _ _ ps rs -> (WasmLib.funcType types (FuncT ps rs)).second;
+      WasmLib.PageDecl _ _ _ ps rs -> (WasmLib.funcType types (FuncT ps rs)).second;
       WasmLib.TypedDecl _ _ t -> t
     ];
 
@@ -624,20 +658,38 @@ WasmCodegen = module where [
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
     ({ globalType = Wasm.refNull tNodeList, globalMutable = True, init = [RefNull (Idx tNodeList)] } :: Wasm.Global),
-    ({ globalType = Wasm.refNull WasmLib.tEdge, globalMutable = True, init = [RefNull (Idx WasmLib.tEdge)] } :: Wasm.Global)
+    ({ globalType = Wasm.refNull WasmLib.tEdge, globalMutable = True, init = [RefNull (Idx WasmLib.tEdge)] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull tEnv, globalMutable = True, init = [RefNull (Idx tEnv)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull WasmLib.tNode, globalMutable = True, init = [RefNull (Idx WasmLib.tNode)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global),
+    ({ globalType = Wasm.refNull WasmLib.tNode, globalMutable = True, init = [RefNull (Idx WasmLib.tNode)] } :: Wasm.Global),
+    ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)
   ];
 
   private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);
 
-  Compiled = type | Compiled List<Int> | NotOnWasm String String;
+  Compiled = type | Compiled List<Int> List<String> | NotOnWasm String String;
+
+  Host = type | Blocking | Page | Node;
 
   compile p::Core.Program = compileWith False p;
 
-  compileWith dumpGraph::Bool p::Core.Program =
+  compileWith dumpGraph::Bool p::Core.Program = compileFor Blocking dumpGraph p;
+
+  compilePage dumpGraph::Bool p::Core.Program = compileFor Page dumpGraph p;
+
+  compileNode dumpGraph::Bool p::Core.Program = compileFor Node dumpGraph p;
+
+  private compileFor host::Host dumpGraph::Bool p::Core.Program =
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
       globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, names = Map.empty, nameLists = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
-      globalNames = Map.empty, directs = Map.empty, constants = Map.empty, constantInits = [], front = [], back = [], failure = Nothing, owner = ""
+      globalNames = Map.empty, directs = Map.empty, constants = Map.empty, constantInits = [], front = [], back = [], failure = Nothing, owner = "",
+      jsHost = host != Blocking, jsSpecs = [], jsImpls = Map.empty
     } :: Cg) in
     let program =
       collect (g::Core.Global -> newGlobal a [RefNull Any] |> andThen (i -> modify (s::Cg -> { s | globalNames = Map.insert g.globalName i s.globalNames }) |> next (ret []))) p.globals
@@ -647,7 +699,7 @@ WasmCodegen = module where [
     match run program start0 [
       Out r s1 -> match s1.failure [
         Just f -> NotOnWasm f.first f.second;
-        Nothing -> finish dumpGraph p r.first r.second s1
+        Nothing -> finish host dumpGraph p r.first r.second s1
       ]
     ];
 
@@ -660,14 +712,19 @@ WasmCodegen = module where [
   private resolveDef d::Def rest::List<Def> r::Resolved acc::List<Def> =
     match r.cg [ c -> resolveDefs rest c (List.cons { d | defBody = r.instrs } acc) ];
 
-  private finish dumpGraph::Bool p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
-    let runtimeDefs = resolveDefs WasmRuntime.definitions s1 [] in
+  private finish host::Host dumpGraph::Bool p::Core.Program bodies::List<GlobalInit> start::Int s1::Cg =
+    let page = host == Page in
+    let driven = host != Blocking in
+    let runtimeDefs = resolveDefs (WasmRuntime.definitions ++ WasmDom.definitions) s1 [] in
     let s2 = runtimeDefs.second in
     let initCode =
       collect (n -> get |> andThen (s::Cg ->
-          refFunc WasmRuntime.builtinStep |> andThen (r1 -> refFunc (WasmRuntime.impl n) |> map (r2 ->
-            [r1, r2, I32Const (WasmRuntime.arityOf n), I32Const 0, ArrayNewDefault tEnv, StructNew tPartial, ArrayNewFixed tEnv 1, StructNew tClosure,
-             GlobalSet (Util.withDefault 0 (Map.get n s.builtins))]))))
+          let impl = Util.withDefault (WasmRuntime.impl n) (Map.get n s.jsImpls) in
+          let arity = if Map.member n s.jsImpls then (jsSpecOf n).jsArity else WasmRuntime.arityOf n in
+          let g = Util.withDefault 0 (Map.get n s.builtins) in
+          if arity == 0 then refFunc impl |> map (r -> [I32Const 0, r, RefNull (Idx tEnv), RefNull Any, StructNew tThunk, GlobalSet g])
+          else refFunc WasmRuntime.builtinStep |> andThen (r1 -> refFunc impl |> map (r2 ->
+            [r1, r2, I32Const arity, I32Const 0, ArrayNewDefault tEnv, StructNew tPartial, ArrayNewFixed tEnv 1, StructNew tClosure, GlobalSet g]))))
         s2.builtinOrder
         |> andThen (builtinInit ->
           collect (pi::Util.Pair<Core.Global, GlobalInit> ->
@@ -680,15 +737,22 @@ WasmCodegen = module where [
             |> andThen (globalInit -> get |> map (s::Cg ->
               WasmRuntime.init ++ builtinInit ++ Util.concatMap (i -> i) (List.reverse s.constantInits) ++ globalInit
                 ++ (if dumpGraph then [I32Const 1, GlobalSet WasmRuntime.graphOn] else [])
-                ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld, Call WasmRuntime.dumpGraph]))) in
+                ++ (if driven then [I32Const 1, GlobalSet WasmRuntime.trackEval, I32Const 1, GlobalSet WasmRuntime.hostDriven] else [])
+                ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), Call WasmRuntime.freshWorld, Call WasmRuntime.apply]
+                ++ (if driven then [Call WasmRuntime.pageSetup] else [Call WasmRuntime.runWorld, Call WasmRuntime.dumpGraph])))) in
     match run initCode s2 [
       Out code s3 ->
         let runtimeBodies = List.foldl (d::Def acc -> Map.insert d.defIndex d acc) Map.empty runtimeDefs.first in
-        let imports = Util.concatMap (d -> match d [ WasmLib.ImportDecl _ m n ps rs -> [({ importModule = m, importName = n, importType = declType s3.types d } :: Wasm.Import)]; _ -> [] ]) WasmRuntime.allDeclarations in
+        let imports = Util.concatMap (d -> match d [
+            WasmLib.ImportDecl _ m n _ _ -> [({ importModule = m, importName = n, importType = declType s3.types d } :: Wasm.Import)];
+            WasmLib.PageDecl _ m n _ _ -> if hostImports host m then [({ importModule = m, importName = n, importType = declType s3.types d } :: Wasm.Import)] else [];
+            _ -> []
+          ]) WasmRuntime.allDeclarations in
         let importCount = List.length imports in
         let runtimeFns = Util.concatMap (ip::Util.Pair<Int, Decl> ->
             match ip.second [
               WasmLib.ImportDecl _ _ _ _ _ -> [];
+              WasmLib.PageDecl _ m _ _ _ -> if hostImports host m then [] else [({ functionName = declName ip.second, functionType = declType s3.types ip.second, locals = [], body = [Unreachable] } :: Wasm.Function)];
               d -> let body = Map.get ip.first runtimeBodies in [({
                 functionName = declName d,
                 functionType = declType s3.types d,
@@ -709,12 +773,14 @@ WasmCodegen = module where [
           globals = List.reverse s3.globals,
           memoryPages = WasmLib.memoryPages,
           data = List.reverse s3.data,
-          exports = [Util.pair "_start" start],
+          exports = [Util.pair "_start" start] ++ (if driven then WasmRuntime.hostExports else []) ++ (if page then WasmDom.exports else []),
           declared = List.reverse s3.declared
-        } :: Wasm.Module))
+        } :: Wasm.Module)) s3.jsSpecs
     ];
 
-  private declName d::Decl = match d [ WasmLib.FnDecl _ n _ _ -> n; WasmLib.TypedDecl _ n _ -> n; WasmLib.ImportDecl _ _ n _ _ -> n ];
+  private declName d::Decl = match d [ WasmLib.FnDecl _ n _ _ -> n; WasmLib.TypedDecl _ n _ -> n; WasmLib.ImportDecl _ _ n _ _ -> n; WasmLib.PageDecl _ _ n _ _ -> n ];
+
+  private hostImports host::Host m::String = (m == "dom" && host == Page) || (m == "forg" && host != Blocking);
 
   nodeRunner wasmFile::String =
     "import \{ readFile } from 'node:fs/promises';\nimport \{ WASI } from 'node:wasi';\nimport process from 'node:process';\n\nconst wasi = new WASI(\{ version: 'preview1', args: process.argv.slice(1), env: process.env, preopens: \{ '.': '.' }, returnOnExit: false });\nlet memory;\nconst input = \{ chunks: [], eof: false, started: false };\nconst wakers = new Set();\nconst wakeAll = () => \{ const ws = [...wakers]; wakers.clear(); for (const w of ws) w(); };\nconst inputReady = () => input.chunks.length > 0 || input.eof;\nconst startInput = () => \{\n  if (input.started) return;\n  input.started = true;\n  process.stdin.on('data', c => \{ input.chunks.push(c); wakeAll(); });\n  process.stdin.on('end', () => \{ input.eof = true; wakeAll(); });\n  process.stdin.on('error', () => \{ input.eof = true; wakeAll(); });\n};\n\nconst asyncHost = (p1, memory) => \{\n  const fdRead = p1.fd_read;\n  const readStdin = (iovs, iovsLen, nread) => \{\n    startInput();\n    const view = new DataView(memory().buffer);\n    let n = 0;\n    for (let i = 0; i < iovsLen && input.chunks.length > 0; i++) \{\n      const ptr = view.getUint32(iovs + 8 * i, true), len = view.getUint32(iovs + 8 * i + 4, true);\n      let off = 0;\n      while (off < len && input.chunks.length > 0) \{\n        const c = input.chunks[0], k = Math.min(len - off, c.length);\n        new Uint8Array(memory().buffer, ptr + off, k).set(c.subarray(0, k));\n        off += k;\n        n += k;\n        if (k === c.length) input.chunks.shift(); else input.chunks[0] = c.subarray(k);\n      }\n    }\n    if (n === 0 && !input.eof) return 6;\n    view.setUint32(nread, n, true);\n    return 0;\n  };\n  const poll = async (subs, events, count, neventsPtr) => \{\n    let view = new DataView(memory().buffer);\n    const start = process.hrtime.bigint();\n    const parsed = [];\n    for (let i = 0; i < count; i++) \{\n      const at = subs + 48 * i;\n      const userdata = view.getBigUint64(at, true), tag = view.getUint8(at + 8);\n      if (tag === 0) \{\n        const timeout = view.getBigUint64(at + 24, true), abs = (view.getUint16(at + 40, true) & 1) !== 0;\n        parsed.push(\{ userdata, tag, deadline: abs ? timeout : start + timeout });\n      } else \{\n        const fd = view.getUint32(at + 16, true);\n        if (fd === 0) startInput();\n        parsed.push(\{ userdata, tag, fd });\n      }\n    }\n    const ready = s => s.tag === 0 ? process.hrtime.bigint() >= s.deadline : s.fd !== 0 || inputReady();\n    if (!parsed.some(ready)) \{\n      await new Promise(resolve => \{\n        let timer;\n        const done = () => \{ clearTimeout(timer); wakers.delete(done); resolve(); };\n        const clocks = parsed.filter(s => s.tag === 0).map(s => s.deadline);\n        if (clocks.length > 0) \{\n          const ms = Number(clocks.reduce((a, b) => a < b ? a : b) - process.hrtime.bigint()) / 1e6;\n          timer = setTimeout(done, Math.max(0, Math.ceil(ms)));\n        }\n        wakers.add(done);\n      });\n    }\n    view = new DataView(memory().buffer);\n    let n = 0;\n    for (const s of parsed) \{\n      if (!ready(s)) continue;\n      const at = events + 32 * n++;\n      for (let j = 0; j < 32; j += 4) view.setUint32(at + j, 0, true);\n      view.setBigUint64(at, s.userdata, true);\n      view.setUint8(at + 10, s.tag);\n      if (s.tag !== 0) view.setBigUint64(at + 16, BigInt(input.chunks.reduce((a, c) => a + c.length, 0)), true);\n    }\n    view.setUint32(neventsPtr, n, true);\n    return 0;\n  };\n  return \{\n    ...p1,\n    fd_read: (fd, iovs, iovsLen, nread) => fd === 0 ? readStdin(iovs, iovsLen, nread) : fdRead(fd, iovs, iovsLen, nread),\n    poll_oneoff: new WebAssembly.Suspending(poll)\n  };\n};\n\nconst module = await WebAssembly.compile(await readFile(new URL('./{wasmFile}', import.meta.url)));\nconst instance = await WebAssembly.instantiate(module, \{ wasi_snapshot_preview1: asyncHost(wasi.getImportObject().wasi_snapshot_preview1, () => memory) });\nmemory = instance.exports.memory;\nwasi.finalizeBindings(instance);\nawait WebAssembly.promising(instance.exports._start)();\nprocess.exit(0);\n"

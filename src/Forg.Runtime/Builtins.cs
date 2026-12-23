@@ -289,6 +289,8 @@ public static class Builtins
                 Dom.Simulate(sim, selector, app);
                 return null;
             })),
+        ["Dom.appWith"] = Fn.Of((selector, app, effects, w) =>
+            throw new ForgRuntimeException("`Dom.appWith` is only in forgc (build the page with forgc --target browser).")),
         ["Dom.render"] = Fn.Of(views => Dom.App(views)),
         ["Dom.query"] = Fn.Of((selector, k, w) => Effects.WithResult(w, "Dom.query",
             () => throw NotInBrowser("Dom.query"),
@@ -304,6 +306,13 @@ public static class Builtins
         ["Html.class"] = Fn.Of(value => Dom.Attr("class", value)),
         ["Html.onClick"] = Fn.Of(msg => Dom.On("click", msg)),
         ["Html.onInput"] = Fn.Of(f => Dom.OnValue("input", f)),
+        ["Html.onChange"] = Fn.Of(f => Dom.OnValue("change", f)),
+        ["Html.onSubmit"] = Fn.Of(msg => Dom.On("submit", msg)),
+        ["Html.onKeyDown"] = Fn.Of(f => Dom.OnValue("keydown", f)),
+        ["Html.onFocus"] = Fn.Of(msg => Dom.On("focus", msg)),
+        ["Html.onBlur"] = Fn.Of(msg => Dom.On("blur", msg)),
+        ["Html.onCheck"] = Fn.Of(f => Dom.OnChecked(f)),
+        ["Html.key"] = Fn.Of(k => Dom.Key(k)),
     });
 
     private static string[] HtmlElements =>

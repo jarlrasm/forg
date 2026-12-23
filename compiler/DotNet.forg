@@ -693,6 +693,25 @@ DotNet = module where [
 
   qualifiedName t::NetType = typeName t ++ ", " ++ assemblyOf t;
 
+  private nameIn u::Universe t::NetType =
+    match t [
+      SzArray e -> nameIn u e ++ "[]";
+      Inst g args -> nameIn u g ++ "[" ++ String.join "," (List.map (x -> "[" ++ qualifiedIn u x ++ "]") args) ++ "]";
+      ByRef e -> nameIn u e ++ "&";
+      _ -> typeName t
+    ];
+
+  private definedIn u::Universe t::NetType =
+    match t [
+      Named asm _ _ _ -> match resolveNamed u t [ Just at -> at.atAssembly.assemblyName; Nothing -> asm ];
+      SzArray e -> definedIn u e;
+      Inst g _ -> definedIn u g;
+      ByRef e -> definedIn u e;
+      _ -> coreLib
+    ];
+
+  private qualifiedIn u::Universe t::NetType = nameIn u t ++ ", " ++ definedIn u t;
+
   spec u::Universe c::Candidate isPure::Bool wrapResult::Bool =
     let m = c.candidateMember in
     let owner = m.specOwner in
@@ -708,5 +727,5 @@ DotNet = module where [
     ]) in
     let kind = match m.netKind [ KMethod -> "M"; KCtor -> "C"; KField -> "F"; KProperty -> "P" ] in
     let name = if m.netKind == KCtor then ".ctor" else m.netName in
-    "{kind};{qualifiedName ownerType};{name};{String.join "|" (List.map qualifiedName m.netParams)};{flags}"
+    "{kind};{qualifiedIn u ownerType};{name};{String.join "|" (List.map (qualifiedIn u) m.netParams)};{flags}"
 ]

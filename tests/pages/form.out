@@ -1,0 +1,18 @@
+<body><div id="root"><form id="form"><input id="draft" value=""></input><input id="name"></input><input id="done" type="checkbox"></input><p>key none, focused False, done False</p><ul></ul></form></div></body> (7 new nodes)
+> focus #draft
+<body><div id="root"><form id="form"><input id="draft" value=""></input><input id="name"></input><input id="done" type="checkbox"></input><p>key none, focused True, done False</p><ul></ul></form></div></body> (0 new nodes)
+> input #draft milk
+<body><div id="root"><form id="form"><input id="draft" value="milk"></input><input id="name"></input><input id="done" type="checkbox"></input><p>key none, focused True, done False</p><ul></ul></form></div></body> (0 new nodes)
+> keydown #draft Enter
+<body><div id="root"><form id="form"><input id="draft" value="milk"></input><input id="name"></input><input id="done" type="checkbox"></input><p>key Enter, focused True, done False</p><ul></ul></form></div></body> (0 new nodes)
+> submit #form
+(default prevented)
+<body><div id="root"><form id="form"><input id="draft" value=""></input><input id="name"></input><input id="done" type="checkbox"></input><p>key Enter, focused True, done False</p><ul><li>milk</li></ul></form></div></body> (2 new nodes)
+> blur #draft
+<body><div id="root"><form id="form"><input id="draft" value=""></input><input id="name"></input><input id="done" type="checkbox"></input><p>key Enter, focused False, done False</p><ul><li>milk</li></ul></form></div></body> (0 new nodes)
+> change #name Ada
+<body><div id="root"><form id="form"><input id="draft" value=""></input><input id="name"></input><input id="done" type="checkbox"></input><p>key Enter, focused False, done False</p><ul><li>milk</li><li>name is Ada</li></ul></form></div></body> (2 new nodes)
+> check #done
+<body><div id="root"><form id="form"><input id="draft" value=""></input><input id="name"></input><input id="done" type="checkbox"></input><p>key Enter, focused False, done True</p><ul><li>milk</li><li>name is Ada</li></ul></form></div></body> (0 new nodes)
+> uncheck #done
+<body><div id="root"><form id="form"><input id="draft" value=""></input><input id="name"></input><input id="done" type="checkbox"></input><p>key Enter, focused False, done False</p><ul><li>milk</li><li>name is Ada</li></ul></form></div></body> (0 new nodes)

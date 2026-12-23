@@ -1,0 +1,16 @@
+Host = module where [
+  available = True;
+
+  tempFolder k = k "/tmp/";
+
+  ownFolder k = k Nothing;
+
+  run program::String args::List<String> k world::World =
+    Process.run program args (r ->
+      match r [
+        Ok code -> k code;
+        Err e -> Console.printError "forgc: {e}" wait k 1
+      ]) world;
+
+  serve folder::String port::Int = Console.printError "forgc: serving a page only works when forgc runs on .NET."
+]

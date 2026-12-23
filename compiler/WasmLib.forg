@@ -5,13 +5,17 @@ WasmLib = module where [
   Decl = type
     | FnDecl String String List<ValType> List<ValType>
     | TypedDecl String String Int
-    | ImportDecl String String String List<ValType> List<ValType>;
+    | ImportDecl String String String List<ValType> List<ValType>
+    | PageDecl String String String List<ValType> List<ValType>;
 
   fnDecl v::String n::String ps::List<ValType> rs::List<ValType> = FnDecl v n ps rs;
   typedDecl v::String n::String t::Int = TypedDecl v n t;
   importDecl v::String m::String n::String ps::List<ValType> rs::List<ValType> = ImportDecl v m n ps rs;
+  pageDecl v::String m::String n::String ps::List<ValType> rs::List<ValType> = PageDecl v m n ps rs;
 
-  declVar d::Decl = match d [ FnDecl v _ _ _ -> v; TypedDecl v _ _ -> v; ImportDecl v _ _ _ _ -> v ];
+  declVar d::Decl = match d [ FnDecl v _ _ _ -> v; TypedDecl v _ _ -> v; ImportDecl v _ _ _ _ -> v; PageDecl v _ _ _ _ -> v ];
+
+  externref = Wasm.Ref True Wasm.Extern;
 
   Def = type defIndex::Int, defLocals::List<ValType>, defBody::List<Instr>;
 

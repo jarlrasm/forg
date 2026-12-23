@@ -1,0 +1,24 @@
+RateLimit = module where [
+  import Http;
+
+  start limit::Int window::Int keyOf k world::World =
+    Ref.new Map.empty (counts -> k (perKey counts limit keyOf) also resetEvery window counts) world;
+
+  private resetEvery window::Int counts = Time.sleep window wait Ref.write counts Map.empty wait resetEvery window counts;
+
+  perKey counts limit::Int keyOf handler::Http.Handler req::Http.Request respond world::World =
+    let key = keyOf req in
+    Ref.modify counts (m -> Map.insert key (count key m + 1) m) (m ->
+      if count key m > limit then respond (Http.text 429 "Too Many Requests") else handler req respond) world;
+
+  private count key::String m = match Map.get key m [ Just n -> n; Nothing -> 0 ];
+
+  byHeader name::String req::Http.Request = match Http.header name req [ Just v -> v; Nothing -> "" ];
+
+  private statuses = simulateValue [] (done ->
+    Ref.new Map.empty (counts ->
+      let limited = perKey counts 2 (r::Http.Request -> "all") (Http.pureHandler (r::Http.Request -> Http.text 200 "ok")) in
+      limited (Http.get "/") (a -> limited (Http.get "/") (b -> limited (Http.get "/") (c -> done [a.status, b.status, c.status])))));
+
+  test "the third request in a window is limited" = statuses == Just [200, 200, 429]
+]

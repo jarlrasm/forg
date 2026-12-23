@@ -1,0 +1,146 @@
+Static = module where [
+  import Http;
+
+  files root::String next::Http.Handler req::Http.Request respond world::World =
+    serveFrom Http.fileStat root [] next req respond world;
+
+  filesAt prefix::String root::String next::Http.Handler req::Http.Request respond world::World =
+    serveFrom Http.fileStat root (Http.splitPath prefix) next req respond world;
+
+  serveFrom stat root::String prefix::List<String> next::Http.Handler req::Http.Request respond world::World =
+    if req.method != "GET" && req.method != "HEAD" then next req respond world
+    else match relative prefix req.path [
+      Nothing -> next req respond world;
+      Just segments -> firstFound stat (candidates root segments) next req respond world
+    ];
+
+  private firstFound stat paths::List<String> next::Http.Handler req::Http.Request respond world::World =
+    match paths [
+      [] -> next req respond world;
+      [path, ...rest] -> stat path (found ->
+        match found [
+          Just info -> respond (fileResponse req path info);
+          Nothing -> firstFound stat rest next req respond
+        ]) world
+    ];
+
+  private candidates root::String segments::List<String> =
+    let base = String.join "/" (List.cons root segments) in
+    if List.length segments == 0 then ["{base}/index.html"] else [base, "{base}/index.html"];
+
+  relative prefix::List<String> path::List<String> =
+    match prefix [
+      [] -> if List.length (List.filter (s -> safe s == False) path) == 0 then Just path else Nothing;
+      [p, ...ps] -> match path [
+        [s, ...ss] -> if p == s then relative ps ss else Nothing;
+        [] -> Nothing
+      ]
+    ];
+
+  private safe segment::String =
+    String.startsWith "." segment == False
+      && String.contains "/" segment == False
+      && String.contains "\\" segment == False
+      && List.length (List.filter (c -> c == 0) (String.codePoints segment)) == 0;
+
+  etag info::Http.FileStat = "\"{info.size}-{info.modified}\"";
+
+  private fileResponse req::Http.Request path::String info::Http.FileStat =
+    let tag = etag info in
+    if Http.header "If-None-Match" req == Just tag then
+      { Http.text 304 "" | headers = [Http.entry "ETag" tag], body = Http.Empty }
+    else
+      { Http.text 200 "" |
+        headers = [
+          Http.entry "Content-Type" (contentType path),
+          Http.entry "Content-Length" (String.fromInt info.size),
+          Http.entry "ETag" tag
+        ],
+        body = if req.method == "HEAD" then Http.Empty else Http.FromFile path
+      };
+
+  contentType path::String =
+    let extension = String.toLower (match List.reverse (String.split "." path) [ [e, _, ..._] -> e; _ -> "" ]) in
+    match List.filter (t::Http.Header -> t.name == extension) types [
+      [t, ..._] -> t.value;
+      [] -> "application/octet-stream"
+    ];
+
+  private types = [
+    Http.entry "html" "text/html; charset=utf-8",
+    Http.entry "htm" "text/html; charset=utf-8",
+    Http.entry "css" "text/css; charset=utf-8",
+    Http.entry "js" "text/javascript; charset=utf-8",
+    Http.entry "mjs" "text/javascript; charset=utf-8",
+    Http.entry "json" "application/json",
+    Http.entry "map" "application/json",
+    Http.entry "txt" "text/plain; charset=utf-8",
+    Http.entry "md" "text/markdown; charset=utf-8",
+    Http.entry "csv" "text/csv; charset=utf-8",
+    Http.entry "xml" "application/xml",
+    Http.entry "svg" "image/svg+xml",
+    Http.entry "png" "image/png",
+    Http.entry "jpg" "image/jpeg",
+    Http.entry "jpeg" "image/jpeg",
+    Http.entry "gif" "image/gif",
+    Http.entry "webp" "image/webp",
+    Http.entry "avif" "image/avif",
+    Http.entry "ico" "image/x-icon",
+    Http.entry "pdf" "application/pdf",
+    Http.entry "wasm" "application/wasm",
+    Http.entry "woff" "font/woff",
+    Http.entry "woff2" "font/woff2",
+    Http.entry "mp4" "video/mp4",
+    Http.entry "webm" "video/webm",
+    Http.entry "mp3" "audio/mpeg"
+  ];
+
+  private fakeStat path::String k =
+    if path == "public/a.txt" then k (Just ({ size = 3, modified = 7 } :: Http.FileStat))
+    else if path == "public/docs/index.html" then k (Just ({ size = 10, modified = 8 } :: Http.FileStat))
+    else if path == "public/index.html" then k (Just ({ size = 11, modified = 9 } :: Http.FileStat))
+    else k Nothing;
+
+  private fallback = Http.pureHandler (r::Http.Request -> Http.text 200 "next");
+
+  private served prefix::String req::Http.Request = Http.simulate [] (serveFrom fakeStat "public" (Http.splitPath prefix) fallback) req;
+
+  private headerOf name::String resp::Http.Response =
+    match List.filter (h::Http.Header -> String.toLower h.name == String.toLower name) resp.headers [
+      [h, ..._] -> Just h.value;
+      [] -> Nothing
+    ];
+
+  test "a file is sent with its type, length and ETag" =
+    let resp = served "" (Http.get "/a.txt") in
+    resp.body == Http.FromFile "public/a.txt"
+      && headerOf "Content-Type" resp == Just "text/plain; charset=utf-8"
+      && headerOf "Content-Length" resp == Just "3"
+      && headerOf "ETag" resp == Just "\"3-7\"";
+
+  test "a directory gives its index.html" = (served "" (Http.get "/docs")).body == Http.FromFile "public/docs/index.html";
+
+  test "the root gives index.html" = (served "" (Http.get "/")).body == Http.FromFile "public/index.html";
+
+  test "a missing file goes to the next handler" = (served "" (Http.get "/b.txt")).body == Http.Text "next";
+
+  test "dot segments and dotfiles are not served" =
+    List.map (target -> (served "" (Http.get target)).body) ["/%2E%2E/secret", "/.env", "/a%2F..%2Fb"]
+      == [Http.Text "next", Http.Text "next", Http.Text "next"];
+
+  test "a matching ETag gives 304" =
+    (served "" (Http.get "/a.txt" |> Http.withRequestHeader "If-None-Match" "\"3-7\"")).status == 304;
+
+  test "HEAD has the headers but no body" =
+    let resp = served "" ({ Http.get "/a.txt" | method = "HEAD" }) in
+    resp.body == Http.Empty && headerOf "Content-Length" resp == Just "3";
+
+  test "a prefix is removed before the file is looked up" = (served "/static" (Http.get "/static/a.txt")).body == Http.FromFile "public/a.txt";
+
+  test "paths outside the prefix go to the next handler" = (served "/static" (Http.get "/a.txt")).body == Http.Text "next";
+
+  test "POST goes to the next handler" = (served "" (Http.post "/a.txt" "")).body == Http.Text "next";
+
+  test "content types come from the extension" =
+    List.map contentType ["x/y.PNG", "a.wasm", "noext", "a.tar.gz"] == ["image/png", "application/wasm", "application/octet-stream", "application/octet-stream"]
+]

@@ -105,6 +105,7 @@ let targetOnly =
       "Process.exit", "Int -> World -> World", processes
       "Process.run", "String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World", spawn
       "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
+      "Dom.appWith", "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", dom
       "Dom.render", "List<Html<msg>> -> App<msg>", dom
       "Dom.query", "String -> (Maybe<Node> -> World -> World) -> World -> World", dom
       "Node.setAttribute", "Node -> String -> String -> World -> World", dom
@@ -114,7 +115,14 @@ let targetOnly =
       "Html.id", "String -> Attr<msg>", dom
       "Html.class", "String -> Attr<msg>", dom
       "Html.onClick", "msg -> Attr<msg>", dom
-      "Html.onInput", "(String -> msg) -> Attr<msg>", dom ]
+      "Html.onInput", "(String -> msg) -> Attr<msg>", dom
+      "Html.onChange", "(String -> msg) -> Attr<msg>", dom
+      "Html.onSubmit", "msg -> Attr<msg>", dom
+      "Html.onKeyDown", "(String -> msg) -> Attr<msg>", dom
+      "Html.onFocus", "msg -> Attr<msg>", dom
+      "Html.onBlur", "msg -> Attr<msg>", dom
+      "Html.onCheck", "(Bool -> msg) -> Attr<msg>", dom
+      "Html.key", "String -> Attr<msg>", dom ]
     @ [ for e in htmlElements -> "Html." + e, "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", dom ]
 
 let builtinTypes =
