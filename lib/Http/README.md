@@ -349,7 +349,7 @@ argument**. There is no `HttpContext.Items`:
 
 ```
 Auth.bearer  :: (String -> Eff<Result<User, AuthError>>) -> (User -> Handler) -> Handler;   # import Http.Auth
-Auth.require :: Role -> (User -> Handler) -> (User -> Handler);
+Auth.allow   :: (User -> Bool) -> (User -> Handler) -> (User -> Handler);
 Sessions.use :: Store -> (Session -> Handler) -> Handler;                                  # import Http.Sessions
 
 routes req respond = match [req.method, ...req.path] [
@@ -375,7 +375,7 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 | Forms and multipart | 1 | `Http.Form` | |
 | Health checks | 1 | ordinary routes | no separate module |
 | OpenAPI | 1 | `Http.OpenApi` | can be derived from types at compile time, later |
-| TLS, HTTP/2, HTTP/3 | 2 | `Config.tls`, `Config.protocols` | Kestrel or `node:https`/`node:http2` |
+| TLS, HTTP/2 | 2 | `Config.tls` | Kestrel or `node:http2`. h2c and HTTP/3 are deferred (see "Left out on purpose") |
 | Compression | 2 | `Config.compression` | the host's own, for performance |
 | Limits | 2 | `Config.maxBodyBytes` | enforced by the host and `readText` |
 | Static files | 2 | `Http.Static.files :: Path -> Middleware` | portable API, implementation per target (sendfile, ETag) |
@@ -390,6 +390,13 @@ HM checks the whole chain. A route that uses `user` without going through auth g
   implicits are used to swap them out in tests. A DI container does nothing here that the language does not already do.
 - **ASP.NET Identity**, a ready-made user system on EF Core. It ties the app to .NET and a specific database setup.
   Users and passwords are instead built from `Http.Auth`, `Crypto` (password hashing) and the app's own storage.
+- **`Http.requests` as a lazy list** (SPEC §7.1) next to `serve`. A lazy list cannot be filled by effects (see
+  "Streaming"), and `serve` already gives each request its own call with its own World.
+- **h2c and HTTP/3 for now.** Browsers only use HTTP/2 over TLS, so h2c is only for proxies and clients with prior
+  knowledge, and it waits until a program needs it. HTTP/3 needs `libmsquic` for Kestrel, and Node 24 has no QUIC
+  server, so a portable `Config` field would break the rule that every layer-2 field works on every host.
+- **WebSockets over HTTP/2 on Node** (RFC 8441). Browsers open a separate HTTP/1.1 connection for a WebSocket when the
+  server does not offer it, and that works over TLS today. Kestrel accepts them by itself.
 
 ### Rules that keep the API stable
 
@@ -402,6 +409,5 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 
 ## Open questions
 
-- Whether `Http.requests` as a lazy list (SPEC §7.1) should exist alongside `serve`.
 - The syntax `import js "…" as Name`.
 - Whether `wasi.forg` should come through `wasi:http` (WASI 0.3), so that Http also works on wasmtime.
