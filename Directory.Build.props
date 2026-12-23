@@ -1,5 +1,6 @@
 <Project>
   <PropertyGroup>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Optimize>true</Optimize>
   </PropertyGroup>
 </Project>
