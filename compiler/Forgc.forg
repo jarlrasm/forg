@@ -18,6 +18,7 @@ Forgc = module where [
   import Fetch;
   import Lock;
   import Signing;
+  import Releases;
   import Digest;
   import WasmDom;
   import WasmHost;
@@ -41,11 +42,11 @@ Forgc = module where [
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>, port::Int, forgLib::Maybe<String>, packageWanted::String, trusted::List<String>, keyFile::String;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>, port::Int, forgLib::Maybe<String>, packageWanted::String, trusted::List<String>, keyFile::String, releaseVersion::String, newKeyFile::String;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [], port = 8080, forgLib = Nothing, packageWanted = "", trusted = [], keyFile = "" } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [], port = 8080, forgLib = Nothing, packageWanted = "", trusted = [], keyFile = "", releaseVersion = "", newKeyFile = "" } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -60,6 +61,8 @@ Forgc = module where [
       ["--input", line, ...rest] -> optionsFrom rest { o | inputs = o.inputs ++ [line] };
       ["--with", provider, ...rest] -> optionsFrom rest { o | providers = o.providers ++ [provider] };
       ["--key", file, ...rest] -> optionsFrom rest { o | keyFile = file };
+      ["--new-key", file, ...rest] -> optionsFrom rest { o | newKeyFile = file };
+      ["--version", v, ...rest] -> optionsFrom rest { o | releaseVersion = v };
       ["--host", h, ...rest] -> optionsFrom rest { o | host = Just h };
       ["--port", p, ...rest] -> optionsFrom rest { o | port = Util.withDefault o.port (String.toInt p) };
       [a, ...rest] ->
@@ -99,6 +102,8 @@ Forgc = module where [
     else if o.command == "key" && o.file == "new" then newKey o world
     else if o.command == "key" && o.file == "public" then showKey o world
     else if o.command == "trust" && o.file != "" then trustKey o.file world
+    else if o.command == "withdraw" && o.file != "" then withdrawRelease o world
+    else if o.command == "handover" then handoverKey o world
     else if o.command == "symbols" && o.file != "" then symbolsOfFile o world
     else if o.command == "lsp" then languageServer o world
     else if o.command == "eval" && o.file != "" then evaluate o world
@@ -420,8 +425,10 @@ Forgc = module where [
                   Fetch.FetchFailed message -> stop message;
                   Fetch.Fetched done -> Lock.read "" (locked -> lockEntries locked done [] (entries ->
                     match Util.concatMap (e::Lock.Entry -> swapped locked e) entries [
-                      [] -> File.writeText Lock.lockFile (Lock.render entries)
-                        wait Console.print (if done == [] then "This project has no packages from git or a url." else String.join "\n" (List.map Fetch.describe done ++ ["Wrote {Lock.lockFile}."]));
+                      [] -> releaseChecks cache done entries [] [] (warnings errors ->
+                        if errors != [] then stop (String.join "\n" errors)
+                        else File.writeText Lock.lockFile (Lock.render entries)
+                          wait Console.print (if done == [] then "This project has no packages from git or a url." else String.join "\n" (List.map Fetch.describe done ++ List.map (x -> "warning: " ++ x) warnings ++ ["Wrote {Lock.lockFile}."])));
                       problems -> stop (String.join "\n" problems)
                     ]))
                 ])
@@ -445,6 +452,15 @@ Forgc = module where [
               Nothing -> add again
             ])
           ])) world
+    ];
+
+  private releaseChecks cache::String done::List<Fetch.Fetched> entries::List<Lock.Entry> warnings::List<String> errors::List<String> k world::World =
+    match done [
+      [] -> k warnings errors world;
+      [f, ...rest] ->
+        let r = f.fetchedRemote in
+        let tree = match Lock.find entries r.remoteKind r.address r.pinned [ Just e -> e.treeHash; Nothing -> "" ] in
+        Fetch.releasesOf cache r tree (c::Fetch.Checked -> releaseChecks cache rest entries (warnings ++ c.warnings) (errors ++ c.errors) k) world
     ];
 
   private entryOf r::Packages.Remote k world::World =
@@ -486,6 +502,50 @@ Forgc = module where [
             wait Console.print "Wrote the secret key to {file}. Keep it out of the project and out of git.\nThe public key is:\n  {Signing.publicKeyOf seed}")) world;
       [] -> stop "Say where the secret key goes, like `forgc key new ~/.config/forg/me.key`." world
     ];
+
+  private changeReleases seed::List<Int> name::String change message::String world::World =
+    File.readText Releases.fileName (r ->
+      let key = Signing.publicKeyOf seed in
+      let list = match r [ Ok text -> Util.withDefault (Releases.empty name key) (Releases.parse text); Err _ -> Releases.empty name key ] in
+      if Releases.currentKey list != key then stop "{Releases.fileName} is signed by the key {Releases.currentKey list}, not by this one. Use `forgc handover` to change keys."
+      else match change list [
+        Err message2 -> stop message2;
+        Ok changed -> File.writeText Releases.fileName (Releases.render (Releases.signed seed changed)) wait Console.print message
+      ]) world;
+
+  private seedFrom file::String k world::World =
+    File.readText file (r ->
+      match r [
+        Ok text -> match Digest.fromHex (String.trim text) [
+          Just seed -> if List.length seed == 32 then k seed else stop "{file} is not a secret key from `forgc key new`.";
+          Nothing -> stop "{file} is not a secret key from `forgc key new`."
+        ];
+        Err _ -> stop "I cannot read the key {file}."
+      ]) world;
+
+  private withdrawRelease o::Options world::World =
+    match o.moreFiles [
+      [how, ...why] ->
+        if how != "yanked" && how != "compromised" then stop "Say `yanked` or `compromised`, like `forgc withdraw v1.2.0 yanked \"breaks on Node\" --key me.key`." world
+        else if o.keyFile == "" then stop "Pass the secret key with `--key <file>`." world
+        else seedFrom o.keyFile (seed -> changeReleases seed "" (l -> Releases.withdraw o.file how (String.join " " why) l) "Marked {o.file} as {how} in {Releases.fileName}.") world;
+      [] -> stop "Say how the version is withdrawn: `yanked` or `compromised`, and why." world
+    ];
+
+  private handoverKey o::Options world::World =
+    if o.keyFile == "" || o.newKeyFile == "" then stop "Pass the old key with `--key <file>` and the new one with `--new-key <file>`." world
+    else seedFrom o.keyFile (old -> seedFrom o.newKeyFile (new ->
+      File.readText Releases.fileName (r ->
+        match r [
+          Err _ -> stop "There is no {Releases.fileName} here.";
+          Ok text -> match Releases.parse text [
+            Nothing -> stop "{Releases.fileName} cannot be read.";
+            Just list ->
+              if Releases.currentKey list != Signing.publicKeyOf old then stop "{Releases.fileName} is signed by {Releases.currentKey list}, not by the old key you gave."
+              else File.writeText Releases.fileName (Releases.render (Releases.signed new (Releases.handover old (Signing.publicKeyOf new) list)))
+                wait Console.print "The old key hands {Releases.fileName} over to {Signing.publicKeyOf new}."
+          ]
+        ]))) world;
 
   private showKey o::Options world::World =
     match o.moreFiles [
@@ -534,7 +594,9 @@ Forgc = module where [
                 let effectful = (Effectful.reportOf root loaded c).isEffectful in
                 let signed = Signing.sign seed (if o.subject == "" then root.packageName else o.subject) tree effectful in
                 File.writeText Lock.signatureFile (Signing.render signed)
-                  wait Console.print "Signed {signed.manifest.manifestName} ({if effectful then "effectful" else "pure"}) in {Lock.signatureFile}. Commit it before you tag the version.");
+                  wait Console.print "Signed {signed.manifest.manifestName} ({if effectful then "effectful" else "pure"}) in {Lock.signatureFile}. Commit it before you tag the version."
+                  wait (if o.releaseVersion == "" then (w -> w) else changeReleases seed signed.manifest.manifestName (l -> Releases.publish o.releaseVersion tree effectful l)
+                    "Added {o.releaseVersion} to {Releases.fileName}. Commit it on the default branch."));
               Nothing -> stop "{o.keyFile} is not a secret key from `forgc key new`."
             ]
           ])

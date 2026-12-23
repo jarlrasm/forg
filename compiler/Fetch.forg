@@ -4,6 +4,7 @@ Fetch = module where [
   import Modules;
   import Host;
   import Digest;
+  import Releases;
 
   Fetched = type fetchedRemote::Packages.Remote, fresh::Bool;
 
@@ -63,6 +64,48 @@ Fetch = module where [
             (w -> File.createFolder r.remoteFolder w wait File.writeBytes zip bytes wait Host.unzip zip r.remoteFolder (ok ->
               if ok then k (Ok True) else k (Err "{r.address} is not a zip archive.")))
       ]) world;
+
+  Checked = type warnings::List<String>, errors::List<String>;
+
+  releasesOf cache::String r::Packages.Remote tree::String k world::World =
+    if r.remoteKind != "git" then k ({ warnings = [], errors = [] } :: Checked) world
+    else
+      let folder = cache ++ "/releases/" ++ String.fromCodePoints (List.map (c -> if Char.isAlphaNum c || c == 45 || c == 46 then c else 95) (String.codePoints r.address)) in
+      let latest = folder ++ "/latest" in
+      let accepted = folder ++ "/accepted.forg" in
+      (w -> Host.removeFolder latest w wait File.createFolder folder wait Host.run "git" ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", r.address, latest] (code ->
+        if code != 0 then k ({ warnings = ["I could not read the release list of {r.address}."], errors = [] } :: Checked)
+        else File.readText (latest ++ "/" ++ Releases.fileName) (listText ->
+          match listText [
+            Err _ -> k ({ warnings = [], errors = [] } :: Checked);
+            Ok text -> File.readText accepted (before ->
+              let earlier = match before [ Ok t -> Releases.parse t; Err _ -> Nothing ] in
+              match Releases.parse text [
+                Nothing -> k ({ warnings = [], errors = ["The release list of {r.address} cannot be read."] } :: Checked);
+                Just list ->
+                  let problems = judged r tree earlier list in
+                  if problems.errors == [] then File.writeText accepted text wait k problems else k problems
+              ])
+          ]))) world;
+
+  private judged r::Packages.Remote tree::String earlier::Maybe<Releases.ReleaseList> list::Releases.ReleaseList =
+    if Releases.valid list == False then ({ warnings = [], errors = ["The release list of {r.address} is not signed by its key."] } :: Checked)
+    else
+      let lost = match earlier [ Just e -> Releases.missingFrom e list; Nothing -> [] ] in
+      let keyChanged = match earlier [ Just e -> Releases.currentKey e != Releases.currentKey list && Util.any (h::Releases.Handover -> h.newKey == Releases.currentKey list) list.handovers == False; Nothing -> False ] in
+      let row = Releases.find list r.pinned in
+      ({
+        warnings = match row [ Just x -> if x.withdrawn == "yanked" then ["{r.address} {r.pinned} is yanked: {x.reason}"] else []; Nothing -> [] ],
+        errors =
+          List.map (x::Releases.Release -> "The release list of {r.address} no longer has {x.version} as it was. A list must not lose versions or change them.") lost
+          ++ (if keyChanged then ["The release list of {r.address} is signed by a new key without a handover from the old one."] else [])
+          ++ (match row [
+            Nothing -> ["{r.address} {r.pinned} is not in its release list."];
+            Just x ->
+              (if x.releaseTree != tree then ["{r.address} {r.pinned} has other files than its release list says (sha256 {tree}, not {x.releaseTree})."] else [])
+                ++ (if x.withdrawn == "compromised" then ["{r.address} {r.pinned} is marked compromised: {x.reason}"] else [])
+          ])
+      } :: Checked);
 
   again r::Packages.Remote k world::World = (Host.removeFolder r.remoteFolder wait one r k) world;
 

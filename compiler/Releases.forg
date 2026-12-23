@@ -1,0 +1,103 @@
+Releases = module where [
+  import Util;
+  import Digest;
+  import Ed25519;
+
+  fileName = "releases.forg";
+
+  Release = type version::String, releaseTree::String, releaseEffectful::Bool, withdrawn::String, reason::String;
+
+  Handover = type newKey::String, handoverSignature::String;
+
+  ReleaseList = type listPackage::String, firstKey::String, releases::List<Release>, handovers::List<Handover>, listSignature::String;
+
+  release v::String tree::String effectful::Bool = ({ version = v, releaseTree = tree, releaseEffectful = effectful, withdrawn = "", reason = "" } :: Release);
+
+  empty name::String key::String = ({ listPackage = name, firstKey = key, releases = [], handovers = [], listSignature = "" } :: ReleaseList);
+
+  currentKey l::ReleaseList = match Util.last l.handovers [ Just h -> h.newKey; Nothing -> l.firstKey ];
+
+  private releaseLine r::Release =
+    "release {r.version} tree {r.releaseTree} effectful {if r.releaseEffectful then "yes" else "no"}"
+      ++ (if r.withdrawn == "" then "" else " {r.withdrawn} {r.reason}");
+
+  private signedText l::ReleaseList =
+    String.join "\n" (["forg releases", "package {l.listPackage}", "key {l.firstKey}"]
+      ++ List.map (h::Handover -> "handover {h.newKey} {h.handoverSignature}") l.handovers
+      ++ List.map releaseLine l.releases);
+
+  render l::ReleaseList = signedText l ++ "\nsignature " ++ l.listSignature ++ "\n";
+
+  private bytes text::String = Util.concatMap utf8Of (String.codePoints text);
+
+  private utf8Of c::Int =
+    if c < 128 then [c]
+    else if c < 2048 then [192 + Util.floorDiv c 64, 128 + Util.floorMod c 64]
+    else if c < 65536 then [224 + Util.floorDiv c 4096, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64]
+    else [240 + Util.floorDiv c 262144, 128 + Util.floorMod (Util.floorDiv c 4096) 64, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64];
+
+  private signWith seed::List<Int> text::String = Digest.hex (Ed25519.sign Digest.sha512 seed (bytes text));
+
+  private verifyWith key::String text::String signature::String =
+    match Digest.fromHex key [
+      Nothing -> False;
+      Just k -> match Digest.fromHex signature [
+        Nothing -> False;
+        Just s -> Ed25519.verify Digest.sha512 k (bytes text) s
+      ]
+    ];
+
+  signed seed::List<Int> l::ReleaseList = { l | listSignature = signWith seed (signedText l) };
+
+  handover seed::List<Int> key::String l::ReleaseList = { l | handovers = l.handovers ++ [({ newKey = key, handoverSignature = signWith seed "handover {key}" } :: Handover)] };
+
+  publish v::String tree::String effectful::Bool l::ReleaseList =
+    match Util.find (r::Release -> r.version == v) l.releases [
+      Just r -> if r.releaseTree == tree then Ok l else Err "The version {v} is already in {fileName} with other files (sha256 {r.releaseTree}). A version must not change its content; publish a new version.";
+      Nothing -> Ok { l | releases = l.releases ++ [release v tree effectful] }
+    ];
+
+  withdraw v::String how::String why::String l::ReleaseList =
+    if Util.any (r::Release -> r.version == v) l.releases == False then Err "There is no version {v} in {fileName}."
+    else Ok { l | releases = List.map (r::Release -> if r.version == v then { r | withdrawn = how, reason = why } else r) l.releases };
+
+  parse text::String =
+    let lines = List.map String.trim (Util.lines text) in
+    let words = line::String -> String.split " " line in
+    let after = line::String prefix::String -> String.slice (String.length prefix) 1000000 line in
+    let value = prefix::String -> Util.withDefault "" (List.head (List.map (l -> after l prefix) (List.filter (l -> String.startsWith prefix l) lines))) in
+    if Util.withDefault "" (List.head lines) != "forg releases" then Nothing
+    else Just ({
+      listPackage = value "package ",
+      firstKey = value "key ",
+      handovers = Util.concatMap (l -> match words l [ ["handover", k, s] -> [({ newKey = k, handoverSignature = s } :: Handover)]; _ -> [] ]) lines,
+      releases = Util.concatMap (l -> match words l [
+        ["release", v, "tree", t, "effectful", e] -> [release v t (e == "yes")];
+        ["release", v, "tree", t, "effectful", e, how, ...why] -> [{ (release v t (e == "yes")) | withdrawn = how, reason = String.join " " why }];
+        _ -> []
+      ]) lines,
+      listSignature = value "signature "
+    } :: ReleaseList);
+
+  valid l::ReleaseList =
+    let chain = List.foldl (h::Handover acc::Util.Pair<Bool, String> ->
+      Util.pair (acc.first && verifyWith acc.second "handover {h.newKey}" h.handoverSignature) h.newKey) (Util.pair True l.firstKey) l.handovers in
+    chain.first && verifyWith (currentKey l) (signedText l) l.listSignature;
+
+  find l::ReleaseList v::String = Util.find (r::Release -> r.version == v) l.releases;
+
+  missingFrom earlier::ReleaseList later::ReleaseList =
+    List.filter (r::Release -> match find later r.version [
+      Just now -> now.releaseTree != r.releaseTree;
+      Nothing -> True
+    ]) earlier.releases;
+
+  test "a release list is read back from its text" =
+    let l = { (empty "me/x" "aa") | releases = [release "v1" "bb" True, { (release "v2" "cc" False) | withdrawn = "yanked", reason = "broken build" }], listSignature = "dd" } in
+    parse (render l) == Just l;
+
+  test "a version cannot get other files" = Util.isJust (match publish "v1" "other" True { (empty "me/x" "aa") | releases = [release "v1" "bb" True] } [ Err e -> Just e; Ok _ -> Nothing ]);
+
+  test "a later list must keep every version" =
+    List.map (r::Release -> r.version) (missingFrom { (empty "p" "k") | releases = [release "v1" "a" True, release "v2" "b" True] } { (empty "p" "k") | releases = [release "v2" "b" True] }) == ["v1"]
+]

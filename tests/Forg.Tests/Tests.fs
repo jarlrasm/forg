@@ -2438,6 +2438,61 @@ type Signing() =
         Assert.Equal(1, changedCode)
         Assert.Contains("have changed since forg.lock was written", changedErr)
 
+    [<Fact>]
+    member _.``the signed release list warns about yanked versions and stops compromised or lost ones``() =
+        // arrange
+        let home = workDir "signing-releases"
+        let greet = Path.Combine(home, "greet")
+        let project = Path.Combine(home, "app")
+        package greet "me/greet" effectful
+        let key = Path.Combine(home, "me.key")
+        let newKey = Path.Combine(home, "new.key")
+        let created, keyErr, keyCode, _ = forgcWith home home [ "key"; "new"; key ]
+        Assert.True((keyCode = 0), keyErr)
+        let _, newKeyErr, newKeyCode, _ = forgcWith home home [ "key"; "new"; newKey ]
+        Assert.True((newKeyCode = 0), newKeyErr)
+        let publicKey = created.Split('\n') |> Array.map (fun l -> l.Trim()) |> Array.filter (fun l -> l <> "") |> Array.last
+        let _, publishErr, publishCode, _ = forgcWith greet home [ "publish"; "--key"; key; "--version"; "v1" ]
+        Assert.True((publishCode = 0), publishErr)
+        git greet [ "init"; "-q" ]
+        git greet [ "add"; "-A" ]
+        git greet [ "commit"; "-qm"; "v1" ]
+        git greet [ "tag"; "v1" ]
+        app project greet
+        let _, trustErr, trustCode, _ = forgcWith project home [ "trust"; publicKey ]
+        Assert.True((trustCode = 0), trustErr)
+        let releases = Path.Combine(greet, "releases.forg")
+
+        // act
+        let _, fetchErr, fetchCode, _ = forgcWith project home [ "fetch" ]
+        let _, yankErr, yankCode, _ = forgcWith greet home [ "withdraw"; "v1"; "yanked"; "breaks"; "on"; "Node"; "--key"; key ]
+        git greet [ "commit"; "-qam"; "yank" ]
+        let yanked, yankedErr, yankedCode, _ = forgcWith project home [ "fetch" ]
+        let _, handoverErr, handoverCode, _ = forgcWith greet home [ "handover"; "--key"; key; "--new-key"; newKey ]
+        git greet [ "commit"; "-qam"; "handover" ]
+        let handedOver, handedOverErr, handedOverCode, _ = forgcWith project home [ "fetch" ]
+        let _, compromiseErr, compromiseCode, _ = forgcWith greet home [ "withdraw"; "v1"; "compromised"; "key"; "leaked"; "--key"; newKey ]
+        git greet [ "commit"; "-qam"; "compromised" ]
+        let _, compromisedErr, compromisedCode, _ = forgcWith project home [ "fetch" ]
+        let kept = File.ReadAllLines releases |> Array.filter (fun l -> not (l.StartsWith "release "))
+        File.WriteAllLines(releases, kept)
+        git greet [ "commit"; "-qam"; "lose v1" ]
+        let _, lostErr, lostCode, _ = forgcWith project home [ "fetch" ]
+
+        // assert
+        Assert.True((fetchCode = 0), fetchErr)
+        Assert.True((yankCode = 0), yankErr)
+        Assert.True((yankedCode = 0), yankedErr)
+        Assert.Contains("is yanked: breaks on Node", yanked)
+        Assert.True((handoverCode = 0), handoverErr)
+        Assert.True((handedOverCode = 0), handedOverErr)
+        Assert.Contains("is yanked", handedOver)
+        Assert.True((compromiseCode = 0), compromiseErr)
+        Assert.Equal(1, compromisedCode)
+        Assert.Contains("is marked compromised: key leaked", compromisedErr)
+        Assert.Equal(1, lostCode)
+        Assert.Contains("is not signed by its key", lostErr)
+
 type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
     static member ComponentPrograms =
         [ "barrier"; "bigint"; "calculator"; "collections"; "events"; "floats"; "json"; "multimodule"; "parallel"; "readline"; "strings"; "timeouts"; "unicode"; "wait" ]
