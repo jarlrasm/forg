@@ -1,0 +1,17 @@
+Names = module where [
+  import Loops;
+
+  grammar syntax = syntax |> Loops.each |> Loops.using;
+
+  squares = each n in [1, 2, 3] do n * n;
+
+  shadowing x::Int = each x in [x, x + 1] do x * 10;
+
+  doubled = using total = 21 then total;
+
+  test "the name of the user is the parameter" = squares == [1, 4, 9];
+
+  test "the inner name hides the outer one" = shadowing 1 == [10, 20];
+
+  main world::World = Console.print "{squares} {shadowing 1} {doubled}" world
+]

@@ -737,6 +737,9 @@ A form is used like `if` and `match`: as an operand it needs parentheses, as in 
 - `quote` directly before `[` always starts a quote. To call a function named `quote` with a list, write `quote ([1, 2])`.
 - A quote sees its own names, top-level names (`private` ones too) and built-in functions. Any other name is an error in
   the quote. It cannot contain a module or another quote.
+- `$name` can also be a parameter of a lambda or the name in a `let` in a quote, when `name` holds a name from the
+  user (a `Syntax.Name` part). The user's name is used as it is, so the code the user wrote can refer to it:
+  `quote [ List.map ($item -> $body) $list ]` (`tests/syntax/Loops.forg`).
 
 **Operators.** `Syntax.operator` adds an infix operator. `Left` and `Right` say how it groups, with a precedence from 0 to 9
 on the same scale as the built-in ones: `also` 1, `|>` 2, `>>` 3, `||` 4, `&&` 5, comparison 6, `++` 7, `+ -` 8 and
@@ -831,7 +834,6 @@ generated code can use them. The `grammar` of a module is called with the result
 **Not implemented yet:**
 - Signing of packages with syntax.
 - `import` from a declaration, type parameters in generated types, and declarations in a `where` or an inner module.
-- A name from the user as a parameter or in a `let` in a quote. Use a `match` branch.
 - `Code` is not opaque yet. A `Code` value made by hand can at worst stop the compilation with `SYNTAX CRASHED`, or use
   another quote in the same grammar. The result is type-checked like all other code.
 - Grammars are not kept between runs. A cache on disk would have to keep the places in the module's own text that

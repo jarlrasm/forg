@@ -1,0 +1,17 @@
+Loops = module where [
+  import Syntax exposing [ Syntax ];
+
+  each syntax::Syntax =
+    syntax |> Syntax.form "each" [Syntax.Name, Syntax.Word "in", Syntax.Expr, Syntax.Word "do", Syntax.Expr] (parts ->
+      match parts [
+        [item, list, body] -> Ok (quote [ List.map ($item -> $body) $list ]);
+        _ -> Err "I need a name, a list and a body."
+      ]);
+
+  using syntax::Syntax =
+    syntax |> Syntax.form "using" [Syntax.Name, Syntax.Word "=", Syntax.Expr, Syntax.Word "then", Syntax.Expr] (parts ->
+      match parts [
+        [name, value, body] -> Ok (quote [ let $name = $value in $body + $name ]);
+        _ -> Err "I need a name, a value and a body."
+      ])
+]

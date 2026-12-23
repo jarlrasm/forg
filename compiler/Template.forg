@@ -5,9 +5,24 @@ Template = module where [
   import Diagnostics exposing [ Span ];
 
   splices body::Ast.Expr =
-    match Walk.everywhere (e found -> Walk.Walked e (match e [ Ast.ESplice _ _ -> List.cons e found; _ -> found ])) body ([]) [
+    match Walk.everywhere (e found -> Walk.Walked e (match e [
+        Ast.ESplice _ _ -> List.cons e found;
+        Ast.ELam ps _ _ -> List.foldl (p::Ast.Param acc -> match nameSplice p.paramName [ Just x -> List.cons x acc; Nothing -> acc ]) found ps;
+        Ast.ELet v _ _ -> match nameSplice v.valueName [ Just x -> List.cons x found; Nothing -> found ];
+        _ -> found
+      ])) body ([]) [
       Walk.Walked _ found -> List.reverse found
     ];
+
+  isSplicedName n::Ast.Name = String.startsWith "$" n.text;
+
+  nameHole n::Ast.Name = 0 - (n.span.start.line * 100000 + n.span.start.col);
+
+  private nameSplice n::Ast.Name =
+    if isSplicedName n then
+      let inner = Ast.name (String.slice 1 1000000 n.text) n.span in
+      Just (Ast.ESplice (Ast.EVar inner) { n.span | node = nameHole n })
+    else Nothing;
 
   spliced body::Ast.Expr = List.map (e -> match e [ Ast.ESplice x _ -> x; other -> other ]) (splices body);
 
@@ -64,11 +79,11 @@ Template = module where [
       Ast.ECon n -> placed f (Ast.ECon (closeName bound n));
       Ast.EAnnot x t s -> placed f (Ast.EAnnot (close f bound x) (closeType t) s);
       Ast.ELam ps body s ->
-        placed f (Ast.ELam (List.map closeParam ps) (close f (withParams bound ps) body) s);
+        placed f (Ast.ELam (List.map (closeParam f) ps) (close f (withParams bound ps) body) s);
       Ast.EMatch subject arms s ->
         placed f (Ast.EMatch (close f bound subject) (List.map (closeArm f bound) arms) s);
       Ast.ELet v body s ->
-        let inner = Set.insert v.valueName.text bound in
+        let inner = if isSplicedName v.valueName then bound else Set.insert v.valueName.text bound in
         placed f (Ast.ELet (closeValue f inner v) (close f inner body) s);
       _ -> match Walk.children (x done -> Walk.Walked (close f bound x) done) e True [
         Walk.Walked closed _ -> placed f closed
@@ -92,11 +107,19 @@ Template = module where [
       Ast.TFun a b s -> Ast.TFun (closeType a) (closeType b) s
     ];
 
-  private closeParam p::Ast.Param =
-    { p | paramName = ownName p.paramName, paramType = match p.paramType [ Just t -> Just (closeType t); Nothing -> Nothing ] };
+  private closeParam f::Filling p::Ast.Param =
+    { p | paramName = closeBinder f p.paramName, paramType = match p.paramType [ Just t -> Just (closeType t); Nothing -> Nothing ] };
+
+  private closeBinder f::Filling n::Ast.Name =
+    if isSplicedName n then match Map.get (nameHole n) f.holes [
+      Just (Code (Ast.EVar user)) -> user;
+      Just (Pat (Ast.PVar user)) -> user;
+      _ -> n
+    ]
+    else ownName n;
 
   private withParams bound::Set<String> ps::List<Ast.Param> =
-    List.foldl (p::Ast.Param acc -> Set.insert p.paramName.text acc) bound ps;
+    List.foldl (p::Ast.Param acc -> if isSplicedName p.paramName then acc else Set.insert p.paramName.text acc) bound ps;
 
   private closeArm f::Filling bound::Set<String> a::Ast.Arm =
     Ast.arm (closePattern f a.armPattern) (close f (List.foldl Set.insert bound (patternNames a.armPattern)) a.armBody);
@@ -122,8 +145,8 @@ Template = module where [
   private closeValue f::Filling bound::Set<String> v::Ast.Value =
     let inner = List.foldl declared (withParams bound v.params) v.locals in
     { v |
-      valueName = ownName v.valueName,
-      params = List.map closeParam v.params,
+      valueName = closeBinder f v.valueName,
+      params = List.map (closeParam f) v.params,
       locals = List.map (closeDecl f inner) v.locals,
       body = close f inner v.body };
 

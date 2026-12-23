@@ -1,0 +1,15 @@
+Names = module where [
+  import Loops;
+
+  squares = List.map (n -> n * n) [1, 2, 3];
+
+  shadowing x::Int = List.map (x -> x * 10) [x, x + 1];
+
+  doubled = let total = 21 in total + total;
+
+  test "the name of the user is the parameter" = squares == [1, 4, 9];
+
+  test "the inner name hides the outer one" = shadowing 1 == [10, 20];
+
+  main world::World = Console.print "{squares} {shadowing 1} {doubled}" world
+]

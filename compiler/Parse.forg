@@ -481,7 +481,9 @@ Parse = module where [
 
   private param =
     map2 (n t -> Ast.param n (Just t) True) (attempt (sym "\{" |> next upperIdent |> skip colons)) (typeExpr |> skip (sym "}"))
-      |> orElse (map2 (n t -> Ast.param n t False) lowerIdent (optional (attempt colons |> next typeAtom)));
+      |> orElse (map2 (n t -> Ast.param n t False) (lowerIdent |> orElse splicedName) (optional (attempt colons |> next typeAtom)));
+
+  private splicedName = located (char "$" |> next lowerIdent |> map (n::Ast.Name -> sp -> Ast.name ("$" ++ n.text) sp));
 
   private lambda = located (map2 Ast.ELam (attempt (many1 param |> skip arrow)) expr);
 
@@ -525,7 +527,7 @@ Parse = module where [
 
   private letExpr =
     located (map2 Ast.ELet
-      (keyword "let" |> next position |> andThen (declStart -> lowerIdent |> andThen (valueDeclAfterName False False declStart)) |> skip (keyword "in"))
+      (keyword "let" |> next position |> andThen (declStart -> (lowerIdent |> orElse splicedName) |> andThen (valueDeclAfterName False False declStart)) |> skip (keyword "in"))
       expr);
 
   private tryExpr = located (map2 Ast.ETry (keyword "try" |> next expr) (keyword "catch" |> next expr) |> context "a `try` expression");
