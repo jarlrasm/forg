@@ -1676,7 +1676,7 @@ src/forg               CLI: forg check | build | run [--dump-graph]
 tests/                 golden tests: programs/*.forg (+ .out/.in) and errors/*.forg (+ .txt)
 ```
 
-The tests run with `dotnet test`. The golden files are updated with `FORG_UPDATE_GOLDEN=1 dotnet test`.
+The tests run with `dotnet test tests/Forg.Tests`. The golden files are updated with `FORG_UPDATE_GOLDEN=1 dotnet test tests/Forg.Tests`.
 
 ### Milestone 1: what works
 - Records, sum types, generics, `match` with exhaustiveness check, `if`, `let`/`where`, lambdas, currying and
@@ -2131,7 +2131,7 @@ Still different from §9.7 and §9.2:
   - wasmtime keeps compiled modules in a cache. The first run of a new `.wasm` file also compiles it and peaks much
     higher, so memory is measured on a later run.
   - The second test measures how long the F# compiler takes to compile `forgc`, phase by phase.
-  - Run with `dotnet test --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
+  - Run with `dotnet test tests/Forg.Tests --filter SelfHosted --logger "console;verbosity=detailed"` to see the numbers.
 - **Numbers at introduction:**
 
   | Measurement | Time |

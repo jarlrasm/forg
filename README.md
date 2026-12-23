@@ -45,7 +45,7 @@ Hello = module where [
 You need the .NET 10 SDK. Node 24 or wasmtime is only needed to run wasm.
 
 ```bash
-dotnet build
+dotnet build src/forg
 ```
 
 ```bash
@@ -660,7 +660,7 @@ tests/                golden tests: programs/, errors/, errors-wasm/, servers/
 docs/SPEC.md          the language design and the implementation status
 ```
 
-Run the tests with `dotnet test`. Update the golden files with `FORG_UPDATE_GOLDEN=1 dotnet test`.
+Run the tests with `dotnet test tests/Forg.Tests`. Update the golden files with `FORG_UPDATE_GOLDEN=1 dotnet test tests/Forg.Tests`.
 
 The tests run in parallel (up to six at a time, set in `tests/Forg.Tests/xunit.runner.json`) and have memory limits,
 so that a program that loops while allocating fails its own test instead of filling the machine's memory:
