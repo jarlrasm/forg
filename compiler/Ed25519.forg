@@ -1,0 +1,127 @@
+Ed25519 = module where [
+  import Util;
+
+  private pow2 n::Int = if n == 0 then 1 else 2 * pow2 (n - 1);
+
+  private p = pow2 255 - 19;
+
+  order = pow2 252 + 27742317777372353535851937790883648493;
+
+  private modP x::Int = Util.floorMod x p;
+
+  private half n::Int = Util.floorDiv n 2;
+
+  private isOdd n::Int = Util.floorMod n 2 == 1;
+
+  powMod base::Int e::Int m::Int =
+    if e == 0 then 1
+    else
+      let h = powMod base (half e) m in
+      let squared = Util.floorMod (h * h) m in
+      if isOdd e then Util.floorMod (squared * base) m else squared;
+
+  private inv x::Int = powMod x (p - 2) p;
+
+  private curveD = modP (0 - 121665 * inv 121666);
+
+  private sqrtMinusOne = powMod 2 (Util.floorDiv (p - 1) 4) p;
+
+  Point = type px::Int, py::Int, pz::Int, pt::Int;
+
+  private point x::Int y::Int z::Int t::Int = ({ px = x, py = y, pz = z, pt = t } :: Point);
+
+  private identity = point 0 1 1 0;
+
+  private add a::Point b::Point =
+    let pa = modP ((a.py - a.px) * (b.py - b.px)) in
+    let pb = modP ((a.py + a.px) * (b.py + b.px)) in
+    let pc = modP (a.pt * 2 * curveD * b.pt) in
+    let pd = modP (a.pz * 2 * b.pz) in
+    let e = pb - pa in
+    let f = pd - pc in
+    let g = pd + pc in
+    let h = pb + pa in
+    point (modP (e * f)) (modP (g * h)) (modP (f * g)) (modP (e * h));
+
+  times s::Int pt::Point =
+    if s == 0 then identity
+    else
+      let rest = times (half s) (add pt pt) in
+      if isOdd s then add rest pt else rest;
+
+  private recoverX y::Int sign::Int =
+    let x2 = modP ((y * y - 1) * inv (curveD * y * y + 1)) in
+    if x2 == 0 then (if sign == 1 then Nothing else Just 0)
+    else
+      let guess = powMod x2 (Util.floorDiv (p + 3) 8) p in
+      let fixed = if modP (guess * guess - x2) == 0 then guess else modP (guess * sqrtMinusOne) in
+      if modP (fixed * fixed - x2) != 0 then Nothing
+      else Just (if Util.floorMod fixed 2 == sign then fixed else p - fixed);
+
+  private baseY = modP (4 * inv 5);
+
+  private base = match recoverX baseY 0 [ Just x -> point x baseY 1 (modP (x * baseY)); Nothing -> identity ];
+
+  littleEndian bytes::List<Int> = List.foldl (b acc -> acc * 256 + b) 0 (List.reverse bytes);
+
+  bytesOf n::Int count::Int = if count == 0 then [] else List.cons (Util.floorMod n 256) (bytesOf (Util.floorDiv n 256) (count - 1));
+
+  encode pt::Point =
+    let zInv = inv pt.pz in
+    let x = modP (pt.px * zInv) in
+    let y = modP (pt.py * zInv) in
+    bytesOf (y + Util.floorMod x 2 * pow2 255) 32;
+
+  decode bytes::List<Int> =
+    if List.length bytes != 32 then Nothing
+    else
+      let n = littleEndian bytes in
+      let sign = Util.floorDiv n (pow2 255) in
+      let y = Util.floorMod n (pow2 255) in
+      if y >= p then Nothing
+      else match recoverX y sign [
+        Just x -> Just (point x y 1 (modP (x * y)));
+        Nothing -> Nothing
+      ];
+
+  private same a::Point b::Point = modP (a.px * b.pz - b.px * a.pz) == 0 && modP (a.py * b.pz - b.py * a.pz) == 0;
+
+  Expanded = type scalar::Int, prefix::List<Int>;
+
+  expand sha512 seed::List<Int> =
+    let h = sha512 seed in
+    let low = Util.floorMod (littleEndian (List.take 32 h)) (pow2 254) in
+    ({ scalar = low - Util.floorMod low 8 + pow2 254, prefix = Util.drop 32 h } :: Expanded);
+
+  publicKey sha512 seed::List<Int> = encode (times (expand sha512 seed).scalar base);
+
+  sign sha512 seed::List<Int> message::List<Int> =
+    let secret = expand sha512 seed in
+    let public = encode (times secret.scalar base) in
+    let r = Util.floorMod (littleEndian (sha512 (secret.prefix ++ message))) order in
+    let rEncoded = encode (times r base) in
+    let k = Util.floorMod (littleEndian (sha512 (rEncoded ++ public ++ message))) order in
+    rEncoded ++ bytesOf (Util.floorMod (r + k * secret.scalar) order) 32;
+
+  verify sha512 public::List<Int> message::List<Int> signature::List<Int> =
+    if List.length signature != 64 then False
+    else
+      let rBytes = List.take 32 signature in
+      let s = littleEndian (Util.drop 32 signature) in
+      if s >= order then False
+      else match decode public [
+        Nothing -> False;
+        Just a -> match decode rBytes [
+          Nothing -> False;
+          Just r ->
+            let k = Util.floorMod (littleEndian (sha512 (rBytes ++ public ++ message))) order in
+            same (times s base) (add r (times k a))
+        ]
+      ];
+
+  test "the base point is on the curve" = modP (0 - base.px * base.px + base.py * base.py - 1 - curveD * base.px * base.px * base.py * base.py) == 0;
+
+  test "a point survives encoding" = match decode (encode base) [ Just b -> same b base; Nothing -> False ];
+
+  test "the order times the base point is the identity" = same (times order base) identity
+]

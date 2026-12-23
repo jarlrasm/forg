@@ -1,0 +1,15 @@
+Digest = module where [
+  import dotnet "System.Security.Cryptography" where [
+    pure SHA256.HashData :: List<Int> -> List<Int>;
+    pure SHA512.HashData :: List<Int> -> List<Int>;
+    RandomNumberGenerator.GetBytes :: Int -> List<Int>
+  ];
+
+  available = True;
+
+  sha256 bytes::List<Int> = SHA256.HashData bytes;
+
+  sha512 bytes::List<Int> = SHA512.HashData bytes;
+
+  randomBytes count::Int k world::World = RandomNumberGenerator.GetBytes count (r -> match r [ Ok bytes -> k bytes; Err _ -> k [] ]) world
+]
