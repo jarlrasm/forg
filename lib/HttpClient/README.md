@@ -1,11 +1,16 @@
 # HttpClient
 
-An HTTP client for pages: the browser's `fetch`, with the same kind of values as [Http](../Http/README.md).
+An HTTP client for pages and programs, with the same kind of values as [Http](../Http/README.md).
 
 | Target | Host |
 |---|---|
 | `browser` | `fetch` through `import js "globalThis"` |
-| others | – (servers answer requests with `Http`) |
+| `dotnet` | `System.Net.Http.HttpClient` through `import dotnet` |
+| `wasi` on Node | Node's own `fetch`, the same code as in the browser |
+| `wasi` on wasmtime | – |
+
+The hosts send the same requests: a request with a body and no `Content-Type` gets
+`text/plain; charset=utf-8`, and a `Content-Type` that is given is sent as it is. GET and HEAD have no body.
 
 ```
 import HttpClient;
@@ -25,7 +30,7 @@ main world::World = Dom.appWith "#root" app (effects HttpClient.send) world;
 | Name | Type | |
 |---|---|---|
 | `Client` | `Request -> (Result<Response, ClientError> -> World -> World) -> World -> World` | something that answers requests |
-| `send` | `Client` | the browser's `fetch` |
+| `send` | `Client` | sends the request on the host |
 | `fake` | `(Request -> Response) -> Client` | answers with a pure function, for tests |
 | `get`, `post`, `request` | `String -> Request`, `String -> String -> Request`, method, URL and body | |
 | `withHeader` | `String -> String -> Request -> Request` | headers are kept in order |
@@ -64,6 +69,7 @@ because implicits are chosen before the type is known.
 
 ## Still open
 
+- One `System.Net.Http.HttpClient` for the whole program on .NET. Now `send` makes one for each request.
 - The headers of the answer, and bodies that are not text.
 - Aborting a request and timeouts (`AbortController`).
 - A client that sends requests through `Http.simulate`, so a page can be tested against the real handler of its

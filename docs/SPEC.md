@@ -2455,11 +2455,18 @@ JavaScript calls.
 - **Tests:** `ForgcRun` checks the arguments and the exit code of a program, and that a page is served.
 
 ### `lib/HttpClient` (milestone 6)
-`lib/HttpClient` is an HTTP client for pages, written in forg on top of JS import (§9.2). Its API is in
+`lib/HttpClient` is an HTTP client for pages, .NET and Node, written in forg on top of JS import and .NET import (§9.2). Its API is in
 [lib/HttpClient/README.md](../lib/HttpClient/README.md).
 
-- **Only a browser file:** `module.forg` has the types, the signature `HttpClientSig` and everything pure. `browser.forg`
-  has `send`, so the library only exists on the browser target. A server uses `Http`.
+- **Target files:** `module.forg` has the types, the signature `HttpClientSig` and everything pure. Only `send` is
+  per target: `browser.forg` and `wasi.node.forg` call `fetch` (the same code), and `dotnet.forg` uses
+  `System.Net.Http.HttpClient`. There is nothing for wasmtime.
+- **The same requests on every host:** `sentHeaders` in `module.forg` adds `Content-Type: text/plain; charset=utf-8`
+  to a request with a body and no content type. On .NET the content type goes on the `StringContent` through
+  `MediaTypeHeaderValue.Parse`, so .NET does not add a charset of its own, and the other headers go on the request with
+  `TryAddWithoutValidation`.
+- **The status on .NET:** forg cannot turn the enum `HttpStatusCode` into an `Int`, so `send` reads
+  `HttpStatusCode.ToString "D"`, which is the number as text.
 - **No object literals in forg:** The second argument of `fetch` is built with `Object.fromEntries` from a list of
   pairs, and the headers are put on it with `Reflect.set` as a list of pairs, which `fetch` takes as `HeadersInit`.
   A GET or HEAD gets no `body` entry, because `fetch` refuses a body on them even when it is empty.
@@ -2468,6 +2475,9 @@ JavaScript calls.
 - **Tests:** `tests/pages/httpclient.forg` clicks through a GET, a 404 and a POST with a header. `harness.mjs` answers
   `fetch` for paths that start with `/` and prints each request, and passes other URLs to Node's own `fetch`.
   `lib/HttpClient/module.forg` and `lib/HttpClientJson.forg` have compile-time tests with `HttpClient.fake`.
+  `ForgcClients` builds `tests/clients/httpclient.forg` for .NET and for Node, runs it against an echo server in the
+  test (`HttpListener`), and both must print `tests/clients/httpclient.out`: GET, POST with UTF-8 and a header, PUT
+  with its own content type, 404, a refused connection and JSON.
 
 ### Formatter (milestone 6)
 - **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that

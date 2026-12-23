@@ -14,7 +14,7 @@ HttpClient = module where [
       match made [
         Err e -> k (Err (NetworkError e));
         Ok init ->
-          Reflection.set Browser.get_Reflect init "headers" (List.map (h::Header -> [h.name, h.value]) req.headers)
+          Reflection.set Browser.get_Reflect init "headers" (List.map (h::Header -> [h.name, h.value]) (sentHeaders req))
             wait Browser.fetch req.url init (fetched ->
               match fetched [
                 Err e -> k (Err (NetworkError e));
@@ -27,5 +27,5 @@ HttpClient = module where [
       ]) world;
 
   private initEntries req::Request =
-    [["method", req.method]] ++ (if req.method == "GET" || req.method == "HEAD" then [] else [["body", req.body]])
+    [["method", req.method]] ++ (if hasBody req then [["body", req.body]] else [])
 ]
