@@ -1519,6 +1519,53 @@ type ForgcServers() =
             Assert.True((runCode = 0), runErr)
             Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
 
+type ForgcProcessesOnNode(output: Xunit.Abstractions.ITestOutputHelper) =
+    [<Fact>]
+    member _.``lib/Command built by forgc runs programs on Node``() =
+        // arrange
+        let out = workDir "forgc-command-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/programs/command.forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let printed, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+
+            // assert
+            Assert.True((runCode = 0), runErr)
+            Assert.Equal(normalize (File.ReadAllText "tests/programs/command.out"), normalize printed)
+
+    [<Fact>]
+    member _.``forgc on Node links a native program with clang``() =
+        // arrange
+        let compiler = workDir "forgc-on-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; forgcSource; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; compiler ]).Value
+        Assert.True((code = 0), err)
+        let out = workDir "forgc-on-node-llvm"
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let root = Path.GetPathRoot repoRoot
+            let fromRoot (path: string) = Path.GetRelativePath(root, path)
+
+            let _, buildErr, buildCode, _ =
+                runIn root node [ "--no-warnings"; Path.Combine(compiler, "Forgc.mjs"); "build"; fromRoot (Path.Combine(dir "programs", "barrier.forg"))
+                                  "-I"; fromRoot (Path.Combine(repoRoot, "lib")); "-o"; fromRoot out; "--target"; "llvm"; "--runtime"; fromRoot llvmRuntime ] ""
+
+            // assert
+            Assert.True((buildCode = 0), buildErr)
+
+            match llvmProgram out with
+            | None -> output.WriteLine "clang is not installed; skipped."
+            | Some native ->
+                let printed, runErr, runCode, _ = runIn out native [] ""
+                Assert.True((runCode = 0), runErr)
+                Assert.Equal(normalize (File.ReadAllText "tests/programs/barrier.out"), normalize printed)
+
 let private echoServer (port: int) =
     let listener = new Net.HttpListener()
     listener.Prefixes.Add(sprintf "http://127.0.0.1:%d/" port)

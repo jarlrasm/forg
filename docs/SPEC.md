@@ -2690,7 +2690,8 @@ JavaScript calls.
 - `forgc build <file> --target llvm --runtime <forg_runtime.c>` writes `<Module>.ll` (textual LLVM IR) and the runtime
   `forg_runtime.c` to the out folder, and links them with clang into the program `<Module>`:
   `clang -O2 <Module>.ll forg_runtime.c -lgc -lgmp -lm -lpthread`. It tries `clang`, then `clang-21` down to `clang-18`.
-  `--emit-ll` stops before linking, and forgc on wasm, which cannot start clang, prints the command instead. Without
+  `--emit-ll` stops before linking. forgc on wasmtime cannot start clang, so it prints the command instead; forgc built
+  with `--target wasm --host node` starts it through `node:child_process` and links. Without
   clang the message says what to install: clang, libgc and libgmp (on Ubuntu `clang-21 libgc-dev libgmp-dev`).
 - **Code generator** (`compiler/LlvmCodegen.forg`): it reads the same `Core.Program` as the wasm backend and follows its
   structure: a worklist of lambdas, thunks, direct functions and curried steps, closure conversion with
@@ -2717,6 +2718,13 @@ JavaScript calls.
   objects.
 - **`Process.run`** (dotnet and llvm, §9.1) starts a program. forgc uses it for clang through `compiler/Spawn`, and
   programs use it through `lib/Command`.
+- **Starting programs on Node:** `compiler/Spawn` and `lib/Command` have a `wasi.node.forg` that uses `import js`:
+  `child_process.spawn` with `stdio: "inherit"`, so the child writes straight to the same stdout and stderr, and then
+  `events.once(child, "exit")` for the exit code. A program that cannot start gives `Err` with Node's message (`spawn x
+  ENOENT`), and one stopped by a signal gives `Err` too. forgc on Node only reaches files below the folder it runs in
+  (the `.mjs` opens `.`), like forgc on wasmtime with `--dir .`.
+- **Tests:** `ForgcProcessesOnNode` runs `tests/programs/command.forg` on Node, and builds forgc for Node, which then
+  builds and links `tests/programs/barrier.forg` with clang.
 - **Tests:** `ForgcPrograms` runs every golden program natively too (a `<name>.llvm.out` replaces `<name>.out`).
   `GraphParity` compares the order of the effects with .NET, and `Bootstrap` checks that the native forgc gives the
   same `Forgc.ll` as forgc on .NET. They are skipped when clang is not installed.
