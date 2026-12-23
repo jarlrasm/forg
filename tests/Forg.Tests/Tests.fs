@@ -1441,6 +1441,72 @@ type ForgcServers() =
                 psi)
 
     [<Fact>]
+    member _.``lib/Http on Node closes open TLS connections after shutdownTimeout``() =
+        let out = build "forgc-http-server-node-h2" [ "--target"; "wasm"; "--host"; "node" ]
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            // arrange
+            let certPath, keyPath = selfSignedCertificate ()
+            let psi = ProcessStartInfo(node)
+
+            for a in [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne; certPath; keyPath ] do
+                psi.ArgumentList.Add a
+
+            psi.UseShellExecute <- false
+            psi.RedirectStandardOutput <- true
+            psi.RedirectStandardError <- true
+            use server = Process.Start(limit psi)
+            let output = server.StandardOutput.ReadToEndAsync()
+            let errors = server.StandardError.ReadToEndAsync()
+
+            try
+                use handler = new System.Net.Http.SocketsHttpHandler()
+                handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+                use client = new System.Net.Http.HttpClient(handler)
+                client.Timeout <- Threading.Timeout.InfiniteTimeSpan
+
+                let overTls (version: Version) (path: string) =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://localhost:18767" + path)
+                    r.Version <- version
+                    r.VersionPolicy <- System.Net.Http.HttpVersionPolicy.RequestVersionExact
+                    client.SendAsync r
+
+                let rec first attempts =
+                    try
+                        (overTls (Version(2, 0)) "/").Result.Version
+                    with _ when attempts > 0 ->
+                        Threading.Thread.Sleep 200
+                        first (attempts - 1)
+
+                let version = first 50
+                let held = [ overTls (Version(2, 0)) "/hold"; overTls (Version(1, 1)) "/hold" ]
+                Threading.Thread.Sleep 300
+
+                // act
+                let clock = Stopwatch.StartNew()
+                Process.Start("kill", [ "-TERM"; string server.Id ]).WaitForExit()
+                let stopped = server.WaitForExit 9000
+                let stoppedAfter = clock.Elapsed
+                let closed (request: Threading.Tasks.Task<System.Net.Http.HttpResponseMessage>) =
+                    try
+                        request.Wait 2000 |> ignore
+                        request.IsFaulted
+                    with _ ->
+                        true
+
+                // assert
+                Assert.Equal(Version(2, 0), version)
+                Assert.True(stopped, "the server should stop within 9 s of SIGTERM")
+                Assert.Equal("", errors.Result)
+                Assert.True(stoppedAfter.TotalMilliseconds >= 4500.0, sprintf "the server stopped after %.0f ms, before shutdownTimeout" stoppedAfter.TotalMilliseconds)
+                Assert.Equal<bool list>([ true; true ], held |> List.map closed)
+                Assert.Equal("stopped", output.Result.Trim())
+            finally
+                server.Kill()
+
+    [<Fact>]
     member _.``JavaScript imports built by forgc print the golden output on Node``() =
         // arrange
         let out = workDir "forgc-jsimport"

@@ -111,6 +111,10 @@ and open connections stay open.
 **Approach:** in `wasi.node.forg`, listen for `session` on the secure server and keep the sessions in a `Ref` (removed
 on `close`). In `closeAll`, for `CertFile`, call `session.destroy()` on each one, then `Call.cancel`.
 
+**Done differently:** HTTP/1.1 connections on the TLS port (`allowHTTP1`) have no HTTP/2 session and stayed open too,
+so the server keeps the TLS sockets from `secureConnection` instead and destroys those. The test holds one HTTP/2 and
+one HTTP/1.1 request.
+
 **Files:** `lib/Http/wasi.node.forg`, README (TLS paragraph).
 
 **Tests:** a `ForgcServers` Node test that holds an HTTP/2 connection open across SIGTERM and checks that the process
@@ -517,4 +521,4 @@ Every "Recommended" answer above is accepted. In short:
 12. h2c, HTTP/3 and RFC 8441 on Node are deferred.
 13. All four of 16 are built: `RequestId`, error pages, binary multipart parts and the RateLimit store.
 
-Each item is done in its own session, one at a time, starting with 1. Status: 1 done, 2 next.
+Each item is done in its own session, one at a time, starting with 1. Status: 1–2 done, 3 next.

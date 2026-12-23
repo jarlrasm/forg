@@ -2411,7 +2411,9 @@ The milestones:
   cleanup that answers 503, and a link from the host's signal to `Call.cancel` (`HttpContext.RequestAborted` with
   `CancellationToken.Register` on ASP.NET Core, the `close` event of the response on Node). On ASP.NET Core,
   shutdown is the host's own, with `UseShutdownTimeout`. On Node, SIGTERM and SIGINT call `server.close()`, and
-  `closeAllConnections()` after `shutdownTimeout`.
+  `closeAllConnections()` after `shutdownTimeout`. The HTTP/2 server of `Config.tls` has no `closeAllConnections`, so
+  it keeps its TLS sockets (`secureConnection`) in a `Ref` and calls `destroy()` on each one instead. A socket is
+  used rather than the `session` event because HTTP/1.1 connections (`allowHTTP1`) have no HTTP/2 session.
 - **Tests:** `tests/programs/timeouts` (all targets and `forgc`), the graph and kept-World tests in `Programs`, and
   `tests/servers/http.forg` with a timed out request, an aborted request and a shutdown while a request is running,
   on ASP.NET Core and on Node.

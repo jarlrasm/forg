@@ -239,7 +239,8 @@ the certificate and private key in PEM files. HTTP/2 is negotiated with ALPN, an
 Core, Kestrel gets the files as its default certificate (`Kestrel:Certificates:Default`, with
 `UseKestrelHttpsConfiguration`, which the slim builder needs). On Node the server is `http2.createSecureServer` with
 `allowHTTP1`, whose compatibility API has the same requests and responses as `node:http`. The HTTP/2 server has no
-`closeAllConnections`, so after `shutdownTimeout` `serve` is done even if connections are still open. HTTP/2 without
+`closeAllConnections`, so `serve` keeps the open TLS sockets (from `secureConnection` until their `close`) in a `Ref`
+and destroys each one after `shutdownTimeout`. That closes HTTP/2 sessions and HTTP/1.1 connections alike. HTTP/2 without
 TLS (h2c) and HTTP/3 are left out: browsers only use HTTP/2 over TLS, and HTTP/3 needs `libmsquic` for Kestrel and has
 no stable server in Node.
 

@@ -41,6 +41,7 @@ HttpServer = module where [
       ["GET", "silent"] -> (w -> w);
       ["GET", "slow"] -> Call.onCancel (Console.print "cancelled slow") wait (Time.sleep 3000 wait Console.print "slow finished" wait respond (Http.text 200 "slow"));
       ["GET", "pause"] -> Time.sleep 800 wait respond (Http.text 200 "paused");
+      ["GET", "hold"] -> Time.sleep 60000 wait respond (Http.text 200 "held");
       ["GET", "crash"] -> respond (Http.text 200 "{selfDependent 1}");
       _ -> respond Http.notFound
     ];
