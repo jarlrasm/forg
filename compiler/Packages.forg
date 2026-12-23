@@ -25,6 +25,8 @@ Packages = module where [
     grammar::Maybe<String>,
     tests::List<String>,
     testFiles::List<String>,
+    testsFor::List<Util.Pair<String, String>>,
+    targetTestFiles::List<Util.Pair<String, String>>,
     deps::List<String>,
     forgLib::String,
     folder::String,
@@ -37,12 +39,12 @@ Packages = module where [
   Failed = type problems::List<Diagnostic>, failedSources::Map<String, String>;
 
   private vocabulary = Parse.parseDecls "<project>"
-    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser | Llvm;\nMain = type | On Target String;\non target::Target file::String = On target file;\nDependency = type | Path String | Git String String | ForgLib;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\nforgLib = ForgLib;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
+    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser | Llvm;\nForTarget = type | On Target String;\non target::Target file::String = On target file;\nDependency = type | Path String | Git String String | ForgLib;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\nforgLib = ForgLib;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
 
   private known = [
     Util.pair "name" "String", Util.pair "version" "String", Util.pair "kind" "Kind", Util.pair "targets" "List<Target>",
-    Util.pair "main" "String", Util.pair "mains" "List<Main>", Util.pair "modules" "List<String>", Util.pair "grammar" "String",
-    Util.pair "tests" "List<String>", Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>"
+    Util.pair "main" "String", Util.pair "mains" "List<ForTarget>", Util.pair "modules" "List<String>", Util.pair "grammar" "String",
+    Util.pair "tests" "List<String>", Util.pair "testsFor" "List<ForTarget>", Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>"
   ];
 
   private settingNames = List.map (p::Util.Pair<String, String> -> p.first) known;
@@ -80,11 +82,15 @@ Packages = module where [
           Ok targets -> addPackage prelude targets [] s ({ foundPackages = [], foundSources = Map.empty } :: Found) (added ->
             match added [
               Err f -> k (Err f);
-              Ok found -> readTestFolders s s.tests [] found (read ->
-                k (match read [
-                  Err f -> Err f;
-                  Ok files -> Ok ({ settings = { s | targets = targets, testFiles = files }, packages = found.foundPackages, sources = found.foundSources } :: Opened)
-                ]))
+              Ok found -> readTestFolders s "tests" s.tests [] found (read ->
+                match read [
+                  Err f -> k (Err f);
+                  Ok files -> readTargetTests s s.testsFor [] found (forTargets ->
+                    k (match forTargets [
+                      Err f -> Err f;
+                      Ok pairs -> Ok ({ settings = { s | targets = targets, testFiles = files, targetTestFiles = pairs }, packages = found.foundPackages, sources = found.foundSources } :: Opened)
+                    ]))
+                ])
             ])
         ]
       ]) world;
@@ -102,12 +108,25 @@ Packages = module where [
   test "the code of an app is in the folder of its main file" =
     List.map folderOf ["src/Main.forg", "Main.forg", "a/b/Main.forg"] == ["src", "", "a/b"];
 
-  private readTestFolders s::Settings pending::List<String> files::List<String> found::Found k world::World =
+  testFilesFor s::Settings target::String =
+    s.testFiles ++ List.map (p::Util.Pair<String, String> -> p.second) (List.filter (p::Util.Pair<String, String> -> p.first == target) s.targetTestFiles);
+
+  private readTargetTests s::Settings pending::List<Util.Pair<String, String>> done::List<Util.Pair<String, String>> found::Found k world::World =
+    match pending [
+      [] -> k (Ok done) world;
+      [entry, ...rest] -> readTestFolders s "testsFor" [entry.second] [] found (read ->
+        match read [
+          Err f -> k (Err f);
+          Ok files -> readTargetTests s rest (done ++ List.map (f -> Util.pair entry.first f) files) found k
+        ]) world
+    ];
+
+  private readTestFolders s::Settings setting::String pending::List<String> files::List<String> found::Found k world::World =
     match pending [
       [] -> k (Ok files) world;
       [written, ...rest] ->
         let folder = inFolder s.folder written in
-        let at = stringSpan s "tests" written in
+        let at = stringSpan s setting written in
         if isInside written == False then k (fail found (Diagnostics.error "OUTSIDE THE PROJECT" at "This test folder is outside the project:"
           [Diagnostics.Block folder] (Just "Test folders are relative to the folder of {s.file} and must be inside it."))) world
         else File.list (if folder == "" then "." else folder) (listed ->
@@ -116,7 +135,7 @@ Packages = module where [
               [Diagnostics.Block folder] (Just "The path is relative to the folder of {s.file}.")));
             Ok names ->
               let paths = List.map (inFolder folder) (Util.sortBy (a b -> compare a b < 0) (List.filter (String.endsWith ".forg") names)) in
-              readTestFolders s rest (files ++ List.filter (p -> Util.contains p files == False) paths) found k
+              readTestFolders s setting rest (files ++ List.filter (p -> Util.contains p files == False) paths) found k
           ]) world
     ];
 
@@ -207,7 +226,7 @@ Packages = module where [
         let values = List.foldl (d acc -> match d [ Ast.DValue v -> Map.insert v.valueName.text v.body acc; _ -> acc ]) Map.empty m.decls in
         let blank = ({
           projectName = "", kind = App, targets = ["dotnet"], main = Nothing, mains = [], modules = [], grammar = Nothing,
-          tests = [], testFiles = [], deps = [], forgLib = forgLib,
+          tests = [], testFiles = [], testsFor = [], targetTestFiles = [], deps = [], forgLib = forgLib,
           folder = folder, file = file, text = text, values = values } :: Settings) in
         match List.foldl (n acc -> setting start n acc) (Ok blank) (List.filter (n -> Map.member n values) settingNames) [
           Err d -> Err [d];
@@ -236,6 +255,7 @@ Packages = module where [
       "grammar" -> Eval.str v |> Eval.map (t -> Ok { s | grammar = Just t });
       "modules" -> Eval.strings v |> Eval.map (ts -> Ok { s | modules = ts });
       "tests" -> Eval.strings v |> Eval.map (ts -> Ok { s | tests = ts });
+      "testsFor" -> each v |> Eval.andThen (Eval.mapE mainEntry) |> Eval.map (ts -> Ok { s | testsFor = ts });
       "targets" -> each v |> Eval.map (vs -> Ok { s | targets = Util.distinct (List.map (x -> targetNamed (tagOf x)) vs) });
       "kind" -> Eval.ret (match tagOf v [
         0 -> Ok { s | kind = App };
@@ -265,7 +285,7 @@ Packages = module where [
       Nothing -> s.main
     ];
 
-  private targetTag target::String = if target == "dotnet" then "DotNet" else if target == "wasi" then "Wasi" else "Browser";
+  private targetTag target::String = if target == "dotnet" then "DotNet" else if target == "wasi" then "Wasi" else if target == "llvm" then "Llvm" else "Browser";
 
   private mainProblems s::Settings =
     let targetsOfMains = List.map (m::Util.Pair<String, String> -> m.first) s.mains in
@@ -307,7 +327,9 @@ Packages = module where [
         Library -> missing "modules" "A library needs the names of the modules that others can import, for example {code "modules = [\"Shapes\"];"}."
           ++ (if has "main" then [onlyFor s "main" "an app"] else [])
           ++ (if has "mains" then [onlyFor s "mains" "an app"] else [])
-      ]);
+      ])
+      ++ List.map (t -> Diagnostics.error "TESTS NOT USED" (spanOf s "testsFor") "There are tests for {t} in {code "testsFor"}, but {t} is not in {code "targets"}:" []
+        (Just "Add {code (targetTag t)} to {code "targets"}, or remove its tests from {code "testsFor"}.")) (Util.distinct (List.filter (t -> Util.contains t s.targets == False) (List.map (p::Util.Pair<String, String> -> p.first) s.testsFor)));
 
   private onlyFor s::Settings name::String kind::String =
     Diagnostics.error "SETTING NOT USED" (spanOf s name) "Only {kind} can have {code name}:" [] (Just "Remove it, or change {code "kind"}.");

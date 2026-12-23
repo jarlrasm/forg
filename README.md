@@ -118,6 +118,7 @@ of project:
 ```
 forgc new server me/web       # an HTTP server on .NET with lib/Http, and tests through Http.simulate
 forgc new browser me/page     # a web page with Dom.app; forgc run serves it on localhost
+forgc new web me/shop         # a server and its page in one project, sharing an Api module
 forgc new library me/shapes   # a library with one module, for `path` in the deps of other projects
 ```
 

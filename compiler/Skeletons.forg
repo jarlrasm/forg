@@ -5,7 +5,7 @@ Skeletons = module where [
 
   Skeleton = type name::String, summary::String, files::(String -> List<File>), next::String;
 
-  all = [console, server, browser, library];
+  all = [console, server, browser, web, library];
 
   named name::String = Util.find (s::Skeleton -> s.name == name) all;
 
@@ -126,6 +126,133 @@ Skeletons = module where [
       ]
     ],
     next = "Check it with `forgc check` in that folder, and serve the page on localhost with `forgc run`."
+  } :: Skeleton);
+
+  private web = ({
+    name = "web",
+    summary = "a server on .NET and its page in the browser, with a shared Api module",
+    files = project -> [
+      projectFile project [
+        "  kind    = App;",
+        "  mains   = [on DotNet \"src/Server.forg\", on Browser \"src/Page.forg\"];",
+        testFolders ++ ";",
+        "  testsFor = [on DotNet \"tests/server\", on Browser \"tests/page\"];",
+        "  deps    = [forgLib]"
+      ],
+      file "src/Api.forg" [
+        "Api = module where [",
+        "  countPath = \"/api/count\";",
+        "",
+        "  add count::Int by::Int = count + by",
+        "]"
+      ],
+      file "src/Server.forg" [
+        "Server = module where [",
+        "  import Http;",
+        "  import HttpJson;",
+        "  import Http.Static;",
+        "  import Api;",
+        "",
+        "  api counter next::Http.Handler req::Http.Request respond =",
+        "    match List.cons req.method req.path [",
+        "      [\"GET\", \"api\", \"count\"] -> Ref.read counter (n::Int -> respond (HttpJson.ok 200 n));",
+        "      [\"POST\", \"api\", \"count\"] -> HttpJson.read req (r::Result<Int, Http.HttpError> ->",
+        "        match r [",
+        "          Ok by -> Ref.modify counter (n -> Api.add n by) (n::Int -> respond (HttpJson.ok 200 n));",
+        "          Err e -> respond (Http.text 400 \"\{e}\")",
+        "        ]);",
+        "      _ -> next req respond",
+        "    ];",
+        "",
+        "  notFound = Http.pureHandler (req -> Http.notFound);",
+        "",
+        "  main world::World =",
+        "    Ref.new 0 (counter ->",
+        "      Console.print \"Listening on http://localhost:8080\" wait Http.serve 8080 (api counter (Static.files \"out/browser\" notFound))) world",
+        "]"
+      ],
+      file "src/Page.forg" [
+        "Page = module where [",
+        "  import HttpClient;",
+        "  import HttpClientJson;",
+        "  import Api;",
+        "",
+        "  Msg = type | Increment | Got (Result<Int, HttpClient.ClientError>);",
+        "",
+        "  State = type count::Int, status::String;",
+        "",
+        "  update msg::Msg state::State =",
+        "    match msg [",
+        "      Increment -> \{ state | status = \"saving\" };",
+        "      Got r -> answered r state",
+        "    ];",
+        "",
+        "  answered r::Result<Int, HttpClient.ClientError> state::State =",
+        "    match r [",
+        "      Ok n -> \{ count = n, status = \"\" };",
+        "      Err e -> \{ state | status = HttpClient.describe e }",
+        "    ];",
+        "",
+        "  view state::State =",
+        "    Html.div [] [",
+        "      Html.h1 [] [Html.text \"Count: \{state.count}\"],",
+        "      Html.button [Html.id \"increment\", Html.onClick Increment] [Html.text \"+1\"],",
+        "      Html.p [Html.id \"status\"] [Html.text state.status]",
+        "    ];",
+        "",
+        "  effects client::HttpClient.Client msg::Msg send =",
+        "    match msg [",
+        "      Increment -> HttpClientJson.post client Api.countPath 1 (r::Result<Int, HttpClient.ClientError> -> send (Got r));",
+        "      Got _ -> (w -> w)",
+        "    ];",
+        "",
+        "  app start::State msgs::List<Msg> = Dom.render (List.scan update start msgs |> List.map view);",
+        "",
+        "  starting client::HttpClient.Client k =",
+        "    HttpClientJson.get client Api.countPath (r::Result<Int, HttpClient.ClientError> -> k (answered r \{ count = 0, status = \"\" }));",
+        "",
+        "  main world::World =",
+        "    starting HttpClient.send (start -> Dom.appWith \"#root\" (app start) (effects HttpClient.send)) world",
+        "]"
+      ],
+      file "tests/ApiTests.forg" [
+        "ApiTests = module where [",
+        "  import Api;",
+        "",
+        "  test \"add adds\" = Api.add 40 2 == 42",
+        "]"
+      ],
+      file "tests/server/ServerTests.forg" [
+        "ServerTests = module where [",
+        "  import Http;",
+        "  import Server;",
+        "",
+        "  withCounter req respond = Ref.new 5 (counter -> Server.api counter Server.notFound req respond);",
+        "",
+        "  test \"the count is read\" = (Http.simulate [] withCounter (Http.get \"/api/count\")).body == Http.Text \"5\";",
+        "",
+        "  test \"a post adds to the count\" = (Http.simulate [] withCounter (Http.post \"/api/count\" \"2\")).body == Http.Text \"7\";",
+        "",
+        "  test \"other paths are not found\" = (Http.simulate [] withCounter (Http.get \"/nothing\")).status == 404",
+        "]"
+      ],
+      file "tests/page/PageTests.forg" [
+        "PageTests = module where [",
+        "  import HttpClient;",
+        "  import Page;",
+        "",
+        "  server req::HttpClient.Request = (\{ status = 200, body = \"8\" } :: HttpClient.Response);",
+        "",
+        "  test \"a click shows the count from the server\" =",
+        "    List.head (List.reverse (simulate [\"click #increment\"] (Dom.appWith \"#root\" (Page.app \{ count = 7, status = \"\" }) (Page.effects (HttpClient.fake server)))))",
+        "      == Just (Render \"<div><h1>Count: 8</h1><button id=\\\"increment\\\">+1</button><p id=\\\"status\\\"></p></div>\");",
+        "",
+        "  test \"an error is shown\" =",
+        "    (Page.answered (Err (HttpClient.BadStatus 500 \"down\")) \{ count = 3, status = \"\" }).status == \"The server answered 500: down\"",
+        "]"
+      ]
+    ],
+    next = "Check it with `forgc check` in that folder, and start the server with its page with `forgc run`."
   } :: Skeleton);
 
   private library = ({

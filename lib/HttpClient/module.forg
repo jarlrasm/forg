@@ -33,9 +33,11 @@ HttpClient = module where [
 
   expectText client::Client req::Request k world::World =
     client req (r -> k (match r [
-      Ok resp -> if resp.status >= 200 && resp.status < 300 then Ok resp.body else Err (BadStatus resp.status resp.body);
+      Ok resp -> checked resp;
       Err e -> Err e
     ])) world;
+
+  private checked resp::Response = if resp.status >= 200 && resp.status < 300 then Ok resp.body else Err (BadStatus resp.status resp.body);
 
   text url::String k world::World = expectText send (get url) k world;
 

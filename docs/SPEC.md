@@ -1374,6 +1374,10 @@ Project = module where [
     names are then written `Main.greeting`.
   - `build` leaves the code of the test modules out of the program.
   - Only the test folders of the project being compiled are used. Those of its packages are not.
+- `testsFor = [on DotNet "tests/server", on Browser "tests/page"]` names test folders for one target only, with the
+  same rules as `tests`. With `mains`, a test of the server can use `Http` and a test of the page `Dom`, which only
+  exist on their own targets, while `tests` holds the tests every target runs, such as those of a shared module. A
+  target in `testsFor` that is not in `targets` is `TESTS NOT USED`.
 
 **How `forgc` uses it:**
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
@@ -1501,6 +1505,7 @@ forg why <package>                why the package is included, and whether it is
 | `console` (the default) | `DotNet`, `Wasi` | `main` prints a greeting, and a test of the greeting |
 | `server` | `DotNet` | `deps = [forgLib]`, a router for `Http.serve`, and tests through `Http.simulate` |
 | `browser` | `Browser` | a counter with `Dom.app`, and tests of `update` and of clicks through `simulate` |
+| `web` | `DotNet`, `Browser` | `mains` with a server and its page and a shared `Api` module; the server serves `out/browser` with `Http.Static` and a count through `HttpJson`, the page loads and changes it through `HttpClientJson`; tests for both in `testsFor` |
 | `library` | `DotNet`, `Wasi`, `Browser` | `kind = Library` with one module, named after the project (`me/my-lib` gives `MyLib`) |
 
 - Every skeleton has `tests = ["tests"]` (§13.1), and its tests are in a test module: `tests/MainTests.forg`, or
@@ -1509,8 +1514,9 @@ forg why <package>                why the package is included, and whether it is
   `forgc` only sees the folders it is given.
 - `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
   nothing is written.
-- A server and a page in one project is not a skeleton yet: `Http` has no binary bodies or static files to send the
-  page with. `lib/HttpClient` lets the page call the server, and `mains` gives the project a program per target.
+- In `web`, `Server.api` takes the handler for the other paths, so its tests pass one that answers 404, and
+  `main` passes `Static.files "out/browser"`. The page takes the `HttpClient.Client` the same way. A page gets no
+  first message, so `main` loads the count before it starts `Dom.appWith`.
 
 ---
 
