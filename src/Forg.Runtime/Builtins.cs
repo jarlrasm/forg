@@ -23,8 +23,20 @@ public static class Builtins
                 {
                     if (call.Token.WaitHandle.WaitOne((int)Int(ms))) throw new CallCancelledException();
                 },
-                sim => Simulation.Sleep(Int(ms)));
+                sim =>
+                {
+                    sim.Clock += (long)Int(ms);
+                    return Simulation.Sleep(Int(ms));
+                });
         }),
+        ["Time.now"] = Fn.Of((k, w) => Effects.WithResult(w, "Time.now",
+            () => Prims.IntOf(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+            sim => (null, Prims.IntOf(sim.Clock)),
+            k)),
+        ["Time.monotonic"] = Fn.Of((k, w) => Effects.WithResult(w, "Time.monotonic",
+            () => Prims.IntOf(Environment.TickCount64),
+            sim => (null, Prims.IntOf(sim.Clock)),
+            k)),
         ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
         ["simulateValue"] = Fn.Of((input, effect) => Simulation.RunValue(input, effect)),
 

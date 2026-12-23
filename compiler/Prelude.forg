@@ -11,6 +11,8 @@ Prelude = module where [
     ({ name = "Console.print", signature = "String -> World -> World", targets = [] } :: Builtin),
     ({ name = "Console.printError", signature = "String -> World -> World", targets = [] } :: Builtin),
     ({ name = "Time.sleep", signature = "Int -> World -> World", targets = [] } :: Builtin),
+    ({ name = "Time.now", signature = "(Int -> World -> World) -> World -> World", targets = [] } :: Builtin),
+    ({ name = "Time.monotonic", signature = "(Int -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.new", signature = "a -> (Ref<a> -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.read", signature = "Ref<a> -> (a -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.write", signature = "Ref<a> -> a -> World -> World", targets = [] } :: Builtin),

@@ -10,7 +10,7 @@ WasmRuntime = module where [
     (Util.sortBy (x::Util.Pair<String, Int> y::Util.Pair<String, Int> -> compare x.first y.first < 0) builtinArity)
     ++ List.map (n::String -> typedDecl ("action:" ++ n) ("action:" ++ n) tImpl) actionNames;
 
-  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend"];
+  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend", "timeNow", "timeMonotonic"];
 
   action name::String = fnIndex ("action:" ++ name);
 
@@ -60,6 +60,8 @@ WasmRuntime = module where [
     Util.pair "Bytes.toStringLossy" 1,
     Util.pair "File.writeText" 3,
     Util.pair "Time.sleep" 2,
+    Util.pair "Time.now" 2,
+    Util.pair "Time.monotonic" 2,
     Util.pair "show" 1,
     Util.pair "compare" 2,
     Util.pair "String.length" 1,
@@ -645,7 +647,8 @@ WasmRuntime = module where [
     Util.pair "writeText" "File.writeText", Util.pair "refNew" "Ref.new", Util.pair "refRead" "Ref.read",
     Util.pair "refWrite" "Ref.write", Util.pair "refModify" "Ref.modify", Util.pair "lines" "Console.lines",
     Util.pair "domApp" "Dom.app", Util.pair "domQuery" "Dom.query", Util.pair "nodeSetAttribute" "Node.setAttribute",
-    Util.pair "domAppWith" "Dom.appWith", Util.pair "domSend" "send"
+    Util.pair "domAppWith" "Dom.appWith", Util.pair "domSend" "send", Util.pair "timeNow" "Time.now",
+    Util.pair "timeMonotonic" "Time.monotonic"
   ];
 
   private actionCode name::String =
@@ -937,6 +940,10 @@ WasmRuntime = module where [
     def (action "createFolder") [] ((arg 0) ++ [(Call createFolder)] ++ none),
     def (impl "Process.args") [] (withCall 1 0 "args"),
     def (action "args") [] [(Call argsList)],
+    def (impl "Time.now") [] (withCall 1 0 "timeNow"),
+    def (action "timeNow") [] [(I32Const 0), (I64Const 1), (I32Const 40), (Call clockTimeGet), Drop, (I32Const 40), (I64Load 0), (I64Const 1000000), I64DivU, (Call mkInt)],
+    def (impl "Time.monotonic") [] (withCall 1 0 "timeMonotonic"),
+    def (action "timeMonotonic") [] [(Call now), (I64Const 1000000), I64DivU, (Call mkInt)],
     def (impl "Process.exit") [] (doCall 1 "exit"),
     def (action "exit") [] ((arg 0) ++ [(Call intOf), I32WrapI64, (Call procExit)] ++ none),
     def (impl "Float.toBytes") [I64, anyref, I32] ([(Seq (arg 0)), (Call floatOf), I64ReinterpretF64, (S 1), (Call nil), (S 2), (I32Const 7), (S 3), (whileLoop [(L 3), (I32Const 0), I32GeS] [(L 1), (L 3), I64ExtendI32U, (I64Const 8), I64Mul, I64ShrU, (I64Const 255), I64And, (Call mkInt), (L 2), (Call cons), (S 2), (L 3), (I32Const 1), I32Sub, (S 3)]), (L 2)]),

@@ -879,9 +879,14 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 
 - **The core exists on all targets:** all pure functions (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`,
   `simulate`, `simulateValue`),
-  `Ref.*`, `Call.*` (§5.8), `Time.sleep` (`setTimeout` in the browser), `Console.print` (`console.log` in the browser) and
+  `Ref.*`, `Call.*` (§5.8), `Time.sleep` (`setTimeout` in the browser), `Time.now` and `Time.monotonic`, `Console.print` (`console.log` in the browser) and
   `Console.printError` (stderr, `console.error` in the browser). `Float.toBytes` gives the eight bytes of a floating-point number, least significant
   first. A program that only uses the core runs everywhere.
+- **Clocks:** `Time.now :: (Int -> World -> World) -> World -> World` gives the wall clock in milliseconds since
+  1970-01-01 UTC, and `Time.monotonic` a clock in milliseconds that never goes back, for durations. On wasm they are
+  WASI `clock_time_get` with the realtime and the monotonic clock (`Date.now()` for the realtime clock in a page). In
+  a simulation both clocks start at 0 and move forward with each `Time.sleep`, so `simulate` and compile-time tests do
+  not depend on the time. The F# backend for wasm does not have them.
 - **Some targets:** Using one of these on a target that lacks it gives the error `NOT ON THIS TARGET`.
 
 | Built-in | dotnet | wasi | browser |

@@ -22,7 +22,7 @@ Eval = module where [
 
   Reason = type | TooManySteps Int | TooDeep Int | Crash String | Foreign String;
 
-  Sim = type input::List<String>, files::Map<String, String>, fileOrder::List<String>, events::List<Value>, since::Bool, cancelled::Bool, cleanups::List<Value>;
+  Sim = type input::List<String>, files::Map<String, String>, fileOrder::List<String>, events::List<Value>, since::Bool, cancelled::Bool, cleanups::List<Value>, clock::Int;
 
   St = type heap::Map<Int, Cell>, next::Int, steps::Int, limit::Int, depth::Int, sims::Map<Int, Sim>, refs::Map<Int, Value>, globals::Map<String, Value>;
 
@@ -654,7 +654,7 @@ Eval = module where [
   private simulate input::Value eff::Value =
     strings input |> andThen (lines -> get |> andThen (s::St ->
       let id = s.next + 1 in
-      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [] } :: Sim) x.sims })
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [], clock = 0 } :: Sim) x.sims })
         |> next (call eff (VWorld id))
         |> next get
         |> map (after::St -> match Map.get id after.sims [
@@ -671,7 +671,7 @@ Eval = module where [
             VData 1 "Nothing" _ _ -> writeRef cell (just v);
             _ -> ret True
           ])) |> next (ret w)))))) in
-      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [] } :: Sim) x.sims })
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [], clock = 0 } :: Sim) x.sims })
         |> next (call eff continuation)
         |> andThen (f -> call f (VWorld id))
         |> andThen whnf
@@ -983,7 +983,7 @@ Eval = module where [
       "Call.label" -> str a |> next (whnf b);
       "Console.print" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
       "Console.printError" -> effect b (sim::Sim -> str a |> map (t -> Util.pair (Just (event 7 "PrintError" [VStr t])) sim));
-      "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) sim));
+      "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) { sim | clock = sim.clock + ms }));
       "File.createFolder" -> effect b (sim::Sim -> str a |> map (path -> Util.pair (Just (event 11 "CreateFolder" [VStr path])) sim));
       "Process.exit" -> effect b (sim::Sim -> int a |> map (c -> Util.pair (Just (event 9 "Exit" [VInt c])) sim));
       "Console.readLine" -> withResult b a (sim::Sim -> match sim.input [
@@ -992,6 +992,8 @@ Eval = module where [
       ]);
       "Console.lines" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (stringList sim.input)) sim));
       "Process.args" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing nil) sim));
+      "Time.now" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (VInt sim.clock)) sim));
+      "Time.monotonic" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (VInt sim.clock)) sim));
       "Html.attr" -> ret (plainAttr a b);
       _ -> if String.startsWith "Html." name then ret (element (VStr (String.slice 5 1000000 name)) a b)
         else crash "Internal error: unknown builtin {name}."

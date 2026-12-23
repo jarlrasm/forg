@@ -21,6 +21,8 @@ let core =
       "Console.print", "String -> World -> World"
       "Console.printError", "String -> World -> World"
       "Time.sleep", "Int -> World -> World"
+      "Time.now", "(Int -> World -> World) -> World -> World"
+      "Time.monotonic", "(Int -> World -> World) -> World -> World"
       "Ref.new", "a -> (Ref<a> -> World -> World) -> World -> World"
       "Ref.read", "Ref<a> -> (a -> World -> World) -> World -> World"
       "Ref.write", "Ref<a> -> a -> World -> World"
