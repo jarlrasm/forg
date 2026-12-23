@@ -11,7 +11,8 @@ Http = module where [
     HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout :: ConfigureWebHostBuilder -> TimeSpan -> IWebHostBuilder
   ];
   import dotnet "System" where [
-    pure TimeSpan.FromMilliseconds :: Float -> TimeSpan
+    pure TimeSpan.FromMilliseconds :: Float -> TimeSpan;
+    pure DateTime.Ticks :: DateTime -> Int
   ];
   import dotnet "Microsoft.Extensions.Logging" where [
     LoggingBuilderExtensions.ClearProviders
@@ -36,7 +37,8 @@ Http = module where [
     HttpResponse.set_ContentLength;
     HeaderDictionaryExtensions.Append;
     HttpResponseWritingExtensions.WriteAsync :: HttpResponse -> String -> CancellationToken -> World;
-    HttpResponse.CompleteAsync
+    HttpResponse.CompleteAsync;
+    SendFileResponseExtensions.SendFileAsync :: HttpResponse -> String -> CancellationToken -> World
   ];
   import dotnet "Microsoft.Extensions.Primitives" where [
     pure StringValues.ToString :: StringValues -> String;
@@ -52,7 +54,11 @@ Http = module where [
     MemoryStream.new :: MemoryStream;
     Stream.CopyToAsync :: Stream -> MemoryStream -> World;
     MemoryStream.ToArray :: MemoryStream -> List<Int>;
-    Stream.WriteAsync :: Stream -> List<Int> -> Int -> Int -> World
+    Stream.WriteAsync :: Stream -> List<Int> -> Int -> Int -> World;
+    FileInfo.new :: String -> FileInfo;
+    pure FileInfo.Exists :: FileInfo -> Bool;
+    pure FileInfo.Length :: FileInfo -> Int;
+    pure FileInfo.LastWriteTimeUtc :: FileInfo -> DateTime
   ];
   import dotnet "System.Security.Cryptography" where [
     RandomNumberGenerator.GetHexString :: Int -> Bool -> String
@@ -71,6 +77,13 @@ Http = module where [
               wait WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))))) world;
 
   randomToken k world::World = RandomNumberGenerator.GetHexString 32 True (orFail k) world;
+
+  fileStat path::String k world::World =
+    FileInfo.new path (r ->
+      match r [
+        Ok info -> if FileInfo.Exists info then k (Just ({ size = FileInfo.Length info, modified = DateTime.Ticks (FileInfo.LastWriteTimeUtc info) } :: FileStat)) else k Nothing;
+        Err _ -> k Nothing
+      ]) world;
 
   private orFail next r =
     match r [
@@ -127,17 +140,18 @@ Http = module where [
   private writeResponse ctx resp::Response world::World =
     let response = HttpContext.Response ctx in
     let length = bodyLength resp.body in
-    if length < 0 then world
+    if length < -1 then world
     else
       HttpResponse.set_StatusCode response resp.status world
         wait writeHeaders (HttpResponse.Headers response) resp.headers
-        wait HttpResponse.set_ContentLength response length
+        wait (if length >= 0 then HttpResponse.set_ContentLength response length else (w -> w))
         wait writeBody response resp.body
         wait HttpResponse.CompleteAsync response;
 
   private bodyLength body::Body =
     match body [
-      Empty -> 0;
+      Empty -> -1;
+      FromFile _ -> -1;
       Text s -> Encoding.GetByteCount Encoding.UTF8 s;
       Bytes data -> Bytes.length data
     ];
@@ -146,7 +160,8 @@ Http = module where [
     match body [
       Empty -> world;
       Text s -> HttpResponseWritingExtensions.WriteAsync response s CancellationToken.None world;
-      Bytes data -> Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList data) 0 (Bytes.length data) world
+      Bytes data -> Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList data) 0 (Bytes.length data) world;
+      FromFile path -> SendFileResponseExtensions.SendFileAsync response path CancellationToken.None world
     ];
 
   private writeHeaders target hs::List<Header> world::World =

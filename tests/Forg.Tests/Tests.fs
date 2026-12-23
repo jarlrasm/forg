@@ -574,6 +574,16 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             let response = client.Send r
             int response.StatusCode, response.Content.ReadAsByteArrayAsync().Result, response.Content.Headers.ContentType.MediaType
 
+        let file = get "/static/hello.txt"
+        let _, _, fileResponse = file
+        let notModified =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/static/hello.txt")
+            r.Headers.TryAddWithoutValidation("If-None-Match", fileResponse.Headers.ETag.Tag) |> ignore
+            send r
+        let binaryFile = client.GetByteArrayAsync(url "/static/data.bin").Result
+        let fileHead = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, url "/static/hello.txt"))
+        let outside = get "/static/..%2Fhttp.forg"
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
@@ -632,6 +642,14 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
         Assert.Equal((413, "The body is larger than 1000 bytes."), (status tooLarge, body tooLarge))
         Assert.Equal((200, [| 0xC3uy; 255uy; 128uy; 1uy; 0uy |], "application/octet-stream"), reversed)
+        Assert.Equal((200, "Hello from a file ✓\n"), (status file, body file))
+        Assert.Equal("text/plain", fileResponse.Content.Headers.ContentType.MediaType)
+        Assert.Equal(Nullable 22L, fileResponse.Content.Headers.ContentLength)
+        Assert.Equal(304, status notModified)
+        Assert.Equal<byte[]>([| 0uy; 255uy; 16uy; 128uy |], binaryFile)
+        let _, _, headResponse = fileHead
+        Assert.Equal((200, "", Nullable 22L), (status fileHead, body fileHead, headResponse.Content.Headers.ContentLength))
+        Assert.Equal(404, status outside)
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)

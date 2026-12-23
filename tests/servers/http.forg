@@ -2,6 +2,7 @@ HttpServer = module where [
   import Http;
   import HttpJson;
   import Http.Sessions;
+  import Http.Static;
 
   handle store visits req::Http.Request respond =
     match List.cons req.method req.path [
@@ -60,6 +61,6 @@ HttpServer = module where [
 
   main world::World =
     Ref.new 0 (visits -> Sessions.start Http.randomToken 0 0 (store ->
-      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } (handle store visits))) world
+      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } (Static.filesAt "static" "tests/servers/public" (handle store visits)))) world
       wait Console.print "stopped"
 ]

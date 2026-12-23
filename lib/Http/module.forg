@@ -1,7 +1,9 @@
 Http = module where [
   Header = type name::String, value::String;
 
-  Body = type | Empty | Text String | Bytes Bytes;
+  Body = type | Empty | Text String | Bytes Bytes | FromFile String;
+
+  FileStat = type size::Int, modified::Int;
 
   HttpError = type | ReadError String | InvalidBody String | TooLarge Int;
 
@@ -29,6 +31,7 @@ Http = module where [
     readBytes :: Request -> (Result<Bytes, HttpError> -> World -> World) -> World -> World;
     bytes :: Int -> Bytes -> Response;
     randomToken :: (String -> World -> World) -> World -> World;
+    fileStat :: String -> (Maybe<FileStat> -> World -> World) -> World -> World;
     text :: Int -> String -> Response;
     withContentType :: String -> Response -> Response;
     withHeader :: String -> String -> Response -> Response;
