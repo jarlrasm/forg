@@ -1,0 +1,5 @@
+MainTests = module where [
+  import Main;
+
+  test "greets by name" = Main.greeting "Ada" == "Hello, Ada!"
+]

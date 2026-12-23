@@ -25,18 +25,25 @@ Skeletons = module where [
   private projectFile project::String settings::List<String> =
     file "Project.forg" (["Project = module where [", "  name    = \"{project}\";", "  version = \"0.1.0\";"] ++ settings ++ ["]"]);
 
+  private testFolders = "  tests   = [\"tests\"]";
+
   private console = ({
     name = "console",
     summary = "a program for the terminal, on .NET and WASI",
     files = project -> [
-      projectFile project ["  kind    = App;", "  targets = [DotNet, Wasi];", "  main    = \"src/Main.forg\""],
+      projectFile project ["  kind    = App;", "  targets = [DotNet, Wasi];", "  main    = \"src/Main.forg\";", testFolders],
       file "src/Main.forg" [
         "Main = module where [",
         "  greeting name::String = \"Hello, \{name}!\";",
         "",
-        "  test \"greets by name\" = greeting \"Ada\" == \"Hello, Ada!\";",
-        "",
         "  main world::World = Console.print (greeting \"world\") world",
+        "]"
+      ],
+      file "tests/MainTests.forg" [
+        "MainTests = module where [",
+        "  import Main;",
+        "",
+        "  test \"greets by name\" = Main.greeting \"Ada\" == \"Hello, Ada!\"",
         "]"
       ]
     ],
@@ -47,7 +54,7 @@ Skeletons = module where [
     name = "server",
     summary = "an HTTP server on .NET, with lib/Http",
     files = project -> [
-      projectFile project ["  kind    = App;", "  targets = [DotNet];", "  main    = \"src/Main.forg\";", "  deps    = [forgLib]"],
+      projectFile project ["  kind    = App;", "  targets = [DotNet];", "  main    = \"src/Main.forg\";", "  tests   = [\"tests\"];", "  deps    = [forgLib]"],
       file "src/Main.forg" [
         "Main = module where [",
         "  import Http;",
@@ -61,13 +68,19 @@ Skeletons = module where [
         "",
         "  handler = Http.pureHandler answer;",
         "",
-        "  test \"the root answers\" = (Http.simulate [] handler (Http.get \"/\")).status == 200;",
-        "",
-        "  test \"greets by name\" = (Http.simulate [] handler (Http.get \"/hello/Ada\")).body == Http.Text \"Hello, Ada!\";",
-        "",
-        "  test \"other paths are not found\" = (Http.simulate [] handler (Http.get \"/nothing\")).status == 404;",
-        "",
         "  main world::World = Console.print \"Listening on http://localhost:8080\" world wait Http.serve 8080 handler",
+        "]"
+      ],
+      file "tests/MainTests.forg" [
+        "MainTests = module where [",
+        "  import Http;",
+        "  import Main;",
+        "",
+        "  test \"the root answers\" = (Http.simulate [] Main.handler (Http.get \"/\")).status == 200;",
+        "",
+        "  test \"greets by name\" = (Http.simulate [] Main.handler (Http.get \"/hello/Ada\")).body == Http.Text \"Hello, Ada!\";",
+        "",
+        "  test \"other paths are not found\" = (Http.simulate [] Main.handler (Http.get \"/nothing\")).status == 404",
         "]"
       ]
     ],
@@ -78,7 +91,7 @@ Skeletons = module where [
     name = "browser",
     summary = "a web page with Dom.app, in WebAssembly",
     files = project -> [
-      projectFile project ["  kind    = App;", "  targets = [Browser];", "  main    = \"src/Main.forg\""],
+      projectFile project ["  kind    = App;", "  targets = [Browser];", "  main    = \"src/Main.forg\";", testFolders],
       file "src/Main.forg" [
         "Main = module where [",
         "  Msg = type | Increment | Decrement;",
@@ -98,12 +111,17 @@ Skeletons = module where [
         "",
         "  app msgs::List<Msg> = Dom.render (List.scan update 0 msgs |> List.map view);",
         "",
-        "  test \"increment adds one\" = update Increment 1 == 2;",
+        "  main world::World = Dom.app \"#root\" app world",
+        "]"
+      ],
+      file "tests/MainTests.forg" [
+        "MainTests = module where [",
+        "  import Main;",
+        "",
+        "  test \"increment adds one\" = Main.update Main.Increment 1 == 2;",
         "",
         "  test \"clicks change the count\" =",
-        "    List.length (simulate [\"click #increment\", \"click #increment\"] (Dom.app \"#root\" app)) == 3;",
-        "",
-        "  main world::World = Dom.app \"#root\" app world",
+        "    List.length (simulate [\"click #increment\", \"click #increment\"] (Dom.app \"#root\" Main.app)) == 3",
         "]"
       ]
     ],
@@ -115,12 +133,17 @@ Skeletons = module where [
     summary = "a library that other projects use with `path` in `deps`",
     files = project ->
       let m = moduleName project in [
-        projectFile project ["  kind    = Library;", "  targets = [DotNet, Wasi, Browser];", "  modules = [\"{m}\"]"],
+        projectFile project ["  kind    = Library;", "  targets = [DotNet, Wasi, Browser];", "  modules = [\"{m}\"];", testFolders],
         file "{m}.forg" [
           "{m} = module where [",
-          "  twice n::Int = n * 2;",
+          "  twice n::Int = n * 2",
+          "]"
+        ],
+        file "tests/{m}Tests.forg" [
+          "{m}Tests = module where [",
+          "  import {m};",
           "",
-          "  test \"twice doubles\" = twice 21 == 42",
+          "  test \"twice doubles\" = {m}.twice 21 == 42",
           "]"
         ]
       ],
@@ -130,5 +153,8 @@ Skeletons = module where [
   test "module names come from the last part of the project name" = moduleName "me/my-fine_lib" == "MyFineLib";
 
   test "every skeleton has a project file" =
-    Util.all (s::Skeleton -> Util.any (f::File -> f.path == "Project.forg") (s.files "me/x")) all
+    Util.all (s::Skeleton -> Util.any (f::File -> f.path == "Project.forg") (s.files "me/x")) all;
+
+  test "every skeleton has its tests in a test folder" =
+    Util.all (s::Skeleton -> Util.any (f::File -> String.startsWith "tests/" f.path) (s.files "me/x")) all
 ]

@@ -1,0 +1,13 @@
+-- OUTSIDE THE PROJECT --------------------------------------------- Project.forg
+
+This test folder is outside the project:
+
+4│   tests = ["../shared"]
+              ^^^^^^^^^^^
+
+    ../shared
+
+Hint: Test folders are relative to the folder of Project.forg and must be inside
+it.
+
+Found 1 error.

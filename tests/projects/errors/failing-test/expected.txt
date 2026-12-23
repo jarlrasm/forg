@@ -1,0 +1,16 @@
+-- TEST FAILED --------------------------------------------- tests/MainTests.forg
+
+The test "greets by name" failed:
+
+4│   test "greets by name" = Main.greeting "Ada" == "Hi, Ada!"
+          ^^^^^^^^^^^^^^^^
+
+I expected these two values to be equal, but they are not. The left side is:
+
+    "Hello, Ada!"
+
+And the right side is:
+
+    "Hi, Ada!"
+
+Found 1 error.

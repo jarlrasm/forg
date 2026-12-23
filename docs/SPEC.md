@@ -610,6 +610,7 @@ test "greets by name" =
 ```
 
 - A failing test is a compile error. If the test is a comparison (`a == b`), the error message shows both sides.
+- Tests can be next to the code or in test modules in the folders that `tests` in the project file names (§13.1).
 - `simulate :: List<String> -> (World -> World) -> List<Event>` runs an effect against a fake World and returns
   the effects as `Event` values: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
   `PrintError`, `WriteBytes` (path and number of bytes), `Exit`, `ListFiles` and `CreateFolder`. In a simulation, `Process.args` is
@@ -1301,7 +1302,7 @@ file as it is.
 
 ## 13. Projects and packages
 
-> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `mains`, `grammar` and `forgc new`. Everything else is
+> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `mains`, `grammar`, `tests` and `forgc new`. Everything else is
 > design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
@@ -1315,6 +1316,7 @@ Project = module where [
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
   grammar = "src/Grammar.forg";
+  tests   = ["tests"];
   deps = [
     git  "github.com/jarl/forg-json" "v1.2.0",
     path "../forg-util",
@@ -1348,6 +1350,21 @@ Project = module where [
   next to `Forg.Runtime.dll`, and `forgc` looks for them there, so a project does not have to know where forg is.
   `--lib <folder>` names another folder. If the folder is missing, the error is `PACKAGE NOT FOUND` with a hint
   about both.
+- `tests = ["tests"]` names folders of test modules. It is optional. Each `.forg` file directly in such a folder is
+  a test module: it is compiled with the program and its compile-time tests run (§8.2), but nothing imports it.
+  - The folders are not searched below that level, so a subfolder has to be listed too (`["tests", "tests/http"]`).
+    The files are read in the order of their names. A folder that does not exist is `FOLDER NOT FOUND`, and one
+    outside the project is `OUTSIDE THE PROJECT`.
+  - Test modules are only loaded when the whole project is checked, built or run: `forgc check`, `forgc build` and
+    `forgc run` without a file. `forgc check src/Other.forg`, the language server and the other commands leave them out.
+  - A test module belongs to the project, so it is read with the project's grammar, can import its `deps` and can import
+    the internal modules of a library. An import is looked for next to the test module, then in the folder of the
+    code (the folder of `main`, or of the target's program in `mains`, for an app; the project folder for a library), then in the packages.
+  - A test module is an ordinary module: it only sees the names that are not `private`, and its name must be
+    different from the other modules (`ShapesTests`). It can import the module with `main` (`import Main;`), whose
+    names are then written `Main.greeting`.
+  - `build` leaves the code of the test modules out of the program.
+  - Only the test folders of the project being compiled are used. Those of its packages are not.
 
 **How `forgc` uses it:**
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
@@ -1477,6 +1494,8 @@ forg why <package>                why the package is included, and whether it is
 | `browser` | `Browser` | a counter with `Dom.app`, and tests of `update` and of clicks through `simulate` |
 | `library` | `DotNet`, `Wasi`, `Browser` | `kind = Library` with one module, named after the project (`me/my-lib` gives `MyLib`) |
 
+- Every skeleton has `tests = ["tests"]` (§13.1), and its tests are in a test module: `tests/MainTests.forg`, or
+  `tests/MyLibTests.forg` for a library.
 - The skeletons are strings in `compiler/Skeletons.forg`, not files, so `forgc new` also works on wasm, where
   `forgc` only sees the folders it is given.
 - `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
@@ -2625,3 +2644,21 @@ JavaScript calls.
 - **Not yet:** Unused `let` bindings and branches inside a definition stay, and so do unused parts of the wasm runtime.
 - **Tests:** `tests/programs/deadcode` has an unused definition with a .NET import. It builds and runs on .NET,
   wasmtime and Node, and its .NET assembly has no trace of the unused definition.
+
+### Test folders (milestone 6)
+- `tests = ["tests"]` in `Project.forg` (§13.1). `Packages.open` lists the folders of the root project only, and
+  `Forgc.runTargets` puts the files in `Workspace.testFiles` for a whole-project `check` or `build`, together with
+  `Workspace.codeFolder`.
+- `Modules.loadProgramRoot` visits the test files after the root, as if each were imported under the name of its file.
+  `places` also looks in `codeFolder` for an import from a test file.
+- A test module can import the root module. The root's names have no module prefix in the program, so in a module
+  that imports the root, the renamer drops the root's prefix from qualified names (`Main.greeting` becomes
+  `greeting`). The root itself is left alone, so a root called `Process` can still use `Process.args`.
+- `build` leaves the test modules out through the dead code removal: `main` does not reach them.
+- Every skeleton of `forgc new` has `tests = ["tests"]`, and its tests moved from the main module to a test module in
+  `tests/`.
+- `forgc run` without a file runs the test folders too, since it builds the program. With `mains`, the folder of the
+  code is the folder of the target's program.
+- **Tests:** `tests/projects/shapes/tests` (internal modules, the grammar and a package), `tests/projects/shop/tests`
+  (the main module; the test folder of the `shapes` package does not run), a build without the test code, and
+  `tests/projects/errors/` with `tests-folder-missing`, `tests-outside`, `tests-private` and `failing-test`.

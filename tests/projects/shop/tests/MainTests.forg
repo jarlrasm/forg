@@ -1,0 +1,8 @@
+MainTests = module where [
+  import Main;
+  import Words;
+
+  receipt = "{same 2} and {Words.shout 3}";
+
+  test "a test folder of an app sees the main module" = receipt == "shop 2 and words 3!"
+]

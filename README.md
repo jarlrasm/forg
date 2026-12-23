@@ -112,7 +112,8 @@ dotnet out/dotnet/Main.dll
 wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/wasi/Main.wasm
 ```
 
-`forgc new` makes a console program. Give a skeleton first for another kind of project:
+`forgc new` makes a console program, with its tests in `tests/MainTests.forg`. Give a skeleton first for another kind
+of project:
 
 ```
 forgc new server me/web       # an HTTP server on .NET with lib/Http, and tests through Http.simulate
@@ -482,6 +483,7 @@ Project = module where [
   kind    = App;
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
+  tests   = ["tests"];
   deps = [
     git  "github.com/jarl/forg-json" "v1.2.0",
     path "../forg-util",
@@ -491,7 +493,9 @@ Project = module where [
 ```
 
 `kind` is `App`, `Library` or `Wrapper`. A library has `modules = ["Json"]` instead of `main`, the modules that others can
-import. `grammar = "src/Grammar.forg"` gives the whole project a custom syntax. Without a project file,
+import. `grammar = "src/Grammar.forg"` gives the whole project a custom syntax. `tests = ["tests"]` names folders of
+test modules: their compile-time tests run with `forgc check` and `forgc build`, but they are not part of the built
+program. Every skeleton of `forgc new` keeps its tests in `tests/`. Without a project file,
 `forg build file.forg` works as before.
 
 ### Using packages

@@ -6,7 +6,7 @@ A project file has no setting called `dpes`:
      ^^^^
 
 The settings are: name, version, kind, targets, main, mains, modules, grammar,
-deps, native.
+tests, deps, native.
 
 Hint: Write `private` before it if it is a helper for the other settings.
 

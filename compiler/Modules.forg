@@ -72,7 +72,7 @@ Modules = module where [
 
   Package = type folder::String, uses::List<String>, packageGrammar::Maybe<ProjectGrammar>, exposed::Maybe<List<String>>, packageName::String;
 
-  Workspace = type packages::List<Package>, shared::List<String>;
+  Workspace = type packages::List<Package>, shared::List<String>, testFiles::List<String>, codeFolder::String;
 
   rootFolder = "";
 
@@ -87,7 +87,12 @@ Modules = module where [
 
   private places w::Workspace owner::String from::String imp::Ast.ModuleImport =
     let near = List.map (b -> ({ base = b, owner = owner } :: Place)) (candidateBases [] from imp) in
-    near ++ inFolders imp (Util.distinct (packageUses w owner ++ w.shared));
+    let code = if Util.contains from w.testFiles then [({ base = inCodeFolder w imp, owner = rootFolder } :: Place)] else [] in
+    near ++ code ++ inFolders imp (Util.distinct (packageUses w owner ++ w.shared));
+
+  private inCodeFolder w::Workspace imp::Ast.ModuleImport =
+    let relative = String.join "/" (List.map (n::Ast.Name -> n.text) imp.path) in
+    if w.codeFolder == "" then relative else w.codeFolder ++ "/" ++ relative;
 
   Located = type foundAt::Location, locatedIn::String;
 
@@ -268,7 +273,8 @@ Modules = module where [
     exposedValues::Map<String, String>,
     exposedTypes::Map<String, String>,
     exposedCtors::Map<String, String>,
-    outside::Set<String>;
+    outside::Set<String>,
+    rootPrefix::String;
 
   private rename n::Ast.Name text::String = { n | text = text };
 
@@ -280,9 +286,22 @@ Modules = module where [
 
   private qualified n::Ast.Name = String.contains "." n.text;
 
+  private fromRoot rootPrefix::String text::String =
+    if rootPrefix != "" && String.startsWith rootPrefix text then String.slice (String.length rootPrefix) 1000000 text else text;
+
+  private unqualifiedInRoot r::Renamer n::Ast.Name = rename n (fromRoot r.rootPrefix n.text);
+
+  private exposedFromRoot rootPrefix::String names::Map<String, String> =
+    List.foldl (x::Map.Entry<String, String> acc -> Map.insert x.key (fromRoot rootPrefix x.value) acc) Map.empty (Map.toList names);
+
+  test "a name qualified with the root module is the root's own name" =
+    List.map (fromRoot "Main.") ["Main.greeting", "Shapes.area", "Mainly.x"] == ["greeting", "Shapes.area", "Mainly.x"]
+      && fromRoot "" "Main.greeting" == "Main.greeting";
+
   private renameValue r::Renamer locals::Set<String> n::Ast.Name =
     if Template.isGlobal n.text then closed n
-    else if qualified n || Set.member n.text locals then n
+    else if qualified n then unqualifiedInRoot r n
+    else if Set.member n.text locals then n
     else if Set.member n.text r.own.values || Set.member n.text r.own.ctors then rename n (r.prefix ++ n.text)
     else match Map.get n.text r.exposedValues [
       Just q -> rename n q;
@@ -294,7 +313,7 @@ Modules = module where [
 
   private renameCtor r::Renamer n::Ast.Name =
     if Template.isGlobal n.text then closed n
-    else if qualified n then n
+    else if qualified n then unqualifiedInRoot r n
     else if Set.member n.text r.own.ctors then rename n (r.prefix ++ n.text)
     else match Map.get n.text r.exposedCtors [
       Just q -> rename n q;
@@ -306,7 +325,8 @@ Modules = module where [
       Ast.TName n args sp ->
         let n2 =
           if Template.isGlobal n.text then closed n
-          else if qualified n || Set.member n.text localTypes then n
+          else if qualified n then unqualifiedInRoot r n
+          else if Set.member n.text localTypes then n
           else if Set.member n.text r.own.types then rename n (r.prefix ++ n.text)
           else match Map.get n.text r.exposedTypes [
             Just q -> rename n q;
@@ -511,7 +531,7 @@ Modules = module where [
     ({
       own = ({ moduleName = "", file = "", values = Set.empty, types = Set.empty, ctors = Set.empty, typeCtors = Map.empty, privates = Set.empty } :: Exports),
       prefix = "", exposedValues = List.foldl (w acc -> Map.insert w ("." ++ w) acc) Map.empty words,
-      exposedTypes = Map.empty, exposedCtors = Map.empty, outside = Set.empty
+      exposedTypes = Map.empty, exposedCtors = Map.empty, outside = Set.empty, rootPrefix = ""
     } :: Renamer);
 
   markGlobal words::List<String> e::Ast.Expr = renameExpr (pointing words) Set.empty Set.empty e;
@@ -520,7 +540,7 @@ Modules = module where [
     let defined = boundValues Set.empty ds in
     Util.concatMap (d -> match d [ Ast.DModuleImport _ -> [d]; _ -> renameDecls (pointing words) defined Set.empty False [d] ]) ds;
 
-  private renameModule exports::Map<String, Exports> preludeNames::List<String> file::String m::Ast.Module prefix::String =
+  private renameModule exports::Map<String, Exports> preludeNames::List<String> rootPrefix::String file::String m::Ast.Module prefix::String =
     let imports = Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls in
     let isPrelude = String.startsWith preludePrefix file in
     let visiblePrelude = if isPrelude then [] else preludeNames in
@@ -532,7 +552,13 @@ Modules = module where [
         ]) Map.empty visiblePrelude in
     let exposure = List.foldl (i x -> expose exports x i) ({ values = Map.empty, types = preludeTypes, ctors = Map.empty, problems = [] } :: Exposure) imports in
     let own = Util.withDefault (exportsOf file m) (Map.get m.moduleName.text exports) in
-    let r = ({ own = own, prefix = prefix, exposedValues = exposure.values, exposedTypes = exposure.types, exposedCtors = exposure.ctors, outside = Set.empty } :: Renamer) in
+    let importedRoot = if Util.any (i -> Ast.moduleName i ++ "." == rootPrefix) imports then rootPrefix else "" in
+    let r = ({
+        own = own, prefix = prefix, outside = Set.empty, rootPrefix = importedRoot,
+        exposedValues = exposedFromRoot importedRoot exposure.values,
+        exposedTypes = exposedFromRoot importedRoot exposure.types,
+        exposedCtors = exposedFromRoot importedRoot exposure.ctors
+      } :: Renamer) in
     ({
       renamedDecls = renameDecls r Set.empty Set.empty True m.decls,
       renameProblems = exposure.problems ++ Util.concatMap (privateUse importedHere) (qualifiedUses m.decls)
@@ -558,14 +584,14 @@ Modules = module where [
     readRoot (env prelude extend workspace platform) rootFile rootSource (result ->
       match result [
         Err failed -> k (Err failed);
-        Ok root -> loadRoot root.rootEnv rootFile root.rootModule [] root.rootState k
+        Ok root -> loadProgramRoot root.rootEnv rootFile root.rootModule root.rootState k
       ]) world;
 
   loadParsed extend::Extend prelude::List<ModuleText> workspace::Workspace platform::Platform file::String source::String m::Ast.Module k world::World =
     withGrammars (env prelude extend workspace platform) workspace.packages (result ->
       match result [
         Err failed -> k (Err failed);
-        Ok e -> loadRoot e file m [] (ownedBy rootFolder file (withSource file source (startState e))) k
+        Ok e -> loadProgramRoot e file m (ownedBy rootFolder file (withSource file source (startState e))) k
       ]) world;
 
   expanded extend::Extend prelude::List<ModuleText> workspace::Workspace platform::Platform file::String source::String k world::World =
@@ -668,6 +694,31 @@ Modules = module where [
 
   private loadRoot e::Env file::String root::Ast.Module stack::List<String> st::LoadState k world::World =
     visit e file root (List.cons file stack) st (done -> finish e.prelude file root done k) world;
+
+  private loadProgramRoot e::Env file::String root::Ast.Module st::LoadState k world::World =
+    visit e file root [file] st (done ->
+      visitTestFiles e e.workspace.testFiles done (tested -> finish e.prelude file root tested k)) world;
+
+  private visitTestFiles e::Env files::List<String> st::LoadState k world::World =
+    match files [
+      [] -> k st world;
+      [path, ...rest] ->
+        let continue = next -> visitTestFiles e rest next k in
+        if Map.member path st.modules then continue st world
+        else File.readText path (r ->
+          match r [
+            Err _ -> continue st;
+            Ok text -> imported e (testImport path) (SingleFile path) path text [path] (ownedBy rootFolder path (withSource path text st)) continue
+          ]) world
+    ];
+
+  private testImport path::String =
+    let at = Diagnostics.span path (Diagnostics.pos 1 1) (Diagnostics.pos 1 1) in
+    ({ path = [Ast.name (testModuleName path) at], exposed = [], moduleImportSpan = at } :: Ast.ModuleImport);
+
+  private testModuleName path::String = Util.withDefault path (List.head (String.split "." (Util.withDefault path (Util.last (String.split "/" path)))));
+
+  test "a test module is named after its file" = List.map testModuleName ["tests/MainTests.forg", "ShapesTests.forg"] == ["MainTests", "ShapesTests"];
 
   private readModule e::Env file::String text::String stack::List<String> st::LoadState k world::World =
     match Parse.parseHead file text [
@@ -1011,10 +1062,11 @@ Modules = module where [
         let all = Map.toList (Map.insert rootFile root st.modules) in
         let exports = List.foldl (e::Map.Entry<String, Ast.Module> acc -> Map.insert e.value.moduleName.text (exportsOf e.key e.value) acc) Map.empty all in
         let preludeNames = List.map (p::ModuleText -> p.textName) prelude in
-        let rootRenamed = renameModule exports preludeNames rootFile root "" in
+        let rootPrefix = root.moduleName.text ++ "." in
+        let rootRenamed = renameModule exports preludeNames rootPrefix rootFile root "" in
         let importedRenamed = List.map (file ->
             let m = Util.withDefault root (Map.get file st.modules) in
-            renameModule exports preludeNames file m (m.moduleName.text ++ ".")) st.order in
+            renameModule exports preludeNames rootPrefix file m (m.moduleName.text ++ ".")) st.order in
         let problems = rootRenamed.renameProblems ++ Util.concatMap (r::Renamed -> r.renameProblems) importedRenamed in
         match problems [
           [_, ..._] -> k (Err (Util.pair problems st.sources)) world;

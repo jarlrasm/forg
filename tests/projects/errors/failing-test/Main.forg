@@ -1,0 +1,5 @@
+Main = module where [
+  greeting name::String = "Hello, {name}!";
+
+  main world::World = Console.print (greeting "world") world
+]

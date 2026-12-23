@@ -5,6 +5,7 @@ Project = module where [
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
   grammar = "src/Grammar.forg";
+  tests   = ["tests"];
   deps    = List.map package ["shapes", "words", "plain"] ++ [path "../../../lib"];
 
   private package folder = path "../{folder}"

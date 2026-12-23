@@ -241,7 +241,7 @@ Forgc = module where [
             Ok project -> Lsp.serve (servicesFor { plain |
               target = Util.withDefault "dotnet" (List.head project.settings.targets),
               sources = project.sources,
-              workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) })
+              workspace = ({ packages = project.packages, shared = o.libraries, testFiles = [], codeFolder = "" } :: Modules.Workspace) })
           ])
       ]) world;
 
@@ -338,13 +338,18 @@ Forgc = module where [
         library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
         subject = if isWhole then settings.projectName else "",
         sources = project.sources,
-        workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) } in
+        workspace = ({ packages = project.packages, shared = o.libraries, testFiles = [], codeFolder = "" } :: Modules.Workspace) } in
       let targets = targetsFor o settings.targets in
       let forTarget = t -> { ready |
         target = t,
         file = if o.file != "" then o.file else Util.withDefault Packages.projectFile (Packages.mainOf settings t),
         scope = if List.length targets > 1 then " for {t}" else "",
-        outDir = o.outDir ++ "/" ++ t } in
+        outDir = o.outDir ++ "/" ++ t,
+        workspace = ({
+          packages = project.packages, shared = o.libraries,
+          testFiles = if runsTestFolders o then settings.testFiles else [],
+          codeFolder = Packages.codeFolderOf settings (Packages.mainOf settings t)
+        } :: Modules.Workspace) } in
       inOrder (List.map (t -> runCommand { (forTarget t) | command = "build" }) (pagesBeforeRun o settings)
         ++ List.map (t -> runCommand (forTarget t)) targets);
 
@@ -358,6 +363,8 @@ Forgc = module where [
   private pagesBeforeRun o::Options settings::Packages.Settings =
     if o.command == "run" && o.file == "" && settings.mains != [] && List.length settings.targets > 1 && Util.contains "browser" settings.targets then ["browser"]
     else [];
+
+  private runsTestFolders o::Options = o.file == "" && Util.contains o.command ["check", "build", "run"];
 
   private inOrder effects =
     match effects [
@@ -442,7 +449,7 @@ Forgc = module where [
   private workspaceOf libraries::List<String> grammar::Maybe<Modules.ProjectGrammar> =
     ({
       packages = [({ folder = Modules.rootFolder, uses = [], packageGrammar = grammar, exposed = Nothing, packageName = "" } :: Modules.Package)],
-      shared = libraries
+      shared = libraries, testFiles = [], codeFolder = ""
     } :: Modules.Workspace);
 
   private programOf loaded::Modules.Loaded = loaded.program;
