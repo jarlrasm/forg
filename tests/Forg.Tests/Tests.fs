@@ -1749,6 +1749,84 @@ type ForgcOidc() =
                 psi.ArgumentList.Add(Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne)
                 psi)
 
+let private withHookServer (psi: ProcessStartInfo) (check: Net.Http.HttpClient -> unit) =
+    let started = limit psi
+    started.UseShellExecute <- false
+    started.RedirectStandardOutput <- true
+    started.RedirectStandardError <- true
+    use server = Process.Start started
+    let output = server.StandardOutput.ReadToEndAsync()
+
+    try
+        use client = new Net.Http.HttpClient()
+
+        let rec ready attempts =
+            try
+                client.GetAsync("http://localhost:18771/").Result |> ignore
+            with _ when attempts > 0 ->
+                Threading.Thread.Sleep 200
+                ready (attempts - 1)
+
+        ready 50
+        check client
+    finally
+        server.Kill()
+        output.Wait 2000 |> ignore
+
+    output.Result
+
+[<Xunit.Collection("Layer 3 hooks on port 18771")>]
+type ForgcHooks() =
+    let build (file: string) (work: string) (args: string list) =
+        let out = workDir work
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ args)).Value
+        Assert.True((code = 0), err)
+        out
+
+    [<Fact>]
+    member _.``Http.serveOnDotnet runs the builder and app hooks``() =
+        // arrange
+        let out = build "tests/servers/hooks.dotnet.forg" "forgc-hooks-dotnet" [ "--runtime"; runtimeDll ]
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add dll
+        let mutable body = ""
+
+        // act
+        let output = withHookServer psi (fun client -> body <- client.GetStringAsync("http://localhost:18771/base/x/y").Result)
+
+        // assert
+        Assert.Equal("path x/y", body)
+        Assert.Equal<string list>([ "builder hook"; "app hook" ], output.Split('\n', StringSplitOptions.RemoveEmptyEntries) |> Array.map (fun l -> l.Trim()) |> List.ofArray)
+
+    [<Fact>]
+    member _.``Http.serveOnNode runs the server hook``() =
+        // arrange
+        let out = build "tests/servers/hooks.node.forg" "forgc-hooks-node" [ "--target"; "wasm"; "--host"; "node" ]
+
+        match findExe "node" with
+        | None -> ()
+        | Some node ->
+            let psi = ProcessStartInfo(node)
+            psi.ArgumentList.Add "--no-warnings"
+            psi.ArgumentList.Add(Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne)
+            let mutable plain = ""
+            let mutable crowded = 0
+
+            // act
+            let output =
+                withHookServer psi (fun client ->
+                    plain <- client.GetStringAsync("http://localhost:18771/").Result
+                    let r = new Net.Http.HttpRequestMessage(Net.Http.HttpMethod.Get, "http://localhost:18771/")
+                    for i in 1..8 do
+                        r.Headers.Add(sprintf "X-Extra-%d" i, "1")
+                    crowded <- int (client.Send r).StatusCode)
+
+            // assert
+            Assert.Equal("headers 1", plain)
+            Assert.Equal(431, crowded)
+            Assert.Equal("server hook", output.Trim())
+
 type ForgcRun() =
     [<Fact>]
     member _.``forgc run builds a program and passes its arguments and exit code``() =

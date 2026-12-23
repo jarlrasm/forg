@@ -64,7 +64,7 @@ lib/
   It supports: dotnet, and wasi on node.
   ```
 
-- **Escape hatches.** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+- **Escape hatches.** A target file can have an extra submodule (such as `Http.serveOnDotnet`) with things only that host
   has. A program that uses it is locked to that target.
 - **Submodules** live in their own folders (`lib/Http/Auth/`) and follow the same convention. The module name is the
   last segment (`Auth`), as in §4.1b.

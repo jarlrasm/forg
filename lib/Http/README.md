@@ -377,7 +377,7 @@ The minimal API above is designed so that everything below can be added without 
 |---|---|---|---|
 | **1. Portable middleware** | logic on requests and responses | `Middleware = Handler -> Handler` in forg | all targets the module and its dependencies support |
 | **2. Host config** | what the host does best: TLS, HTTP/2, compression, limits, timeouts, shutdown | fields in `Config`, implemented in each `<target>.forg` | all targets Http supports |
-| **3. Escape hatch** | things only one host has (ASP.NET middleware from NuGet, Node plugins) | `Http.Dotnet.configure` in `dotnet.forg`, `Http.Node.configure` in `wasi.node.forg` | only that one host |
+| **3. Escape hatch** | things only one host has (ASP.NET middleware from NuGet, Node plugins) | `Http.serveOnDotnet` in `dotnet.forg`, `Http.serveOnNode` in `wasi.node.forg` | only that one host |
 
 Rule: If it can be written as a pure `Handler -> Handler`, it goes in layer 1. If it needs sockets, TLS or
 performance from the host, it goes in layer 2. If it exists on only one host, it goes in layer 3. Layer 1 can be
@@ -393,6 +393,30 @@ main world::World =
   Http.serveWith { Http.defaults | port = 443, tls = Http.certFile "cert.pem" "key.pem",
                    maxBodyBytes = 1000000, compression = True } app world;      # layer 2
 ```
+
+### Layer 3: host hooks
+
+`Http.serveOnDotnet onBuilder onApp config handler` (only in `dotnet.forg`) is `serveWith` with two hooks:
+`onBuilder :: WebApplicationBuilder -> World -> World` runs before `Build`, and `onApp :: IApplicationBuilder ->
+World -> World` runs after forg's own middleware (compression, WebSockets) and before the handler. On Node,
+`Http.serveOnNode onServer config handler` (only in `wasi.node.forg`) runs `onServer :: Server -> World -> World`
+before `listen`. A program that uses one of them only builds for that host.
+
+```
+import dotnet "Microsoft.AspNetCore.Builder" where [ UsePathBaseExtensions.UsePathBase ];
+import dotnet "Microsoft.AspNetCore.Http" where [ pure PathString.new :: String -> PathString ];
+
+main world::World =
+  Http.serveOnDotnet (b -> w -> w) (app -> UsePathBaseExtensions.UsePathBase app (PathString.new "/base") (_ -> w -> w))
+    Http.defaults handler world;
+```
+
+- The hooks are plain effects, so anything that takes values works: middleware, config keys, services. ASP.NET
+  APIs that configure through an `Action<TOptions>` callback still do not, because a forg `Action` callback runs as
+  its own call that the host does not wait for (SPEC §9.2). That needs synchronous callbacks, which are left for
+  when a program needs them.
+- HTTP/3 on Kestrel can be turned on this way once Kestrel reads it from configuration for the endpoint, with
+  `libmsquic` installed; there is no portable `Config` field, because Node has no QUIC server.
 
 ### Context is passed as arguments
 
@@ -435,7 +459,7 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 | Binary bodies | core | `Body = … \| Bytes Bytes`, `Http.readBytes` | needs a `Bytes` type in the core |
 | WebSockets | core | `Http.webSocket :: (Socket -> Effect) -> Handler`, `Http.WebSocket` | `receive` is an effect, not a lazy list (see "WebSockets") |
 | Config and secrets | – | `Env.get` | general standard library, not Http |
-| Metrics and tracing | 3, later 1 | `Http.Dotnet.configure` (OpenTelemetry) | a portable `Telemetry` module when the need arises |
+| Metrics and tracing | 3, later 1 | `Http.serveOnDotnet` hooks (OpenTelemetry) | a portable `Telemetry` module when the need arises |
 
 **Left out on purpose:**
 - **ASP.NET DI** (`IServiceCollection`). In forg, dependencies are passed as arguments or modules, and functors and

@@ -1109,7 +1109,7 @@ lib/Http/
   supports. The error is on the `import` line in the file that uses the library, also when it is a dependency that
   lacks the target.
 - **Without `--host`** only `<target>.forg` is used. A host-specific file (`wasi.node.forg`) requires `--host`.
-- **Escape hatches:** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+- **Escape hatches:** A target file can have an extra submodule (such as `Http.serveOnDotnet`) with things only that host
   has. A program that uses it is locked to that target.
 
 ### 9.7 Calling forg from C# and JavaScript
@@ -2198,6 +2198,12 @@ Still different from §9.7 and §9.2:
   the request (in a `Ref`, say) can fail when it is first needed later, because the `HttpContext` is gone by then.
   Node keeps its request objects, so it only shows on .NET. `Http.Oidc` evaluates the path it returns to with `!`
   while the login request runs.
+- **Layer-3 hooks are functions, not a submodule:** the plan had `Http.Dotnet.serveWith hooks`, but a nested
+  module needs a signature, and neither a signature nor a record type in a target file can name a .NET type such
+  as `WebApplicationBuilder`. So `dotnet.forg` has `Http.serveOnDotnet onBuilder onApp` and `wasi.node.forg` has
+  `Http.serveOnNode onServer`, outside `HttpSig`. There is no subtyping between .NET types, so the app hook gets the
+  `IApplicationBuilder` that `UseWebSockets` gives back. A program's own `import dotnet` shares member names with
+  the library's: declaring `UseResponseCompression` with another type than `dotnet.forg` does is a type error.
 - **Field names of records should not repeat across modules:** inference picks a record type by its fields, so a
   library record with a field like `body` or `send` makes `resp.body` ambiguous in every module that imports it
   (`AMBIGUOUS RECORD`). `Http.Client`'s `ClientRequest` therefore has `verb`, `url`, `sentHeaders` and `payload`,

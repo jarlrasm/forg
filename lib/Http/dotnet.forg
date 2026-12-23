@@ -93,12 +93,16 @@ Http = module where [
     pure Encoding.GetByteCount :: Encoding -> String -> Int
   ];
 
-  serveWith cfg::Config handler::Handler world::World =
+  serveWith cfg::Config handler::Handler world::World = serveHooked (b -> w -> w) (a -> w -> w) cfg handler world;
+
+  serveOnDotnet onBuilder onApp cfg::Config handler::Handler world::World = serveHooked onBuilder onApp cfg handler world;
+
+  private serveHooked onBuilder onApp cfg::Config handler::Handler world::World =
     WebApplication.CreateSlimBuilder (orFail (builder ->
       LoggingBuilderExtensions.ClearProviders (WebApplicationBuilder.Logging builder) (orFail (_ ->
         HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout (WebApplicationBuilder.WebHost builder) (TimeSpan.FromMilliseconds (Int.toFloat cfg.shutdownTimeout)) (orFail (_ ->
-          withTls cfg builder (withCompression cfg builder (WebApplicationBuilder.Build builder (orFail (app ->
-            useCompression cfg app (WebSocketMiddlewareExtensions.UseWebSockets app (orFail (_ -> RunExtensions.Run app (ctx -> onRequest cfg handler ctx))))
+          withTls cfg builder (withCompression cfg builder (onBuilder builder wait WebApplicationBuilder.Build builder (orFail (app ->
+            useCompression cfg app (WebSocketMiddlewareExtensions.UseWebSockets app (orFail (pipeline -> onApp pipeline wait RunExtensions.Run app (ctx -> onRequest cfg handler ctx))))
               wait WebApplication.RunAsync app "{scheme cfg}://{cfg.address}:{cfg.port}")))))))))) world;
 
   private withCompression cfg::Config builder next world::World =

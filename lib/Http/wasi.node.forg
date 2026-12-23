@@ -92,11 +92,14 @@ Http = module where [
     pure BufferClass.from :: BufferClass -> Bytes -> Buffer
   ];
 
-  serveWith cfg::Config handler::Handler world::World =
+  serveWith cfg::Config handler::Handler world::World = serveOnNode (server -> w -> w) cfg handler world;
+
+  serveOnNode onServer cfg::Config handler::Handler world::World =
     NodeEvents.set_captureRejections True world
       wait Ref.new 0 (lastId -> Ref.new Map.empty (connections ->
         createServer cfg (req res -> onRequest cfg handler req res) (orFail (server ->
-          Server.on server "error" (e -> Console.printError "Http.serve: {e}" wait Process.exit 1)
+          onServer server
+            wait Server.on server "error" (e -> Console.printError "Http.serve: {e}" wait Process.exit 1)
             wait trackConnections cfg server lastId connections
             wait Upgrades.on (NodeGlobal.Object server) "upgrade" (req socket head -> onUpgrade cfg handler req socket head)
             wait NodeProcess.once NodeGlobal.get_process "SIGTERM" (_ -> shutDown cfg server connections)
