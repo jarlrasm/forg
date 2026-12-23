@@ -5,8 +5,8 @@ A project file has no setting called `dpes`:
 4│   dpes = [path "../a"]
      ^^^^
 
-The settings are: name, version, kind, targets, main, modules, grammar, deps,
-native.
+The settings are: name, version, kind, targets, main, mains, modules, grammar,
+deps, native.
 
 Hint: Write `private` before it if it is a helper for the other settings.
 

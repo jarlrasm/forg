@@ -1941,6 +1941,28 @@ type Projects() =
         Assert.Equal("No errors in src/Main.forg for dotnet. 2 tests passed.\nNo errors in src/Main.forg for wasi. 2 tests passed.\n", normalize output)
 
     [<Fact>]
+    member _.``check with mains checks each program for its own target``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "mains")) [ "check" ]
+
+        // assert
+        Assert.Contains("No errors in src/Server.forg for dotnet.", output)
+        Assert.Contains("No errors in src/Page.forg for browser. 1 test passed.", output)
+
+    [<Fact>]
+    member _.``build with mains writes each program to the folder of its target``() =
+        // arrange
+        let out = workDir "project-mains"
+
+        // act
+        succeeds (Path.Combine(folder, "mains")) [ "build"; "-o"; out; "--runtime"; runtimeDll ] |> ignore
+
+        // assert
+        Assert.True(File.Exists(Path.Combine(out, "dotnet", "Server.dll")))
+        Assert.True(File.Exists(Path.Combine(out, "browser", "Page.wasm")))
+        Assert.True(File.Exists(Path.Combine(out, "browser", "index.html")))
+
+    [<Fact>]
     member _.``a file in the project is read with the project file``() =
         // act
         let output = succeeds (Path.Combine(folder, "shop")) [ "check"; "src/Main.forg"; "--target"; "wasm" ]

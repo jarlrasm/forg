@@ -1301,7 +1301,7 @@ file as it is.
 
 ## 13. Projects and packages
 
-> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `grammar` and `forgc new`. Everything else is
+> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `mains`, `grammar` and `forgc new`. Everything else is
 > design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
@@ -1331,6 +1331,16 @@ Project = module where [
 - An app needs `main`. A library needs `modules = ["Json"]` instead, the names of the modules that others can import. The rest
   of its modules are internal, and importing one from outside is the error `INTERNAL MODULE`.
 - `targets` uses the same targets as the compiler.
+- `mains` gives each target a program of its own, instead of one `main` for all of them:
+
+  ```
+  mains = [on DotNet "src/Server.forg", on Browser "src/Page.forg"];
+  ```
+
+  Without `targets`, the targets are those in `mains`. With `targets`, every target needs a program, and every program
+  a target (`NO MAIN FOR TARGET`, `MAIN NOT USED`). A target has one program (`TWO MAINS FOR TARGET`), and a project
+  has `main` or `mains`, not both (`TWO KINDS OF MAIN`). The programs can import the same modules, such as an `Api`
+  module with the types they send each other, and each module is checked for every target that uses it.
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
@@ -1343,6 +1353,10 @@ Project = module where [
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
 - `forgc check` and `forgc build` need no file. They go through all of `targets`, and `--target` picks one of them. `build` puts
   each target in a folder of its own, like `out/dotnet`. For a library, `check` checks everything in `modules`.
+  With `mains`, each target is checked and built with its own program.
+- `forgc run` runs the first target that is not `Browser`. When the project has `mains` with a page and a program on
+  another target, `run` first builds the page into `out/browser`, so a server can serve it from there, and then runs
+  the other program. A project with only a page serves it, as before.
 - `forgc check src/Other.forg` in the folder also uses the project file, so a file is always read with the same grammar and
   packages. A file outside the folder does not.
 - `-I` and `--grammar` still work, and `--grammar` replaces the grammar in the project file.
@@ -1468,7 +1482,7 @@ forg why <package>                why the package is included, and whether it is
 - `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
   nothing is written.
 - A server and a page in one project is not a skeleton yet: `Http` has no binary bodies or static files to send the
-  page with, a page cannot call the server, and a project has one `main`.
+  page with. `lib/HttpClient` lets the page call the server, and `mains` gives the project a program per target.
 
 ---
 

@@ -331,19 +331,33 @@ Forgc = module where [
 
   private runTargets o::Options project::Packages.Opened =
     let settings = project.settings in
-    let all = settings.targets in
-    let targets = if o.command == "check" || o.command == "build" then all else Util.concatMap Util.maybeToList [List.head all] in
-    let isWhole = o.file == "" && Util.isJust settings.main == False in
+    let isWhole = o.file == "" && isLibrary settings in
     if isWhole && o.command != "check" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
     else
       let ready = { o |
-        file = if o.file != "" then o.file else Util.withDefault Packages.projectFile settings.main,
         library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
         subject = if isWhole then settings.projectName else "",
         sources = project.sources,
         workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) } in
-      inOrder (List.map (t -> runCommand { ready |
-        target = t, scope = if List.length targets > 1 then " for {t}" else "", outDir = o.outDir ++ "/" ++ t }) targets);
+      let targets = targetsFor o settings.targets in
+      let forTarget = t -> { ready |
+        target = t,
+        file = if o.file != "" then o.file else Util.withDefault Packages.projectFile (Packages.mainOf settings t),
+        scope = if List.length targets > 1 then " for {t}" else "",
+        outDir = o.outDir ++ "/" ++ t } in
+      inOrder (List.map (t -> runCommand { (forTarget t) | command = "build" }) (pagesBeforeRun o settings)
+        ++ List.map (t -> runCommand (forTarget t)) targets);
+
+  private isLibrary settings::Packages.Settings = match settings.kind [ Packages.Library -> True; _ -> False ];
+
+  private targetsFor o::Options all::List<String> =
+    if o.command == "check" || o.command == "build" then all
+    else if o.command == "run" && List.length all > 1 then Util.concatMap Util.maybeToList [List.head (List.filter (t -> t != "browser") all)]
+    else Util.concatMap Util.maybeToList [List.head all];
+
+  private pagesBeforeRun o::Options settings::Packages.Settings =
+    if o.command == "run" && o.file == "" && settings.mains != [] && List.length settings.targets > 1 && Util.contains "browser" settings.targets then ["browser"]
+    else [];
 
   private inOrder effects =
     match effects [
