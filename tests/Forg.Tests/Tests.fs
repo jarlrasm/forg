@@ -1702,7 +1702,7 @@ type ForgcClients() =
 
     [<Theory>]
     [<MemberData("Hosts")>]
-    member _.``lib/HttpClient built by forgc sends real requests``(host: string) =
+    member _.``Http.Client built by forgc sends real requests``(host: string) =
         // arrange
         let out = workDir ("forgc-http-client-" + host)
         let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm"; "--host"; "node" ]
@@ -1713,8 +1713,8 @@ type ForgcClients() =
         let url = sprintf "http://127.0.0.1:%d" port
 
         let run =
-            if host = "dotnet" then Some(runIn out "dotnet" [ Path.Combine(out, "Client.dll"); url ] "")
-            else findExe "node" |> Option.map (fun node -> runIn out node [ "--no-warnings"; Path.Combine(out, "Client.mjs"); url ] "")
+            if host = "dotnet" then Some(runIn out "dotnet" [ Path.Combine(out, "Fetcher.dll"); url ] "")
+            else findExe "node" |> Option.map (fun node -> runIn out node [ "--no-warnings"; Path.Combine(out, "Fetcher.mjs"); url ] "")
 
         match run with
         | None -> ()

@@ -15,7 +15,7 @@ The library **has replaced the built-in** `Http.serve`, `Http.method`, `Http.pat
 | `dotnet` | `dotnet.forg`, ASP.NET Core (Kestrel) |
 | `wasi` on Node | `wasi.node.forg`, `node:http` |
 | `wasi` on wasmtime | – (WASI preview 1 has no sockets, see open questions) |
-| `browser` | – (no server in the browser) |
+| `browser` | `browser.forg`: the types, the pure functions and `Http.Client`, but no server |
 
 ## Example
 
@@ -312,30 +312,69 @@ socket is closed when the session effect is done. A request that is not an upgra
 The README first sketched incoming messages as a lazy list. That needs a lazy list that effects fill (see
 "Streaming"), so `receive` is an effect, like `Console.readLine`.
 
-**HTTP client:** `import Http.Client` sends requests from forg, with the same `Header`, `Body` and `Response` as
-the server.
+**HTTP client:** `import Http.Client` sends requests from forg on .NET, on Node and in the browser, with the same
+`Header`, `Body` and `Response` as the server.
 
 ```
 Client.start Client.defaults (client ->
   Client.send client (Client.get "https://example.com/users/1" |> Client.withHeader "Accept" "application/json") (r ->
     match r [
       Ok resp -> Console.print "{resp.status}: {Client.readText resp}";
-      Err e -> Console.printError "{e}"
+      Err e -> Console.printError (Client.describe e)
     ]))
 ```
 
-- `Client.start config k` makes one client: an `HttpClient` from a `Forg.Runtime` helper (`HttpExchange`) on .NET,
-  and `fetch` on Node. `Client.defaults` has `maxBytes = 0` (no limit) and `followRedirects = False`, so a 3xx comes
-  back as it is.
-- `Client.get`, `Client.post` (text), `Client.postBytes`, `Client.postForm`, `Client.withHeader` and
-  `Client.withMethod` make a `ClientRequest`. `Client.send` gives `Result<Http.Response, ClientError>`, where
-  `ClientError` is `ConnectError String`, `TooLarge Int` or `InvalidUrl String` (only `http://` and `https://`). The
-  body of the response is `Bytes`; `Client.readText` decodes it as UTF-8 and `Client.header` finds a header.
-- `Client.fromHandler handler` is a client that calls an `Http.Handler` directly, for tests at compile time:
-  `simulateValue [] (k -> Client.send (Client.fromHandler fakeProvider) request k)`. `Client.withLimit n` puts a
-  `maxBytes` limit on any client.
-- Whole bodies only. Streaming responses, cancelling a request on the wire when its call is cancelled, and a browser
-  target are left for later.
+| Target | Host |
+|---|---|
+| `dotnet` | one `System.Net.Http.HttpClient` per `Client.start`, from a `Forg.Runtime` helper (`HttpExchange`) |
+| `wasi` on Node | Node's `fetch` |
+| `browser` | the page's `fetch`; redirects are always followed, because a page cannot see a 3xx |
+
+- `Client.start config k` makes one client. `Client.defaults` has `maxBytes = 0` (no limit) and
+  `followRedirects = False`, so a 3xx comes back as it is on .NET and Node.
+- `Client.get`, `Client.post` (text), `Client.request method url text`, `Client.postBytes`, `Client.postForm`,
+  `Client.withHeader` and `Client.withMethod` make a `ClientRequest`. A request with a body and no `Content-Type`
+  is sent with `text/plain; charset=utf-8`.
+- URLs start with `http://`, `https://` or `/`. A path that starts with `/` is for pages, which fetch from their own
+  server; on .NET and Node it fails with `ConnectError`.
+- `Client.send` gives `Result<Http.Response, ClientError>` for every status, also 404 and 500. The body of the
+  response is `Bytes`; `Client.readText` decodes it as UTF-8 and `Client.header` finds a header.
+- `Client.expectText client request k` gives the body as text, or `BadStatus status body` when the status is not
+  2xx. `Client.getText client url k` is `expectText client (get url) k`.
+- `ClientError` is `ConnectError String`, `TooLarge Int`, `InvalidUrl String`, `BadStatus Int String` or
+  `InvalidBody String` (from `Http.ClientJson`). `Client.describe` turns one into a sentence.
+- Whole bodies only. Streaming responses and cancelling a request on the wire when its call is cancelled are left
+  for later.
+
+**Testing code that sends requests:** pass the client in, so a test can give another one.
+
+- `Client.fake (req -> resp)` answers with a pure function from `Http.Request` to `Http.Response`.
+- `Client.fromHandler handler` calls an `Http.Handler` directly, so a page or a program can be tested against the
+  real handler of its server: `simulateValue [] (k -> Client.send (Client.fromHandler Server.api) request k)`.
+- `Client.withLimit n` puts a `maxBytes` limit on any client.
+
+```
+main world::World = Client.start Client.defaults (client -> Dom.appWith "#root" app (effects client)) world;
+
+test "a click loads through the client" =
+  simulate ["click #load"] (Dom.appWith "#root" app (effects (Client.fake (req -> Http.text 200 "hi")))) == …;
+```
+
+**JSON in the client:** `import Http.ClientJson` joins `Http.Client` and [Json](../Json/README.md), as `HttpJson` does
+for the server:
+
+```
+ClientJson.get client "/api/numbers" (r::Result<List<Int>, Client.ClientError> -> …);
+ClientJson.post client "/api/double" [1, 2, 3] (r::Result<List<Int>, Client.ClientError> -> …);
+```
+
+`get` sends `Accept: application/json` and `post` sends `Content-Type: application/json`. An answer that is not the
+JSON asked for is `InvalidBody`. The type of the result is written in the continuation, because implicits are chosen
+before the type is known.
+
+**In the browser:** `lib/Http/browser.forg` makes the pure part of `Http` (types, `text`, `simulate`, the middleware)
+available in pages, for the client and for tests against a server's handler. `serveWith` prints an error there,
+`randomToken` uses `crypto.randomUUID` and `fileStat` gives `Nothing`.
 
 **OIDC:** `import Http.Oidc` logs users in with OpenID Connect: the authorization code flow with PKCE (S256),
 `state` and `nonce`, and `client_secret_post`.
