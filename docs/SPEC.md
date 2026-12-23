@@ -2911,10 +2911,13 @@ JavaScript calls.
 ### VS Code extension (milestone 6)
 - **`editors/vscode/`** highlights `.forg` files with a TextMate grammar (`syntaxes/forg.tmLanguage.json`) and starts
   `forgc lsp` for errors, hover, go to definition, formatting and the outline. `forg.server.command` and
-  `forg.server.libraries` choose the command and the `-I` folders. It is installed with a link into
-  `~/.vscode/extensions` (see its README).
-- **Tests:** `EditorSupport` checks that the grammar highlights every keyword of the parser.
-- **Deviations:** It is not packaged as a `.vsix`, and nothing tests it inside VS Code.
+  `forg.server.libraries` choose the command and the `-I` folders.
+- **Package:** `npm run package` in that folder makes `forg-0.1.0.vsix` with `@vscode/vsce` (fetched by `npx`), and
+  `code --install-extension` installs it. The manifest names the repository, and `.vscodeignore` leaves the lock
+  file out. A link into `~/.vscode/extensions` still works while changing the extension (see its README).
+- **Tests:** `EditorSupport` checks that the grammar highlights every keyword of the parser, and that the files the
+  manifest names are there and not left out of the package.
+- **Deviations:** Nothing builds the package or tests it inside VS Code; that needs npm and the network.
 ### Errors in generated code (milestone 6)
 - Code that a form makes has the span of the whole form, and the pieces the user wrote keep their own spans, so hover
   and go to definition work on them. `Modules` notes where each form was used before it is expanded

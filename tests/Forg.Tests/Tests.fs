@@ -2395,6 +2395,31 @@ type EditorSupport() =
         Assert.NotEmpty(parserKeywords)
         Assert.Equal<Set<string>>(parserKeywords, grammarKeywords)
 
+    [<Fact>]
+    member _.``the VS Code package has the files its manifest names``() =
+        // arrange
+        let folder = Path.Combine("editors", "vscode")
+        use manifest = Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "package.json")))
+        let root = manifest.RootElement
+        let contributes = root.GetProperty "contributes"
+        let ignored = File.ReadAllLines(Path.Combine(folder, ".vscodeignore")) |> Array.map (fun l -> l.Trim()) |> Set.ofArray
+
+        // act
+        let named =
+            [ yield root.GetProperty("main").GetString()
+              for l in contributes.GetProperty("languages").EnumerateArray() -> l.GetProperty("configuration").GetString()
+              for g in contributes.GetProperty("grammars").EnumerateArray() -> g.GetProperty("path").GetString() ]
+            |> List.map (fun path -> path.Substring 2)
+
+        // assert
+        Assert.Equal(3, named.Length)
+
+        for path in named do
+            Assert.True(File.Exists(Path.Combine(folder, path)), path)
+            Assert.DoesNotContain(path, ignored)
+
+        Assert.StartsWith("https://", root.GetProperty("repository").GetProperty("url").GetString())
+
 type Evaluation() =
     static member Files =
         Directory.GetFiles("tests/eval", "*.cases") |> Array.sort |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
