@@ -2090,6 +2090,67 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.True((runCode = 0), runErr)
             Assert.Equal(Wit.Expected name, normalize stdout)
 
+    static member private ForgcComponent(name: string, out: string, providers: string list) =
+        let withs = providers |> List.collect (fun p -> [ "--with"; p ])
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; witFile (name + ".forg"); "-I"; "lib"; "--target"; "wasm"; "--component"; "-o"; out ] @ withs)).Value
+        Assert.True((code = 0), err)
+        Path.Combine(out, name + ".wasm")
+
+    [<Fact>]
+    member _.``forgc makes a component with a WIT file from an exported module``() =
+        // arrange
+        let out = workDir "forgc-wit-geometry"
+
+        // act
+        let wasm = Wit.ForgcComponent("Geometry", out, [])
+
+        // assert
+        Assert.Equal(File.ReadAllText(witFile "Geometry.wit"), File.ReadAllText(Path.Combine(out, "Geometry.wit")))
+        validate output wasm
+
+        match wasmtimeInvoke wasm "describe(\"a square\", 4)" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some result ->
+            Assert.Equal("\"a square has 4 sides\"", result)
+            Assert.Equal(Some "9", wasmtimeInvoke wasm "area(circle({x: 2.0, y: 1.5}))")
+            Assert.Equal(Some "[small, large]", wasmtimeInvoke wasm "sizes([1.0, 20.0])")
+            Assert.Equal(Some "err(\"not a number: x\")", wasmtimeInvoke wasm "parse(\"x\")")
+            Assert.Equal(Some "some(1)", wasmtimeInvoke wasm "find([\"a\", \"b\"], \"b\")")
+            Assert.Equal(Some "measuring 2.5\n5", wasmtimeInvoke wasm "measure(2.5)")
+
+    [<Fact>]
+    member _.``forgc composes a component with the one it imports through WIT``() =
+        // arrange
+        let out = workDir "forgc-wit-app"
+        let geometry = Wit.ForgcComponent("Geometry", Path.Combine(out, "geometry"), [])
+
+        // act
+        let app = Wit.ForgcComponent("App", out, [ geometry ])
+
+        // assert
+        validate output app
+
+        match runWasm "wasmtime" app None with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code) ->
+            Assert.True((code = 0), sprintf "App exited with %d:\n%s" code err)
+            Assert.Equal(normalize (File.ReadAllText(witFile "App.out")), normalize stdout)
+
+    [<Fact>]
+    member _.``forgc imports a WASI interface from the host through WIT``() =
+        // arrange
+        let out = workDir "forgc-wit-arguments"
+
+        // act
+        let wasm = Wit.ForgcComponent("Arguments", out, [])
+
+        // assert
+        match runWasm "wasmtime" wasm None with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code) ->
+            Assert.True((code = 0), sprintf "Arguments exited with %d:\n%s" code err)
+            Assert.Equal("1 argument: [\"Arguments.wasm\"]\n", normalize stdout)
+
     [<Theory>]
     [<MemberData("P3Programs")>]
     member _.``a program built for WASI 0.3 prints its golden output on wasmtime``(name: string) =

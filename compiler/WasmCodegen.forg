@@ -3,6 +3,9 @@ WasmCodegen = module where [
   import Core exposing [ CExpr; CPat ];
   import Strictness;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType; CompType ];
+  import Wit;
+  import WasmCanon;
+  import Component;
   import WasmLib exposing [ Decl; Def; L; S; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tPartial; tLimbs; tBig; tImpl; tNodeList; a ];
   import WasmRuntime;
 
@@ -44,7 +47,11 @@ WasmCodegen = module where [
     front::List<Job>,
     back::List<Job>,
     failure::Maybe<Util.Pair<String, String>>,
-    owner::String;
+    owner::String,
+    wit::Wit.Usage,
+    witImpls::Map<String, Util.Pair<Int, Int>>,
+    initFn::Int,
+    exportFns::List<Util.Pair<String, Int>>;
 
   Out<x> = type | Out x Cg;
 
@@ -146,7 +153,8 @@ WasmCodegen = module where [
       match Map.get n s.builtins [
         Just g -> ret g;
         Nothing ->
-          if String.startsWith "interop:" n then fail "Imported .NET members (`import dotnet`) are not available on wasm." "import" |> next (ret 0)
+          if String.startsWith "interop:wit:" n then witBuiltin n
+          else if String.startsWith "interop:" n then fail "Imported .NET members (`import dotnet`) are not available on wasm." "import" |> next (ret 0)
           else if Util.any (p::Util.Pair<String, Int> -> p.first == n) WasmRuntime.builtinArity == False then fail "`{n}` is not available on wasm yet." n |> next (ret 0)
           else newGlobal a [RefNull Any] |> andThen (g ->
             C (x::Cg -> match Map.insert n g x.builtins [ builtins -> match (x.builtinOrder ++ [n]) [ order -> Out g { x | builtins = builtins, builtinOrder = order } ] ]))
@@ -633,19 +641,23 @@ WasmCodegen = module where [
 
   compile p::Core.Program = compileWith False p;
 
-  compileWith dumpGraph::Bool p::Core.Program = compileModule dumpGraph False p;
+  compileWith dumpGraph::Bool p::Core.Program = compileModule dumpGraph False Wit.noUsage p;
 
-  compileModule dumpGraph::Bool memoryImport::Bool p::Core.Program =
+  compileModule dumpGraph::Bool memoryImport::Bool wit::Wit.Usage p::Core.Program =
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
       globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, names = Map.empty, nameLists = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],
-      globalNames = Map.empty, directs = Map.empty, constants = Map.empty, constantInits = [], front = [], back = [], failure = Nothing, owner = ""
+      globalNames = Map.empty, directs = Map.empty, constants = Map.empty, constantInits = [], front = [], back = [], failure = Nothing, owner = "",
+      wit = wit, witImpls = Map.empty, initFn = 0, exportFns = []
     } :: Cg) in
     let program =
       collect (g::Core.Global -> newGlobal a [RefNull Any] |> andThen (i -> modify (s::Cg -> { s | globalNames = Map.insert g.globalName i s.globalNames }) |> next (ret []))) p.globals
         |> next (collect registerDirect p.globals)
         |> next (mapC (g::Core.Global -> ownedBy g.globalName |> next (globalInit g)) p.globals)
-        |> andThen (bodies -> declareFn "_start" [] [] |> andThen (start -> drain |> next (ret (Util.pair bodies start)))) in
+        |> andThen (bodies -> declareFn "_start" [] [] |> andThen (start ->
+          declareFn "forg_init" [] [] |> andThen (init -> modify (x::Cg -> { x | initFn = init })
+            |> next (collect exportFunction wit.usageExports)
+            |> next drain |> next (ret (Util.pair bodies start))))) in
     match run program start0 [
       Out r s1 -> match s1.failure [
         Just f -> NotOnWasm f.first f.second;
@@ -667,8 +679,9 @@ WasmCodegen = module where [
     let s2 = runtimeDefs.second in
     let initCode =
       collect (n -> get |> andThen (s::Cg ->
-          refFunc WasmRuntime.builtinStep |> andThen (r1 -> refFunc (WasmRuntime.impl n) |> map (r2 ->
-            [r1, r2, I32Const (WasmRuntime.arityOf n), I32Const 0, ArrayNewDefault tEnv, StructNew tPartial, ArrayNewFixed tEnv 1, StructNew tClosure,
+          let implAndArity = Util.withDefault (Util.pair (WasmRuntime.impl n) (WasmRuntime.arityOf n)) (Map.get n s.witImpls) in
+          refFunc WasmRuntime.builtinStep |> andThen (r1 -> refFunc implAndArity.first |> map (r2 ->
+            [r1, r2, I32Const implAndArity.second, I32Const 0, ArrayNewDefault tEnv, StructNew tPartial, ArrayNewFixed tEnv 1, StructNew tClosure,
              GlobalSet (Util.withDefault 0 (Map.get n s.builtins))]))))
         s2.builtinOrder
         |> andThen (builtinInit ->
@@ -679,10 +692,15 @@ WasmCodegen = module where [
                 ClosureInit index -> get |> andThen (s::Cg -> refFunc index |> map (r ->
                   [r, RefNull (Idx tEnv), StructNew tClosure, GlobalSet (Util.withDefault 0 (Map.get pi.first.globalName s.globalNames))]))
               ]) (Util.zip p.globals bodies)
-            |> andThen (globalInit -> get |> map (s::Cg ->
-              WasmRuntime.init ++ builtinInit ++ Util.concatMap (i -> i) (List.reverse s.constantInits) ++ globalInit
-                ++ (if dumpGraph then [I32Const 1, GlobalSet WasmRuntime.graphOn] else [])
-                ++ [GlobalGet (Util.withDefault 0 (Map.get "main" s.globalNames)), Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld, Call WasmRuntime.dumpGraph]))) in
+            |> andThen (globalInit -> newGlobal I32 [I32Const 0] |> andThen (initDone -> get |> andThen (s::Cg ->
+              let initBody = [GlobalGet initDone, If NoResult [Return] [], I32Const 1, GlobalSet initDone]
+                ++ WasmRuntime.init ++ builtinInit ++ Util.concatMap (i -> i) (List.reverse s.constantInits) ++ globalInit
+                ++ (if dumpGraph then [I32Const 1, GlobalSet WasmRuntime.graphOn] else []) in
+              storeBody s.initFn (Util.pair [] initBody) |> next (ret (
+                [Call s.initFn] ++ (match Map.get "main" s.globalNames [
+                  Just mainGlobal -> [GlobalGet mainGlobal, Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld, Call WasmRuntime.dumpGraph];
+                  Nothing -> []
+                ]))))))) in
     match run initCode s2 [
       Out code s3 ->
         let runtimeBodies = List.foldl (d::Def acc -> Map.insert d.defIndex d acc) Map.empty runtimeDefs.first in
@@ -712,9 +730,157 @@ WasmCodegen = module where [
           memoryPages = WasmLib.memoryPages,
           memoryImport = memoryImport,
           data = List.reverse s3.data,
-          exports = [Util.pair "_start" start],
+          exports = List.cons (Util.pair "_start" start) s3.exportFns,
           declared = List.reverse s3.declared
         } :: Wasm.Module))
+    ];
+
+  private canon first::Int context::String m::WasmCanon.M<List<Instr>> =
+    match WasmCanon.run m (WasmCanon.start first context) [
+      WasmCanon.Out code g -> C (s::Cg -> let r = resolve code s in Out (Util.pair g.genLocals r.instrs) r.cg)
+    ];
+
+  private witBuiltin n::String =
+    let forgName = String.slice 12 1000000 n in
+    get |> andThen (s::Cg ->
+      match Util.find (ip::Util.Pair<Int, Wit.Imported> -> ip.second.importedName == forgName) (Util.indexed s.wit.usageImports) [
+        Nothing -> fail "The WIT function `{forgName}` is only available in a component (`--component`)." n |> next (ret 0);
+        Just ip -> defineWitImport ip.first ip.second |> andThen (implAndArity ->
+          newGlobal a [RefNull Any] |> andThen (g -> C (x::Cg ->
+            Out g { x | builtins = Map.insert n g x.builtins, builtinOrder = x.builtinOrder ++ [n], witImpls = Map.insert n implAndArity x.witImpls })))
+      ]);
+
+  private kCallLabel = WasmRuntime.kCall;
+
+  private defineWitImport k::Int imp::Wit.Imported =
+    let f = imp.importedFunc in
+    let n = List.length f.funcParams in
+    let arity = if imp.isPureImport then n else if Util.isJust f.funcResult then n + 2 else n + 1 in
+    declareTyped ("wit:" ++ imp.importedName) tImpl |> andThen (impl ->
+      canon 1 imp.importedName (witCall k imp) |> andThen (call ->
+        if imp.isPureImport then storeBody impl call |> next (ret (Util.pair impl arity))
+        else declareTyped ("witAction:" ++ imp.importedName) tImpl |> andThen (action ->
+          storeBody action call
+            |> next (let partial = [I32Const kCallLabel, RefFunc action, I32Const 0, L 0, StructNew tPartial, Call WasmRuntime.env1] in
+              canon 1 imp.importedName (WasmCanon.ret (match f.funcResult [
+                Nothing -> [L 0, I32Const n, ArrayGet tEnv] ++ partial ++ [Call WasmRuntime.doEffect];
+                Just _ -> [L 0, I32Const (n + 1), ArrayGet tEnv] ++ partial ++ [L 0, I32Const n, ArrayGet tEnv, Call WasmRuntime.withResult]
+              ])) |> andThen (body -> storeBody impl body))
+            |> next (ret (Util.pair impl arity)))));
+
+  private storeTyped t::ValType offset::Int = match t [ I64 -> I64Store offset; F32 -> F32Store offset; F64 -> F64Store offset; _ -> I32Store offset ];
+
+  private loadTyped t::ValType offset::Int = match t [ I64 -> I64Load offset; F32 -> F32Load offset; F64 -> F64Load offset; _ -> I32Load offset ];
+
+  private witCall k::Int imp::Wit.Imported =
+    let f = imp.importedFunc in
+    let flatCount = List.length (Util.concatMap (p::Util.Pair<String, Wit.WType> -> WasmCanon.flat p.second) f.funcParams) in
+    WasmCanon.local I32 |> WasmCanon.andThen (markLocal ->
+    WasmCanon.local I32 |> WasmCanon.andThen (buffer ->
+    WasmCanon.local a |> WasmCanon.andThen (result ->
+    eachM (_ -> WasmCanon.local a) f.funcParams |> WasmCanon.andThen (args ->
+    let loadArgs = Util.concatMap (ia::Util.Pair<Int, Int> -> [L 0, I32Const ia.first, ArrayGet tEnv, S ia.second]) (Util.indexed args) in
+    passedArgs f args flatCount |> WasmCanon.andThen (passed::Util.Pair<List<Instr>, List<Util.Pair<Int, ValType>>> ->
+    resultArea f |> WasmCanon.andThen (area::Util.Pair<List<Instr>, List<Util.Pair<Int, ValType>>> ->
+    let flats = passed.second ++ area.second in
+    let fill = Util.concatMap (jx::Util.Pair<Int, Util.Pair<Int, ValType>> -> [L buffer, L jx.second.first, storeTyped jx.second.second (8 * jx.first)]) (Util.indexed flats) in
+    let call = [I32Const (WasmCanon.magic + k), L buffer, I32Const (List.length flats), I32Const (WasmCanon.slot + 8), Call WasmRuntime.fdWrite, Drop] in
+    liftResult f area.second result |> WasmCanon.map (lift ->
+      loadArgs ++ WasmCanon.mark ++ [S markLocal] ++ passed.first ++ area.first
+        ++ WasmCanon.alloc 8 [I32Const (8 * Util.max 1 (List.length flats))] ++ [S buffer] ++ fill ++ call ++ lift
+        ++ WasmCanon.release markLocal ++ [L result])))))));
+
+  private eachM f xs =
+    match xs [
+      [] -> WasmCanon.ret [];
+      [x, ...rest] -> f x |> WasmCanon.andThen (y -> eachM f rest |> WasmCanon.map (ys -> List.cons y ys))
+    ];
+
+  private passedArgs f::Wit.WFunc args::List<Int> flatCount::Int =
+    if flatCount <= WasmCanon.maxFlatParams then
+      eachM (pa::Util.Pair<Util.Pair<String, Wit.WType>, Int> -> WasmCanon.lowerFlat pa.first.second pa.second |> WasmCanon.map (l::WasmCanon.Lowered ->
+        Util.pair l.lowerCode (Util.zip l.lowerLocals (WasmCanon.flat pa.first.second)))) (Util.zip f.funcParams args)
+        |> WasmCanon.map (parts -> Util.pair (Util.concatMap (p::Util.Pair<List<Instr>, List<Util.Pair<Int, ValType>>> -> p.first) parts) (Util.concatMap (p::Util.Pair<List<Instr>, List<Util.Pair<Int, ValType>>> -> p.second) parts))
+    else
+      let record = WasmCanon.paramsRecord f.funcParams in
+      WasmCanon.local I32 |> WasmCanon.andThen (ptr ->
+        eachM (x::Util.Pair<Util.Pair<Util.Pair<String, Wit.WType>, Int>, Int> -> WasmCanon.store x.first.first.second x.first.second ptr x.second)
+          (Util.zip (Util.zip f.funcParams args) (List.map (p::Util.Pair<Int, Wit.WType> -> p.first) (WasmCanon.fieldOffsets (List.map (p::Util.Pair<String, Wit.WType> -> p.second) f.funcParams))))
+          |> WasmCanon.map (stores -> Util.pair (WasmCanon.alloc (WasmCanon.alignment record) [I32Const (WasmCanon.size record)] ++ [S ptr] ++ Util.concatMap (x -> x) stores) [Util.pair ptr I32]));
+
+  private resultArea f::Wit.WFunc =
+    match f.funcResult [
+      Just r -> if List.length (WasmCanon.flat r) > WasmCanon.maxFlatResults then
+          WasmCanon.local I32 |> WasmCanon.map (area -> Util.pair (WasmCanon.alloc (WasmCanon.alignment r) [I32Const (WasmCanon.size r)] ++ [S area]) [Util.pair area I32])
+        else WasmCanon.ret (Util.pair [] []);
+      Nothing -> WasmCanon.ret (Util.pair [] [])
+    ];
+
+  private liftResult f::Wit.WFunc area::List<Util.Pair<Int, ValType>> result::Int =
+    match f.funcResult [
+      Nothing -> WasmCanon.ret [RefNull Any, S result];
+      Just r -> match area [
+        [p, ..._] -> WasmCanon.load r p.first 0 |> WasmCanon.map (code -> code ++ [S result]);
+        [] -> let t = Util.withDefault I32 (List.head (WasmCanon.flat r)) in
+          WasmCanon.local t |> WasmCanon.andThen (x -> WasmCanon.liftFlat r [x] |> WasmCanon.map (l::WasmCanon.Lifted ->
+            [I32Const (WasmCanon.slot + 8), loadTyped t 0, S x] ++ l.liftCode ++ [S result]))
+      ]
+    ];
+
+  private exportFunction e::Wit.Exported =
+    let f = e.exportedFunc in
+    let lifted = WasmCanon.liftedType f in
+    let ps = lifted.first in
+    declareFn ("export:" ++ e.exportedName) ps lifted.second |> andThen (index ->
+      get |> andThen (s::Cg ->
+        let target = Util.withDefault 0 (Map.get e.exportedName s.globalNames) in
+        resultStore |> andThen (stored ->
+          canon (List.length ps) e.exportedName (exportBody s.initFn target stored e (List.length ps)) |> andThen (body ->
+            storeBody index body |> next (modify (x::Cg -> { x | exportFns = x.exportFns ++ [Util.pair ("export:" ++ e.exportedName) index] })) |> next (ret [])))));
+
+  Stored = type storeGlobal::Int, storeFn::Int;
+
+  private resultStore =
+    newGlobal a [RefNull Any] |> andThen (g ->
+      declareTyped "export$identity" tCode |> andThen (identity ->
+        declareTyped "export$store" tCode |> andThen (store ->
+          storeBody identity (Util.pair [] [L 1])
+            |> next (refFunc identity |> andThen (r -> storeBody store (Util.pair [] [L 1, GlobalSet g, r, RefNull (Idx tEnv), StructNew tClosure])))
+            |> next (ret ({ storeGlobal = g, storeFn = store } :: Stored)))));
+
+  private exportBody init::Int target::Int stored::Stored e::Wit.Exported paramCount::Int =
+    let f = e.exportedFunc in
+    let flatCount = List.length (Util.concatMap (p::Util.Pair<String, Wit.WType> -> WasmCanon.flat p.second) f.funcParams) in
+    eachM (_ -> WasmCanon.local a) f.funcParams |> WasmCanon.andThen (args ->
+    liftArgs f args flatCount |> WasmCanon.andThen (liftCode ->
+    WasmCanon.local a |> WasmCanon.andThen (result ->
+    let call = [GlobalGet target] ++ Util.concatMap (x -> [L x, Call WasmRuntime.apply]) args in
+    let runEffect = [Call WasmRuntime.freshWorld, Call WasmRuntime.apply, Call WasmRuntime.runWorld] in
+    let effectWithResult = call ++ [RefFunc stored.storeFn, RefNull (Idx tEnv), StructNew tClosure, Call WasmRuntime.apply] ++ runEffect ++ [GlobalGet stored.storeGlobal] in
+    let produce = if e.isEffect then effectWithResult else call in
+    let start = [Call init] ++ liftCode ++ [I32Const WasmCanon.releaseCall, I32Const Component.heapBase, I32Const 0, I32Const WasmCanon.slot, Call WasmRuntime.fdWrite, Drop] in
+    match f.funcResult [
+      Nothing -> WasmCanon.ret (start ++ (if e.isEffect then call ++ runEffect else call ++ [Drop]));
+      Just r ->
+        if List.length (WasmCanon.flat r) > WasmCanon.maxFlatResults then
+          WasmCanon.local I32 |> WasmCanon.andThen (ptr -> WasmCanon.store r result ptr 0 |> WasmCanon.map (storeCode ->
+            start ++ produce ++ [Call WasmRuntime.force, S result] ++ WasmCanon.alloc (WasmCanon.alignment r) [I32Const (WasmCanon.size r)] ++ [S ptr] ++ storeCode ++ [L ptr]))
+        else WasmCanon.lowerFlat r result |> WasmCanon.map (l::WasmCanon.Lowered ->
+          start ++ produce ++ [Call WasmRuntime.force, S result] ++ l.lowerCode ++ List.map (x -> L x) l.lowerLocals)
+    ])));
+
+  private liftArgs f::Wit.WFunc args::List<Int> flatCount::Int =
+    if flatCount <= WasmCanon.maxFlatParams then
+      liftEach (Util.zip (List.map (p::Util.Pair<String, Wit.WType> -> p.second) f.funcParams) args) (List.range 0 (flatCount - 1)) []
+    else
+      eachM (x::Util.Pair<Util.Pair<Wit.WType, Int>, Int> -> WasmCanon.load x.first.first 0 x.second |> WasmCanon.map (code -> code ++ [S x.first.second]))
+        (Util.zip (Util.zip (List.map (p::Util.Pair<String, Wit.WType> -> p.second) f.funcParams) args) (List.map (p::Util.Pair<Int, Wit.WType> -> p.first) (WasmCanon.fieldOffsets (List.map (p::Util.Pair<String, Wit.WType> -> p.second) f.funcParams))))
+        |> WasmCanon.map (parts -> Util.concatMap (x -> x) parts);
+
+  private liftEach params::List<Util.Pair<Wit.WType, Int>> flats::List<Int> done::List<Instr> =
+    match params [
+      [] -> WasmCanon.ret done;
+      [p, ...rest] -> WasmCanon.liftFlat p.first flats |> WasmCanon.andThen (l::WasmCanon.Lifted -> liftEach rest l.remaining (done ++ l.liftCode ++ [S p.second]))
     ];
 
   private declName d::Decl = match d [ WasmLib.FnDecl _ n _ _ -> n; WasmLib.TypedDecl _ n _ -> n; WasmLib.ImportDecl _ _ n _ _ -> n ];

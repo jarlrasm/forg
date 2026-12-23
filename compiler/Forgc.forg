@@ -32,11 +32,11 @@ Forgc = module where [
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [] } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [] } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -48,6 +48,7 @@ Forgc = module where [
       ["--grammar", file, ...rest] -> optionsFrom rest { o | grammar = Just file };
       ["--load", file, ...rest] -> optionsFrom rest { o | loadFile = Just file };
       ["--input", line, ...rest] -> optionsFrom rest { o | inputs = o.inputs ++ [line] };
+      ["--with", provider, ...rest] -> optionsFrom rest { o | providers = o.providers ++ [provider] };
       ["--host", h, ...rest] -> optionsFrom rest { o | host = Just h };
       [a, ...rest] ->
         if String.startsWith "--" a then optionsFrom rest { o | flags = o.flags ++ [a] }
@@ -464,6 +465,12 @@ Forgc = module where [
       ]
     ]) (WitImports.ReadOk []) texts;
 
+  private usageOf loaded::Modules.Loaded =
+    match WitImports.exportsOf loaded.program [
+      Ok ex -> ({ usageImports = witUsage loaded, exportInterface = ex.exportName, usageExports = ex.exported } :: Wit.Usage);
+      Err _ -> { Wit.noUsage | usageImports = witUsage loaded }
+    ];
+
   witUsage loaded::Modules.Loaded =
     let paths = WitImports.wanted loaded.program in
     (WitImports.prepare (witFiles loaded.sources paths) loaded.program).imports;
@@ -660,7 +667,8 @@ Forgc = module where [
     ];
 
   private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
-    if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then
+    let exportsSomething = Util.contains "--component" o.flags && (usageOf loaded).usageExports != [] in
+    if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False && exportsSomething == False then
       report o loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
         "This module has no `main` definition, so there is nothing to run." []
         (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
@@ -683,13 +691,36 @@ Forgc = module where [
     if Util.contains "--component" o.flags then emitComponent o loaded program else emitCoreWasm o loaded program;
 
   private emitComponent o::Options loaded::Modules.Loaded program::Core.Program =
-        match WasmCodegen.compileModule (Util.contains "--dump-graph" o.flags) True program [
+        let usage = usageOf loaded in
+        match WasmCodegen.compileModule (Util.contains "--dump-graph" o.flags) True usage program [
           WasmCodegen.Compiled core ->
             let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
-            File.createFolder o.outDir wait File.writeBytes wasm (if Util.contains "--p3" o.flags then WasiP3.command core else Component.command core)
-              wait Console.print "Built {wasm}";
+            let hasRun = Util.any (g::Core.Global -> g.globalName == "main") program.globals in
+            let witFile = o.outDir ++ "/" ++ program.programName ++ ".wit" in
+            let built = if Util.contains "--p3" o.flags then WasiP3.command core else Component.command usage hasRun core in
+            let imported = Util.distinct (List.map (i::Wit.Imported -> i.importedInterface.fullName) usage.usageImports) in
+            File.createFolder o.outDir
+              wait (if usage.usageExports == [] then (w -> w) else File.writeText witFile (Wit.printExports usage.exportInterface (List.map (e::Wit.Exported -> e.exportedFunc) usage.usageExports)))
+              wait readProviders o.providers [] (providers ->
+                if providers == [] then File.writeBytes wasm built wait Console.print "Built {wasm}"
+                else match Component.compose providers built imported [
+                  Ok composed -> File.writeBytes wasm composed wait Console.print "Built {wasm}";
+                  Err missing -> report o loaded.sources [Diagnostics.error "CANNOT COMPOSE" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+                    "I cannot put the components together:" [Diagnostics.Text "None of the components given with `--with` exports the WIT interface \"{missing}\" that this program imports."]
+                    (Just "Build the component that exports the interface first, and pass its .wasm file with `--with`.")]
+                ]);
           WasmCodegen.NotOnWasm message name -> notOnWasm o loaded message
         ];
+
+  private readProviders paths::List<String> done::List<List<Int>> k world::World =
+    match paths [
+      [] -> k done world;
+      [path, ...rest] -> File.readBytes path (r ->
+        match r [
+          Ok bytes -> readProviders rest (done ++ [Bytes.toList bytes]) k;
+          Err _ -> w -> Console.printError "forgc: I cannot read the component {path}." w wait Process.exit 1
+        ]) world
+    ];
 
   private notOnWasm o::Options loaded::Modules.Loaded message::String =
     report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))

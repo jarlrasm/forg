@@ -2,6 +2,7 @@ Component = module where [
   import Util;
   import Wasm exposing [ ValType; Instr; BlockType; CompType; Builder; byte; raw; join; all; none; u32; s64; len ];
   import WasmLib exposing [ L; S; whileLoop ];
+  import WasmCanon;
   import Wit exposing [ WType; WFunc; WBool; WS8; WU8; WS16; WU16; WS32; WU32; WS64; WU64; WF32; WF64; WChar; WString; WList; WTuple; WOption; WResult; WRecord; WVariant; WEnum; WFlags; WOwn; WBorrow ];
 
   Sort = type | CoreFunc | CoreMemory | CoreInstance | CoreModule | Func | TypeSort | Instance | ComponentSort;
@@ -88,6 +89,21 @@ Component = module where [
     one 5 (all [byte 1, vec (List.map (i::CoreItem -> all [externName i.itemName, sortBytes i.itemSort, u32 i.itemIndex]) items)]) Instance w;
 
   exportAs n::String sort::Sort index::Int w::Writer = one 11 (all [externName n, sortBytes sort, u32 index, byte 0]) sort w;
+
+  exportTyped n::String sort::Sort index::Int ascribed::Int w::Writer =
+    one 11 (all [externName n, sortBytes sort, u32 index, byte 1, (if sort == TypeSort then raw [3, 0] else byte 1), u32 ascribed]) sort w;
+
+  importType n::String eqIndex::Int w::Writer = one 10 (all [externName n, byte 3, byte 0, u32 eqIndex]) TypeSort w;
+
+  importFunc n::String typeIndex::Int w::Writer = one 10 (all [externName n, byte 1, u32 typeIndex]) Func w;
+
+  nestedComponent componentBytes::List<Int> w::Writer =
+    let n = count ComponentSort w in
+    let added = section 4 (raw componentBytes) w in
+    Made { added | componentCounts = Map.insert (sortKey ComponentSort) (n + 1) added.componentCounts } n;
+
+  instantiate comp::Int args::List<CoreItem> w::Writer =
+    one 5 (all [byte 0, u32 comp, vec (List.map (i::CoreItem -> all [name i.itemName, sortBytes i.itemSort, u32 i.itemIndex]) args)]) Instance w;
 
   ValRef = type | Prim Int | TypeRef Int;
 
@@ -468,22 +484,295 @@ Component = module where [
       _ -> Util.pair [] [I32Const 76]
     ];
 
-  adapterModule =
-    let importTypes = List.map (i::AdapterImport -> funcType i.adapterParams i.adapterResults) adapterImports in
+  witLowered usage::Wit.Usage = List.map (imp::Wit.Imported -> WasmCanon.loweredType imp.importedFunc) usage.usageImports;
+
+  private magicCheck dispatch::Int = [
+    L 0, I32Const WasmCanon.releaseCall, I32GeU,
+    If NoResult [
+      L 0, I32Const WasmCanon.allocCall, I32Eq, If NoResult [L 3, I32Const 0, I32Const 0, L 1, L 2, Call realloc, I32Store 0, I32Const 0, Return] [],
+      L 0, I32Const WasmCanon.markCall, I32Eq, If NoResult [L 3, Call markHeap, I32Store 0, I32Const 0, Return] [],
+      L 0, I32Const WasmCanon.releaseCall, I32Eq, If NoResult [L 1, Call releaseHeap, I32Const 0, Return] [],
+      L 0, I32Const WasmCanon.magic, I32Sub, L 1, L 3, Call dispatch, I32Const 0, Return
+    ] []
+  ];
+
+  private storeTyped t::ValType offset::Int = match t [ I64 -> I64Store offset; F32 -> F32Store offset; F64 -> F64Store offset; _ -> I32Store offset ];
+
+  private loadTyped t::ValType offset::Int = match t [ I64 -> I64Load offset; F32 -> F32Load offset; F64 -> F64Load offset; _ -> I32Load offset ];
+
+  private dispatchBody firstImport::Int signatures::List<Util.Pair<List<ValType>, List<ValType>>> =
+    Util.concatMap (ks::Util.Pair<Int, Util.Pair<List<ValType>, List<ValType>>> ->
+      let loads = Util.concatMap (jt::Util.Pair<Int, ValType> -> [L 1, loadTyped jt.second (8 * jt.first)]) (Util.indexed ks.second.first) in
+      let call = Call (firstImport + ks.first) in
+      [L 0, I32Const ks.first, I32Eq, If NoResult (match ks.second.second [
+        [t, ..._] -> [L 2] ++ loads ++ [call, storeTyped t 0, Return];
+        [] -> loads ++ [call, Return]
+      ]) []]) (Util.indexed signatures);
+
+  adapterModule = adapterModuleFor Wit.noUsage;
+
+  adapterModuleFor usage::Wit.Usage =
+    let signatures = witLowered usage in
+    let witImports = List.map (ks::Util.Pair<Int, Util.Pair<List<ValType>, List<ValType>>> ->
+      ({ adapterModule = "wit", adapterName = "k{ks.first}", adapterParams = ks.second.first, adapterResults = ks.second.second } :: AdapterImport)) (Util.indexed signatures) in
+    let allImports = adapterImports ++ witImports in
+    let importTypes = List.map (i::AdapterImport -> funcType i.adapterParams i.adapterResults) allImports in
     let exportTypes = List.map (p::Preview1 -> funcType p.p1Params p.p1Results) preview1 in
-    let imports = List.map (ip::Util.Pair<Int, AdapterImport> -> ({ importModule = ip.second.adapterModule, importName = ip.second.adapterName, importType = ip.first } :: Wasm.Import)) (Util.indexed adapterImports) in
-    let base = List.length adapterImports in
-    let functions = List.map (ip::Util.Pair<Int, Preview1> -> let s = shim ip.second.p1Name in fn ("shim:" ++ ip.second.p1Name) (base + ip.first) s.first s.second) (Util.indexed preview1) in
+    let dispatchType = List.length importTypes + List.length exportTypes in
+    let imports = List.map (ip::Util.Pair<Int, AdapterImport> -> ({ importModule = ip.second.adapterModule, importName = ip.second.adapterName, importType = ip.first } :: Wasm.Import)) (Util.indexed allImports) in
+    let base = List.length allImports in
+    let dispatch = base + List.length preview1 in
+    let functions = List.map (ip::Util.Pair<Int, Preview1> ->
+        let sh = shim ip.second.p1Name in
+        let body = if ip.second.p1Name == "fd_write" then magicCheck dispatch ++ sh.second else sh.second in
+        fn ("shim:" ++ ip.second.p1Name) (List.length importTypes + ip.first) sh.first body) (Util.indexed preview1)
+      ++ [fn "wit-dispatch" dispatchType [] (dispatchBody (List.length adapterImports) signatures)] in
     let globals = List.map (_ -> ({ globalType = I32, globalMutable = True, init = [I32Const (-1)] } :: Wasm.Global)) [1, 2, 3] in
-    moduleOf (importTypes ++ exportTypes) imports functions globals 1 True
+    moduleOf (importTypes ++ exportTypes ++ [funcType [I32, I32, I32] []]) imports functions globals 1 True
       (List.map (ip::Util.Pair<Int, Preview1> -> Util.pair ip.second.p1Name (base + ip.first)) (Util.indexed preview1));
+
+  private leb bytes::List<Int> shift::Int value::Int =
+    match bytes [
+      [] -> Util.pair value [];
+      [x, ...rest] -> if x >= 128 then leb rest (shift * 128) (value + (x - 128) * shift) else Util.pair (value + x * shift) rest
+    ];
+
+  private nameAt bytes::List<Int> =
+    let n = leb bytes 1 0 in
+    Util.pair (String.fromCodePoints (Util.concatMap (b -> [b]) (List.take n.first n.second))) (Util.drop n.first n.second);
+
+  exportNames componentBytes::List<Int> = sectionNames (Util.drop 8 componentBytes) [];
+
+  private sectionNames bytes::List<Int> done::List<String> =
+    match bytes [
+      [] -> done;
+      [id, ...rest] ->
+        let size = leb rest 1 0 in
+        let content = List.take size.first size.second in
+        let after = Util.drop size.first size.second in
+        if id == 11 then sectionNames after (done ++ exportsIn content) else sectionNames after done
+    ];
+
+  private exportsIn content::List<Int> =
+    let n = leb content 1 0 in
+    (List.foldl (_ acc::Util.Pair<List<Int>, List<String>> ->
+      let afterKind = Util.drop 1 acc.first in
+      let named = nameAt afterKind in
+      let afterSort = match named.second [ [0, _, ...rest] -> rest; [_, ...rest] -> rest; [] -> [] ] in
+      let index = leb afterSort 1 0 in
+      let afterType = match index.second [
+        [1, 3, 0, ...rest] -> (leb rest 1 0).second;
+        [1, _, ...rest] -> (leb rest 1 0).second;
+        [0, ...rest] -> rest;
+        other -> other
+      ] in
+      Util.pair afterType (acc.second ++ [named.first])) (Util.pair n.second []) (List.range 1 n.first)).second;
+
+  compose providers::List<List<Int>> consumer::List<Int> consumerImports::List<String> =
+    match (importWasi empty) [ WithWasi w0 wasi ->
+      let wasiArgs = List.map (p::Util.Pair<String, Int> -> coreItem p.first Instance p.second) wasi.wasiInstances in
+      let provided = List.foldl (p::List<Int> acc::Util.Pair<Writer, List<Util.Pair<String, Int>>> ->
+        match (nestedComponent p acc.first) [ Made w1 c ->
+        match (instantiate c wasiArgs w1) [ Made w2 inst ->
+          List.foldl (n::String inner::Util.Pair<Writer, List<Util.Pair<String, Int>>> ->
+            match (aliasExport inst n Instance inner.first) [ Made w3 e -> Util.pair w3 (inner.second ++ [Util.pair n e]) ])
+            (Util.pair w2 acc.second) (exportNames p)
+        ]]) (Util.pair w0 []) providers in
+      match List.filter (n -> Util.any (p::Util.Pair<String, Int> -> p.first == n) provided.second == False) consumerImports [
+        [missing, ..._] -> Err missing;
+        [] ->
+          match (nestedComponent consumer provided.first) [ Made w4 c ->
+          match (instantiate c (wasiArgs ++ List.map (n -> coreItem n Instance (lookup n provided.second)) consumerImports) w4) [ Made w5 inst ->
+            Ok (bytes (List.foldl (n::String w::Writer ->
+              match (aliasExport inst n Instance w) [ Made w6 e -> match (exportAs n Instance e w6) [ Made w7 _ -> w7 ] ]) w5 (exportNames consumer)))
+          ]]
+      ]
+    ];
 
   runFunc = ({ funcName = "run", funcParams = [], funcResult = Just (WResult Nothing Nothing) } :: WFunc);
 
-  command core::List<Int> =
+  Interfaces = type | Interfaces Writer List<Util.Pair<String, Int>>;
+
+  private importInterfaces imports::List<Wit.Imported> w::Writer done::List<Util.Pair<String, Int>> =
+    match imports [
+      [] -> Interfaces w done;
+      [first, ..._] ->
+        let iface = first.importedInterface in
+        if Util.any (p::Util.Pair<String, Int> -> p.first == iface.fullName) done then importInterfaces (Util.drop 1 imports) w done
+        else
+          let funcs = Util.distinct (List.map (i::Wit.Imported -> i.importedFunc) (List.filter (i::Wit.Imported -> i.importedInterface.fullName == iface.fullName) imports)) in
+          let withResources = List.foldl (r t -> exportResource r t) emptyInstance iface.resources in
+          let t = List.foldl (f::WFunc acc -> funcIn f acc) withResources funcs in
+          match (importInstance iface.fullName t w) [ Made w2 inst -> importInterfaces (Util.drop 1 imports) w2 (done ++ [Util.pair iface.fullName inst]) ]
+    ];
+
+  private lowerWit imports::List<Wit.Imported> interfaces::List<Util.Pair<String, Int>> memory::Int reallocF::Int w::Writer k::Int done::List<CoreItem> =
+    match imports [
+      [] -> LoweredItems w (List.reverse done);
+      [imp, ...rest] ->
+        match (aliasExport (lookup imp.importedInterface.fullName interfaces) imp.importedFunc.funcName Func w) [ Made w2 f ->
+        match (canonLower f memory reallocF w2) [ Made w3 core ->
+          lowerWit rest interfaces memory reallocF w3 (k + 1) (List.cons (coreItem "k{k}" CoreFunc core) done)
+        ]]
+    ];
+
+  LoweredItems = type | LoweredItems Writer List<CoreItem>;
+
+  WScope = type scopeWriter::Writer, scopeNamed::Map<String, Int>, scopeStructural::Map<String, Int>, scopeImports::Bool;
+
+  private scope w::Writer imports::Bool = ({ scopeWriter = w, scopeNamed = Map.empty, scopeStructural = Map.empty, scopeImports = imports } :: WScope);
+
+  private named sc::WScope n::String i::Int =
+    if sc.scopeImports then match (importType ("import-type-" ++ n) i sc.scopeWriter) [ Made w j -> WVal { sc | scopeWriter = w, scopeNamed = Map.insert n j sc.scopeNamed } (TypeRef j) ]
+    else WVal { sc | scopeNamed = Map.insert n i sc.scopeNamed } (TypeRef i);
+
+  WVal = type | WVal WScope ValRef;
+
+  private scopeDefine body::Builder sc::WScope =
+    match (typeDef body sc.scopeWriter) [ Made w i -> WVal { sc | scopeWriter = w } (TypeRef i) ];
+
+  private scopeVal ty::WType sc::WScope =
+    match primCode ty [
+      Just b -> WVal sc (Prim b);
+      Nothing -> match namedOf ty [
+        Just n -> match Map.get n sc.scopeNamed [
+          Just i -> WVal sc (TypeRef i);
+          Nothing -> match scopeStructure ty sc [
+            WVal sc2 (TypeRef i) -> named sc2 n i;
+            other -> other
+          ]
+        ];
+        Nothing -> let key = show ty in match Map.get key sc.scopeStructural [
+          Just i -> WVal sc (TypeRef i);
+          Nothing -> match scopeStructure ty sc [
+            WVal sc2 (TypeRef i) -> WVal { sc2 | scopeStructural = Map.insert key i sc2.scopeStructural } (TypeRef i);
+            other -> other
+          ]
+        ]
+      ]
+    ];
+
+  WVals = type | WVals WScope List<ValRef>;
+
+  private scopeVals tys::List<WType> sc::WScope =
+    match tys [
+      [] -> WVals sc [];
+      [ty, ...rest] -> match scopeVal ty sc [ WVal sc2 v -> match scopeVals rest sc2 [ WVals sc3 vs -> WVals sc3 (List.cons v vs) ] ]
+    ];
+
+  private scopeOptional ty::Maybe<WType> sc::WScope = match ty [ Nothing -> WVals sc []; Just x -> scopeVals [x] sc ];
+
+  private scopeStructure ty::WType sc::WScope =
+    match ty [
+      WRecord _ fields -> match scopeVals (List.map (f::Util.Pair<String, WType> -> f.second) fields) sc [
+        WVals sc2 vs -> scopeDefine (all [byte 114, vec (List.map (p::Util.Pair<Util.Pair<String, WType>, ValRef> -> join (name p.first.first) (valBytes p.second)) (Util.zip fields vs))]) sc2
+      ];
+      WVariant _ cs -> match scopeCases cs sc [ WCases sc2 bodies -> scopeDefine (all [byte 113, vec bodies]) sc2 ];
+      WEnum _ cs -> scopeDefine (all [byte 109, vec (List.map name cs)]) sc;
+      WFlags _ fs -> scopeDefine (all [byte 110, vec (List.map name fs)]) sc;
+      WList e -> match scopeVal e sc [ WVal sc2 v -> scopeDefine (join (byte 112) (valBytes v)) sc2 ];
+      WTuple es -> match scopeVals es sc [ WVals sc2 vs -> scopeDefine (all [byte 111, vec (List.map valBytes vs)]) sc2 ];
+      WOption e -> match scopeVal e sc [ WVal sc2 v -> scopeDefine (join (byte 107) (valBytes v)) sc2 ];
+      WResult ok bad -> match scopeOptional ok sc [
+        WVals sc2 okV -> match scopeOptional bad sc2 [
+          WVals sc3 badV -> scopeDefine (all [byte 106, optionalBytes okV, optionalBytes badV]) sc3
+        ]
+      ];
+      _ -> WVal sc (Prim 0)
+    ];
+
+  WCases = type | WCases WScope List<Builder>;
+
+  private scopeCases cases::List<Util.Pair<String, Maybe<WType>>> sc::WScope =
+    match cases [
+      [] -> WCases sc [];
+      [c, ...rest] -> match scopeOptional c.second sc [
+        WVals sc2 vs -> match scopeCases rest sc2 [ WCases sc3 bodies -> WCases sc3 (List.cons (all [name c.first, optionalBytes vs, byte 0]) bodies) ]
+      ]
+    ];
+
+  private scopeFuncType f::WFunc sc::WScope =
+    match scopeVals (List.map (p::Util.Pair<String, WType> -> p.second) f.funcParams) sc [
+      WVals sc2 ps -> match scopeOptional f.funcResult sc2 [
+        WVals sc3 rs -> scopeDefine (all [byte 64,
+          vec (List.map (p::Util.Pair<Util.Pair<String, WType>, ValRef> -> join (name p.first.first) (valBytes p.second)) (Util.zip f.funcParams ps)),
+          match rs [ [] -> raw [1, 0]; [r, ..._] -> join (byte 0) (valBytes r) ]]) sc3
+      ]
+    ];
+
+  ExportItems = type | ExportItems Writer List<CoreItem>;
+
+  private liftExports exports::List<Wit.Exported> mainInst::Int memory::Int reallocF::Int sc::WScope done::List<CoreItem> =
+    match exports [
+      [] -> ExportItems sc.scopeWriter (List.reverse done);
+      [e, ...rest] ->
+        match (scopeFuncType e.exportedFunc sc) [ WVal sc2 typeRef ->
+        match (aliasCoreExport mainInst ("export:" ++ e.exportedName) CoreFunc sc2.scopeWriter) [ Made w3 core ->
+        match (canonLift core memory reallocF (match typeRef [ TypeRef i -> i; Prim _ -> 0 ]) w3) [ Made w4 lifted ->
+          liftExports rest mainInst memory reallocF { sc2 | scopeWriter = w4 } (List.cons (coreItem e.exportedFunc.funcName Func lifted) done)
+        ]]]
+    ];
+
+  private usedTypes usage::Wit.Usage = Wit.typesOf (List.map (e::Wit.Exported -> e.exportedFunc) usage.usageExports);
+
+  private declareAll types::List<WType> sc::WScope = List.foldl (t::WType acc::WScope -> match scopeVal t acc [ WVal next _ -> next ]) sc types;
+
+  private exportInterface usage::Wit.Usage mainInst::Int memory::Int reallocF::Int w::Writer =
+    if usage.usageExports == [] then w
+    else
+      let types = usedTypes usage in
+      let outer = declareAll types (scope w False) in
+      match (liftExports usage.usageExports mainInst memory reallocF outer []) [ ExportItems w2 funcs ->
+        let inner = innerComponent usage types in
+        match (nestedComponent inner w2) [ Made w3 nested ->
+          let args = List.map (t::WType -> coreItem ("import-type-" ++ Wit.typeName t) TypeSort (Util.withDefault 0 (Map.get (Wit.typeName t) outer.scopeNamed))) types
+            ++ List.map (c::CoreItem -> { c | itemName = "import-func-" ++ c.itemName }) funcs in
+          match (instantiate nested args w3) [ Made w4 inst ->
+          match (exportAs usage.exportInterface Instance inst w4) [ Made w5 _ -> w5 ]]
+        ]
+      ];
+
+  private innerComponent usage::Wit.Usage types::List<WType> =
+    let imported = declareAll types (scope empty True) in
+    let withFuncs = List.foldl (e::Wit.Exported acc::Util.Pair<WScope, List<Util.Pair<String, Int>>> ->
+      match scopeFuncType e.exportedFunc acc.first [ WVal sc (TypeRef ft) ->
+        match (importFunc ("import-func-" ++ e.exportedFunc.funcName) ft sc.scopeWriter) [ Made w fi ->
+          Util.pair { sc | scopeWriter = w } (acc.second ++ [Util.pair e.exportedFunc.funcName fi]) ];
+        WVal sc _ -> Util.pair sc acc.second
+      ]) (Util.pair imported []) usage.usageExports in
+    let exporting = { withFuncs.first | scopeNamed = Map.empty, scopeStructural = Map.empty, scopeImports = False } in
+    let typesExported = List.foldl (t::WType sc::WScope ->
+      match scopeStructure t sc [ WVal sc2 (TypeRef ascribed) ->
+        match (exportTyped (Wit.typeName t) TypeSort (Util.withDefault 0 (Map.get (Wit.typeName t) imported.scopeNamed)) ascribed sc2.scopeWriter) [ Made w e ->
+          { sc2 | scopeWriter = w, scopeNamed = Map.insert (Wit.typeName t) e sc2.scopeNamed } ];
+        WVal sc2 _ -> sc2
+      ]) exporting types in
+    let funcsExported = List.foldl (e::Wit.Exported sc::WScope ->
+      match scopeFuncType e.exportedFunc sc [ WVal sc2 (TypeRef ft) ->
+        match (exportTyped e.exportedFunc.funcName Func (lookup e.exportedFunc.funcName withFuncs.second) ft sc2.scopeWriter) [ Made w _ -> { sc2 | scopeWriter = w } ];
+        WVal sc2 _ -> sc2
+      ]) typesExported usage.usageExports in
+    bytes funcsExported.scopeWriter;
+
+  private runExport hasRun::Bool mainInst::Int memory::Int reallocF::Int w::Writer =
+    if hasRun == False then w
+    else
+      match (aliasCoreExport mainInst "_start" CoreFunc w) [ Made w1 startF ->
+      match (coreModule runnerModule w1) [ Made w2 runnerMod ->
+      match (coreInline [coreItem "_start" CoreFunc startF] w2) [ Made w3 mainExports ->
+      match (coreInstantiate runnerMod [Util.pair "main" mainExports] w3) [ Made w4 runnerInst ->
+      match (aliasCoreExport runnerInst "run" CoreFunc w4) [ Made w5 start ->
+      match (runType w5) [ Made w6 runT ->
+      match (canonLift start memory reallocF runT w6) [ Made w7 run ->
+      match (inlineInstance [coreItem "run" Func run] w7) [ Made w8 runInst ->
+      match (exportAs ("wasi:cli/run" ++ wasiVersion) Instance runInst w8) [ Made w9 _ -> w9 ]
+      ]]]]]]]];
+
+  command usage::Wit.Usage hasRun::Bool core::List<Int> =
     match (importWasi empty) [ WithWasi w0 wasi ->
-    match (coreModule memModule w0) [ Made w1 memMod ->
-    match (coreModule adapterModule w1) [ Made w2 adapterMod ->
+    match (importInterfaces usage.usageImports w0 []) [ Interfaces w0b interfaces ->
+    match (coreModule memModule w0b) [ Made w1 memMod ->
+    match (coreModule (adapterModuleFor usage) w1) [ Made w2 adapterMod ->
     match (coreModule core w2) [ Made w3 mainMod ->
     match (coreInstantiate memMod [] w3) [ Made w4 memInst ->
     match (aliasCoreExport memInst "memory" CoreMemory w4) [ Made w5 memory ->
@@ -491,22 +780,15 @@ Component = module where [
     match (aliasCoreExport memInst "mark" CoreFunc w6) [ Made w7 markF ->
     match (aliasCoreExport memInst "release" CoreFunc w7) [ Made w8 releaseF ->
     match (lowerAll wasiFuncs wasi memory reallocF w8 []) [ Lowered w9 lowered ->
-    match (resourceDrop wasi.pollable w9) [ Made w10 dropPollable ->
+    match (lowerWit usage.usageImports interfaces memory reallocF w9 0 []) [ LoweredItems w9b witItems ->
+    match (resourceDrop wasi.pollable w9b) [ Made w10 dropPollable ->
     match (coreInline [coreItem "memory" CoreMemory memory] w10) [ Made w11 env ->
     match (coreInline [coreItem "cabi_realloc" CoreFunc reallocF, coreItem "mark" CoreFunc markF, coreItem "release" CoreFunc releaseF] w11) [ Made w12 mem ->
-    match (inlineByModule (lowered ++ [Util.pair (iface "io/poll") (coreItem "[resource-drop]pollable" CoreFunc dropPollable)]) w12 []) [ Lowered w13 byModule ->
+    match (inlineByModule (lowered ++ [Util.pair (iface "io/poll") (coreItem "[resource-drop]pollable" CoreFunc dropPollable)] ++ List.map (c -> Util.pair "wit" c) witItems) w12 []) [ Lowered w13 byModule ->
     match (coreInstantiate adapterMod ([Util.pair "env" env, Util.pair "mem" mem] ++ List.map (p::Util.Pair<String, CoreItem> -> Util.pair p.first p.second.itemIndex) byModule) w13) [ Made w14 adapterInst ->
     match (coreInstantiate mainMod [Util.pair "env" env, Util.pair "wasi_snapshot_preview1" adapterInst] w14) [ Made w15 mainInst ->
-    match (aliasCoreExport mainInst "_start" CoreFunc w15) [ Made w15a startF ->
-    match (coreModule runnerModule w15a) [ Made w15b runnerMod ->
-    match (coreInline [coreItem "_start" CoreFunc startF] w15b) [ Made w15c mainExports ->
-    match (coreInstantiate runnerMod [Util.pair "main" mainExports] w15c) [ Made w15d runnerInst ->
-    match (aliasCoreExport runnerInst "run" CoreFunc w15d) [ Made w16 start ->
-    match (runType w16) [ Made w17 runT ->
-    match (canonLift start memory reallocF runT w17) [ Made w18 run ->
-    match (inlineInstance [coreItem "run" Func run] w18) [ Made w19 runInst ->
-    match (exportAs ("wasi:cli/run" ++ wasiVersion) Instance runInst w19) [ Made w20 _ -> bytes w20 ]
-    ]]]]]]]]]]]]]]]]]]]]]]]];
+      bytes (exportInterface usage mainInst memory reallocF (runExport hasRun mainInst memory reallocF w15))
+    ]]]]]]]]]]]]]]]]]];
 
   runnerModule =
     moduleOf [funcType [] [], funcType [] [I32]] [({ importModule = "main", importName = "_start", importType = 0 } :: Wasm.Import)]
