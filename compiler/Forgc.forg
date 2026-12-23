@@ -17,6 +17,8 @@ Forgc = module where [
   import Effectful;
   import Fetch;
   import Lock;
+  import Signing;
+  import Digest;
   import WasmDom;
   import WasmHost;
   import CilCodegen;
@@ -39,11 +41,11 @@ Forgc = module where [
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>, port::Int, forgLib::Maybe<String>, packageWanted::String;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>, port::Int, forgLib::Maybe<String>, packageWanted::String, trusted::List<String>, keyFile::String;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [], port = 8080, forgLib = Nothing, packageWanted = "" } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [], port = 8080, forgLib = Nothing, packageWanted = "", trusted = [], keyFile = "" } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -57,6 +59,7 @@ Forgc = module where [
       ["--load", file, ...rest] -> optionsFrom rest { o | loadFile = Just file };
       ["--input", line, ...rest] -> optionsFrom rest { o | inputs = o.inputs ++ [line] };
       ["--with", provider, ...rest] -> optionsFrom rest { o | providers = o.providers ++ [provider] };
+      ["--key", file, ...rest] -> optionsFrom rest { o | keyFile = file };
       ["--host", h, ...rest] -> optionsFrom rest { o | host = Just h };
       ["--port", p, ...rest] -> optionsFrom rest { o | port = Util.withDefault o.port (String.toInt p) };
       [a, ...rest] ->
@@ -70,7 +73,7 @@ Forgc = module where [
   private usage =
     "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new [<skeleton>] <name>           make a folder with a new project; the skeletons are\n                                          console (the default), server, browser and library\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|browser] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, for WebAssembly with --target wasm,\n                                          or for a web page with --target browser;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc run [<file.forg>] [--target wasm|browser] [--host node] [--port <port>] [<argument>...]\n                                          build a program and run it; a page is served on localhost (.NET only)\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--input <line>]... [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module\n\n  --lib <folder>                          where `forgLib` in a project file points; the folder `lib` next to\n                                          the runtime if it is left out";
 
-  private projectCommands = ["check", "build", "run", "expand", "types", "core", "resolve", "type", "def", "fmt", "why"];
+  private projectCommands = ["check", "build", "run", "expand", "types", "core", "resolve", "type", "def", "fmt", "why", "publish"];
 
   private queries = ["type", "def"];
 
@@ -93,6 +96,9 @@ Forgc = module where [
         ]) world
     else if o.command == "fmt" && o.file != "" then formatFiles o world
     else if o.command == "fetch" then fetchProject o world
+    else if o.command == "key" && o.file == "new" then newKey o world
+    else if o.command == "key" && o.file == "public" then showKey o world
+    else if o.command == "trust" && o.file != "" then trustKey o.file world
     else if o.command == "symbols" && o.file != "" then symbolsOfFile o world
     else if o.command == "lsp" then languageServer o world
     else if o.command == "eval" && o.file != "" then evaluate o world
@@ -427,17 +433,25 @@ Forgc = module where [
       [] -> k (List.reverse entries) world;
       [f, ...rest] ->
         let r = f.fetchedRemote in
-        let add = tree -> lockEntries locked rest (List.cons (Lock.entry r.remoteKind r.address r.pinned tree "") entries) k in
-        Lock.hashOfTree r.remoteFolder (tree ->
-          match Lock.find locked r.remoteKind r.address r.pinned [
-            Just old -> if old.treeHash == tree || f.fresh then add tree
-              else Fetch.again r (result -> match result [
-                Ok _ -> Lock.hashOfTree r.remoteFolder add;
-                Err message -> stop message
-              ]);
-            Nothing -> add tree
-          ]) world
+        let old = Lock.find locked r.remoteKind r.address r.pinned in
+        let add = e::Lock.Entry -> lockEntries locked rest (List.cons e entries) k in
+        entryOf r (e ->
+          let same = match old [ Just o -> o.treeHash == e.treeHash && (o.entryKey == "" || o.entryKey == e.entryKey); Nothing -> True ] in
+          if same || f.fresh then add e
+          else Fetch.again r (result -> match result [
+            Err message -> stop message;
+            Ok _ -> entryOf r (again -> match old [
+              Just o -> if o.entryKey != "" && o.entryKey != again.entryKey then stop (Signing.explain r.address (Signing.KeyChanged o.entryKey (if again.entryKey == "" then "(none)" else again.entryKey))) else add again;
+              Nothing -> add again
+            ])
+          ])) world
     ];
+
+  private entryOf r::Packages.Remote k world::World =
+    Lock.hashOfTree r.remoteFolder (tree ->
+      File.readText (r.remoteFolder ++ "/" ++ Lock.signatureFile) (text ->
+        let key = match text [ Ok t -> (match Signing.parse t [ Just sg -> sg.manifest.manifestKey; Nothing -> "" ]); Err _ -> "" ] in
+        k (Lock.entry r.remoteKind r.address r.pinned tree key))) world;
 
   private swapped locked::List<Lock.Entry> e::Lock.Entry =
     match Lock.find locked e.entryKind e.entryAddress e.entryPinned [
@@ -462,6 +476,99 @@ Forgc = module where [
         ]
     ];
 
+  private newKey o::Options world::World =
+    match o.moreFiles [
+      [file, ..._] -> Host.exists file (taken ->
+        if taken then stop "{file} is already there. I do not overwrite a key."
+        else Digest.randomBytes 32 (seed ->
+          if List.length seed != 32 then stop "I could not get random bytes for a key."
+          else File.writeText file (Digest.hex seed ++ "\n")
+            wait Console.print "Wrote the secret key to {file}. Keep it out of the project and out of git.\nThe public key is:\n  {Signing.publicKeyOf seed}")) world;
+      [] -> stop "Say where the secret key goes, like `forgc key new ~/.config/forg/me.key`." world
+    ];
+
+  private showKey o::Options world::World =
+    match o.moreFiles [
+      [file, ..._] -> File.readText file (r ->
+        match r [
+          Ok text -> match Digest.fromHex (String.trim text) [
+            Just seed -> if List.length seed == 32 then Console.print (Signing.publicKeyOf seed) else stop "{file} is not a secret key from `forgc key new`.";
+            Nothing -> stop "{file} is not a secret key from `forgc key new`."
+          ];
+          Err _ -> stop "I cannot read {file}."
+        ]) world;
+      [] -> stop "Say which secret key, like `forgc key public ~/.config/forg/me.key`." world
+    ];
+
+  private trustFile k world::World =
+    Host.environment "HOME" (home -> k (Util.withDefault "." home ++ "/.config/forg")) world;
+
+  private trustKey key::String world::World =
+    match Digest.fromHex key [
+      Just bytes -> if List.length bytes != 32 then stop "A public key is 64 hex digits." world
+        else trustFile (folder -> userTrusted (known ->
+          if Util.contains (String.toLower key) known then Console.print "The key is trusted already."
+          else File.createFolder folder wait File.writeText (folder ++ "/trust") (String.join "\n" (known ++ [String.toLower key]) ++ "\n")
+            wait Console.print "Trusted {String.toLower key} in {folder}/trust.")) world;
+      Nothing -> stop "A public key is 64 hex digits." world
+    ];
+
+  private userTrusted k world::World =
+    trustFile (folder -> File.readText (folder ++ "/trust") (r ->
+      k (match r [
+        Ok text -> List.filter (l -> l != "") (List.map (l -> String.toLower (String.trim l)) (Util.lines text));
+        Err _ -> []
+      ]))) world;
+
+  private publishOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
+    if o.keyFile == "" then stop "Pass the secret key with `--key <file>`. `forgc key new <file>` makes one."
+    else match Check.check o.target u loaded.program [
+      Err ds -> report o loaded.sources ds;
+      Ok c -> match Util.find (p::Modules.Package -> p.folder == Modules.rootFolder) o.workspace.packages [
+        Nothing -> stop "Run `forgc publish` in the folder of a package.";
+        Just root -> File.readText o.keyFile (r ->
+          match r [
+            Err _ -> stop "I cannot read the key {o.keyFile}.";
+            Ok text -> match Digest.fromHex (String.trim text) [
+              Just seed -> if List.length seed != 32 then stop "{o.keyFile} is not a secret key from `forgc key new`." else Lock.hashOfTree "." (tree ->
+                let effectful = (Effectful.reportOf root loaded c).isEffectful in
+                let signed = Signing.sign seed (if o.subject == "" then root.packageName else o.subject) tree effectful in
+                File.writeText Lock.signatureFile (Signing.render signed)
+                  wait Console.print "Signed {signed.manifest.manifestName} ({if effectful then "effectful" else "pure"}) in {Lock.signatureFile}. Commit it before you tag the version.");
+              Nothing -> stop "{o.keyFile} is not a secret key from `forgc key new`."
+            ]
+          ])
+      ]
+    ];
+
+  private trustedPackages o::Options u::DotNet.Universe loaded::Modules.Loaded continue world::World =
+    withCache (cache ->
+      let remote = List.filter (p::Modules.Package -> String.startsWith (cache ++ "/") p.folder) o.workspace.packages in
+      if remote == [] then continue
+      else match Check.check o.target u loaded.program [
+        Err _ -> continue;
+        Ok c -> userTrusted (known -> Lock.read "" (locked ->
+          signaturesOf cache (o.trusted ++ known) locked (List.filter (r::Effectful.Report -> r.isEffectful) (List.map (p::Modules.Package -> Effectful.reportOf p loaded c) remote)) [] (problems ->
+            match problems [
+              [] -> continue;
+              ps -> w -> Console.printError (String.join "\n\n" ps) w wait Process.exit 1
+            ])))
+      ]) world;
+
+  private signaturesOf cache::String trusted::List<String> locked::List<Lock.Entry> reports::List<Effectful.Report> problems::List<String> k world::World =
+    match reports [
+      [] -> k problems world;
+      [r, ...rest] ->
+        let lockedKey = match Util.find (e::Lock.Entry -> Packages.remoteFolderOf cache e.entryKind e.entryAddress e.entryPinned == r.reportFolder) locked [ Just e -> e.entryKey; Nothing -> "" ] in
+        File.readText (r.reportFolder ++ "/" ++ Lock.signatureFile) (text ->
+          Lock.hashOfTree r.reportFolder (tree ->
+            let signed = match text [ Ok t -> Signing.parse t; Err _ -> Nothing ] in
+            match Signing.check signed tree True trusted lockedKey [
+              Nothing -> signaturesOf cache trusted locked rest problems k;
+              Just problem -> signaturesOf cache trusted locked rest (problems ++ ["-- NOT TRUSTED --\n\n" ++ Signing.explain r.reportName problem]) k
+            ])) world
+    ];
+
   private withCache k world::World =
     Host.environment "FORG_CACHE" (cache ->
       match cache [
@@ -480,13 +587,14 @@ Forgc = module where [
     let all = settings.targets in
     let targets = if o.command == "check" || o.command == "build" then all else Util.concatMap Util.maybeToList [List.head all] in
     let isWhole = o.file == "" && Util.isJust settings.main == False in
-    if isWhole && o.command != "check" && o.command != "fmt" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
+    if isWhole && o.command != "check" && o.command != "fmt" && o.command != "publish" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
     else
       let ready = { o |
         file = if o.file != "" then o.file else Util.withDefault Packages.projectFile settings.main,
         library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
         subject = if isWhole then settings.projectName else "",
         sources = project.sources,
+        trusted = settings.trusted,
         workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) } in
       inOrder (List.map (t -> runCommand { ready |
         target = t, scope = if List.length targets > 1 then " for {t}" else "", outDir = o.outDir ++ "/" ++ t }) targets);
@@ -590,10 +698,11 @@ Forgc = module where [
     else loadProgram o (loaded -> withUniverse o loaded (u ->
       match o.command [
         "core" -> coreOf o u loaded;
-        "build" -> buildOf o u loaded;
-        "run" -> runOf o u loaded;
-        "check" -> checkOf o u loaded;
+        "run" -> trustedPackages o u loaded (runOf o u loaded);
+        "check" -> trustedPackages o u loaded (checkOf o u loaded);
+        "build" -> trustedPackages o u loaded (buildOf o u loaded);
         "why" -> whyOf o u loaded;
+        "publish" -> publishOf o u loaded;
         "type" -> typeAtPlace o u loaded;
         _ -> typesOf o u loaded
       ])) world;

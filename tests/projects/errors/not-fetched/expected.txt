@@ -1,0 +1,12 @@
+-- PACKAGE NOT FETCHED --------------------------------------------- Project.forg
+
+This package is not on this computer yet:
+
+4│   deps = [git "github.com/jarl/forg-json" "v1.2.0"]
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    git github.com/jarl/forg-json v1.2.0
+
+Hint: Run `forgc fetch` to get it.
+
+Found 1 error.

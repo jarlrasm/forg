@@ -26,6 +26,7 @@ Packages = module where [
     forgLib::String,
     cache::String,
     remotes::List<Remote>,
+    trusted::List<String>,
     folder::String,
     file::String,
     text::String,
@@ -47,7 +48,7 @@ Packages = module where [
   private known = [
     Util.pair "name" "String", Util.pair "version" "String", Util.pair "kind" "Kind", Util.pair "targets" "List<Target>",
     Util.pair "main" "String", Util.pair "modules" "List<String>", Util.pair "grammar" "String",
-    Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>"
+    Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>", Util.pair "trust" "List<String>"
   ];
 
   private settingNames = List.map (p::Util.Pair<String, String> -> p.first) known;
@@ -181,7 +182,7 @@ Packages = module where [
         let start = PartialEval.startState (Core.lower checked) in
         let values = List.foldl (d acc -> match d [ Ast.DValue v -> Map.insert v.valueName.text v.body acc; _ -> acc ]) Map.empty m.decls in
         let blank = ({
-          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, deps = [], forgLib = at.placeLib, cache = at.placeCache, remotes = [],
+          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, deps = [], forgLib = at.placeLib, cache = at.placeCache, remotes = [], trusted = [],
           folder = folder, file = file, text = text, values = values } :: Settings) in
         match List.foldl (n acc -> setting start n acc) (Ok blank) (List.filter (n -> Map.member n values) settingNames) [
           Err d -> Err [d];
@@ -208,6 +209,7 @@ Packages = module where [
       "main" -> Eval.str v |> Eval.map (t -> Ok { s | main = Just t });
       "grammar" -> Eval.str v |> Eval.map (t -> Ok { s | grammar = Just t });
       "modules" -> Eval.strings v |> Eval.map (ts -> Ok { s | modules = ts });
+      "trust" -> Eval.strings v |> Eval.map (ts -> Ok { s | trusted = List.map String.toLower ts });
       "targets" -> each v |> Eval.map (vs -> Ok { s | targets = Util.distinct (List.map (x -> targetNamed (tagOf x)) vs) });
       "kind" -> Eval.ret (match tagOf v [
         0 -> Ok { s | kind = App };
@@ -325,10 +327,13 @@ Packages = module where [
             Err _ -> File.list folder (files ->
               continue (match files [
                 Ok _ -> Ok { found | foundPackages = found.foundPackages ++ [plainFolder folder] };
-                Err _ -> if Util.any (r::Remote -> r.remoteFolder == folder) s.remotes then fail found (Diagnostics.error "PACKAGE NOT FETCHED" at "This package is not on this computer yet:"
-                  [Diagnostics.Block folder] (Just "Run {code "forgc fetch"} to get it."))
-                else fail found (Diagnostics.error "PACKAGE NOT FOUND" at "I cannot find the folder of this package:"
-                  [Diagnostics.Block folder] (Just (if written == s.forgLib then libraryHint else "The path is relative to the folder of {s.file}.")))
+                Err _ -> match Util.find (r::Remote -> r.remoteFolder == folder) s.remotes [
+                  Just r -> fail found (Diagnostics.error "PACKAGE NOT FETCHED" at "This package is not on this computer yet:"
+                    [Diagnostics.Block "{r.remoteKind} {r.address} {r.pinned}"] (Just "Run {code "forgc fetch"} to get it."));
+                  Nothing ->
+                    fail found (Diagnostics.error "PACKAGE NOT FOUND" at "I cannot find the folder of this package:"
+                      [Diagnostics.Block folder] (Just (if written == s.forgLib then libraryHint else "The path is relative to the folder of {s.file}.")))
+                ]
               ]))
           ]) world
     ];

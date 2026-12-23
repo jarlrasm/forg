@@ -2319,6 +2319,125 @@ let private validate (output: Xunit.Abstractions.ITestOutputHelper) (wasm: strin
         let _, err, code, _ = execute psi None
         Assert.True((code = 0), sprintf "wasm-tools validate %s failed:\n%s" wasm err)
 
+type Signing() =
+    static let forgcWith (cwd: string) (home: string) (args: string list) =
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add(forgcDll.Force())
+
+        for a in args do
+            psi.ArgumentList.Add a
+
+        psi.WorkingDirectory <- cwd
+        psi.Environment["HOME"] <- home
+        psi.Environment["FORG_CACHE"] <- Path.Combine(home, "cache")
+        execute psi None
+
+    static let git (cwd: string) (args: string list) =
+        let psi = ProcessStartInfo("git")
+
+        for a in [ "-c"; "user.email=test@example.com"; "-c"; "user.name=test" ] @ args do
+            psi.ArgumentList.Add a
+
+        psi.WorkingDirectory <- cwd
+        let _, err, code, _ = execute psi None
+        Assert.True((code = 0), err)
+
+    static let package (folder: string) (name: string) (moduleText: string) =
+        Directory.CreateDirectory folder |> ignore
+        File.WriteAllText(Path.Combine(folder, "Project.forg"), sprintf "Project = module where [\n  name = \"%s\";\n  kind = Library;\n  targets = [DotNet];\n  modules = [\"Greet\"]\n]\n" name)
+        File.WriteAllText(Path.Combine(folder, "Greet.forg"), moduleText)
+
+    static let app (folder: string) (dependency: string) =
+        Directory.CreateDirectory(Path.Combine(folder, "src")) |> ignore
+        File.WriteAllText(Path.Combine(folder, "Project.forg"), sprintf "Project = module where [\n  name = \"me/app\";\n  kind = App;\n  targets = [DotNet];\n  main = \"src/Main.forg\";\n  deps = [git \"file://%s\" \"v1\"]\n]\n" dependency)
+        File.WriteAllText(Path.Combine(folder, "src", "Main.forg"), "Main = module where [\n  import Greet;\n  main world::World = Console.print (Greet.text \"Ada\") world wait Greet.hello \"Ada\"\n]\n")
+
+    static let effectful = "Greet = module where [\n  text name::String = \"Hello, {name}\";\n  hello name::String = Console.print (text name)\n]\n"
+
+    [<Fact>]
+    member _.``forgc key public gives the public key of RFC 8032's first test``() =
+        // arrange
+        let home = workDir "signing-rfc"
+        let key = Path.Combine(home, "rfc.key")
+        File.WriteAllText(key, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\n")
+
+        // act
+        let output, err, code, _ = forgcWith home home [ "key"; "public"; key ]
+
+        // assert
+        Assert.True((code = 0), err)
+        Assert.Equal("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", output.Trim())
+
+    [<Fact>]
+    member _.``an effectful package from git is checked against its signature and the trusted keys``() =
+        // arrange
+        let home = workDir "signing-flow"
+        let greet = Path.Combine(home, "greet")
+        let project = Path.Combine(home, "app")
+        package greet "me/greet" effectful
+        let key = Path.Combine(home, "me.key")
+        let newKey, keyErr, keyCode, _ = forgcWith home home [ "key"; "new"; key ]
+        Assert.True((keyCode = 0), keyErr)
+        let publicKey = newKey.Split('\n') |> Array.map (fun l -> l.Trim()) |> Array.filter (fun l -> l <> "") |> Array.last
+        let _, publishErr, publishCode, _ = forgcWith greet home [ "publish"; "--key"; key ]
+        Assert.True((publishCode = 0), publishErr)
+        git greet [ "init"; "-q" ]
+        git greet [ "add"; "-A" ]
+        git greet [ "commit"; "-qm"; "v1" ]
+        git greet [ "tag"; "v1" ]
+        app project greet
+
+        // act
+        let beforeFetch, _, beforeFetchCode, _ = forgcWith project home [ "check" ]
+        let _, fetchErr, fetchCode, _ = forgcWith project home [ "fetch" ]
+        let untrusted, untrustedErr, untrustedCode, _ = forgcWith project home [ "check" ]
+        let _, trustErr, trustCode, _ = forgcWith project home [ "trust"; publicKey ]
+        let trusted, trustedErr, trustedCode, _ = forgcWith project home [ "check" ]
+        let cached = Directory.GetDirectories(Path.Combine(home, "cache", "git")) |> Array.exactlyOne
+        let signature = Path.Combine(cached, "v1", "forg.sig")
+        File.WriteAllText(signature, File.ReadAllText(signature).Replace("effectful yes", "effectful no"))
+        let _, tamperedErr, tamperedCode, _ = forgcWith project home [ "check" ]
+
+        // assert
+        Assert.Equal(1, beforeFetchCode)
+        Assert.True((fetchCode = 0), fetchErr)
+        Assert.Equal(1, untrustedCode)
+        Assert.Contains("signed with a key you have not approved", untrusted + untrustedErr)
+        Assert.True((trustCode = 0), trustErr)
+        Assert.True((trustedCode = 0), trustedErr)
+        Assert.Contains("No errors", trusted)
+        Assert.Equal(1, tamperedCode)
+        Assert.Contains("The signature of me/greet is not valid", tamperedErr)
+
+    [<Fact>]
+    member _.``a pure package from git needs no signature, but its files are locked``() =
+        // arrange
+        let home = workDir "signing-pure"
+        let greet = Path.Combine(home, "greet")
+        let project = Path.Combine(home, "app")
+        package greet "me/greet" "Greet = module where [\n  text name::String = \"Hello, {name}\";\n  hello name::String = text name\n]\n"
+        git greet [ "init"; "-q" ]
+        git greet [ "add"; "-A" ]
+        git greet [ "commit"; "-qm"; "v1" ]
+        git greet [ "tag"; "v1" ]
+        app project greet
+        File.WriteAllText(Path.Combine(project, "src", "Main.forg"), "Main = module where [\n  import Greet;\n  main world::World = Console.print (Greet.hello \"Ada\") world\n]\n")
+
+        // act
+        let _, fetchErr, fetchCode, _ = forgcWith project home [ "fetch" ]
+        let checkedOut, checkErr, checkCode, _ = forgcWith project home [ "check" ]
+        let cached = Directory.GetDirectories(Path.Combine(home, "cache", "git")) |> Array.exactlyOne
+        File.AppendAllText(Path.Combine(cached, "v1", "Greet.forg"), "\n")
+        let _, changedErr, changedCode, _ = forgcWith project home [ "check" ]
+
+        // assert
+        Assert.True((fetchCode = 0), fetchErr)
+        Assert.True((checkCode = 0), checkErr)
+        Assert.Contains("No errors", checkedOut)
+        Assert.Contains("sha256", File.ReadAllText(Path.Combine(project, "forg.lock")))
+        Assert.Equal(1, changedCode)
+        Assert.Contains("have changed since forg.lock was written", changedErr)
+
 type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
     static member ComponentPrograms =
         [ "barrier"; "bigint"; "calculator"; "collections"; "events"; "floats"; "json"; "multimodule"; "parallel"; "readline"; "strings"; "timeouts"; "unicode"; "wait" ]

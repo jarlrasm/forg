@@ -28,6 +28,8 @@ Effectful = module where [
 
   private effectfulType text::String = Util.any (t -> t == "World" || t == "Syntax.Syntax" || t == "Syntax.Code") (tokens text);
 
+  reportOf p::Modules.Package loaded::Modules.Loaded c::Check.Checked = reportFor p loaded c;
+
   private reportFor p::Modules.Package loaded::Modules.Loaded c::Check.Checked =
     let modules = modulesOf p loaded in
     let public = publicModules p loaded in

@@ -41,7 +41,7 @@ Lock = module where [
   hashOfTree folder::String k world::World =
     Host.allFiles folder (files ->
       let prefix = folder ++ "/" in
-      let relative = Util.sortBy (a b -> a < b) (List.filter (f -> f != signatureFile && f != lockFile && String.startsWith ".git/" f == False)
+      let relative = Util.sortBy (a b -> a < b) (List.filter (f -> f != signatureFile && f != lockFile && Util.any (part -> String.startsWith "." part) (String.split "/" f) == False && String.startsWith "out/" f == False)
         (List.map (f -> if String.startsWith prefix f then String.slice (String.length prefix) 1000000 f else f) files)) in
       contents folder relative [] (all -> k (Digest.hex (Digest.sha256 all)))) world;
 
