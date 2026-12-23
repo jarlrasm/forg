@@ -528,8 +528,9 @@ the other two, and the rule that every layer-2 field works on every host has thi
 - **State:** `main` runs once per instance, at its first request, and wasmtime keeps an instance for a limited number
   of requests (128 by default) and starts others when requests come at the same time. A `Ref` made in `main` is
   therefore shared by some requests, not by all. Keep state that has to last outside the program.
-- **Bodies:** a request's body is read whole before the handler runs. A `Stream` is collected and sent whole, so
-  server-sent events arrive together at the end. `FromFile` and `FilePart` read the file into memory.
+- **Bodies:** a request's body is read whole before the handler runs. A `Stream` and server-sent events go out
+  chunk by chunk, but a write waits until the host has taken the chunk, so the request's timeout cannot fire while
+  a slow client takes one. `FromFile` and `FilePart` read the file into memory.
 - **Not there:** WebSockets (`wasi:http` has no upgrade; `Http.webSocket` answers 426), `fileStat` (it gives
   `Nothing`, so `Http.Static` finds no files), `Http.Client` and `Crypto`.
 
@@ -545,5 +546,5 @@ the other two, and the rule that every layer-2 field works on every host has thi
 ## Open questions
 
 - The syntax `import js "…" as Name`.
-- On wasmtime: streamed answers, `Http.Static` (it needs `fileStat`), `Http.Client` through `wasi:http`'s client, and
-  several requests at once in one instance.
+- On wasmtime: `Http.Static` (it needs `fileStat`), `Http.Client` through `wasi:http`'s client, writes that do not
+  hold up a request's timers, and several requests at once in one instance.

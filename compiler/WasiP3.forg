@@ -1923,9 +1923,11 @@ WasiP3 = module where [
         ++ [Util.pair "finish" (base + List.length Component.preview1)]);
 
   private servedInfo = 1;
-  private servedRespond = 2;
+  private servedStart = 2;
   private servedKeep = 3;
   private servedToken = 4;
+  private servedWrite = 5;
+  private servedFinish = 6;
 
   private steps w0::Writer fs =
     List.foldl
@@ -2196,6 +2198,11 @@ WasiP3 = module where [
   private bodyGlobal = infoGlobal + 7;
   private bodySizeGlobal = infoGlobal + 8;
   private doneGlobal = infoGlobal + infoWords;
+  private writerGlobal = doneGlobal + 1;
+  private trailersGlobal = doneGlobal + 2;
+  private sentGlobal = doneGlobal + 3;
+  private started = 1;
+  private finished = 2;
 
   private scratch local::Int = [I32Const 0, I32Const 0, I32Const 8, I32Const 16, hcall "realloc", S local];
 
@@ -2330,6 +2337,19 @@ WasiP3 = module where [
         hcall "drop-trailers"
       ];
 
+  private finishResponse local::Int = [
+    GlobalGet answeredGlobal,
+    I32Const started,
+    I32Eq,
+    If
+      NoResult
+      ([I32Const finished, GlobalSet answeredGlobal, GlobalGet writerGlobal, hcall "drop-writable"]
+        ++ scratch local
+        ++ cleared local
+        ++ [GlobalGet trailersGlobal, L local, hcall "trailers-write", Drop, GlobalGet sentGlobal, hcall "drop-done"])
+      []
+  ];
+
   private endRequest =
     [
       GlobalGet answeredGlobal,
@@ -2349,6 +2369,7 @@ WasiP3 = module where [
         ]
         []
     ]
+      ++ finishResponse 0
       ++ scratch 0
       ++ cleared 0
       ++ [
@@ -2361,6 +2382,46 @@ WasiP3 = module where [
         If NoResult [GlobalGet markGlobal, hcall "release"] [],
         hcall "idle"
       ];
+
+  private writePiece = [
+    GlobalGet answeredGlobal,
+    I32Const started,
+    I32Ne,
+    If NoResult [I32Const 0, Return] [],
+    Block NoResult [
+      Loop NoResult [
+        L 8,
+        L 1,
+        I32Load 4,
+        I32GeU,
+        BrIf 1,
+        GlobalGet writerGlobal,
+        L 1,
+        I32Load 0,
+        L 8,
+        I32Add,
+        L 1,
+        I32Load 4,
+        L 8,
+        I32Sub,
+        hcall "stream-write",
+        S 9,
+        L 8,
+        L 9,
+        I32Const 4,
+        I32ShrU,
+        I32Add,
+        S 8,
+        L 9,
+        I32Const 15,
+        I32And,
+        BrIf 1,
+        Br 0
+      ]
+    ],
+    I32Const 0,
+    Return
+  ];
 
   private infoWord k::Int = [L 2, GlobalGet (infoGlobal + k), I32Store (4 * k)];
 
@@ -2379,12 +2440,20 @@ WasiP3 = module where [
       I32Eq,
       If NoResult (Util.concatMap infoWord (List.range 0 (infoWords - 1)) ++ [I32Const 0, Return]) [],
       L 0,
-      I32Const servedRespond,
+      I32Const servedWrite,
+      I32Eq,
+      If NoResult writePiece [],
+      L 0,
+      I32Const servedFinish,
+      I32Eq,
+      If NoResult (finishResponse 3 ++ [I32Const 0, Return]) [],
+      L 0,
+      I32Const servedStart,
       I32Ne,
       If NoResult [I32Const 0, Return] [],
       GlobalGet answeredGlobal,
       If NoResult [I32Const 0, Return] [],
-      I32Const 1,
+      I32Const started,
       GlobalSet answeredGlobal
     ]
       ++ scratch 3
@@ -2433,45 +2502,9 @@ WasiP3 = module where [
         hcall "task-return"
       ]
       ++ upper 10
-      ++ [
-        S 7,
-        Block NoResult [
-          Loop NoResult [
-            L 8,
-            L 1,
-            I32Load 16,
-            I32GeU,
-            BrIf 1,
-            L 7,
-            L 1,
-            I32Load 12,
-            L 8,
-            I32Add,
-            L 1,
-            I32Load 16,
-            L 8,
-            I32Sub,
-            hcall "stream-write",
-            S 9,
-            L 8,
-            L 9,
-            I32Const 4,
-            I32ShrU,
-            I32Add,
-            S 8,
-            L 9,
-            I32Const 15,
-            I32And,
-            BrIf 1,
-            Br 0
-          ]
-        ],
-        L 7,
-        hcall "drop-writable"
-      ]
-      ++ cleared 3
+      ++ [GlobalSet writerGlobal]
       ++ upper 11
-      ++ [L 3, hcall "trailers-write", Drop, L 6, hcall "drop-done", I32Const 0];
+      ++ [GlobalSet trailersGlobal, L 6, GlobalSet sentGlobal, I32Const 0];
 
   private httpModule =
     let count = List.length httpImports in
@@ -2489,7 +2522,7 @@ WasiP3 = module where [
       ]
       (List.map
         (_ -> ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global))
-        (List.range 0 doneGlobal))
+        (List.range 0 sentGlobal))
       0
       True
       [Util.pair "begin" count, Util.pair "end" (count + 1), Util.pair "http-dispatch" (count + 2)];

@@ -1588,6 +1588,15 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
                     r.Headers.Add("Cookie", (sessionResponse.Headers.GetValues "Set-Cookie" |> Seq.head).Split(';').[0])
                     send r
 
+                let events =
+                    let started = Stopwatch.StartNew()
+                    use response = client.GetAsync(url "/events", System.Net.Http.HttpCompletionOption.ResponseHeadersRead).Result
+                    use reader = new StreamReader(response.Content.ReadAsStream())
+                    let first = reader.ReadLine()
+                    let firstAt = started.ElapsedMilliseconds
+                    let rest = reader.ReadToEnd()
+                    response.Content.Headers.ContentType.MediaType, first, firstAt, rest, started.ElapsedMilliseconds
+
                 let others = [ "/count"; "/file"; "/part"; "/ws"; "/nothing"; "/silent" ] |> List.map (get >> answer)
                 let clock = Stopwatch.StartNew()
                 let slow = get "/slow"
@@ -1613,6 +1622,10 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
                     others
                 )
 
+                let eventType, firstEvent, firstAt, restOfEvents, eventsDone = events
+                Assert.Equal(("text/event-stream", "data: one"), (eventType, firstEvent))
+                Assert.Equal("\nevent: note\nid: 2\ndata: two\ndata: lines\n\n", restOfEvents.Replace("\r", ""))
+                Assert.True(eventsDone - firstAt >= 300L, sprintf "the first event came at %d ms and the stream ended at %d ms" firstAt eventsDone)
                 Assert.Equal((503, "The request was cancelled before it was answered."), answer slow)
                 Assert.True(slowTook.TotalMilliseconds < 2800.0, sprintf "the slow request was answered after %.0f ms" slowTook.TotalMilliseconds)
                 Threading.Thread.Sleep 300

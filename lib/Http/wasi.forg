@@ -50,12 +50,14 @@ Http = module where [
       Bytes data -> respond id resp data world;
       FromFile path -> fromFile id resp path (data -> data) world;
       FilePart path start length -> fromFile id resp path (data -> Bytes.slice start (start + length) data) world;
-      Stream produce -> collected id resp produce world;
+      Stream produce -> (started id resp wait produce (Serve.write id) wait Serve.finish id) world;
       Upgrade _ -> send id upgradeRequired world
     ];
 
+  private started id::Int resp::Response world::World = Serve.start id resp.status (headerStrings resp.headers) world;
+
   private respond id::Int resp::Response data::Bytes world::World =
-    Serve.respond id resp.status (headerStrings resp.headers) data world;
+    (started id resp wait Serve.write id data wait Serve.finish id) world;
 
   private headerStrings headers::List<Header> =
     match headers [
@@ -68,11 +70,5 @@ Http = module where [
       match r [
         Ok data -> respond id resp (part data);
         Err _ -> send id notFound
-      ]) world;
-
-  private collected id::Int resp::Response produce world::World =
-    Ref.new [] (chunks ->
-      w ->
-        w |> produce (chunk -> Ref.modify chunks (earlier -> List.cons chunk earlier) (_ -> x -> x))
-          wait Ref.read chunks (all -> respond id resp (Bytes.concat (List.reverse all)))) world
+      ]) world
 ]

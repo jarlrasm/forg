@@ -156,10 +156,12 @@ Prelude = module where [
       targets = ["wasi"]
     } :: Builtin),
     ({
-      name = "Serve.respond",
-      signature = "Int -> Int -> List<String> -> Bytes -> World -> World",
+      name = "Serve.start",
+      signature = "Int -> Int -> List<String> -> World -> World",
       targets = ["wasi"]
     } :: Builtin),
+    ({ name = "Serve.write", signature = "Int -> Bytes -> World -> World", targets = ["wasi"] } :: Builtin),
+    ({ name = "Serve.finish", signature = "Int -> World -> World", targets = ["wasi"] } :: Builtin),
     ({
       name = "Serve.token",
       signature = "(String -> World -> World) -> World -> World",

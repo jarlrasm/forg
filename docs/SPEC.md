@@ -961,15 +961,16 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
 | `Process.run` | ✓ | – | – | ✓ |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
-| `Serve.requests`, `Serve.body`, `Serve.respond`, `Serve.token` (requests from the host, for `lib/Http`) | – | ✓ | – | – |
+| `Serve.requests`, `Serve.body`, `Serve.start`, `Serve.write`, `Serve.finish`, `Serve.token` (requests from the host, for `lib/Http`) | – | ✓ | – | – |
 | `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `Serve.*` is what `lib/Http` is built on where the host owns the listener (§15, "Requests from the host on WASI
 0.3"); programs use `Http`, not these. `Serve.requests handler` registers the function that answers a request. It
 gets an id, the method, the path with its query, and the headers as a list of names and values in turn.
-`Serve.body id` gives the request's body, `Serve.respond id status headers body` answers, and `Serve.token` gives
-32 hex digits of random numbers from the host. They only do something
+`Serve.body id` gives the request's body. `Serve.start id status headers` begins the answer, `Serve.write id bytes`
+sends a piece of its body, and `Serve.finish id` ends it. `Serve.token` gives 32 hex digits of random numbers from
+the host. They only do something
 in a component on WASI 0.3; on other wasm hosts `Serve.requests` says on stderr that the host cannot serve. The F#
 wasm backend gives `NOT AVAILABLE ON WASM`, and the compile-time evaluator cannot run them.
 `Console.readBytes n` gives the next `n` bytes of stdin, fewer at the end of the input and none after it. It reads
@@ -2612,10 +2613,18 @@ file system). `wasmtime serve` owns the listener, TLS and HTTP/2.
   `Serve.requests` knows that it cannot serve.
 - **One request:** `begin` reads the method, the path, the headers (`fields.copy-all`) and the whole body
   (`request.consume-body`, read to its end) into memory. `forg_serve` builds the handler's arguments from that and
-  runs the handler as a call of its own, named `request`, with the loop exports use. `Serve.respond` makes the
-  `fields`, the `response` with a body stream, sets the status, ends the task with `task.return`, and then writes
-  the body and the trailers. If the handler finishes without answering, `end` returns the error `internal-error`,
-  which wasmtime turns into a 500.
+  runs the handler as a call of its own, named `request`, with the loop exports use. `Serve.start` makes the
+  `fields` and the `response` with a body stream, sets the status and gives the response to the host with
+  `task.return`; the task goes on after that. `Serve.write` writes a piece to the body stream, and `Serve.finish`
+  closes it and writes the trailers. If the handler finishes without starting an answer, `end` returns the error
+  `internal-error`, which wasmtime turns into a 500.
+- **Streamed answers:** wasmtime passes a piece on when it is written, so `Http.stream` and `Http.sse` send each
+  chunk as the handler makes it (the first event of the test comes about 400 ms before the second). A write waits
+  until the host has taken the piece (a synchronous `stream.write`), so while a slow client takes one, the timers
+  of that request do not fire; making writes nodes of the loop is not done. A piece is in memory only during its
+  write (`mark` and `release` around it). An answer that was started and never finished, because the handler
+  ended or its call was cancelled, is finished by `end`: the client gets what was written and the response ends.
+  Writes to a client that has gone do nothing; the call is not cancelled as it is on Node.
 - **State is per instance.** `main` runs once per instance, at its first request, and a `Ref` lives as long as the
   instance. wasmtime 52 keeps an instance for up to 128 requests (`--max-instance-reuse-count`), so state is not
   shared by all requests of a server, and a program must not count on it.
@@ -2633,12 +2642,12 @@ file system). `wasmtime serve` owns the listener, TLS and HTTP/2.
   `NOT ON THIS TARGET`; outside a served component `Serve.requests` says on stderr that the host cannot serve.
   What differs from the other hosts is in `lib/Http/README.md`, "On wasmtime": the `Config` fields the host owns,
   state per instance, no WebSockets, no `fileStat`.
-- **Not yet:** the body is read whole before the handler runs and written whole, so nothing is streamed.
-  `Http.Static`, `Http.Client` and `Crypto` have no hostless wasi file. Several requests at once in one instance.
+- **Not yet:** the request's body is read whole before the handler runs. `Http.Static`, `Http.Client` and `Crypto`
+  have no hostless wasi file. Several requests at once in one instance.
 - **Tests:** `ServedByWasmtime` builds `tests/servers/wasi.forg` and sends it the plain requests of the other server
   test under `wasmtime serve`: routes, the query and its decoding, a header, bodies as text, bytes and JSON, the
-  body limit, a session with its cookie, a collected stream, a file and a part of one, 426, 404, the handler that
-  does not answer, and the timeout. `tests/errors/serve-on-dotnet` has the error on a target without the builtins.
+  body limit, a session with its cookie, a stream, events that arrive apart, a file and a part of one, 426, 404,
+  the handler that does not answer, and the timeout. `tests/errors/serve-on-dotnet` has the error on a target without the builtins.
   `tests/errors-wasm/http-not-on-wasi` is gone, since `Http` now has a file for wasi.
 
 ### `before` and evaluating with `!`
@@ -2780,8 +2789,8 @@ The milestones:
    floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
    `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
    `poll_oneoff`, the browser target with DOM, components on WASI 0.3 from `forgc` with sleeps, stdin and files,
-   file reads that overlap, and `lib/Http` under `wasmtime serve`. Remaining for Http on WASI 0.3: streamed answers,
-   static files and the client.
+   file reads that overlap, and `lib/Http` under `wasmtime serve` with streamed answers. Remaining for Http on WASI
+   0.3: static files and the client.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting. Done: `forgc fmt`, `type`, `def`, `symbols`,
    `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer, on wasm and static, and parser
    recovery, and the browser target in `forgc`. Remaining: the deviations listed in the sections below.

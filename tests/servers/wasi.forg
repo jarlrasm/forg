@@ -31,6 +31,12 @@ WasiServer = module where [
         Sessions.use store (session::Sessions.Session<Int> r::Http.Request answer ->
           Sessions.save store session (session.value + 1)
             wait answer (Http.text 200 "session {session.value + 1}, id of {String.length session.id}")) req respond;
+      ["GET", "events"] ->
+        respond
+          (Http.sse (send ->
+            send (Http.event "one")
+              wait Time.sleep 400
+              wait send { Http.event "two\nlines" | event = "note", id = "2" }));
       ["GET", "count"] ->
         respond
           (Http.stream 200 "text/plain; charset=utf-8" (write ->

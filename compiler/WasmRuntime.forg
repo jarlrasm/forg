@@ -7,8 +7,9 @@ WasmRuntime = module where [
     Decl; Def; L; S; Tee; def; strI; nameI; whileLoop; andThenI; forRange; limbU; fieldsOf0; fieldsOf1; tagOf0; tagOf1;
     nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl;
     tPartial; tLimbs; tBig; tNode; tNodeList; tCallInfo; tCleanups; tEdge; outBuf; inBuf; fileBuf; bufSize; errnoAgain;
-    maxOpenReads; pollSubs; pollEvents; pollCount; hostAllocCall; serveCall; hostSlot; serveInfo; errnoExists; a; str;
-    mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; pageDecl; declVar; externref
+    maxOpenReads; pollSubs; pollEvents; pollCount; hostAllocCall; hostMarkCall; hostReleaseCall; serveCall; hostSlot;
+    serveInfo; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; pageDecl;
+    declVar; externref
   ];
   import Wasm exposing [ anyref; refNull; refOf ];
 
@@ -22,7 +23,7 @@ WasmRuntime = module where [
   actionNames = [
     "print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "writeText", "refNew", "refRead",
     "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend", "timeNow",
-    "timeMonotonic", "write", "serveRequests", "serveBody", "serveRespond", "serveToken"
+    "timeMonotonic", "write", "serveRequests", "serveBody", "serveStart", "serveWrite", "serveFinish", "serveToken"
   ];
 
   action name::String = fnIndex ("action:" ++ name);
@@ -161,7 +162,9 @@ WasmRuntime = module where [
       Util.pair "Console.write" 2,
       Util.pair "Serve.requests" 2,
       Util.pair "Serve.body" 3,
-      Util.pair "Serve.respond" 5,
+      Util.pair "Serve.start" 4,
+      Util.pair "Serve.write" 3,
+      Util.pair "Serve.finish" 2,
       Util.pair "Serve.token" 2,
       Util.pair "File.readText" 3,
       Util.pair "File.readBytes" 3,
@@ -1145,7 +1148,9 @@ WasmRuntime = module where [
     Util.pair "write" "Console.write",
     Util.pair "serveRequests" "Serve.requests",
     Util.pair "serveBody" "Serve.body",
-    Util.pair "serveRespond" "Serve.respond",
+    Util.pair "serveStart" "Serve.start",
+    Util.pair "serveWrite" "Serve.write",
+    Util.pair "serveFinish" "Serve.finish",
     Util.pair "serveToken" "Serve.token"
   ];
 
@@ -7083,9 +7088,9 @@ WasmRuntime = module where [
       ],
       L 1
     ],
-    def (impl "Serve.respond") [] (doCall 4 "serveRespond"),
+    def (impl "Serve.start") [] (doCall 3 "serveStart"),
     def
-      (action "serveRespond")
+      (action "serveStart")
       [anyref, I32, I32, I32, refNull tStr, I32, I32]
       (arg 2
         ++ [
@@ -7155,24 +7160,7 @@ WasmRuntime = module where [
             S 1
           ]
         ]
-        ++ arg 3
-        ++ [
-          Call bytesData,
-          S 5,
-          I32Const 1,
-          L 5,
-          ArrayLen,
-          Call memAlloc,
-          S 6,
-          L 5,
-          L 6,
-          Call copyToMem,
-          I32Const 4,
-          I32Const 20,
-          Call memAlloc,
-          S 7,
-          L 7
-        ]
+        ++ [I32Const 4, I32Const 12, Call memAlloc, S 7, L 7]
         ++ arg 1
         ++ [
           Call intOf,
@@ -7186,13 +7174,6 @@ WasmRuntime = module where [
           I32Const 1,
           I32ShrU,
           I32Store 8,
-          L 7,
-          L 6,
-          I32Store 12,
-          L 7,
-          L 5,
-          ArrayLen,
-          I32Store 16,
           I32Const serveCall,
           I32Const 2,
           L 7,
@@ -7201,6 +7182,63 @@ WasmRuntime = module where [
           Drop
         ]
         ++ none),
+    def (impl "Serve.write") [] (doCall 2 "serveWrite"),
+    def
+      (action "serveWrite")
+      [refNull tStr, I32, I32, I32]
+      ([
+        I32Const hostMarkCall,
+        I32Const 0,
+        I32Const 0,
+        I32Const hostSlot,
+        Call fdWrite,
+        Drop,
+        I32Const hostSlot,
+        I32Load 0,
+        S 2
+      ]
+        ++ arg 1
+        ++ [
+          Call bytesData,
+          S 1,
+          I32Const 1,
+          L 1,
+          ArrayLen,
+          Call memAlloc,
+          S 3,
+          L 1,
+          L 3,
+          Call copyToMem,
+          I32Const 4,
+          I32Const 8,
+          Call memAlloc,
+          S 4,
+          L 4,
+          L 3,
+          I32Store 0,
+          L 4,
+          L 1,
+          ArrayLen,
+          I32Store 4,
+          I32Const serveCall,
+          I32Const 5,
+          L 4,
+          I32Const hostSlot,
+          Call fdWrite,
+          Drop,
+          I32Const hostReleaseCall,
+          L 2,
+          I32Const 0,
+          I32Const hostSlot,
+          Call fdWrite,
+          Drop
+        ]
+        ++ none),
+    def (impl "Serve.finish") [] (doCall 1 "serveFinish"),
+    def
+      (action "serveFinish")
+      []
+      ([I32Const serveCall, I32Const 6, I32Const 0, I32Const hostSlot, Call fdWrite, Drop] ++ none),
     def (action "exit") [] (arg 0 ++ [Call intOf, I32WrapI64, Call procExit] ++ none),
     def (impl "Float.toBytes") [I64, anyref, I32] [
       Seq (arg 0),

@@ -1,6 +1,6 @@
 ServeOnDotnet = module where [
   answer id::Int method::String target::String headers::List<String> world::World =
-    Serve.respond id 200 [] (Bytes.fromString method) world;
+    Serve.write id (Bytes.fromString method) world;
 
   main world::World = Serve.requests answer world
 ]
