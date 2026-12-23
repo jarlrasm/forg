@@ -21,7 +21,9 @@ Http = module where [
 
   Middleware = type Handler -> Handler;
 
-  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int;
+  Tls = type | NoTls | CertFile String String;
+
+  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls;
 
   HttpSig = sig where [
     serve :: Int -> Handler -> World -> World;
@@ -43,7 +45,11 @@ Http = module where [
     post :: String -> String -> Request
   ];
 
-  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000, maxBodyBytes = 0 } :: Config);
+  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000, maxBodyBytes = 0, tls = NoTls } :: Config);
+
+  certFile cert::String key::String = CertFile cert key;
+
+  scheme cfg::Config = match cfg.tls [ NoTls -> "http"; CertFile _ _ -> "https" ];
 
   cancelledResponse = text 503 "The request was cancelled before it was answered.";
 

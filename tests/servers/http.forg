@@ -60,7 +60,18 @@ HttpServer = module where [
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 
   main world::World =
-    Ref.new 0 (visits -> Sessions.start Http.randomToken 0 0 (store ->
-      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } (Static.filesAt "static" "tests/servers/public" (handle store visits)))) world
-      wait Console.print "stopped"
+    Process.args (args ->
+      Ref.new 0 (visits -> Sessions.start Http.randomToken 0 0 (store ->
+        let app = Static.filesAt "static" "tests/servers/public" (handle store visits) in
+        Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } app
+          also secure args app))) world
+      wait Console.print "stopped";
+
+  secure args::List<String> app::Http.Handler =
+    match List.reverse args [
+      [key, cert, ..._] ->
+        if String.endsWith ".pem" key then Http.serveWith { Http.defaults | port = 18767, shutdownTimeout = 5000, tls = Http.certFile cert key } app
+        else (w -> w);
+      _ -> (w -> w)
+    ]
 ]

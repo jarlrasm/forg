@@ -57,7 +57,8 @@ Body       = type | Empty | Text String | Bytes Bytes | FromFile String;
 Response   = type status::Int, headers::List<Header>, body::Body;
 Handler    = Request -> (Response -> World -> World) -> World -> World;   # an Eff<Response>
 Middleware = Handler -> Handler;
-Config     = type port::Int, address::String, timeout::Int, shutdownTimeout::Int;
+Config     = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls, …;
+Tls        = type | NoTls | CertFile String String;     # Http.certFile "cert.pem" "key.pem"
 HttpError  = type | ReadError String | InvalidBody String;
 
 serve           :: Int -> Handler -> World -> World;     # serveWith { defaults | port = … }
@@ -184,8 +185,10 @@ Http = module where [
 
 - The type checker checks `dotnet.forg` and `wasi.node.forg` against `HttpSig`.
 - `tests/servers/http.forg` sends real requests: startup, routing, 404, 500, `respond` that is never called, a handler
-  that crashes, headers, query, UTF-8 in the body, JSON (`HttpJson`) and a port that is in use. The same test runs on
-  .NET and on Node (`Servers` in the tests).
+  that crashes, headers, query, UTF-8 in the body, JSON (`HttpJson`), sessions, binary bodies, static files, a port
+  that is in use, and HTTPS with HTTP/2 and HTTP/1.1 on a second port (18767) with a certificate the test makes. The
+  same test runs on .NET and on Node when forgc builds the server (`ForgcServers`), and on .NET when the F# compiler
+  does (`Servers`). The F# backend for wasm has no `Bytes`, so it no longer builds `lib/Http` for Node.
 
 ## Middleware and limits
 
@@ -228,7 +231,16 @@ a `List<Int>`, because `Bytes` is not mapped to them yet, so large bodies are sl
 **Files:** `Http.fileStat path k` gives `Just { size, modified }` for a file and `Nothing` for a folder or a missing
 file, on both hosts. A response with the body `FromFile path` is sent by the host without reading the file into forg.
 
-**Still open:** TLS, HTTP/2, compression, OIDC, streaming and WebSockets.
+**TLS and HTTP/2:** `{ Http.defaults | port = 443, tls = Http.certFile "cert.pem" "key.pem" }` serves HTTPS with
+the certificate and private key in PEM files. HTTP/2 is negotiated with ALPN, and HTTP/1.1 still works. On ASP.NET
+Core, Kestrel gets the files as its default certificate (`Kestrel:Certificates:Default`, with
+`UseKestrelHttpsConfiguration`, which the slim builder needs). On Node the server is `http2.createSecureServer` with
+`allowHTTP1`, whose compatibility API has the same requests and responses as `node:http`. The HTTP/2 server has no
+`closeAllConnections`, so after `shutdownTimeout` `serve` is done even if connections are still open. HTTP/2 without
+TLS (h2c) and HTTP/3 are left out: browsers only use HTTP/2 over TLS, and HTTP/3 needs `libmsquic` for Kestrel and has
+no stable server in Node.
+
+**Still open:** compression, OIDC, streaming and WebSockets.
 
 ## Roadmap to production
 

@@ -4,11 +4,16 @@ Http = module where [
     pure WebApplicationBuilder.Logging;
     WebApplicationBuilder.Build :: WebApplicationBuilder -> WebApplication;
     pure WebApplicationBuilder.WebHost;
+    pure WebApplicationBuilder.Configuration;
     RunExtensions.Run :: WebApplication -> (HttpContext -> World -> World) -> World;
     WebApplication.RunAsync :: WebApplication -> String -> World
   ];
   import dotnet "Microsoft.AspNetCore.Hosting" where [
-    HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout :: ConfigureWebHostBuilder -> TimeSpan -> IWebHostBuilder
+    HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout :: ConfigureWebHostBuilder -> TimeSpan -> IWebHostBuilder;
+    WebHostBuilderKestrelExtensions.UseKestrelHttpsConfiguration :: ConfigureWebHostBuilder -> IWebHostBuilder
+  ];
+  import dotnet "Microsoft.Extensions.Configuration" where [
+    ConfigurationManager.set_Item :: ConfigurationManager -> String -> String -> World
   ];
   import dotnet "System" where [
     pure TimeSpan.FromMilliseconds :: Float -> TimeSpan;
@@ -72,9 +77,18 @@ Http = module where [
     WebApplication.CreateSlimBuilder (orFail (builder ->
       LoggingBuilderExtensions.ClearProviders (WebApplicationBuilder.Logging builder) (orFail (_ ->
         HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout (WebApplicationBuilder.WebHost builder) (TimeSpan.FromMilliseconds (Int.toFloat cfg.shutdownTimeout)) (orFail (_ ->
-          WebApplicationBuilder.Build builder (orFail (app ->
+          withTls cfg builder (WebApplicationBuilder.Build builder (orFail (app ->
             RunExtensions.Run app (ctx -> onRequest cfg handler ctx)
-              wait WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))))) world;
+              wait WebApplication.RunAsync app "{scheme cfg}://{cfg.address}:{cfg.port}"))))))))) world;
+
+  private withTls cfg::Config builder next world::World =
+    match cfg.tls [
+      NoTls -> next world;
+      CertFile cert key ->
+        ConfigurationManager.set_Item (WebApplicationBuilder.Configuration builder) "Kestrel:Certificates:Default:Path" cert world
+          wait ConfigurationManager.set_Item (WebApplicationBuilder.Configuration builder) "Kestrel:Certificates:Default:KeyPath" key
+          wait WebHostBuilderKestrelExtensions.UseKestrelHttpsConfiguration (WebApplicationBuilder.WebHost builder) (orFail (_ -> next))
+    ];
 
   randomToken k world::World = RandomNumberGenerator.GetHexString 32 True (orFail k) world;
 

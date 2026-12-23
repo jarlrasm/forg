@@ -508,10 +508,27 @@ type CallbackRule() =
         // assert
         Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
 
+let private selfSignedCertificate () =
+    let dir = workDir "http-tls"
+    use key = Security.Cryptography.RSA.Create 2048
+    let request = Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost", key, Security.Cryptography.HashAlgorithmName.SHA256, Security.Cryptography.RSASignaturePadding.Pkcs1)
+    let names = Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder()
+    names.AddDnsName "localhost"
+    request.CertificateExtensions.Add(names.Build())
+    use certificate = request.CreateSelfSigned(DateTimeOffset.Now.AddDays -1.0, DateTimeOffset.Now.AddDays 1.0)
+    let certPath, keyPath = Path.Combine(dir, "cert.pem"), Path.Combine(dir, "key.pem")
+    File.WriteAllText(certPath, certificate.ExportCertificatePem())
+    File.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem())
+    certPath, keyPath
+
 let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
     // arrange
+    let certPath, keyPath = selfSignedCertificate ()
+
     let startInfo () =
         let psi = limit (serverProcess ())
+        psi.ArgumentList.Add certPath
+        psi.ArgumentList.Add keyPath
         psi.UseShellExecute <- false
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
@@ -584,6 +601,19 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let fileHead = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, url "/static/hello.txt"))
         let outside = get "/static/..%2Fhttp.forg"
 
+        let secure (version: Version) (path: string) =
+            use handler = new System.Net.Http.SocketsHttpHandler()
+            handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            use tlsClient = new System.Net.Http.HttpClient(handler)
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://localhost:18767" + path)
+            r.Version <- version
+            r.VersionPolicy <- System.Net.Http.HttpVersionPolicy.RequestVersionExact
+            let response = tlsClient.SendAsync(r).Result
+            int response.StatusCode, response.Content.ReadAsStringAsync().Result, response.Version
+
+        let overHttp2 = secure (Version(2, 0)) "/"
+        let overHttp11 = secure (Version(1, 1)) "/static/hello.txt"
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
@@ -650,6 +680,8 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let _, _, headResponse = fileHead
         Assert.Equal((200, "", Nullable 22L), (status fileHead, body fileHead, headResponse.Content.Headers.ContentLength))
         Assert.Equal(404, status outside)
+        Assert.Equal((200, "Hei fra forg", Version(2, 0)), overHttp2)
+        Assert.Equal((200, "Hello from a file ✓\n", Version(1, 1)), overHttp11)
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
@@ -772,27 +804,6 @@ type Servers() =
             let psi = ProcessStartInfo("dotnet")
             psi.ArgumentList.Add dll
             psi)
-
-    [<Fact>]
-    member _.``lib/Http serves the same requests on Node``() =
-        let file = httpServerSource
-        let work = workDir "http-server-node"
-
-        let wasm =
-            match Driver.buildWasmOn (Some "node") (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
-            | Ok(wasm, _) -> wasm
-            | Error ds -> failwithf "http.forg did not compile for Node:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
-
-        match findExe "node" with
-        | None -> ()
-        | Some node ->
-            exerciseHttpServer (fun () ->
-                let psi = ProcessStartInfo(node)
-
-                for a in snd (Driver.wasmCommand "node" wasm) do
-                    psi.ArgumentList.Add a
-
-                psi)
 
     [<Fact>]
     member _.``a nullable callback argument becomes a Maybe``() =

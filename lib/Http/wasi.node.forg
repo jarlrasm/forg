@@ -14,7 +14,14 @@ Http = module where [
     ServerResponse.write :: ServerResponse -> Buffer -> World;
     ServerResponse.on :: ServerResponse -> String -> (World -> World) -> World
   ];
+  import js "node:http2" as NodeHttp2 where [
+    NodeHttp2.createSecureServer :: SecureOptions -> (IncomingMessage -> ServerResponse -> World -> World) -> Server
+  ];
   import js "globalThis" as NodeGlobal where [
+    pure NodeGlobal.get_Object :: ObjectClass;
+    ObjectClass.fromEntries :: ObjectClass -> List<List<String>> -> SecureOptions;
+    pure NodeGlobal.get_Reflect :: ReflectObject;
+    ReflectObject.set :: ReflectObject -> SecureOptions -> String -> Bool -> Bool;
     pure NodeGlobal.get_process :: NodeProcess;
     pure NodeGlobal.get_Array :: ArrayClass;
     pure ArrayClass.from :: ArrayClass -> Buffer -> List<Int>;
@@ -37,6 +44,7 @@ Http = module where [
   ];
   import js "node:fs/promises" as NodeFiles where [
     NodeFiles.stat :: String -> Stats;
+    NodeFiles.readFile :: String -> String -> String;
     pure Stats.isFile :: Stats -> Bool;
     pure Stats.get_size :: Stats -> Int;
     pure Stats.get_mtimeMs :: Stats -> Float
@@ -51,18 +59,35 @@ Http = module where [
 
   serveWith cfg::Config handler::Handler world::World =
     NodeEvents.set_captureRejections True world
-      wait NodeHttp.createServer (req res -> onRequest cfg handler req res) (orFail (server ->
+      wait createServer cfg (req res -> onRequest cfg handler req res) (orFail (server ->
         Server.on server "error" (e -> Console.printError "Http.serve: {e}" wait Process.exit 1)
           wait NodeProcess.once NodeGlobal.get_process "SIGTERM" (_ -> shutDown cfg server)
           wait NodeProcess.once NodeGlobal.get_process "SIGINT" (_ -> shutDown cfg server)
           wait Server.listen server cfg.port cfg.address
           wait NodeEvents.once server "close"));
 
+  private createServer cfg::Config onRequest k world::World =
+    match cfg.tls [
+      NoTls -> NodeHttp.createServer onRequest k world;
+      CertFile certPath keyPath ->
+        NodeFiles.readFile certPath "utf8" (orFail (cert ->
+          NodeFiles.readFile keyPath "utf8" (orFail (key ->
+            ObjectClass.fromEntries NodeGlobal.get_Object [["cert", cert], ["key", key]] (orFail (options ->
+              ReflectObject.set NodeGlobal.get_Reflect options "allowHTTP1" True (orFail (_ ->
+                NodeHttp2.createSecureServer options onRequest k)))))))) world
+    ];
+
   private shutDown cfg::Config server world::World =
     Call.current (me ->
       Server.close server
         also (NodeEvents.once server "close" wait Call.cancel me)
-        also (Time.sleep cfg.shutdownTimeout wait Server.closeAllConnections server)) world;
+        also (Time.sleep cfg.shutdownTimeout wait closeAll cfg server me)) world;
+
+  private closeAll cfg::Config server me world::World =
+    match cfg.tls [
+      NoTls -> Server.closeAllConnections server world;
+      CertFile _ _ -> Call.cancel me world
+    ];
 
   randomToken k world::World = NodeCrypto.randomBytes 16 (orFail (bytes -> k (Buffer.toString bytes "hex"))) world;
 

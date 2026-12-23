@@ -580,7 +580,7 @@ main world::World = Http.serve 8080 handle world;
   The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README. Middleware
   for CORS, security headers, logging, cookies, Bearer and Basic auth, rate limiting and optional routing with
   parameters, 405 and HEAD (`Http.Route`), urlencoded and multipart forms (`Http.Form`), sessions in a `Ref` (`Http.Sessions`), binary bodies
-  (`Http.readBytes`, `Body | Bytes`), static files (`Http.Static`), and `Config.maxBodyBytes`,
+  (`Http.readBytes`, `Body | Bytes`), static files (`Http.Static`), TLS with HTTP/2 (`Config.tls`), and `Config.maxBodyBytes`,
   are done (README, "Middleware and limits").
 
 ---
@@ -2037,7 +2037,8 @@ Still different from §9.7 and §9.2:
 - **`File.readBytes`:** `String -> (Result<Bytes, String> -> World -> World) -> World -> World`, on `dotnet` and
   `wasi`. `forgc` uses it to copy the runtime and to read .NET metadata.
 - **The F# backend for wasm** does not have `Bytes` or `File.readBytes`. So it no longer builds `forgc`;
-  the tests build `forgc.wasm` with `forgc`.
+  the tests build `forgc.wasm` with `forgc`. Since `lib/Http` has binary bodies it does not build `lib/Http` for Node
+  either, so `Servers` only runs the F# build on .NET, and `ForgcServers` runs forgc's on .NET and Node.
 - **Compile-time evaluation (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
   - A lazy interpreter for Core, built as an abstract machine (CEK) where the continuation is a list of frames. So
     recursion in the program does not use the stack of `forgc`.
