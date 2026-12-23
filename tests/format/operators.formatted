@@ -1,0 +1,23 @@
+Operators = module where [
+  import Symbols;
+
+  grammar syntax = syntax |> Symbols.orElse |> Symbols.power;
+
+  mixed = 1 + 2 ** 3 == 9;
+
+  tower = 2 ** 3 ** 2;
+
+  grouped = 2 ** 3 ** 2;
+
+  later = 2 ** (3 ** 2);
+
+  first = Nothing <|> Just 2 <|> Just 3;
+
+  earlier = (Nothing <|> Just 2) <|> Just 3;
+
+  compared x::Maybe<Int> y::Maybe<Int> z::Maybe<Int> = (x <|> y) == z;
+
+  either x::Maybe<Int> y::Maybe<Int> z::Maybe<Int> = x <|> (if y == z then y else z);
+
+  scaled = (1 + 2) ** 3 * 4
+]

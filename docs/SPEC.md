@@ -2836,14 +2836,18 @@ JavaScript calls.
   written when the line ends). `forgc expand` ignores the marks.
 - **Tests:** `tests/format/*.forg` with the `.formatted` golden files, formatting a golden file again changes
   nothing, `tests/format/errors/`, `--check` and rewriting in place, and every file of `compiler/` and `lib/`
-  formats without errors. Unit tests in `compiler/Layout.forg` and `compiler/Format.forg`.
+  formats without errors. `tests/format/operators` mixes operators from a grammar with built-in ones. Unit tests in `compiler/Layout.forg` and `compiler/Format.forg`.
 - **Custom syntax:** A file with a `grammar`, or in a project with one, is read with the words of its grammar
   (`Modules.formWords` loads it the way `check` does). Before printing, the formatter puts the words back between the
   parts of each form, following the form's shape (`Ast.FWord`): a block stays a block of items, and the pieces of
-  `Commas` and `Optional` are written inline. An operator from a grammar is written like a built-in one. A file that
+  `Commas` and `Optional` are written inline. A file that
   its grammar reads as a language (`Syntax.language`) is the error `WRITTEN IN A LANGUAGE`.
-- **Deviations:** An operator from a grammar gets parentheses even where its precedence makes them unnecessary,
-  because the printer only knows the precedence of the built-in operators. In a string with
+- **Operators from a grammar** are written like built-in ones, with the precedence and the side the grammar gives
+  them. The formatter hands the printer an operator as its form with the kind (`left:9`, `right:4`) between the two
+  sides, and `Source.infix` reads both kinds of operator into one shape, so parentheses come out the same way for
+  both. Two operators of the same precedence that group to different sides keep their parentheses. Before this the
+  printer took every such operator for one of precedence 6, and `(x <|> y) == z` was the error `FORMATTER BUG`.
+- **Deviations:** In a string with
   `{…}`, escapes like `\u{e9}` become the character itself.
 - **Literals** keep the text they were written with: numbers like `1.50e3`, and strings without `{…}` with their
   escapes.
