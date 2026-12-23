@@ -3,6 +3,8 @@ WasiP3 = module where [
   import Wasm exposing [ ValType; Instr; BlockType; Builder; byte; raw; join; all; u32; s64; len ];
   import WasmLib exposing [ L; S; whileLoop ];
   import Component exposing [ Writer; Made; Sort; CoreItem ];
+  import Wit;
+  import WasmCanon;
 
   version = "@0.3.0";
 
@@ -134,7 +136,7 @@ WasiP3 = module where [
   ];
 
   Imported = type
-    stdoutI::Int, stderrI::Int, stdinI::Int, exitI::Int, clockI::Int, streamT::Int, runT::Int, runResultT::Int,
+    typesI::Int, stdoutI::Int, stderrI::Int, stdinI::Int, exitI::Int, clockI::Int, streamT::Int, runT::Int, runResultT::Int,
     filesI::Int, preopensI::Int, descriptorT::Int, fileFutureT::Int, entryStreamT::Int;
 
   With = type | With Writer Imported;
@@ -159,10 +161,20 @@ WasiP3 = module where [
     match (Component.typeDef (all [byte 101, byte 1, ref fileResultT]) w16) [ Made w17 fileFutureT ->
     match (Component.typeDef (all [byte 102, byte 1, ref entryT]) w17) [ Made w18 entryStreamT ->
       With w18 {
-        stdoutI = stdoutI, stderrI = stderrI, stdinI = stdinI, exitI = exitI, clockI = clockI, streamT = streamT, runT = runT, runResultT = runResultT,
+        typesI = typesI, stdoutI = stdoutI, stderrI = stderrI, stdinI = stdinI, exitI = exitI, clockI = clockI, streamT = streamT, runT = runT, runResultT = runResultT,
         filesI = filesI, preopensI = preopensI, descriptorT = descriptorT, fileFutureT = fileFutureT, entryStreamT = entryStreamT
       }
     ]]]]]]]]]]]]]]]]]];
+
+  wasiImports w0::Writer =
+    match (Component.importWasi w0) [ Component.WithWasi w1 wasi ->
+    match (importAll w1) [ With w2 i ->
+      Util.pair w2 (wasi.wasiInstances ++ List.map (p::Util.Pair<String, Int> -> Util.pair (interfaceName p.first) p.second) [
+        Util.pair "cli/types" i.typesI, Util.pair "cli/stdout" i.stdoutI, Util.pair "cli/stderr" i.stderrI, Util.pair "cli/stdin" i.stdinI,
+        Util.pair "cli/exit" i.exitI, Util.pair "clocks/monotonic-clock" i.clockI, Util.pair "filesystem/types" i.filesI,
+        Util.pair "filesystem/preopens" i.preopensI
+      ])
+    ]];
 
   private memoryOption memory::Int = all [byte 3, u32 memory];
 
@@ -265,7 +277,10 @@ WasiP3 = module where [
     imp "stream-read-sync" [I32, I32, I32] [I32],
     imp "drop-readable" [I32] [],
     imp "read-entries" [I32, I32, I32] [I32],
-    imp "drop-entries" [I32] []
+    imp "drop-entries" [I32] [],
+    imp "mark" [] [I32],
+    imp "release" [I32] [],
+    imp "wit-dispatch" [I32, I32, I32] []
   ];
 
   private callImport n::String = Call (positionOf n (List.map (i::AdapterImport -> i.importName) adapterImports) 0);
@@ -291,6 +306,23 @@ WasiP3 = module where [
     ] [],
     GlobalGet global
   ];
+
+  private witCalls = [
+    L 0, I32Const WasmCanon.releaseCall, I32GeU,
+    If NoResult [
+      L 0, I32Const WasmCanon.allocCall, I32Eq, If NoResult [L 3, I32Const 0, I32Const 0, L 1, L 2, callImport "realloc", I32Store 0, I32Const 0, Return] [],
+      L 0, I32Const WasmCanon.markCall, I32Eq, If NoResult [L 3, callImport "mark", I32Store 0, I32Const 0, Return] [],
+      L 0, I32Const WasmCanon.releaseCall, I32Eq, If NoResult [L 1, callImport "release", I32Const 0, Return] [],
+      L 0, I32Const WasmCanon.magic, I32Sub, L 1, L 3, callImport "wit-dispatch", I32Const 0, Return
+    ] []
+  ];
+
+  private dispatchModule usage::Wit.Usage =
+    let signatures = Component.witLowered usage in
+    let count = List.length signatures in
+    Component.moduleOf (List.map (s::Util.Pair<List<ValType>, List<ValType>> -> Component.funcType s.first s.second) signatures ++ [Component.funcType [I32, I32, I32] []])
+      (List.map (i -> ({ importModule = "wit", importName = "k{i}", importType = i } :: Wasm.Import)) (List.range 0 (count - 1)))
+      [Component.fn "wit-dispatch" count [] (Component.dispatchBody 0 signatures)] [] 0 True [Util.pair "wit-dispatch" count];
 
   private fdWrite = [
     L 0, I32Const 1, I32Eq,
@@ -589,7 +621,7 @@ WasiP3 = module where [
 
   private shim n::String =
     match n [
-      "fd_write" -> Util.pair [I32, I32, I32, I32, I32, I32, I32, I64] fdWrite;
+      "fd_write" -> Util.pair [I32, I32, I32, I32, I32, I32, I32, I64] (witCalls ++ fdWrite);
       "fd_read" -> Util.pair [I32, I32, I32] fdRead;
       "path_open" -> Util.pair [I32, I32, I32, I32, I32] pathOpen;
       "path_create_directory" -> Util.pair [I32] createDirectory;
@@ -628,36 +660,48 @@ WasiP3 = module where [
        { importModule = "main", importName = "task-return", importType = 1 }]
       [Component.fn "run" 0 [] [Call 0, Call 1, I32Const 0, Call 2]] [] 0 False [Util.pair "run" 3];
 
-  private hostItems l::Lowerings =
+  private hostItems l::Lowerings extra::List<Component.CoreItem> =
     List.map (p::Util.Pair<String, Int> -> Component.coreItem p.first Component.CoreFunc p.second) [
       Util.pair "write-stdout" l.writeStdout, Util.pair "write-stderr" l.writeStderr, Util.pair "read-stdin" l.readStdin,
       Util.pair "exit" l.exitF, Util.pair "now" l.nowF, Util.pair "wait-for" l.waitForF, Util.pair "stream-new" l.streamNew,
       Util.pair "stream-write" l.streamWrite, Util.pair "stream-read" l.streamRead, Util.pair "drop-writable" l.dropWritable,
       Util.pair "set-new" l.setNew, Util.pair "set-wait" l.setWait, Util.pair "join" l.joinF, Util.pair "subtask-drop" l.subtaskDrop,
       Util.pair "subtask-cancel" l.subtaskCancel, Util.pair "realloc" l.reallocF
-    ] ++ List.map (p::Util.Pair<String, Int> -> Component.coreItem p.first Component.CoreFunc p.second) l.files;
+    ] ++ List.map (p::Util.Pair<String, Int> -> Component.coreItem p.first Component.CoreFunc p.second) l.files ++ extra;
 
-  command core::List<Int> =
-    match (importAll Component.empty) [ With w0 i ->
+  command usage::Wit.Usage hasRun::Bool core::List<Int> =
+    match (importAll Component.empty) [ With w0a i ->
+    match (Component.importInterfaces usage.usageImports w0a []) [ Component.Interfaces w0 interfaces ->
     match (Component.coreModule Component.memModule w0) [ Made w1 memMod ->
     match (Component.coreModule adapterModule w1) [ Made w2 adapterMod ->
     match (Component.coreModule core w2) [ Made w3 mainMod ->
-    match (Component.coreModule runnerModule w3) [ Made w4 runnerMod ->
-    match (Component.coreInstantiate memMod [] w4) [ Made w5 memInst ->
+    match (Component.coreModule (dispatchModule usage) w3) [ Made w3b dispatchMod ->
+    match (Component.coreInstantiate memMod [] w3b) [ Made w5 memInst ->
     match (Component.aliasCoreExport memInst "memory" Component.CoreMemory w5) [ Made w6 memory ->
     match (Component.aliasCoreExport memInst "cabi_realloc" Component.CoreFunc w6) [ Made w7 realloc ->
-    match (lowerAll i memory realloc w7) [ WithLowerings w8 l ->
-    match (Component.coreInline [Component.coreItem "memory" Component.CoreMemory memory] w8) [ Made w9 env ->
-    match (Component.coreInline (hostItems l) w9) [ Made w10 host ->
+    match (Component.aliasCoreExport memInst "mark" Component.CoreFunc w7) [ Made w7b markF ->
+    match (Component.aliasCoreExport memInst "release" Component.CoreFunc w7b) [ Made w7c releaseF ->
+    match (lowerAll i memory realloc w7c) [ WithLowerings w8 l ->
+    match (Component.lowerWit usage.usageImports interfaces memory realloc w8 0 []) [ Component.LoweredItems w8b witItems ->
+    match (Component.coreInline [Component.coreItem "memory" Component.CoreMemory memory] w8b) [ Made w9 env ->
+    match (Component.coreInline witItems w9) [ Made w9b wit ->
+    match (Component.coreInstantiate dispatchMod [Util.pair "env" env, Util.pair "wit" wit] w9b) [ Made w9c dispatchInst ->
+    match (Component.aliasCoreExport dispatchInst "wit-dispatch" Component.CoreFunc w9c) [ Made w9d dispatchF ->
+    match (Component.coreInline (hostItems l [Component.coreItem "mark" Component.CoreFunc markF, Component.coreItem "release" Component.CoreFunc releaseF, Component.coreItem "wit-dispatch" Component.CoreFunc dispatchF]) w9d) [ Made w10 host ->
     match (Component.coreInstantiate adapterMod [Util.pair "env" env, Util.pair "host" host] w10) [ Made w11 adapterInst ->
     match (Component.coreInstantiate mainMod [Util.pair "env" env, Util.pair "wasi_snapshot_preview1" adapterInst] w11) [ Made w12 mainInst ->
+      Component.bytes (Component.exportInterface usage mainInst memory realloc (if hasRun then runExport l i memory realloc adapterMod mainInst adapterInst w12 else w12))
+    ]]]]]]]]]]]]]]]]]]]];
+
+  private runExport l::Lowerings i::Imported memory::Int realloc::Int adapterMod::Int mainInst::Int adapterInst::Int w12::Writer =
     match (Component.aliasCoreExport mainInst "_start" Component.CoreFunc w12) [ Made w13 start ->
     match (Component.aliasCoreExport adapterInst "finish" Component.CoreFunc w13) [ Made w14 finish ->
-    match (Component.coreInline [Component.coreItem "_start" Component.CoreFunc start, Component.coreItem "finish" Component.CoreFunc finish, Component.coreItem "task-return" Component.CoreFunc l.taskReturn] w14) [ Made w15 runnerArgs ->
+    match (Component.coreModule runnerModule w14) [ Made w14b runnerMod ->
+    match (Component.coreInline [Component.coreItem "_start" Component.CoreFunc start, Component.coreItem "finish" Component.CoreFunc finish, Component.coreItem "task-return" Component.CoreFunc l.taskReturn] w14b) [ Made w15 runnerArgs ->
     match (Component.coreInstantiate runnerMod [Util.pair "main" runnerArgs] w15) [ Made w16 runnerInst ->
     match (Component.aliasCoreExport runnerInst "run" Component.CoreFunc w16) [ Made w17 runCore ->
     match (Component.canonFunc (all [byte 0, byte 0, u32 runCore, Component.vec [byte 6, memoryOption memory, all [byte 4, u32 realloc]], u32 i.runT]) w17) [ Made w18 run ->
     match (Component.inlineInstance [Component.coreItem "run" Component.Func run] w18) [ Made w19 runInst ->
-    match (Component.exportAs (interfaceName "cli/run") Component.Instance runInst w19) [ Made w20 _ -> Component.bytes w20 ]
-    ]]]]]]]]]]]]]]]]]]]]
+    match (Component.exportAs (interfaceName "cli/run") Component.Instance runInst w19) [ Made w20 _ -> w20 ]
+    ]]]]]]]]
 ]

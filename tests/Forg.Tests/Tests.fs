@@ -2601,12 +2601,14 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         Assert.True((code = 0), err)
         Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne
 
-    static member private RunP3(wasm: string, stdin: string option) =
+    static member private RunP3(wasm: string, stdin: string option) = Wit.RunP3With(wasm, [], stdin)
+
+    static member private RunP3With(wasm: string, extra: string list, stdin: string option) =
         findExe "wasmtime"
         |> Option.map (fun exe ->
             let psi = ProcessStartInfo(exe)
 
-            for a in [ "run"; "-S"; "p3"; "-W"; "gc=y,function-references=y,tail-call=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; "--dir"; "."; wasm ] do
+            for a in [ "run"; "-S"; "p3"; "-W"; "gc=y,function-references=y,tail-call=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; "--dir"; "." ] @ extra @ [ wasm ] do
                 psi.ArgumentList.Add a
 
             psi.WorkingDirectory <- Path.GetDirectoryName wasm
@@ -2637,9 +2639,11 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.True((runCode = 0), runErr)
             Assert.Equal(Wit.Expected name, normalize stdout)
 
-    static member private ForgcComponent(name: string, out: string, providers: string list) =
+    static member private ForgcComponent(name: string, out: string, providers: string list) = Wit.ForgcComponentWith(name, out, providers, [])
+
+    static member private ForgcComponentWith(name: string, out: string, providers: string list, flags: string list) =
         let withs = providers |> List.collect (fun p -> [ "--with"; p ])
-        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; witFile (name + ".forg"); "-I"; "lib"; "--target"; "wasm"; "--component"; "-o"; out ] @ withs)).Value
+        let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; witFile (name + ".forg"); "-I"; "lib"; "--target"; "wasm"; "--component"; "-o"; out ] @ withs @ flags)).Value
         Assert.True((code = 0), err)
         Path.Combine(out, name + ".wasm")
 
@@ -2695,6 +2699,61 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         match runWasm "wasmtime" wasm None with
         | None -> output.WriteLine "wasmtime is not installed; skipped."
         | Some(stdout, err, code) ->
+            Assert.True((code = 0), sprintf "Arguments exited with %d:\n%s" code err)
+            Assert.Equal("1 argument: [\"Arguments.wasm\"]\n", normalize stdout)
+
+    [<Fact>]
+    member _.``an exported module works as a component on WASI 0.3``() =
+        // arrange
+        let wasm = Wit.ForgcComponentWith("Geometry", workDir "forgc-p3-geometry", [], [ "--p3" ])
+        let invoke call =
+            Wit.RunP3With(wasm, [ "--invoke"; call ], None)
+            |> Option.map (fun (out, err, code, _) ->
+                Assert.True((code = 0), sprintf "wasmtime --invoke %s exited with %d:\n%s" call code err)
+                out.Trim())
+
+        // act
+        let described = invoke "describe(\"a square\", 4)"
+
+        // assert
+        match described with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some result ->
+            Assert.Equal("\"a square has 4 sides\"", result)
+            Assert.Equal(Some "9", invoke "area(circle({x: 2.0, y: 1.5}))")
+            Assert.Equal(Some "err(\"not a number: x\")", invoke "parse(\"x\")")
+            Assert.Equal(Some "measuring 2.5\n5", invoke "measure(2.5)")
+
+    [<Theory>]
+    [<InlineData("p3")>]
+    [<InlineData("p2")>]
+    member _.``a component on WASI 0.3 is composed with the one it imports through WIT``(provider: string) =
+        // arrange
+        let out = workDir ("forgc-p3-app-" + provider)
+        let geometry = Wit.ForgcComponentWith("Geometry", Path.Combine(out, "geometry"), [], (if provider = "p3" then [ "--p3" ] else []))
+
+        // act
+        let app = Wit.ForgcComponentWith("App", out, [ geometry ], [ "--p3" ])
+
+        // assert
+        match Wit.RunP3(app, None) with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), sprintf "App exited with %d:\n%s" code err)
+            Assert.Equal(normalize (File.ReadAllText(witFile "App.out")), normalize stdout)
+
+    [<Fact>]
+    member _.``a component on WASI 0.3 imports a WASI interface from the host through WIT``() =
+        // arrange
+        let wasm = Wit.ForgcComponentWith("Arguments", workDir "forgc-p3-arguments", [], [ "--p3" ])
+
+        // act
+        let result = Wit.RunP3(wasm, None)
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
             Assert.True((code = 0), sprintf "Arguments exited with %d:\n%s" code err)
             Assert.Equal("1 argument: [\"Arguments.wasm\"]\n", normalize stdout)
 

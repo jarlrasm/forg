@@ -1842,7 +1842,7 @@ Still different from §9.7 and §9.2:
   - **Exports** are core functions `export:<name>` of the program, lifted in the component and exported through a
     nested component that gives the types their names, as the F# compiler does. A module without `main` has no
     `wasi:cli/run`. Exports call an init function first, which `_start` calls too.
-  - **Not yet in `forgc`:** WIT with `--p3`, and the static .NET class for an exported module.
+  - **Not yet in `forgc`:** the static .NET class for an exported module.
 
 ### Preparing for self-hosting: multi-file programs
 - **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.
@@ -2377,10 +2377,19 @@ Still different from §9.7 and §9.2:
     the whole `read-directory` stream on its first call, and `path_create_directory` is `create-directory-at`. `fd_close`
     drops the writable end and waits for the future of the write, so the file is complete when the next call reads it.
     At most 64 files are open at a time.
+  - **WIT:** `import wit` and `export module` work with `--p3` too. The adapter always has three more imports, `mark`,
+    `release` and `wit-dispatch`, so its function indices stay the same: `fd_write` sees the descriptors of WIT calls as
+    on WASI 0.2, and `wit-dispatch` comes from a small third core module that imports the lowered WIT functions and
+    `env.memory`. The lowered imports are synchronous, which an async stackful task may call. Exports are lifted as
+    synchronous functions as on WASI 0.2, and a module without `main` has no `wasi:cli/run`. `--with` composes with
+    both sets of WASI imports, 0.2 and 0.3, so a component on WASI 0.3 can use a provider built for either; a
+    component on WASI 0.2 needs providers on WASI 0.2.
 - **What remains for WASI 0.3:** Files still block the loop while they are read or written (a component on WASI 0.2 has
   no files at all). Next are file streams as nodes of the loop, so file reads overlap, and `wasi:http` for `lib/Http`.
 - **Tests:** `WasmOverlap` checks that two parallel 200 ms sleeps overlap on wasmtime and on Node. All golden
-  programs give the same output on .NET, wasmtime and Node, also when forgc builds them.
+  programs give the same output on .NET, wasmtime and Node, also when forgc builds them. `Wit` runs
+  `tests/wit/Geometry` exported, `App` composed with a provider on WASI 0.3 and on WASI 0.2, and `Arguments` importing
+  from the host, all as components on WASI 0.3.
 
 ### `before` and evaluating with `!`
 - **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the

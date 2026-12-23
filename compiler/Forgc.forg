@@ -1047,13 +1047,13 @@ Forgc = module where [
             let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
             let hasRun = Util.any (g::Core.Global -> g.globalName == "main") program.globals in
             let witFile = o.outDir ++ "/" ++ program.programName ++ ".wit" in
-            let built = if Util.contains "--p3" o.flags then WasiP3.command core else Component.command usage hasRun core in
+            let built = if Util.contains "--p3" o.flags then WasiP3.command usage hasRun core else Component.command usage hasRun core in
             let imported = Util.distinct (List.map (i::Wit.Imported -> i.importedInterface.fullName) usage.usageImports) in
             File.createFolder o.outDir
               wait (if usage.usageExports == [] then (w -> w) else File.writeText witFile (Wit.printExports usage.exportInterface (List.map (e::Wit.Exported -> e.exportedFunc) usage.usageExports)))
               wait readProviders o.providers [] (providers ->
                 if providers == [] then File.writeBytes wasm built wait Console.print "Built {wasm}"
-                else match Component.compose providers built imported [
+                else match Component.compose (if Util.contains "--p3" o.flags then WasiP3.wasiImports else Component.wasiImports) providers built imported [
                   Ok composed -> File.writeBytes wasm composed wait Console.print "Built {wasm}";
                   Err missing -> report o loaded.sources [Diagnostics.error "CANNOT COMPOSE" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
                     "I cannot put the components together:" [Diagnostics.Text "None of the components given with `--with` exports the WIT interface \"{missing}\" that this program imports."]

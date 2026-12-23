@@ -500,7 +500,7 @@ Component = module where [
 
   private loadTyped t::ValType offset::Int = match t [ I64 -> I64Load offset; F32 -> F32Load offset; F64 -> F64Load offset; _ -> I32Load offset ];
 
-  private dispatchBody firstImport::Int signatures::List<Util.Pair<List<ValType>, List<ValType>>> =
+  dispatchBody firstImport::Int signatures::List<Util.Pair<List<ValType>, List<ValType>>> =
     Util.concatMap (ks::Util.Pair<Int, Util.Pair<List<ValType>, List<ValType>>> ->
       let loads = Util.concatMap (jt::Util.Pair<Int, ValType> -> [L 1, loadTyped jt.second (8 * jt.first)]) (Util.indexed ks.second.first) in
       let call = Call (firstImport + ks.first) in
@@ -568,9 +568,12 @@ Component = module where [
       ] in
       Util.pair afterType (acc.second ++ [named.first])) (Util.pair n.second []) (List.range 1 n.first)).second;
 
-  compose providers::List<List<Int>> consumer::List<Int> consumerImports::List<String> =
-    match (importWasi empty) [ WithWasi w0 wasi ->
-      let wasiArgs = List.map (p::Util.Pair<String, Int> -> coreItem p.first Instance p.second) wasi.wasiInstances in
+  wasiImports w0::Writer = match (importWasi w0) [ WithWasi w1 wasi -> Util.pair w1 wasi.wasiInstances ];
+
+  compose importer providers::List<List<Int>> consumer::List<Int> consumerImports::List<String> =
+    match (importer empty) [ imported ->
+      let w0 = imported.first in
+      let wasiArgs = List.map (p::Util.Pair<String, Int> -> coreItem p.first Instance p.second) imported.second in
       let provided = List.foldl (p::List<Int> acc::Util.Pair<Writer, List<Util.Pair<String, Int>>> ->
         match (nestedComponent p acc.first) [ Made w1 c ->
         match (instantiate c wasiArgs w1) [ Made w2 inst ->
@@ -593,7 +596,7 @@ Component = module where [
 
   Interfaces = type | Interfaces Writer List<Util.Pair<String, Int>>;
 
-  private importInterfaces imports::List<Wit.Imported> w::Writer done::List<Util.Pair<String, Int>> =
+  importInterfaces imports::List<Wit.Imported> w::Writer done::List<Util.Pair<String, Int>> =
     match imports [
       [] -> Interfaces w done;
       [first, ..._] ->
@@ -606,7 +609,7 @@ Component = module where [
           match (importInstance iface.fullName t w) [ Made w2 inst -> importInterfaces (Util.drop 1 imports) w2 (done ++ [Util.pair iface.fullName inst]) ]
     ];
 
-  private lowerWit imports::List<Wit.Imported> interfaces::List<Util.Pair<String, Int>> memory::Int reallocF::Int w::Writer k::Int done::List<CoreItem> =
+  lowerWit imports::List<Wit.Imported> interfaces::List<Util.Pair<String, Int>> memory::Int reallocF::Int w::Writer k::Int done::List<CoreItem> =
     match imports [
       [] -> LoweredItems w (List.reverse done);
       [imp, ...rest] ->
@@ -717,7 +720,7 @@ Component = module where [
 
   private declareAll types::List<WType> sc::WScope = List.foldl (t::WType acc::WScope -> match scopeVal t acc [ WVal next _ -> next ]) sc types;
 
-  private exportInterface usage::Wit.Usage mainInst::Int memory::Int reallocF::Int w::Writer =
+  exportInterface usage::Wit.Usage mainInst::Int memory::Int reallocF::Int w::Writer =
     if usage.usageExports == [] then w
     else
       let types = usedTypes usage in
