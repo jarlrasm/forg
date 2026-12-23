@@ -1,0 +1,40 @@
+CryptoCheck = module where [
+  import Crypto;
+
+  signed = Bytes.fromString "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJmb3JnIn0";
+
+  bytesOf text::String = match Crypto.fromBase64Url text [ Just b -> b; Nothing -> Bytes.fromList [] ];
+
+  rsaKey = Crypto.RsaKey (bytesOf "xzRYjnYNvD1uGGBybfyEmORBHHyX1yo92yhYs0Hl9Q-47apO8U4F-TUkZQv3jcvZxyWPp2wJV81bBJnRu1NW97motulGGgRJbZWOza9Nbtrv9tzbmVz6HOOMj9E28pNNLaSuzJCZsdFfsQcMyS4PHGNCPK2ktkp0m_vQxTwO9yAeRDFPAs0DRNtOYidTVJmbAwY3pgVcJabV_Jv3yka2kQ8ezxM58l6N2FVqUWzE23VmjuFibRnD5CeWym18XWOqql6mHwA9nhsx6xw_qrcwxEoe7H51v3OqWNQ3vskgVeGB4oj_lDRtnVDcAxrE6YnJi3_7Vb48ouQ8vXKACSy-6w") (bytesOf "AQAB");
+
+  rsaSignature = bytesOf "bbzk7zolJvKLL-B0ypN5f9Wtq7fEVeiFFqMVyy4Pjkdb_UlHiKhhxElIROQQiKddpfJIvKcdrPymZ-SjpDZmb8WuGQEvMK3liEK86yduqtUulvukqMa_DnxSYO7cB0eJugBuJmfY7IOjrBkdbuA2JGK5SkkC4Kgu0eR1A-t7teYbexAP0bIc2xQiGzzzRXsNWBxamIbcHIu7w9V6xspFqLo_8T1JxYaFwbtjV8FQZ-BB8X3--ycYTpLC2ksmLBVt2sKkLwXNokPWYPwq9EWzFHYUBiPCg7A0NFyv-7jx7uFeLwSJNF_jdVjo8Op0enShBA_faHETSh0PgHSicZcmeg";
+
+  ecKey = Crypto.EcKey "P-256" (bytesOf "gC7SyEMTMDbpLqnpA2VZ2ubkPD7WOCTf3Rq63gt9xso") (bytesOf "aQhvBPEOY-a53nmKJJTNeZTKKWd0lxJvhi5Eqr8SvDs");
+
+  ecSignature = bytesOf "_w0s7wVP7MEZ-10UaBWQW3tsZH6ucoc7jwju0Oo5T0ohl4tf1AN3m_VPzkxA9WD7_vYx2y-_zXXCO5UaoUbUUw";
+
+  flipped data::Bytes = Bytes.concat [Bytes.fromList [255 - Bytes.get 0 data], Bytes.slice 1 (Bytes.length data) data];
+
+  hexOf r = match r [ Ok b -> Crypto.hex b; Err e -> "error: {e}" ];
+
+  main world::World =
+    Crypto.sha256 (Bytes.fromString "abc") (r -> Console.print "sha256: {hexOf r}") world
+      wait Crypto.hmacSha256 (Bytes.fromString "Jefe") (Bytes.fromString "what do ya want for nothing?") (r -> Console.print "hmac: {hexOf r}")
+      wait Crypto.pbkdf2 (Bytes.fromString "passwd") (Bytes.fromString "salt") 1 64 (r -> Console.print "pbkdf2: {hexOf r}")
+      wait Crypto.pbkdf2 (Bytes.fromString "Password") (Bytes.fromString "NaCl") 80000 64 (r -> Console.print "pbkdf2 80000: {hexOf r}")
+      wait Crypto.randomBytes 16 (r -> Console.print "random: {match r [ Ok b -> Bytes.length b; Err _ -> 0 ]}")
+      wait Crypto.verify Crypto.RS256 rsaKey signed rsaSignature (ok -> Console.print "RS256: {ok}")
+      wait Crypto.verify Crypto.RS256 rsaKey (flipped signed) rsaSignature (ok -> Console.print "RS256 changed data: {ok}")
+      wait Crypto.verify Crypto.RS256 rsaKey signed (flipped rsaSignature) (ok -> Console.print "RS256 changed signature: {ok}")
+      wait Crypto.verify Crypto.ES256 ecKey signed ecSignature (ok -> Console.print "ES256: {ok}")
+      wait Crypto.verify Crypto.ES256 ecKey signed (flipped ecSignature) (ok -> Console.print "ES256 changed signature: {ok}")
+      wait Crypto.verify Crypto.ES256 rsaKey signed ecSignature (ok -> Console.print "ES256 with an RSA key: {ok}")
+      wait Crypto.verify Crypto.ES256 (Crypto.EcKey "P-256" (Bytes.fromList [1, 2]) (Bytes.fromList [3])) signed ecSignature (ok -> Console.print "ES256 with a broken key: {ok}")
+      wait Crypto.hashPasswordWith 1000 "correct horse" (r -> match r [
+        Ok stored -> Console.print "stored: {String.startsWith "$pbkdf2-sha256$i=1000$" stored}"
+          wait Crypto.checkPassword "correct horse" stored (ok -> Console.print "right password: {ok}")
+          wait Crypto.checkPassword "wrong horse" stored (ok -> Console.print "wrong password: {ok}");
+        Err e -> Console.print "error: {e}"
+      ])
+      wait Crypto.checkPassword "x" "not a hash" (ok -> Console.print "malformed: {ok}")
+]

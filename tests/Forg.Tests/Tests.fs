@@ -1520,6 +1520,43 @@ type ForgcServers() =
             Assert.Equal(normalize (File.ReadAllText "tests/node/jsimport.out"), normalize output)
 
 type ForgcInterop() =
+    let onDotnet (name: string) =
+        let out = workDir ("forgc-interop-" + name + "-dotnet")
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/" + name + ".forg"; "-I"; "lib"; "--runtime"; runtimeDll; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] ""
+        Assert.True((runCode = 0), runErr)
+        output
+
+    let onNode (name: string) =
+        let out = workDir ("forgc-interop-" + name + "-node")
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/interop/" + name + ".forg"; "-I"; "lib"; "--target"; "wasm"; "--host"; "node"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        findExe "node"
+        |> Option.map (fun node ->
+            let output, runErr, runCode, _ = runIn out node [ "--no-warnings"; Directory.GetFiles(out, "*.mjs") |> Array.exactlyOne ] ""
+            Assert.True((runCode = 0), runErr)
+            output)
+
+    [<Fact>]
+    member _.``Crypto gives the same hashes, signature checks and password hashes on .NET``() =
+        // act
+        let output = onDotnet "crypto"
+
+        // assert
+        Assert.Equal(normalize (File.ReadAllText "tests/interop/crypto.out"), normalize output)
+
+    [<Fact>]
+    member _.``Crypto gives the same hashes, signature checks and password hashes on Node``() =
+        // act
+        match onNode "crypto" with
+        | None -> ()
+        | Some output ->
+            // assert
+            Assert.Equal(normalize (File.ReadAllText "tests/interop/crypto.out"), normalize output)
+
     [<Fact>]
     member _.``Bytes cross the .NET boundary as byte arrays``() =
         // arrange

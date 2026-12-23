@@ -1,6 +1,6 @@
 # Libraries (`lib/`)
 
-> Status: `Combinators`, `Json`, `HttpJson`, `Http`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and `HttpJson` on .NET and
+> Status: `Combinators`, `Json`, `HttpJson`, `Http`, `Crypto`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and `HttpJson` on .NET and
 > Node. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
 > [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
@@ -75,6 +75,7 @@ lib/
 |---|---|---|---|---|---|
 | `Combinators` | ✓ | ✓ | ✓ | ✓ | works |
 | [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | works |
+| [`Crypto`](Crypto/README.md) | ✓ | – | ✓ | – | works |
 | [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
 | `HttpJson` | ✓ | – | ✓ | – | works (intersection of Http and Json) |
 

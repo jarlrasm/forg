@@ -2177,6 +2177,13 @@ Still different from §9.7 and §9.2:
   runtime loaded. `forgc` reads the metadata of `Forg.Runtime.dll` when a program imports that namespace: the file
   from `--runtime`, or the one next to `forgc` itself (`AppContext.BaseDirectory`), so `forgc check` needs no
   `--runtime`. On wasm `forgc` has no folder of its own, so it needs `--runtime` there.
+- **`lib/Crypto`** has SHA-256, HMAC-SHA256, random bytes, RS256 and ES256 checks and PBKDF2 on .NET and Node, as
+  effects that give `Result` (see `lib/Crypto/README.md`). `Forg.Runtime` has `Signatures.VerifyRs256` and
+  `VerifyEs256`, because forg cannot fill `RSAParameters` or `ECParameters`. `Http.Auth` reads Basic credentials
+  with `Crypto.fromBase64`.
+- **JS import names are global to the program:** an alias (`NodeCrypto`) and an opaque type (`Hash`) declared in
+  one module are the same name in every other module, and one module's member types replace another's. So each
+  library's target file uses its own prefix (`CryptoNode`, `CryptoHash`).
 - **Ranges in `Http.Static`:** Only one range is served. A request with several ranges (`bytes=0-1,5-6`) gets the
   whole file as 200, which RFC 9110 allows, so there is no `multipart/byteranges`. A range that cannot be parsed, or
   another unit, also gives 200. The part is `Body | FilePart path start length`, a new constructor next to
