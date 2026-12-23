@@ -2389,6 +2389,10 @@ JavaScript calls.
   The runner calls `forg_abort`, which resets the thunks that were being evaluated (the tracking pages use for
   `unwind`) and fails the node that was running, and the loop goes on. Only a failed `main` ends the program.
   `tests/servers/http.forg` checks this with `/crash`.
+- **In pages:** The page glue has the same host code, so `import js` works in a page built by forgc too (the F#
+  compiler has no JavaScript imports in pages). Modules are loaded with `import()` relative to the glue, and
+  `"globalThis"` is the page's global object. `tests/pages/jsimport.forg` uses a pure call in a view, a timer callback
+  and a promise with an `Eff` callback, with and without JSPI.
 - **Tests:** `ForgcServers` runs `tests/node/jsimport.forg` against its golden file and `tests/servers/http.forg`
   on ASP.NET Core and on Node, all built by forgc. `ForgcErrors` runs the JavaScript import errors.
 

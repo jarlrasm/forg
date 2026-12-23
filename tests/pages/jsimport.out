@@ -1,0 +1,6 @@
+a%20b%2Fc
+the timer got x
+hei!
+<body><div id="root"><button>clicked%200%20times</button></div></body> (2 new nodes)
+> click button
+<body><div id="root"><button>clicked%201%20times</button></div></body> (0 new nodes)
