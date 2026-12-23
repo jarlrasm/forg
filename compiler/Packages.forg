@@ -20,6 +20,7 @@ Packages = module where [
     kind::Kind,
     targets::List<String>,
     main::Maybe<String>,
+    mains::List<Util.Pair<String, String>>,
     modules::List<String>,
     grammar::Maybe<String>,
     deps::List<String>,
@@ -34,11 +35,11 @@ Packages = module where [
   Failed = type problems::List<Diagnostic>, failedSources::Map<String, String>;
 
   private vocabulary = Parse.parseDecls "<project>"
-    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser;\nDependency = type | Path String | Git String String | ForgLib;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\nforgLib = ForgLib;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
+    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser;\nMain = type | On Target String;\non target::Target file::String = On target file;\nDependency = type | Path String | Git String String | ForgLib;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\nforgLib = ForgLib;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
 
   private known = [
     Util.pair "name" "String", Util.pair "version" "String", Util.pair "kind" "Kind", Util.pair "targets" "List<Target>",
-    Util.pair "main" "String", Util.pair "modules" "List<String>", Util.pair "grammar" "String",
+    Util.pair "main" "String", Util.pair "mains" "List<Main>", Util.pair "modules" "List<String>", Util.pair "grammar" "String",
     Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>"
   ];
 
@@ -170,11 +171,11 @@ Packages = module where [
         let start = PartialEval.startState (Core.lower checked) in
         let values = List.foldl (d acc -> match d [ Ast.DValue v -> Map.insert v.valueName.text v.body acc; _ -> acc ]) Map.empty m.decls in
         let blank = ({
-          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, deps = [], forgLib = forgLib,
+          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, mains = [], modules = [], grammar = Nothing, deps = [], forgLib = forgLib,
           folder = folder, file = file, text = text, values = values } :: Settings) in
         match List.foldl (n acc -> setting start n acc) (Ok blank) (List.filter (n -> Map.member n values) settingNames) [
           Err d -> Err [d];
-          Ok s -> match complete s [ [] -> Ok s; ds -> Err ds ]
+          Ok s -> let full = withMainTargets s in match complete full [ [] -> Ok full; ds -> Err ds ]
         ]
     ];
 
@@ -195,6 +196,7 @@ Packages = module where [
     match name [
       "name" -> Eval.str v |> Eval.map (t -> Ok { s | projectName = t });
       "main" -> Eval.str v |> Eval.map (t -> Ok { s | main = Just t });
+      "mains" -> each v |> Eval.andThen (Eval.mapE mainEntry) |> Eval.map (ms -> Ok { s | mains = ms });
       "grammar" -> Eval.str v |> Eval.map (t -> Ok { s | grammar = Just t });
       "modules" -> Eval.strings v |> Eval.map (ts -> Ok { s | modules = ts });
       "targets" -> each v |> Eval.map (vs -> Ok { s | targets = Util.distinct (List.map (x -> targetNamed (tagOf x)) vs) });
@@ -209,6 +211,36 @@ Packages = module where [
       "native" -> Eval.ret (Err (notYet s name "a package from NuGet or npm"));
       _ -> Eval.str v |> Eval.map (_ -> Ok s)
     ];
+
+  private mainEntry v::Value =
+    match v [
+      Eval.VData 0 _ [target, file] _ -> Eval.whnf target |> Eval.andThen (t -> Eval.str file |> Eval.map (f -> Util.pair (targetNamed (tagOf t)) f));
+      _ -> Eval.ret (Util.pair "" "")
+    ];
+
+  private withMainTargets s::Settings =
+    if Map.member "mains" s.values && Map.member "targets" s.values == False then { s | targets = Util.distinct (List.map (m::Util.Pair<String, String> -> m.first) s.mains) }
+    else s;
+
+  mainOf s::Settings target::String =
+    match Util.find (m::Util.Pair<String, String> -> m.first == target) s.mains [
+      Just m -> Just m.second;
+      Nothing -> s.main
+    ];
+
+  private targetTag target::String = if target == "dotnet" then "DotNet" else if target == "wasi" then "Wasi" else "Browser";
+
+  private mainProblems s::Settings =
+    let targetsOfMains = List.map (m::Util.Pair<String, String> -> m.first) s.mains in
+    let at = spanOf s "mains" in
+    (if Map.member "main" s.values then [Diagnostics.error "TWO KINDS OF MAIN" at "This project has both {code "main"} and {code "mains"}:" []
+      (Just "Use {code "main"} for one program on all targets, or {code "mains"} for one program per target.")] else [])
+      ++ List.map (t -> Diagnostics.error "NO MAIN FOR TARGET" at "There is no program for {t} in {code "mains"}:" []
+        (Just "Add {code ("on " ++ targetTag t ++ " \"src/Main.forg\"")} to {code "mains"}, or remove {code (targetTag t)} from {code "targets"}.")) (List.filter (t -> Util.contains t targetsOfMains == False) s.targets)
+      ++ List.map (t -> Diagnostics.error "MAIN NOT USED" at "There is a program for {t} in {code "mains"}, but {t} is not in {code "targets"}:" []
+        (Just "Add {code (targetTag t)} to {code "targets"}, or remove its program from {code "mains"}.")) (Util.distinct (List.filter (t -> Util.contains t s.targets == False) targetsOfMains))
+      ++ List.map (t -> Diagnostics.error "TWO MAINS FOR TARGET" at "There are two programs for {t} in {code "mains"}:" []
+        (Just "A target has one program. Keep one of them.")) (Util.distinct (List.filter (t -> List.length (List.filter (x -> x == t) targetsOfMains) > 1) targetsOfMains));
 
   private each v::Value = Eval.toList v |> Eval.andThen (Eval.mapE Eval.whnf);
 
@@ -233,10 +265,11 @@ Packages = module where [
     missing "name" "Add it, for example {code "name = \"me/my-project\";"}."
       ++ (if s.targets == [] then [Diagnostics.error "NO TARGETS" (spanOf s "targets") "This project has no targets:" [] (Just "The targets are {code "DotNet"}, {code "Wasi"} and {code "Browser"}.")] else [])
       ++ (match s.kind [
-        App -> missing "main" "An app needs the file that has {code "main"}, for example {code "main = \"src/Main.forg\";"}."
+        App -> (if has "mains" then mainProblems s else missing "main" "An app needs the file that has {code "main"}, for example {code "main = \"src/Main.forg\";"}.")
           ++ (if has "modules" then [onlyFor s "modules" "a library"] else []);
         Library -> missing "modules" "A library needs the names of the modules that others can import, for example {code "modules = [\"Shapes\"];"}."
           ++ (if has "main" then [onlyFor s "main" "an app"] else [])
+          ++ (if has "mains" then [onlyFor s "mains" "an app"] else [])
       ]);
 
   private onlyFor s::Settings name::String kind::String =

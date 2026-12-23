@@ -1,0 +1,9 @@
+Page = module where [
+  import Api;
+
+  view n::Int = Html.p [] [Html.text (Api.greeting "page {n}")];
+
+  app msgs::List<Int> = Dom.render (List.scan (m n -> n + m) 0 msgs |> List.map view);
+
+  main world::World = Dom.app "#root" app world
+]
