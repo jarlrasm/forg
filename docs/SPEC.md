@@ -1917,7 +1917,9 @@ Still different from §9.7 and §9.2:
   - **Exports** are core functions `export:<name>` of the program, lifted in the component and exported through a
     nested component that gives the types their names, as the F# compiler does. A module without `main` has no
     `wasi:cli/run`. Exports call an init function first, which `_start` calls too.
-  - **Not yet in `forgc`:** the static .NET class for an exported module.
+  - **The static .NET class:** `forgc build` on `dotnet` writes `Forg.Exports.<Module>` as its own type in the
+    assembly (`compiler/CilCodegen.forg`), with the same methods, parameter names and conversions as the F#
+    compiler. A module without `main` gets no entry point and is marked as a DLL.
 
 ### Preparing for self-hosting: multi-file programs
 - **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.

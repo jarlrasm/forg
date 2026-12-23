@@ -5,6 +5,7 @@ CilCodegen = module where [
   import Binary;
   import Cil exposing [ Instr ];
   import Pe exposing [ Column; Cell ];
+  import Wit exposing [ WType ];
 
   Location = type | Arg | Param Int | EnvSlot Int | ThunkSlot Int Int | Local Int;
 
@@ -53,7 +54,9 @@ CilCodegen = module where [
     front::List<Job>,
     back::List<Job>,
     owner::String,
-    countsSteps::Bool;
+    countsSteps::Bool,
+    exports::List<Wit.Exported>,
+    exportFirst::Int;
 
   Out<x> = type | Out x Cg;
 
@@ -135,7 +138,8 @@ CilCodegen = module where [
     TypeRefRow "Effects" 3 "Forg.Runtime" "Effects",
     TypeRefRow "Builtins" 3 "Forg.Runtime" "Builtins",
     TypeRefRow "ForgRuntimeException" 3 "Forg.Runtime" "ForgRuntimeException",
-    TypeRefRow "Budget" 3 "Forg.Runtime" "Budget"
+    TypeRefRow "Budget" 3 "Forg.Runtime" "Budget",
+    TypeRefRow "Exports" 3 "Forg.Runtime" "Exports"
   ];
 
   private rowIn key::String keys::List<String> = rowFrom key keys 1;
@@ -165,6 +169,8 @@ CilCodegen = module where [
   private typeSpecs = [func2, func3];
 
   private func2Spec = Pe.token Pe.typeSpec 1;
+
+  private bigInteger = List.cons 17 (encodedType "BigInteger");
 
   Parent = type | OnType String | OnSpec Int;
 
@@ -287,7 +293,12 @@ CilCodegen = module where [
     MemberRow "Concat" (OnType "Prims") "Concat" (staticSig [object] [objects]),
     MemberRow "ShowInterpolated" (OnType "Prims") "ShowInterpolated" (staticSig [object] [[object]]),
     MemberRow "Error.new" (OnType "ForgRuntimeException") ".ctor" (instanceSig [1] [[stringType]]),
-    MemberRow "Budget.Step" (OnType "Budget") "Step" (staticSig [1] [])
+    MemberRow "Budget.Step" (OnType "Budget") "Step" (staticSig [1] []),
+    MemberRow "Exports.Int" (OnType "Exports") "Int" (staticSig [object] [bigInteger]),
+    MemberRow "Exports.Big" (OnType "Exports") "Big" (staticSig bigInteger [[object]]),
+    MemberRow "Exports.Value" (OnType "Exports") "Value" (staticSig [object] [[object]]),
+    MemberRow "Exports.Run" (OnType "Exports") "Run" (staticSig [1] [[object]]),
+    MemberRow "Exports.RunFor" (OnType "Exports") "RunFor" (staticSig [object] [[object]])
   ];
 
   private memberKeys = List.map (r -> match r [ MemberRow k _ _ _ -> k ]) memberRefs;
@@ -1276,13 +1287,75 @@ CilCodegen = module where [
       |> andThen (s::Cg ->
         startMethod Map.empty
           |> next
-            (emitAll [
-              Cil.ldsfld (fieldToken (Util.withDefault 0 (Map.get "main" s.globalFields))),
-              Cil.ldarg0,
-              call "RunMain" (-1),
-              Cil.Ret
+            (match Map.get "main" s.globalFields [
+              Just field -> emitAll [Cil.ldsfld (fieldToken field), Cil.ldarg0, call "RunMain" (-1), Cil.Ret];
+              Nothing -> emitAll [Cil.LdcI4 0, Cil.Ret]
             ])
           |> next (endMethod mainRow "Main" 150 (staticSig [int32] [strings])));
+
+  private hasMain s::Cg = Map.member "main" s.globalFields;
+
+  private exportMethods =
+    get
+      |> andThen (s::Cg ->
+        match s.exports [
+          [] -> ret True;
+          exports -> modify (x::Cg -> { x | exportFirst = x.methodCount + 1 }) |> next (each exportMethod exports)
+        ]);
+
+  private exportMethod e::Wit.Exported =
+    newMethod
+      |> andThen (row ->
+        get
+          |> andThen (s::Cg ->
+            startMethod Map.empty
+              |> next (emit (Cil.ldsfld (globalField s e.exportedName)))
+              |> next (each passArgument (Util.indexed e.exportedFunc.funcParams))
+              |> next (emitAll (exportResult e))
+              |> next (emit Cil.Ret)
+              |> next
+                (endMethod
+                  row
+                  (Wit.capital e.exportedName)
+                  150
+                  (staticSig
+                    (match e.exportedFunc.funcResult [ Just r -> clrType r; Nothing -> [1] ])
+                    (List.map (p::Util.Pair<String, WType> -> clrType p.second) e.exportedFunc.funcParams)))));
+
+  private passArgument ip::Util.Pair<Int, Util.Pair<String, WType>> =
+    emitAll (List.cons (Cil.Ldarg ip.first) (toForg ip.second.second ++ [call "Fn.Call" (-1)]));
+
+  private exportResult e::Wit.Exported =
+    match e.exportedFunc.funcResult [
+      Nothing -> if e.isEffect then [call "Exports.Run" (-1)] else [Cil.pop];
+      Just r -> List.cons (call (if e.isEffect then "Exports.RunFor" else "Exports.Value") 0) (fromForg r)
+    ];
+
+  private clrType t::WType =
+    match t [
+      Wit.WS64 -> bigInteger;
+      Wit.WF64 -> [13];
+      Wit.WBool -> [boolean];
+      Wit.WString -> [stringType];
+      _ -> [object]
+    ];
+
+  private toForg t::WType =
+    match t [
+      Wit.WS64 -> [call "Exports.Int" 0];
+      Wit.WF64 -> [Cil.box (typeToken "Double")];
+      Wit.WBool -> [Cil.box (typeToken "Boolean")];
+      _ -> []
+    ];
+
+  private fromForg t::WType =
+    match t [
+      Wit.WS64 -> [call "Exports.Big" 0];
+      Wit.WF64 -> [Cil.unboxAny (typeToken "Double")];
+      Wit.WBool -> [Cil.unboxAny (typeToken "Boolean")];
+      Wit.WString -> [Cil.castclass (typeToken "String")];
+      _ -> []
+    ];
 
   private program p::Core.Program =
     each
@@ -1292,7 +1365,7 @@ CilCodegen = module where [
       p.globals
       |> next (each registerDirect p.globals)
       |> next (mapGlobals p.globals [])
-      |> andThen (globals -> drain |> next (typeInitializer globals) |> next mainMethod);
+      |> andThen (globals -> drain |> next (typeInitializer globals) |> next mainMethod |> next exportMethods);
 
   private registerDirect g::Core.Global =
     match (lambdas g.globalExpr).first [
@@ -1361,10 +1434,14 @@ CilCodegen = module where [
       front = [],
       back = [],
       owner = "",
-      countsSteps = False
+      countsSteps = False,
+      exports = [],
+      exportFirst = 0
     } :: Cg);
 
   compile p::Core.Program = compileFrom start0 p;
+
+  compileExporting exports::List<Wit.Exported> p::Core.Program = compileFrom { start0 | exports = exports } p;
 
   compileCounted p::Core.Program = compileFrom { start0 | countsSteps = True } p;
 
@@ -1380,7 +1457,34 @@ CilCodegen = module where [
 
   private perType = 50000;
 
-  private extraTypes s::Cg = Util.floorDiv (Util.max s.methodCount s.fieldCount - 1) perType;
+  private extraTypes s::Cg = Util.floorDiv (Util.max (programMethodEnd s - 2) s.fieldCount - 1) perType;
+
+  private programMethodEnd s::Cg = if s.exportFirst == 0 then s.methodCount + 1 else s.exportFirst;
+
+  private exportType name::String s::Cg =
+    if s.exportFirst == 0 then []
+    else [
+      [
+        Pe.Num 385,
+        Pe.Text name,
+        Pe.Text "Forg.Exports",
+        Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")),
+        Pe.Num (s.fieldCount + 1),
+        Pe.Num s.exportFirst
+      ]
+    ];
+
+  private paramStarts s::Cg =
+    let counts = List.map (e::Wit.Exported -> List.length e.exportedFunc.funcParams) s.exports in
+    List.reverse
+      (List.foldl
+        (n::Int acc::Util.Pair<Int, List<Int>> -> Util.pair (acc.first + n) (List.cons acc.first acc.second))
+        (Util.pair 1 [])
+        counts).second;
+
+  private paramListOf s::Cg row::Int =
+    if s.exportFirst == 0 || row < s.exportFirst then 1
+    else Util.withDefault 1 (List.head (Util.drop (row - s.exportFirst) (paramStarts s)));
 
   private mvid name::String = List.take 16 (Binary.utf8 name ++ List.repeat 16 0);
 
@@ -1428,9 +1532,10 @@ CilCodegen = module where [
                   Pe.Text "",
                   Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")),
                   Pe.Num (Util.min (1 + perType * i) (s.fieldCount + 1)),
-                  Pe.Num (Util.min (1 + perType * i) (s.methodCount + 1))
+                  Pe.Num (Util.min (1 + perType * i) (programMethodEnd s))
                 ])
-              (List.range 1 (extraTypes s))),
+              (List.range 1 (extraTypes s))
+            ++ exportType name s),
         table
           Pe.field
           [Pe.U16, Pe.StrIdx, Pe.BlobIdx]
@@ -1448,10 +1553,19 @@ CilCodegen = module where [
                 Pe.Num ip.second.methodFlags,
                 Pe.Text ip.second.methodName,
                 Pe.Blob ip.second.methodSig,
-                Pe.Num 1
+                Pe.Num (paramListOf s (ip.first + 1))
               ])
             (Util.indexed methods)),
-        table Pe.param [] [],
+        table
+          Pe.param
+          [Pe.U16, Pe.U16, Pe.StrIdx]
+          (Util.concatMap
+            (e::Wit.Exported ->
+              List.map
+                (ip::Util.Pair<Int, Util.Pair<String, WType>> ->
+                  [Pe.Num 0, Pe.Num (ip.first + 1), Pe.Text (Wit.camel ip.second.first)])
+                (Util.indexed e.exportedFunc.funcParams))
+            s.exports),
         table
           Pe.memberRef
           [Pe.CodedIdx Pe.memberRefParent, Pe.StrIdx, Pe.BlobIdx]
@@ -1480,7 +1594,7 @@ CilCodegen = module where [
       ],
       userStrings = userStrings ++ List.repeat (Binary.padding (List.length userStrings) 4) 0,
       bodies = List.map (m::MethodDef -> m.methodBody) methods,
-      entryPoint = methodToken mainRow
+      entryPoint = if hasMain s then methodToken mainRow else 0
     } :: Pe.Image);
 
   private parentCode parent::Parent =

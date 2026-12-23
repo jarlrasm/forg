@@ -1599,7 +1599,7 @@ Forgc = module where [
     ];
 
   private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
-    let exportsSomething = Util.contains "--component" o.flags && (usageOf loaded).usageExports != [] in
+    let exportsSomething = exportedNames o loaded != [] in
     if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False && exportsSomething == False then
       report o loaded.sources [
         Diagnostics.error
@@ -1616,11 +1616,13 @@ Forgc = module where [
     if o.target == "wasi" then emitWasm o loaded live
     else if o.target == "browser" then emitPage o loaded live
     else if o.target == "llvm" then emitLlvm o loaded live
-    else emitDotnet o live frameworks;
+    else emitDotnet o live (exportsFor o loaded) frameworks;
 
   private exportedNames o::Options loaded::Modules.Loaded =
-    if Util.contains "--component" o.flags then List.map (e::Wit.Exported -> e.exportedName) (usageOf loaded).usageExports
-    else [];
+    List.map (e::Wit.Exported -> e.exportedName) (exportsFor o loaded);
+
+  private exportsFor o::Options loaded::Modules.Loaded =
+    if Util.contains "--component" o.flags || o.target == "dotnet" then (usageOf loaded).usageExports else [];
 
   private built o::Options file::String = if o.command == "run" then w -> w else Console.print "Built {file}";
 
@@ -1645,13 +1647,13 @@ Forgc = module where [
         Process.exit
     else Host.run "dotnet" ([base ++ ".dll"] ++ o.moreFiles) Process.exit;
 
-  private emitDotnet o::Options program::Core.Program frameworks::List<String> =
+  private emitDotnet o::Options program::Core.Program exports::List<Wit.Exported> frameworks::List<String> =
     File.readBytes o.runtime (r ->
       match r [
         Ok runtime ->
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
           File.createFolder o.outDir
-            wait File.writeBytes dll (CilCodegen.compile program)
+            wait File.writeBytes dll (CilCodegen.compileExporting exports program)
             wait File.writeText
               (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json")
               (CilCodegen.runtimeConfig frameworks)

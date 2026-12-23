@@ -3800,6 +3800,25 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         Assert.Equal(box 5.0, call "Measure" [| 2.5 |])
         Assert.Equal("Ok 42", Forg.Runtime.Prims.Show(call "Parse" [| "42" |]))
 
+    [<Fact>]
+    member _.``forgc makes an exported module a static class for .NET code``() =
+        // arrange
+        let out = workDir "forgc-wit-dotnet"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "-o"; out; "--runtime"; runtimeDll ]).Value
+        Assert.True((code = 0), err)
+
+        // act
+        let geometry = Reflection.Assembly.LoadFrom(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
+        let describe = geometry.GetMethod "Describe"
+        let call name (args: obj[]) = geometry.GetMethod(name: string).Invoke(null, args)
+
+        // assert
+        Assert.Equal<string[]>([| "name"; "count" |], describe.GetParameters() |> Array.map (fun p -> p.Name))
+        Assert.Equal(typeof<Numerics.BigInteger>, (describe.GetParameters()).[1].ParameterType)
+        Assert.Equal(box "a square has 4 sides", call "Describe" [| "a square"; Numerics.BigInteger 4 |])
+        Assert.Equal(box 5.0, call "Measure" [| 2.5 |])
+        Assert.Equal("Ok 42", Forg.Runtime.Prims.Show(call "Parse" [| "42" |]))
+
     static member Errors =
         Directory.GetFiles(Path.Combine("tests", "wit", "errors"), "*.forg")
         |> Array.sort
