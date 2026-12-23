@@ -31,6 +31,7 @@ Http = module where [
     pure IHeaderDictionary.Keys;
     pure IHeaderDictionary.get_Item;
     pure HttpResponse.Headers;
+    pure HttpResponse.Body;
     HttpResponse.set_StatusCode;
     HttpResponse.set_ContentLength;
     HeaderDictionaryExtensions.Append;
@@ -47,7 +48,11 @@ Http = module where [
   ];
   import dotnet "System.IO" where [
     StreamReader.new :: Stream -> StreamReader;
-    StreamReader.ReadToEndAsync :: StreamReader -> String
+    StreamReader.ReadToEndAsync :: StreamReader -> String;
+    MemoryStream.new :: MemoryStream;
+    Stream.CopyToAsync :: Stream -> MemoryStream -> World;
+    MemoryStream.ToArray :: MemoryStream -> List<Int>;
+    Stream.WriteAsync :: Stream -> List<Int> -> Int -> Int -> World
   ];
   import dotnet "System.Security.Cryptography" where [
     RandomNumberGenerator.GetHexString :: Int -> Bool -> String
@@ -92,7 +97,8 @@ Http = module where [
       path = splitPath (PathString.ToUriComponent (HttpRequest.Path req)),
       query = List.map (k -> entry k (StringValues.ToString (IQueryCollection.get_Item (HttpRequest.Query req) k))) (IQueryCollection.Keys (HttpRequest.Query req)),
       headers = List.map (k -> entry k (StringValues.ToString (IHeaderDictionary.get_Item (HttpRequest.Headers req) k))) (IHeaderDictionary.Keys (HttpRequest.Headers req)),
-      readBody = k -> readBody req k
+      readBody = k -> readBody req k,
+      readBodyBytes = k -> readBodyBytes req k
     } :: Request);
 
   private readBody req k world::World =
@@ -106,17 +112,42 @@ Http = module where [
           ])
       ]) world;
 
+  private readBodyBytes req k world::World =
+    MemoryStream.new (r ->
+      match r [
+        Err e -> k (Err (ReadError e));
+        Ok buffer -> Stream.CopyToAsync (HttpRequest.Body req) buffer
+          wait MemoryStream.ToArray buffer (a ->
+            match a [
+              Ok xs -> k (Ok (Bytes.fromList xs));
+              Err e -> k (Err (ReadError e))
+            ])
+      ]) world;
+
   private writeResponse ctx resp::Response world::World =
     let response = HttpContext.Response ctx in
-    let body = match resp.body [ Empty -> ""; Text s -> s ] in
-    let length = Encoding.GetByteCount Encoding.UTF8 body in
+    let length = bodyLength resp.body in
     if length < 0 then world
     else
       HttpResponse.set_StatusCode response resp.status world
         wait writeHeaders (HttpResponse.Headers response) resp.headers
         wait HttpResponse.set_ContentLength response length
-        wait HttpResponseWritingExtensions.WriteAsync response body CancellationToken.None
+        wait writeBody response resp.body
         wait HttpResponse.CompleteAsync response;
+
+  private bodyLength body::Body =
+    match body [
+      Empty -> 0;
+      Text s -> Encoding.GetByteCount Encoding.UTF8 s;
+      Bytes data -> Bytes.length data
+    ];
+
+  private writeBody response body::Body world::World =
+    match body [
+      Empty -> world;
+      Text s -> HttpResponseWritingExtensions.WriteAsync response s CancellationToken.None world;
+      Bytes data -> Stream.WriteAsync (HttpResponse.Body response) (Bytes.toList data) 0 (Bytes.length data) world
+    ];
 
   private writeHeaders target hs::List<Header> world::World =
     match hs [

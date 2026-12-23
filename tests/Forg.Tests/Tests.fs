@@ -568,6 +568,12 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             r.Content <- new System.Net.Http.StringContent(String.replicate 2000 "x")
             send r
 
+        let reversed =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/reverse")
+            r.Content <- new System.Net.Http.ByteArrayContent([| 0uy; 1uy; 128uy; 255uy; 0xC3uy |])
+            let response = client.Send r
+            int response.StatusCode, response.Content.ReadAsByteArrayAsync().Result, response.Content.Headers.ContentType.MediaType
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
@@ -625,6 +631,7 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Matches("^session=[0-9a-f]{32}; Path=/; HttpOnly; SameSite=Lax$", Seq.exactlyOne (firstSession.Headers.GetValues "Set-Cookie"))
         Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
         Assert.Equal((413, "The body is larger than 1000 bytes."), (status tooLarge, body tooLarge))
+        Assert.Equal((200, [| 0xC3uy; 255uy; 128uy; 1uy; 0uy |], "application/octet-stream"), reversed)
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)

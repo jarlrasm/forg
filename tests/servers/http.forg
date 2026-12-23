@@ -13,6 +13,11 @@ HttpServer = module where [
       ["POST", "echo"] -> Http.readText req (r ->
         try respond (Http.text 200 "echo: {r?}")
         catch (e -> respond (Http.problem e)));
+      ["POST", "reverse"] -> Http.readBytes req (r ->
+        match r [
+          Ok data -> respond (Http.bytes 200 (Bytes.fromList (List.reverse (Bytes.toList data))));
+          Err e -> respond (Http.problem e)
+        ]);
       ["POST", "double"] -> HttpJson.read req (r::Result<List<Int>, Http.HttpError> ->
         match r [
           Ok xs -> respond (HttpJson.ok 200 (List.map (n::Int -> n * 2) xs));
@@ -44,6 +49,12 @@ HttpServer = module where [
       == [Http.Text "user a/b", Http.Text "user a/b", Http.Text "user a+b c", Http.Text "q=a b,r=+,s=x/y"];
 
   test "a session is kept" = (Http.simulate [] withVisits (Http.get "/session")).body == Http.Text "session 1, id of 4";
+
+  test "bytes are reversed" =
+    match (Http.simulate [] withVisits (Http.postBytes "/reverse" (Bytes.fromList [0, 255, 7]))).body [
+      Http.Bytes data -> Bytes.toList data == [7, 255, 0];
+      _ -> False
+    ];
 
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 

@@ -11,10 +11,13 @@ Http = module where [
     ServerResponse.set_statusCode :: ServerResponse -> Int -> World;
     ServerResponse.appendHeader :: ServerResponse -> String -> String -> World;
     ServerResponse.end :: ServerResponse -> String -> World;
+    ServerResponse.write :: ServerResponse -> Buffer -> World;
     ServerResponse.on :: ServerResponse -> String -> (World -> World) -> World
   ];
   import js "globalThis" as NodeGlobal where [
     pure NodeGlobal.get_process :: NodeProcess;
+    pure NodeGlobal.get_Array :: ArrayClass;
+    pure ArrayClass.from :: ArrayClass -> Buffer -> List<Int>;
     NodeProcess.once :: NodeProcess -> String -> (String -> World -> World) -> World
   ];
   import js "node:events" as NodeEvents where [
@@ -26,7 +29,12 @@ Http = module where [
     pure Buffer.toString :: Buffer -> String -> String
   ];
   import js "node:stream/consumers" as NodeConsumers where [
-    NodeConsumers.text :: IncomingMessage -> String
+    NodeConsumers.text :: IncomingMessage -> String;
+    NodeConsumers.buffer :: IncomingMessage -> Buffer
+  ];
+  import js "node:buffer" as NodeBuffer where [
+    pure NodeBuffer.get_Buffer :: BufferClass;
+    pure BufferClass.from :: BufferClass -> List<Int> -> Buffer
   ];
 
   serveWith cfg::Config handler::Handler world::World =
@@ -74,7 +82,8 @@ Http = module where [
       path = splitPath (String.replace "%25" "%" pathPart),
       query = parseQuery queryPart,
       headers = headerPairs (IncomingMessage.get_rawHeaders req),
-      readBody = k -> readBody req k
+      readBody = k -> readBody req k,
+      readBodyBytes = k -> readBodyBytes req k
     } :: Request);
 
   private headerPairs raw::List<String> =
@@ -90,11 +99,27 @@ Http = module where [
         Err e -> k (Err (ReadError e))
       ]) world;
 
+  private readBodyBytes req k world::World =
+    NodeConsumers.buffer req (r ->
+      match r [
+        Ok b -> k (Ok (Bytes.fromList (ArrayClass.from NodeGlobal.get_Array b)));
+        Err e -> k (Err (ReadError e))
+      ]) world;
+
   private writeResponse res resp::Response world::World =
-    let body = match resp.body [ Empty -> ""; Text s -> s ] in
     ServerResponse.set_statusCode res resp.status world
       wait writeHeaders res resp.headers
-      wait ServerResponse.end res body;
+      wait writeBody res resp.body;
+
+  private writeBody res body::Body world::World =
+    match body [
+      Empty -> ServerResponse.end res "" world;
+      Text s -> ServerResponse.end res s world;
+      Bytes data ->
+        ServerResponse.appendHeader res "Content-Length" (String.fromInt (Bytes.length data)) world
+          wait ServerResponse.write res (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data))
+          wait ServerResponse.end res ""
+    ];
 
   private writeHeaders res hs::List<Header> world::World =
     match hs [

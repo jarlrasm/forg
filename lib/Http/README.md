@@ -52,8 +52,8 @@ Routing is pattern matching on `List.cons req.method req.path`. There is no rout
 ```
 Header     = type name::String, value::String;
 Request    = type method::String, path::List<String>, query::List<Header>, headers::List<Header>,
-                  readBody::((Result<String, HttpError> -> World -> World) -> World -> World);
-Body       = type | Empty | Text String;
+                  readBody::(…), readBodyBytes::(…);
+Body       = type | Empty | Text String | Bytes Bytes;
 Response   = type status::Int, headers::List<Header>, body::Body;
 Handler    = Request -> (Response -> World -> World) -> World -> World;   # an Eff<Response>
 Middleware = Handler -> Handler;
@@ -65,8 +65,10 @@ serveWith       :: Config -> Handler -> World -> World;
 defaults        :: Config;
 
 readText        :: Request -> (Result<String, HttpError> -> World -> World) -> World -> World;
+readBytes       :: Request -> (Result<Bytes, HttpError> -> World -> World) -> World -> World;
 
 text            :: Int -> String -> Response;
+bytes           :: Int -> Bytes -> Response;             # application/octet-stream
 withContentType :: String -> Response -> Response;
 withHeader      :: String -> String -> Response -> Response;
 notFound        :: Response;
@@ -76,6 +78,7 @@ pureHandler     :: (Request -> Response) -> Handler;
 simulate        :: List<String> -> Handler -> Request -> Response;
 get             :: String -> Request;                    # "/users/42?x=1"
 post            :: String -> String -> Request;          # path, body
+postBytes       :: String -> Bytes -> Request;
 ```
 
 - `path` is split on `/` and URL-decoded: `/users/42` → `["users", "42"]`.
@@ -198,7 +201,7 @@ compile-time tests with `Http.simulate`:
 | `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403 |
 | `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
 | `Http.Route` | `Route.routes [Route.get "/users/:id" h, Route.delete "/users/:id" h2, Route.get "/files/*rest" h3]` is an optional router. `h` gets the captured parameters (`Route.param "id" params`) before the request. A path that matches with another method gives 405 with `Allow`, `HEAD` runs the `GET` route without a body, `OPTIONS` gives 204 with `Allow`, and an unknown path gives 404. Pattern matching on `List.cons req.method req.path` stays the main way to route |
-| `Http.Form` | `Form.read req k` gives the fields of an `application/x-www-form-urlencoded` body as `Result<List<Header>, HttpError>`, with `Form.field name` and `Form.values name`. `Form.readMultipart req k` gives the parts of a `multipart/form-data` body (`Part` has `name`, `filename`, `contentType` and `content`), and `Form.fieldsOf` the parts that are not files. `Form.encode` writes a form. Another content type gives `InvalidBody`. Until binary bodies arrive, multipart parts are read as UTF-8 text |
+| `Http.Form` | `Form.read req k` gives the fields of an `application/x-www-form-urlencoded` body as `Result<List<Header>, HttpError>`, with `Form.field name` and `Form.values name`. `Form.readMultipart req k` gives the parts of a `multipart/form-data` body (`Part` has `name`, `filename`, `contentType` and `content`), and `Form.fieldsOf` the parts that are not files. `Form.encode` writes a form. Another content type gives `InvalidBody`. Multipart parts are read as UTF-8 text, so binary uploads are read with `Http.readBytes` |
 | `Http.Sessions` | `Sessions.start Http.randomToken empty maxAge (store -> …)` makes a session store in a `Ref`. `Sessions.use store (session -> handler)` finds the session from the `session` cookie or makes a new one with `empty` as its value, and passes it on as a typed argument (`Session<a>` has `id`, `value` and `isNew`). `Sessions.save store session value` stores it, and only then does a new session get its cookie (`HttpOnly; SameSite=Lax`). `Sessions.end` removes it and clears the cookie. A session that is not used for `maxAge` ms (0 for never) is removed within `2 * maxAge`. The sweep runs until the program stops, so a program that should end after `serve` ends with `Process.exit` |
 
 ```
@@ -217,8 +220,11 @@ for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a 
 `Http.encodeComponent` percent-encodes a string as UTF-8. `Http.randomToken` gives 32 random hex digits from the
 host's cryptographic random generator (`RandomNumberGenerator` on .NET, `crypto.randomBytes` on Node).
 
-**Still open:** TLS, HTTP/2, compression, OIDC, static files, streaming, binary
-bodies and WebSockets.
+**Binary bodies:** `Http.readBytes` reads the body as `Bytes`, and `Http.bytes status data` answers with a `Bytes`
+body. Both count against `maxBodyBytes`. At the host boundary a `byte[]` (.NET) or `Buffer` (Node) is copied through
+a `List<Int>`, because `Bytes` is not mapped to them yet, so large bodies are slower than they need to be.
+
+**Still open:** TLS, HTTP/2, compression, OIDC, static files, streaming and WebSockets.
 
 ## Roadmap to production
 

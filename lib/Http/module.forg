@@ -1,7 +1,7 @@
 Http = module where [
   Header = type name::String, value::String;
 
-  Body = type | Empty | Text String;
+  Body = type | Empty | Text String | Bytes Bytes;
 
   HttpError = type | ReadError String | InvalidBody String | TooLarge Int;
 
@@ -10,7 +10,8 @@ Http = module where [
     path::List<String>,
     query::List<Header>,
     headers::List<Header>,
-    readBody::((Result<String, HttpError> -> World -> World) -> World -> World);
+    readBody::((Result<String, HttpError> -> World -> World) -> World -> World),
+    readBodyBytes::((Result<Bytes, HttpError> -> World -> World) -> World -> World);
 
   Response = type status::Int, headers::List<Header>, body::Body;
 
@@ -25,6 +26,8 @@ Http = module where [
     serveWith :: Config -> Handler -> World -> World;
     defaults :: Config;
     readText :: Request -> (Result<String, HttpError> -> World -> World) -> World -> World;
+    readBytes :: Request -> (Result<Bytes, HttpError> -> World -> World) -> World -> World;
+    bytes :: Int -> Bytes -> Response;
     randomToken :: (String -> World -> World) -> World -> World;
     text :: Int -> String -> Response;
     withContentType :: String -> Response -> Response;
@@ -47,8 +50,13 @@ Http = module where [
 
   readText req::Request k world::World = req.readBody k world;
 
+  readBytes req::Request k world::World = req.readBodyBytes k world;
+
   text status::Int body::String =
     ({ status = status, headers = [entry "Content-Type" "text/plain; charset=utf-8"], body = Text body } :: Response);
+
+  bytes status::Int data::Bytes =
+    ({ status = status, headers = [entry "Content-Type" "application/octet-stream"], body = Bytes data } :: Response);
 
   withHeader name::String v::String resp::Response = { resp | headers = resp.headers ++ [entry name v] };
 
@@ -72,13 +80,16 @@ Http = module where [
   limited cfg::Config req::Request =
     if cfg.maxBodyBytes <= 0 then req
     else match (match header "Content-Length" req [ Just v -> String.toInt v; Nothing -> Nothing ]) [
-      Just n -> if n > cfg.maxBodyBytes then { req | readBody = k -> k (Err (TooLarge cfg.maxBodyBytes)) } else checkedBody cfg.maxBodyBytes req;
+      Just n -> if n > cfg.maxBodyBytes then { req | readBody = k -> k (Err (TooLarge cfg.maxBodyBytes)), readBodyBytes = k -> k (Err (TooLarge cfg.maxBodyBytes)) } else checkedBody cfg.maxBodyBytes req;
       Nothing -> checkedBody cfg.maxBodyBytes req
     ];
 
   private checkedBody max::Int req::Request =
     { req | readBody = k -> req.readBody (r -> match r [
       Ok text -> if utf8Length text > max then k (Err (TooLarge max)) else k (Ok text);
+      Err e -> k (Err e)
+    ]), readBodyBytes = k -> req.readBodyBytes (r -> match r [
+      Ok data -> if Bytes.length data > max then k (Err (TooLarge max)) else k (Ok data);
       Err e -> k (Err e)
     ]) };
 
@@ -93,9 +104,14 @@ Http = module where [
 
   utf8Text bytes::List<Int> = String.fromCodePoints (fromUtf8 bytes);
 
+  utf8Bytes text::String = List.foldl (c acc -> acc ++ toUtf8 c) [] (String.codePoints text);
+
   get target::String = request "GET" target "";
 
   post target::String body::String = request "POST" target body;
+
+  postBytes target::String data::Bytes =
+    { request "POST" target "" | readBody = k -> k (Ok (utf8Text (Bytes.toList data))), readBodyBytes = k -> k (Ok data) };
 
   request method::String target::String body::String =
     let question = String.indexOf "?" target in
@@ -106,7 +122,8 @@ Http = module where [
       path = simulatedPath pathPart,
       query = parseQuery queryPart,
       headers = [],
-      readBody = k -> k (Ok body)
+      readBody = k -> k (Ok body),
+      readBodyBytes = k -> k (Ok (Bytes.fromList (utf8Bytes body)))
     } :: Request);
 
   splitPath path::String = List.map decode (List.filter (s -> s != "") (String.split "/" path));
@@ -121,7 +138,7 @@ Http = module where [
         [n, ...vs] -> entry (decodeQuery n) (decodeQuery (String.join "=" vs))
       ]) (List.filter (s -> s != "") (String.split "&" query));
 
-  encodeComponent text::String = String.fromCodePoints (List.foldl (b acc -> acc ++ escapedByte b) [] (List.foldl (c acc -> acc ++ toUtf8 c) [] (String.codePoints text)));
+  encodeComponent text::String = String.fromCodePoints (List.foldl (b acc -> acc ++ escapedByte b) [] (utf8Bytes text));
 
   private escapedByte b::Int =
     if Char.isDigit b || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 then [b]
@@ -187,6 +204,18 @@ Http = module where [
   test "a too large Content-Length is refused before reading" =
     simulateValue [] (k -> readText (limited { defaults | maxBodyBytes = 3 } (post "/" "" |> withRequestHeader "Content-Length" "10")) k) == Just (Err (TooLarge 3));
 
+  test "a body is read as bytes" =
+    simulateValue [] (k -> readBytes (post "/" "\u{e6}") k) |> (r -> match r [ Just (Ok data) -> Bytes.toList data == [195, 166]; _ -> False ]);
+
+  test "posted bytes are read as text and as bytes" =
+    let req = postBytes "/" (Bytes.fromList [104, 105, 255]) in
+    simulateValue [] (k -> readText req k) == Just (Ok "hi\u{fffd}")
+      && (simulateValue [] (k -> readBytes req k) |> (r -> match r [ Just (Ok data) -> Bytes.length data == 3; _ -> False ]));
+
+  test "a bytes body over the limit is refused" =
+    simulateValue [] (k -> readBytes (limited { defaults | maxBodyBytes = 2 } (postBytes "/" (Bytes.fromList [1, 2, 3]))) k)
+      |> (r -> match r [ Just (Err (TooLarge 2)) -> True; _ -> False ]);
+
   test "paths are split and decoded" = (get "/users/%C3%A6%20b/x?q=1&r=a%2Fb").path == ["users", "\u{e6} b", "x"];
 
   test "plus is a space in queries but not in paths, like on ASP.NET" =
@@ -201,7 +230,7 @@ Http = module where [
   test "simulate gives the response" = (simulate [] (pureHandler (r::Request -> text 200 (String.join "," r.path))) (get "/a/b")).body == Text "a,b";
 
   test "content type is replaced" =
-    header "content-type" ({ method = "GET", path = [], query = [], headers = (withContentType "application/json" (text 200 "")).headers, readBody = k -> k (Ok "") } :: Request)
+    header "content-type" ({ method = "GET", path = [], query = [], headers = (withContentType "application/json" (text 200 "")).headers, readBody = k -> k (Ok ""), readBodyBytes = k -> k (Ok (Bytes.fromList [])) } :: Request)
       == Just "application/json";
 
   private sameName a::String b::String = String.toLower a == String.toLower b;
