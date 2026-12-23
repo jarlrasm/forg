@@ -94,30 +94,94 @@ Viewer = module where [
       ]
     ];
 
-  private timelineRow t0::Float span::Float s::Step =
-    Html.div [Html.class "row", style "display: flex; align-items: center; margin: 2px 0; font: 12px monospace"] [
-      Html.span [style "width: 18em"] [Html.text "#{s.stepId} {s.label}{depsText s.deps}"],
-      Html.div [style "flex: 1; position: relative; height: 14px; background: #f3f3f3"] [
-        Html.div [style "position: absolute; left: {percent (s.start - t0) span}%; width: {percent (s.end - s.start) span}%; min-width: 2px; height: 14px; background: #4a7fd4"] []
-      ],
-      Html.span [style "width: 7em; text-align: right"] [Html.text (milliseconds (s.end - s.start))]
+  Placed = type placedStep::Step, px::Int, py::Int, pwidth::Int;
+
+  private findPlaced placed::List<Placed> id::Int = List.head (List.filter (p::Placed -> p.placedStep.stepId == id) placed);
+
+  private box x::Int y::Int width::Int height::Int = "position: absolute; left: {x}px; top: {y}px; width: {width}px; height: {height}px";
+
+  private absolute a::Int b::Int = if a < b then b - a else a - b;
+
+  private smaller a::Int b::Int = if a < b then a else b;
+
+  private across x1::Int x2::Int y::Int =
+    Html.div [Html.class "edge", style (box (smaller x1 x2) y (absolute x1 x2) 1 ++ "; background: #999")] [];
+
+  private down x::Int y1::Int y2::Int =
+    Html.div [Html.class "edge", style (box x (smaller y1 y2) 1 (absolute y1 y2) ++ "; background: #999")] [];
+
+  private arrowAt x::Int y::Int =
+    Html.span [Html.class "arrow", style (box (x - 7) (y - 7) 8 14 ++ "; font: 10px sans-serif; color: #777; line-height: 14px")] [Html.text "▸"];
+
+  elbow x1::Int y1::Int x2::Int y2::Int turn::Int =
+    if y1 == y2 then [across x1 x2 y1, arrowAt x2 y2]
+    else [across x1 turn y1, down turn y1 y2, across turn x2 y2, arrowAt x2 y2];
+
+  private edgesInto placed::List<Placed> half::Int gap::Int p::Placed =
+    List.foldl (d acc -> match findPlaced placed d [
+      Just from -> acc ++ elbow (from.px + from.pwidth) (from.py + half) p.px (p.py + half) (if p.px - gap > from.px + from.pwidth then p.px - gap else p.px - 4);
+      Nothing -> acc
+    ]) [] p.placedStep.deps;
+
+  private edges placed::List<Placed> half::Int gap::Int = List.foldl (p::Placed acc -> acc ++ edgesInto placed half gap p) [] placed;
+
+  timelineWidth = 600;
+
+  timelineRowHeight = 18;
+
+  private labelWidth = 260;
+
+  private pixels part::Float whole::Float = labelWidth + 10 + Float.round (orZero (percent part whole * Int.toFloat timelineWidth / 100.0));
+
+  timelinePlaces steps::List<Step> =
+    let t0 = firstStart steps in
+    let span = lastEnd steps - t0 in
+    List.reverse (List.foldl (s::Step acc::List<Placed> ->
+      let left = pixels (s.start - t0) span in
+      let right = pixels (s.end - t0) span in
+      List.cons ({ placedStep = s, px = left, py = List.length acc * timelineRowHeight, pwidth = if right - left < 2 then 2 else right - left } :: Placed) acc) [] (sortedByStart steps));
+
+  private timelineRow p::Placed =
+    let s = p.placedStep in
+    Html.div [Html.class "row", style (box 0 p.py (labelWidth + timelineWidth + 100) timelineRowHeight ++ "; font: 12px monospace; line-height: {timelineRowHeight}px")] [
+      Html.span [style (box 0 0 labelWidth timelineRowHeight ++ "; overflow: hidden; white-space: nowrap")] [Html.text "#{s.stepId} {s.label}{depsText s.deps}"],
+      Html.div [style (box (labelWidth + 10) 2 timelineWidth (timelineRowHeight - 4) ++ "; background: #f3f3f3")] [],
+      Html.div [Html.class "bar", style (box p.px 2 p.pwidth (timelineRowHeight - 4) ++ "; background: #4a7fd4")] [],
+      Html.span [style (box (labelWidth + timelineWidth + 20) 0 80 timelineRowHeight ++ "; text-align: right")] [Html.text (milliseconds (s.end - s.start))]
     ];
 
   private timeline c::CallTrace =
-    let t0 = firstStart c.steps in
-    let span = lastEnd c.steps - t0 in
-    Html.div [Html.id "timeline"] (List.map (timelineRow t0 span) (sortedByStart c.steps));
+    let placed = timelinePlaces c.steps in
+    Html.div [Html.id "timeline", style "position: relative; height: {List.length placed * timelineRowHeight + 4}px"]
+      (List.map timelineRow placed ++ edges placed 9 6);
 
-  private layerColumn c::CallTrace n::Int =
-    Html.div [Html.class "layer", style "display: inline-block; vertical-align: top; margin-right: 1em"] (
-      List.map (s::Step -> Html.div [style "border: 1px solid #888; padding: 2px 4px; margin: 2px; font: 12px monospace"] [
-          Html.text "#{s.stepId} {s.label}{depsText s.deps}"
-        ])
-        (List.filter (s::Step -> layerOf c.steps s.stepId == n) (sortedByStart c.steps)));
+  layerWidth = 200;
+
+  layerGap = 40;
+
+  layerRowHeight = 30;
+
+  private layerBoxHeight = 20;
+
+  layerPlaces steps::List<Step> =
+    let deepest = List.foldl (s::Step acc -> let d = layerOf steps s.stepId in if d > acc then d else acc) 0 steps in
+    List.foldl (n acc -> acc ++ List.reverse (List.foldl (s::Step column::List<Placed> ->
+        List.cons ({ placedStep = s, px = n * (layerWidth + layerGap), py = List.length column * layerRowHeight, pwidth = layerWidth } :: Placed) column)
+      [] (List.filter (s::Step -> layerOf steps s.stepId == n) (sortedByStart steps)))) [] (List.range 0 deepest);
+
+  private layerBox p::Placed =
+    let s = p.placedStep in
+    Html.div [Html.class "layer", style (box p.px p.py (layerWidth - 10) layerBoxHeight ++ "; border: 1px solid #888; padding: 0 4px; font: 12px monospace; line-height: {layerBoxHeight}px; overflow: hidden; white-space: nowrap; background: white")] [
+      Html.text "#{s.stepId} {s.label}{depsText s.deps}"
+    ];
 
   private layers c::CallTrace =
-    let deepest = List.foldl (s::Step acc -> let d = layerOf c.steps s.stepId in if d > acc then d else acc) 0 c.steps in
-    Html.div [Html.id "layers", style "white-space: nowrap; overflow-x: auto"] (List.map (layerColumn c) (List.range 0 deepest));
+    let placed = layerPlaces c.steps in
+    let right = List.foldl (p::Placed acc -> if p.px + layerWidth > acc then p.px + layerWidth else acc) 0 placed in
+    let bottom = List.foldl (p::Placed acc -> if p.py + layerRowHeight > acc then p.py + layerRowHeight else acc) 0 placed in
+    Html.div [Html.id "layers", style "overflow: auto"] [
+      Html.div [style "position: relative; width: {right}px; height: {bottom}px"] (edges (List.map (p::Placed -> { p | pwidth = layerWidth }) placed) 11 20 ++ List.map layerBox placed)
+    ];
 
   private picked state::State = List.head (List.filter (c::CallTrace -> c.callId == state.picked) state.calls);
 
@@ -155,5 +219,20 @@ Viewer = module where [
 
   test "durations are shown in tenths of a millisecond" = milliseconds 2.54 == "2.5 ms";
 
-  test "pasting something else is a problem, not a crash" = (update (Paste "[1, 2]") start).problem != ""
+  test "pasting something else is a problem, not a crash" = (update (Paste "[1, 2]") start).problem != "";
+
+  test "an edge between two rows turns once in the gap" =
+    List.length (elbow 100 10 200 50 180) == 4 && List.length (elbow 100 10 200 10 180) == 2;
+
+  test "a node in the layers is right of the nodes it waits for" =
+    match sampleCalls [
+      [c, ..._] -> match List.map (p::Placed -> p.px) (layerPlaces c.steps) [ [a, b] -> a < b; _ -> False ];
+      [] -> False
+    ];
+
+  test "a bar on the timeline starts where its time starts" =
+    match sampleCalls [
+      [c, ..._] -> match timelinePlaces c.steps [ [first, second] -> first.px < second.px && second.px >= first.px + first.pwidth - 1; _ -> False ];
+      [] -> False
+    ]
 ]

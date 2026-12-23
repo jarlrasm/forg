@@ -2720,11 +2720,14 @@ JavaScript calls.
   tasks). The times are written when the program ends; a start that a race puts after the end is cut to the end.
   A node that never finished has `null` times.
 - **Viewer:** `tools/graph/Viewer.forg`, built with `forg build --target browser`. The JSON is pasted into a field and
-  read with `lib/Json`. The timeline has one row per node, sorted by start, with a bar placed with `style` (there is
-  no SVG yet); the layers view puts each node one layer after its deepest dependency. Its pure parts have
+  read with `lib/Json`. The timeline has one row per node, sorted by start, with a bar; the layers view puts each node
+  one layer after its deepest dependency. Both place their boxes at pixel positions with `style`, and draw an edge from
+  each dependency to the node that waits for it: a line right from the end of the dependency, down or up in the gap
+  before the node, and right to an arrow at its start. The lines are `div`s one pixel wide, since there is no SVG and
+  no square root to draw a slanted line. A dependency that is not in the list (a continuation) gets no edge, and an edge
+  that skips a layer can cross the boxes of the layer between. Its pure parts have
   compile-time tests, and `tests/graph/viewer.events` drives it in the fake DOM of the browser tests.
-- **Not yet:** drawn edges. Only
-  `main` writes the dump; a library called from C# or JavaScript does not.
+- **Not yet:** a dump from a library called from C# or JavaScript; only `main` writes one.
 - **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.
 
 ### The effect graph on wasm (milestone 6)
