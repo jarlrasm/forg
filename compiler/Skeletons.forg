@@ -40,7 +40,7 @@ Skeletons = module where [
         "]"
       ]
     ],
-    next = "Check it with `forgc check` in that folder, and run it with `forgc build` and `dotnet out/dotnet/Main.dll`."
+    next = "Check it with `forgc check` in that folder, and run it with `forgc run`."
   } :: Skeleton);
 
   private server = ({
@@ -71,7 +71,7 @@ Skeletons = module where [
         "]"
       ]
     ],
-    next = "Check it with `forgc check` in that folder, and start it with `forgc build` and `dotnet out/dotnet/Main.dll`."
+    next = "Check it with `forgc check` in that folder, and start it with `forgc run`."
   } :: Skeleton);
 
   private browser = ({
@@ -107,7 +107,7 @@ Skeletons = module where [
         "]"
       ]
     ],
-    next = "Check it with `forgc check` in that folder, build it with `forgc build`, and serve out/browser over HTTP to open index.html."
+    next = "Check it with `forgc check` in that folder, and serve the page on localhost with `forgc run`."
   } :: Skeleton);
 
   private library = ({

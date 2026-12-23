@@ -1,0 +1,26 @@
+PageJs = module where [
+  import js "globalThis" as G where [
+    pure G.encodeURIComponent :: String -> String;
+    G.setTimeout :: (String -> World -> World) -> Int -> String -> World;
+    pure G.get_Promise :: Promises;
+    pure Promises.resolve :: Promises -> String -> Thenable;
+    Thenable.then :: Thenable -> (String -> (String -> World -> World) -> World -> World) -> String
+  ];
+
+  Msg = type | Clicked;
+
+  shout s::String k = k "{s}!";
+
+  describe r = match r [ Ok s -> s; Err e -> "error: {e}" ];
+
+  view n::Int = Html.button [Html.onClick Clicked] [Html.text (G.encodeURIComponent "clicked {n} times")];
+
+  app msgs::List<Msg> = Dom.render (List.scan (m n -> n + 1) 0 msgs |> List.map view);
+
+  main world::World =
+    Console.print (G.encodeURIComponent "a b/c") world
+      wait G.setTimeout (s -> Console.print "the timer got {s}") 10 "x"
+      wait Time.sleep 50
+      wait Thenable.then (Promises.resolve G.get_Promise "hei") shout (r -> Console.print (describe r))
+      wait Dom.app "#root" app
+]

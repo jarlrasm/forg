@@ -116,7 +116,7 @@ wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/wasi/Main.was
 
 ```
 forgc new server me/web       # an HTTP server on .NET with lib/Http, and tests through Http.simulate
-forgc new browser me/page     # a web page with Dom.app; forgc build writes out/browser/index.html
+forgc new browser me/page     # a web page with Dom.app; forgc run serves it on localhost
 forgc new library me/shapes   # a library with one module, for `path` in the deps of other projects
 ```
 
