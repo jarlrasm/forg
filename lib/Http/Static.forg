@@ -45,19 +45,67 @@ Static = module where [
 
   etag info::Http.FileStat = "\"{info.size}-{info.modified}\"";
 
+  Range = type | Whole | Part Int Int | Unsatisfiable;
+
   private fileResponse req::Http.Request path::String info::Http.FileStat =
     let tag = etag info in
-    if Http.header "If-None-Match" req == Just tag then
-      { Http.text 304 "" | headers = [Http.entry "ETag" tag], body = Http.Empty }
-    else
-      { Http.text 200 "" |
-        headers = [
-          Http.entry "Content-Type" (contentType path),
-          Http.entry "Content-Length" (String.fromInt info.size),
-          Http.entry "ETag" tag
-        ],
-        body = if req.method == "HEAD" then Http.Empty else Http.FromFile path
-      };
+    let validators = [Http.entry "ETag" tag, Http.entry "Last-Modified" (Http.httpDate info.modified)] in
+    let headed = status::Int headers::List<Http.Header> body::Http.Body ->
+      { Http.text status "" | headers = headers, body = if req.method == "HEAD" then Http.Empty else body } in
+    let described = length::Int -> [Http.entry "Content-Type" (contentType path), Http.entry "Content-Length" (String.fromInt length), Http.entry "Accept-Ranges" "bytes"] ++ validators in
+    if notModified req tag info then { Http.text 304 "" | headers = validators, body = Http.Empty }
+    else match chosenRange req tag info [
+      Whole -> headed 200 (described info.size) (Http.FromFile path);
+      Part start length ->
+        headed 206 (described length ++ [Http.entry "Content-Range" "bytes {start}-{start + length - 1}/{info.size}"]) (Http.FilePart path start length);
+      Unsatisfiable -> { Http.text 416 "" | headers = [Http.entry "Content-Range" "bytes */{info.size}", Http.entry "Accept-Ranges" "bytes"], body = Http.Empty }
+    ];
+
+  private notModified req::Http.Request tag::String info::Http.FileStat =
+    match Http.header "If-None-Match" req [
+      Just v -> v == tag;
+      Nothing -> match Http.header "If-Modified-Since" req [
+        Just v -> match Http.parseHttpDate v [
+          Just since -> Http.wholeSeconds info.modified <= since;
+          Nothing -> False
+        ];
+        Nothing -> False
+      ]
+    ];
+
+  private chosenRange req::Http.Request tag::String info::Http.FileStat =
+    match Http.header "Range" req [
+      Just r -> if rangeStillValid req tag info then rangeOf info.size r else Whole;
+      Nothing -> Whole
+    ];
+
+  private rangeStillValid req::Http.Request tag::String info::Http.FileStat =
+    match Http.header "If-Range" req [
+      Just v -> if String.startsWith "\"" v then v == tag else Http.parseHttpDate v == Just (Http.wholeSeconds info.modified);
+      Nothing -> True
+    ];
+
+  rangeOf size::Int header::String =
+    let text = String.trim header in
+    if String.startsWith "bytes=" (String.toLower text) == False || String.contains "," text then Whole
+    else match String.split "-" (String.trim (String.slice 6 (String.length text) text)) [
+      ["", last] -> match Http.digitsOf last [
+        Just n -> if n == 0 || size == 0 then Unsatisfiable else if n >= size then Part 0 size else Part (size - n) n;
+        Nothing -> Whole
+      ];
+      [first, ""] -> match Http.digitsOf first [
+        Just start -> if start >= size then Unsatisfiable else Part start (size - start);
+        Nothing -> Whole
+      ];
+      [first, last] -> match ([Http.digitsOf first, Http.digitsOf last]) [
+        [Just start, Just end] ->
+          if end < start then Whole
+          else if start >= size then Unsatisfiable
+          else Part start ((if end >= size then size - 1 else end) - start + 1);
+        _ -> Whole
+      ];
+      _ -> Whole
+    ];
 
   contentType path::String =
     let extension = String.toLower (match List.reverse (String.split "." path) [ [e, _, ..._] -> e; _ -> "" ]) in
@@ -96,7 +144,7 @@ Static = module where [
   ];
 
   private fakeStat path::String k =
-    if path == "public/a.txt" then k (Just ({ size = 3, modified = 7 } :: Http.FileStat))
+    if path == "public/a.txt" then k (Just ({ size = 3, modified = 784111777123 } :: Http.FileStat))
     else if path == "public/docs/index.html" then k (Just ({ size = 10, modified = 8 } :: Http.FileStat))
     else if path == "public/index.html" then k (Just ({ size = 11, modified = 9 } :: Http.FileStat))
     else k Nothing;
@@ -116,7 +164,9 @@ Static = module where [
     resp.body == Http.FromFile "public/a.txt"
       && headerOf "Content-Type" resp == Just "text/plain; charset=utf-8"
       && headerOf "Content-Length" resp == Just "3"
-      && headerOf "ETag" resp == Just "\"3-7\"";
+      && headerOf "ETag" resp == Just "\"3-784111777123\""
+      && headerOf "Last-Modified" resp == Just "Sun, 06 Nov 1994 08:49:37 GMT"
+      && headerOf "Accept-Ranges" resp == Just "bytes";
 
   test "a directory gives its index.html" = (served "" (Http.get "/docs")).body == Http.FromFile "public/docs/index.html";
 
@@ -129,7 +179,41 @@ Static = module where [
       == [Http.Text "next", Http.Text "next", Http.Text "next"];
 
   test "a matching ETag gives 304" =
-    (served "" (Http.get "/a.txt" |> Http.withRequestHeader "If-None-Match" "\"3-7\"")).status == 304;
+    (served "" (Http.get "/a.txt" |> Http.withRequestHeader "If-None-Match" "\"3-784111777123\"")).status == 304;
+
+  private ranged range::String = served "" (Http.get "/a.txt" |> Http.withRequestHeader "Range" range);
+
+  private partOf resp::Http.Response = 
+    List.cons (String.fromInt resp.status) (List.map (name -> match headerOf name resp [ Just v -> v; Nothing -> "" ]) ["Content-Range", "Content-Length"]);
+
+  test "each range form gives 206 with the part of the file" =
+    List.map (r -> (ranged r).body) ["bytes=1-1", "bytes=1-", "bytes=-2", "bytes=0-99", "bytes=-9"]
+      == [Http.FilePart "public/a.txt" 1 1, Http.FilePart "public/a.txt" 1 2, Http.FilePart "public/a.txt" 1 2, Http.FilePart "public/a.txt" 0 3, Http.FilePart "public/a.txt" 0 3]
+      && partOf (ranged "bytes=1-1") == ["206", "bytes 1-1/3", "1"];
+
+  test "a range past the end gives 416" =
+    List.map (r -> partOf (ranged r)) ["bytes=3-", "bytes=5-9", "bytes=-0"]
+      == [["416", "bytes */3", ""], ["416", "bytes */3", ""], ["416", "bytes */3", ""]];
+
+  test "several ranges, other units and broken ranges give the whole file" =
+    List.map (r -> (ranged r).status) ["bytes=0-0,2-2", "items=0-1", "bytes=2-1", "bytes=a-b"] == [200, 200, 200, 200];
+
+  test "If-Range sends the part only while the file is unchanged" =
+    List.map (v -> (served "" (Http.get "/a.txt" |> Http.withRequestHeader "Range" "bytes=0-0" |> Http.withRequestHeader "If-Range" v)).status)
+      ["\"3-784111777123\"", "\"3-1\"", "Sun, 06 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:36 GMT", "W/\"3-784111777123\""]
+      == [206, 200, 206, 200, 200];
+
+  test "If-Modified-Since gives 304 when the file is not newer" =
+    List.map (v -> (served "" (Http.get "/a.txt" |> Http.withRequestHeader "If-Modified-Since" v)).status)
+      ["Sun, 06 Nov 1994 08:49:37 GMT", "Mon, 07 Nov 1994 00:00:00 GMT", "Sun, 06 Nov 1994 08:49:36 GMT", "not a date"]
+      == [304, 304, 200, 200];
+
+  test "If-None-Match wins over If-Modified-Since" =
+    (served "" (Http.get "/a.txt" |> Http.withRequestHeader "If-None-Match" "\"other\"" |> Http.withRequestHeader "If-Modified-Since" "Mon, 07 Nov 1994 00:00:00 GMT")).status == 200;
+
+  test "HEAD of a range has the headers of the part but no body" =
+    let resp = served "" ({ Http.get "/a.txt" | method = "HEAD" } |> Http.withRequestHeader "Range" "bytes=1-") in
+    resp.body == Http.Empty && partOf resp == ["206", "bytes 1-2/3", "2"];
 
   test "HEAD has the headers but no body" =
     let resp = served "" ({ Http.get "/a.txt" | method = "HEAD" }) in

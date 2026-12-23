@@ -367,7 +367,17 @@ DotNet = module where [
     "System.Collections.Generic.IList`1", "System.Collections.Generic.ICollection`1", "System.Collections.Generic.IReadOnlyCollection`1"
   ];
 
-  Mapped = type | MInt | MFloat | MString | MBool | MList Mapped | MOpaque String String | MMaybe Mapped | MEffect | MTaskOf Mapped | MFn Mapped Mapped;
+  Mapped = type | MInt | MFloat | MString | MBool | MBytes | MList Mapped | MOpaque String String | MMaybe Mapped | MEffect | MTaskOf Mapped | MFn Mapped Mapped;
+
+  asList m::Mapped =
+    match m [
+      MBytes -> MList MInt;
+      MList x -> MList (asList x);
+      MMaybe x -> MMaybe (asList x);
+      MTaskOf x -> MTaskOf (asList x);
+      MFn a r -> MFn (asList a) (asList r);
+      other -> other
+    ];
 
   fullOf t::NetType = match t [ Named _ full _ _ -> full; Inst g _ -> fullOf g; _ -> "" ];
 
@@ -389,9 +399,10 @@ DotNet = module where [
     let t = unwrapNullable t0 in
     if isCallback u t then (if toNet then callbackType u t else Nothing)
     else match t [
-      Inst g [x] -> if Util.contains (fullOf g) listLike then mapMaybe MList (mapDirected u toNet x) else Nothing;
+      Inst g [x] -> if Util.contains (fullOf g) listLike then mapMaybe (e -> MList (asList e)) (mapDirected u toNet x) else Nothing;
       Inst _ _ -> Nothing;
-      SzArray x -> mapMaybe MList (mapDirected u toNet x);
+      SzArray (Named _ "System.Byte" _ _) -> Just MBytes;
+      SzArray x -> mapMaybe (e -> MList (asList e)) (mapDirected u toNet x);
       Named _ full name _ ->
         if Util.contains full integers then Just MInt
         else if Util.contains full floats then Just MFloat
@@ -448,7 +459,7 @@ DotNet = module where [
           Inst (Named _ "System.Threading.Tasks.Task`1" _ _) [r] -> mapMaybe MTaskOf (mapDirected u True r);
           _ -> Nothing
         ] in
-        if Util.all Util.isJust args then mapMaybe (r -> List.foldl (a acc -> MFn a acc) r (List.reverse (Util.concatMap Util.maybeToList args))) result
+        if Util.all Util.isJust args then mapMaybe (r -> asList (List.foldl (a acc -> MFn a acc) r (List.reverse (Util.concatMap Util.maybeToList args)))) result
         else Nothing
     ];
 
@@ -723,6 +734,7 @@ DotNet = module where [
       Util.pair m.isInstance "i",
       Util.pair c.isMaybe "m",
       Util.pair wrapResult "r",
+      Util.pair (c.mappedResult == Just MBytes) "b",
       Util.pair (m.isInstance && isValueTypeDef u owner == False && full != "System.String") "s"
     ]) in
     let kind = match m.netKind [ KMethod -> "M"; KCtor -> "C"; KField -> "F"; KProperty -> "P" ] in

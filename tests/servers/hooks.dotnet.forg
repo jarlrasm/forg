@@ -1,0 +1,16 @@
+HooksOnDotnet = module where [
+  import Http;
+  import dotnet "Microsoft.AspNetCore.Builder" where [
+    UsePathBaseExtensions.UsePathBase
+  ];
+  import dotnet "Microsoft.AspNetCore.Http" where [
+    pure PathString.new :: String -> PathString
+  ];
+
+  onBuilder builder = Console.print "builder hook";
+
+  onApp app = UsePathBaseExtensions.UsePathBase app (PathString.new "/base") (_ -> Console.print "app hook");
+
+  main world::World =
+    Http.serveOnDotnet onBuilder onApp { Http.defaults | port = 18771, shutdownTimeout = 1000 } (Http.pureHandler (req::Http.Request -> Http.text 200 "path {String.join "/" req.path}")) world
+]

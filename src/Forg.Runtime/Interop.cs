@@ -22,7 +22,7 @@ public static class Interop
             ? Type.EmptyTypes
             : parts[3].Split('|').Select(t => Type.GetType(t, throwOnError: true)!).ToArray();
         bool pure = flags.Contains('p'), instance = flags.Contains('i'), maybe = flags.Contains('m'),
-            wrap = flags.Contains('r'), serialize = flags.Contains('s');
+            wrap = flags.Contains('r'), serialize = flags.Contains('s'), bytes = flags.Contains('b');
         var label = type.Name + "." + name;
 
         MemberInfo member = kind switch
@@ -51,7 +51,9 @@ public static class Interop
             : null;
         var resultType = taskResult is not null ? returnType.GetGenericArguments()[0] : returnType;
         var noResult = resultType == typeof(void) || resultType == typeof(Task);
-        var fromNet = noResult ? null : FromNetConverter(resultType, maybe, label);
+        var fromNet = noResult ? null
+            : bytes && resultType == typeof(byte[]) ? BytesConverter(maybe, label)
+            : FromNetConverter(resultType, maybe, label);
 
         object Call(object[] forgArgs)
         {
@@ -180,7 +182,14 @@ public static class Interop
         if (u == typeof(float)) return v => (float)(double)v;
         if (u == typeof(decimal)) return v => (decimal)(double)v;
         if (Callbacks.IsCallback(u)) return v => Callbacks.Create(u, v);
+        if (u == typeof(byte[])) return v => v is Bytes b ? b.Data.ToArray() : ToNet(v, t);
         return v => ToNet(v, t);
+    }
+
+    private static Func<object?, object> BytesConverter(bool maybe, string label)
+    {
+        if (maybe) return v => v is null ? Data.Nothing : Data.Just(new Bytes(((byte[])v).ToArray()));
+        return v => v is null ? throw new ForgRuntimeException($"{label} returned null.") : new Bytes(((byte[])v).ToArray());
     }
 
     private static Func<object?, object> FromNetConverter(Type t, bool maybe, string label)
@@ -216,6 +225,7 @@ public static class Interop
         if (t == typeof(float)) return (float)(double)v;
         if (t == typeof(decimal)) return (decimal)(double)v;
         if (Callbacks.IsCallback(t)) return Callbacks.Create(t, v);
+        if (t == typeof(byte[]) && v is Bytes bytes) return bytes.Data.ToArray();
         if (t.IsArray)
         {
             var element = t.GetElementType()!;

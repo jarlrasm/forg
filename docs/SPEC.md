@@ -880,9 +880,14 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 
 - **The core exists on all targets:** all pure functions (`show`, `String.*`, `Int.*`, `Float.*`, `List.*`,
   `simulate`, `simulateValue`),
-  `Ref.*`, `Call.*` (§5.8), `Time.sleep` (`setTimeout` in the browser), `Console.print` (`console.log` in the browser) and
+  `Ref.*`, `Call.*` (§5.8), `Time.sleep` (`setTimeout` in the browser), `Time.now` and `Time.monotonic`, `Console.print` (`console.log` in the browser) and
   `Console.printError` (stderr, `console.error` in the browser). `Float.toBytes` gives the eight bytes of a floating-point number, least significant
   first. A program that only uses the core runs everywhere.
+- **Clocks:** `Time.now :: (Int -> World -> World) -> World -> World` gives the wall clock in milliseconds since
+  1970-01-01 UTC, and `Time.monotonic` a clock in milliseconds that never goes back, for durations. On wasm they are
+  WASI `clock_time_get` with the realtime and the monotonic clock (`Date.now()` for the realtime clock in a page). In
+  a simulation both clocks start at 0 and move forward with each `Time.sleep`, so `simulate` and compile-time tests do
+  not depend on the time. The F# backend for wasm does not have them.
 - **Some targets:** Using one of these on a target that lacks it gives the error `NOT ON THIS TARGET`.
 
 | Built-in | dotnet | wasi | browser | llvm |
@@ -929,6 +934,10 @@ HttpClient.GetStringAsync :: HttpClient -> String
 - `Task<T>` becomes a promise in the graph.
 - Exceptions become `Result<…, DotNetError>`, also for pure functions that can throw.
 - `null` becomes `Maybe`.
+- `byte[]` becomes `Bytes` as a parameter and as a result. The array is copied both ways, because .NET may change
+  an array and a forg value never changes. A member can still be declared with `List<Int>` instead (the form from
+  before `Bytes`), and then the bytes cross as a list. Inside a list (`byte[][]`) and in the parameters of a callback,
+  `byte[]` stays `List<Int>`. Only `forgc` has this; the F# compiler maps `byte[]` to `List<Int>`.
 - .NET interfaces and WIT interfaces become signatures. WIT `resource`s and .NET classes become modules with abstract
   types.
 - Forg modules can be exported with `export`.
@@ -955,7 +964,8 @@ import js "node:http" as NodeHttp where [
   `Result<R, String>` to a continuation, and `pure` is a pure function. If JS throws, or a `Promise` is rejected, the
   effect gives `Err` with the message. An effect without a value that fails makes the branch fail.
 - At the boundary, `String`, `Int`, `Float` and `Bool` become `string`, `number`, `number` and `boolean`. `List`
-  becomes an array, `Maybe` becomes the value or `undefined`, and a JS type is passed as it is. (`Int` is `number`
+  becomes an array, `Maybe` becomes the value or `undefined`, `Bytes` becomes a `Uint8Array` (a copy; any
+  `ArrayBuffer` or typed array, such as a `Buffer`, comes back as `Bytes`), and a JS type is passed as it is. (`Int` is `number`
   here, not `bigint` as in §9.7, because JS APIs expect numbers.)
 - `"globalThis"` is the global object, for `setTimeout`, `Math` and the like.
 
@@ -1103,7 +1113,7 @@ lib/Http/
   supports. The error is on the `import` line in the file that uses the library, also when it is a dependency that
   lacks the target.
 - **Without `--host`** only `<target>.forg` is used. A host-specific file (`wasi.node.forg`) requires `--host`.
-- **Escape hatches:** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+- **Escape hatches:** A target file can have an extra submodule (such as `Http.serveOnDotnet`) with things only that host
   has. A program that uses it is locked to that target.
 
 ### 9.7 Calling forg from C# and JavaScript
@@ -2102,11 +2112,19 @@ Still different from §9.7 and §9.2:
   - On .NET the value is the class `Bytes` in `Forg.Runtime`. On wasm and in the compile-time evaluator it is a
     constructor named `<bytes>`, which cannot be written in forg, around a byte array or a list.
   - A `Bytes` value does not become a constant at compile time. It is computed when the program runs.
+  - **Slicing and text:** `Bytes.slice :: Int -> Int -> Bytes -> Bytes` (start and end are clamped like
+    `String.slice`), `Bytes.concat :: List<Bytes> -> Bytes`, `Bytes.fromString :: String -> Bytes` (UTF-8),
+    `Bytes.toString :: Bytes -> Maybe<String>` (`Nothing` when the bytes are not valid UTF-8: overlong forms,
+    surrogates and code points above U+10FFFF are invalid) and `Bytes.toStringLossy :: Bytes -> String`, which
+    replaces each maximal invalid subsequence with U+FFFD, as .NET and the WHATWG decoder do. There is no
+    `Bytes.empty`, because a builtin is a function; `Bytes.fromList []` is the empty value. base64 and hex are not
+    builtins (see `lib/Crypto`).
 - **`File.readBytes`:** `String -> (Result<Bytes, String> -> World -> World) -> World -> World`, on `dotnet` and
   `wasi`. `forgc` uses it to copy the runtime and to read .NET metadata.
 - **The F# backend for wasm** does not have `Bytes` or `File.readBytes`. So it no longer builds `forgc`;
   the tests build `forgc.wasm` with `forgc`. Since `lib/Http` has binary bodies it does not build `lib/Http` for Node
-  either, so `Servers` only runs the F# build on .NET, and `ForgcServers` runs forgc's on .NET and Node.
+  either. Since `lib/Http` declares its `byte[]` members as `Bytes` (§9.2), the F# compiler no longer builds it on
+  .NET either, so the server tests only build with `forgc` (`ForgcServers`, on .NET and Node).
 - **Compile-time evaluation (`compiler/Eval.forg`, `compiler/PartialEval.forg`):**
   - A lazy interpreter for Core, built as an abstract machine (CEK) where the continuation is a list of frames. So
     recursion in the program does not use the stack of `forgc`.
@@ -2200,8 +2218,8 @@ Still different from §9.7 and §9.2:
   reason user code should not make `Request` literals.
 - **`Config`** also has `address` (default `0.0.0.0`). `HttpError` is `ReadError String | InvalidBody String`.
 - **500:** A handler that never responds gives 500 with the text "The handler did not respond.". A handler that
-  crashes before it responds gives 500 from ASP.NET with an empty body. If the server cannot start, the program
-  exits with code 1.
+  crashes before it responds gives 500 from ASP.NET with an empty body, and the server prints `forg: <message>`. If
+  the server cannot start, the program exits with code 1.
 - **Paths and query:** `req.path` is URL-decoded, including `%2F`. Kestrel decodes `%25` before the rest, so
   `%252F` also becomes `/`; the library does not see the raw path, because `IHttpRequestFeature.RawTarget` requires
   a generic method. In the query, `+` is a space. `Http.simulate` decodes the same way, and the tests check both.
@@ -2225,6 +2243,65 @@ Still different from §9.7 and §9.2:
   runtime loaded. `forgc` reads the metadata of `Forg.Runtime.dll` when a program imports that namespace: the file
   from `--runtime`, or the one next to `forgc` itself (`AppContext.BaseDirectory`), so `forgc check` needs no
   `--runtime`. On wasm `forgc` has no folder of its own, so it needs `--runtime` there.
+- **`lib/Crypto`** has SHA-256, HMAC-SHA256, random bytes, RS256 and ES256 checks and PBKDF2 on .NET and Node, as
+  effects that give `Result` (see `lib/Crypto/README.md`). `Forg.Runtime` has `Signatures.VerifyRs256` and
+  `VerifyEs256`, because forg cannot fill `RSAParameters` or `ECParameters`. `Http.Auth` reads Basic credentials
+  with `Crypto.fromBase64`.
+- **`Http.Client`** (`lib/Http/Client/`) sends requests on .NET and Node and has `Client.fromHandler` for tests
+  (see the Http README). On .NET it goes through `HttpExchange` and `ClientResponse` in `Forg.Runtime`, so that forg
+  does not have to map `HttpRequestMessage`, `HttpHeaders` and `HttpContent`. The forg type is `HttpClient`, so the
+  helper hands out a `ClientHandle` instead of a .NET `HttpClient`.
+- **`lib/Jwt.forg`** checks JWS tokens (RFC 7515/7519): `Jwt.parseJwks`, `Jwt.decode`, `Jwt.verify checks keys
+  token` and `Jwt.checkClaims`. The allowed algorithms are always given (`Jwt.checks` allows RS256 and ES256), and
+  `alg: none` is never accepted. HS256 needs `secret` and compares with `Crypto.constantTimeEquals`. The key is
+  picked by `kid` and key type. `exp` is required; `exp`, `nbf`, `iss` and `aud` are checked against `now` (Unix
+  milliseconds) with a skew of 60 s. `Jwt.verifyWith` takes the signature check as an argument, for compile-time tests.
+- **`Http.Oidc`** (`lib/Http/Oidc.forg`) is pure forg on top of `Http.Client`, `Http.Cookies`, `Jwt` and `Crypto`
+  (see the Http README). It is tested at compile time with `Oidc.startWith` and a fake provider, and end to end by
+  `ForgcOidc`, where the C# test runs a provider on port 18769 that signs RS256 ID tokens and checks PKCE, and the
+  forg app (`tests/servers/oidc.forg`, port 18768) runs on .NET and Node.
+- **Fixed bug: request fields outlived their request on ASP.NET Core.** `toRequest` in `lib/Http/dotnet.forg` built
+  `query`, `headers` and `path` as lazy lists of .NET calls on the `HttpRequest`. A value made from them and kept
+  past the end of the request (in a `Ref`, say) failed when it was first needed in a later request, because the
+  `HttpContext` was gone by then. A `!` on the list did not help: it evaluates only the first cell. `toRequest` now
+  copies every name and value while the request runs (`settledTexts`, `settledEntries`), and `Http.Oidc` no longer
+  needs its own `!`. Node keeps its request objects, so it never showed there. `ForgcServers` keeps a query and a
+  header from one request and reads them in the next.
+- **Fixed bug: a crashing handler on .NET printed nothing.** `serveWith` removed every ASP.NET log provider, so the
+  exception Kestrel logs before it answers 500 went nowhere. `Forg.Runtime.CrashLog` now replaces them with one
+  provider that prints `forg: <message>` for each logged error with an exception, once per distinct message (a
+  failure reaches Kestrel once for every effect branch it ended). Node already printed the same line.
+- **Layer-3 hooks are functions, not a submodule:** the plan had `Http.Dotnet.serveWith hooks`, but a nested
+  module needs a signature, and neither a signature nor a record type in a target file can name a .NET type such
+  as `WebApplicationBuilder`. So `dotnet.forg` has `Http.serveOnDotnet onBuilder onApp` and `wasi.node.forg` has
+  `Http.serveOnNode onServer`, outside `HttpSig`. There is no subtyping between .NET types, so the app hook gets the
+  `IApplicationBuilder` that `UseWebSockets` gives back. A program's own `import dotnet` shares member names with
+  the library's: declaring `UseResponseCompression` with another type than `dotnet.forg` does is a type error.
+- **Field names of records should not repeat across modules:** inference picks a record type by its fields, so a
+  library record with a field like `body` or `send` makes `resp.body` ambiguous in every module that imports it
+  (`AMBIGUOUS RECORD`). `Http.Client`'s `ClientRequest` therefore has `verb`, `url`, `sentHeaders` and `payload`,
+  `HttpClient` has `exchange`, and `Jwt` uses `jwkId`, `publicKey`, `expectIssuer` and the like.
+- **JS import names are global to the program:** an alias (`NodeCrypto`) and an opaque type (`Hash`) declared in
+  one module are the same name in every other module, and one module's member types replace another's. So each
+  library's target file uses its own prefix (`CryptoNode`, `CryptoHash`).
+- **Ranges in `Http.Static`:** Only one range is served. A request with several ranges (`bytes=0-1,5-6`) gets the
+  whole file as 200, which RFC 9110 allows, so there is no `multipart/byteranges`. A range that cannot be parsed, or
+  another unit, also gives 200. The part is `Body | FilePart path start length`, a new constructor next to
+  `FromFile`. Neither `FilePart` nor a 206 is compressed; ASP.NET Core's `ResponseCompression` also leaves responses
+  with `Content-Range` alone.
+- **`Forg.Runtime` has `ResponseCompressionSetup.Add services enableForHttps`** for `Config.compressionOverTls` on
+  ASP.NET Core. `EnableForHttps` can only be set in an options callback, and a forg `Action<T>` callback runs as its
+  own call that the host does not wait for (§9.2), so the helper calls `AddResponseCompression` with the callback
+  itself. `Forg.Runtime` has a `FrameworkReference` to `Microsoft.AspNetCore.App` for it. Compression over TLS is
+  opt-in because of BREACH; `encodingFor` allows it only when both `compression` and `compressionOverTls` are on,
+  so Node follows the same rule.
+- **HTTP dates:** `Http.httpDate` writes IMF-fixdate from Unix milliseconds, and `Http.parseHttpDate` only reads
+  IMF-fixdate. The two obsolete forms (RFC 850 and asctime) give `Nothing`, so such an `If-Modified-Since` is ignored
+  and an `If-Range` with one never matches. Dates are compared to the second.
+- **`FileStat.modified`** is Unix milliseconds on both hosts. On .NET it was `DateTime.Ticks` before, so the ETags
+  of `Http.Static` changed once.
+- **One `SendFileAsync` overload:** An import has one member per name, so `dotnet.forg` imports only the overload
+  with `offset` and `count`. `FromFile` therefore reads the length of the file with `FileInfo` before it sends it.
 - **Node:** See "JS import, JSPI and Http on Node" below.
 
 ### JS import, JSPI and Http on Node (milestone 5)
@@ -2465,7 +2542,9 @@ The milestones:
   cleanup that answers 503, and a link from the host's signal to `Call.cancel` (`HttpContext.RequestAborted` with
   `CancellationToken.Register` on ASP.NET Core, the `close` event of the response on Node). On ASP.NET Core,
   shutdown is the host's own, with `UseShutdownTimeout`. On Node, SIGTERM and SIGINT call `server.close()`, and
-  `closeAllConnections()` after `shutdownTimeout`.
+  `closeAllConnections()` after `shutdownTimeout`. The HTTP/2 server of `Config.tls` has no `closeAllConnections`, so
+  it keeps its TLS sockets (`secureConnection`) in a `Ref` and calls `destroy()` on each one instead. A socket is
+  used rather than the `session` event because HTTP/1.1 connections (`allowHTTP1`) have no HTTP/2 session.
 - **Tests:** `tests/programs/timeouts` (all targets and `forgc`), the graph and kept-World tests in `Programs`, and
   `tests/servers/http.forg` with a timed out request, an aborted request and a shutdown while a request is running,
   on ASP.NET Core and on Node.

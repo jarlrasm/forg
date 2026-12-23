@@ -1,0 +1,42 @@
+JwtCheck = module where [
+  import Jwt;
+
+  jwks = "\{\"keys\":[\{\"kty\":\"RSA\",\"n\":\"p97Vyipd6EVZg8ZgTVe7d3b7JC6iXP7bxdLoxQyETNBMedpK5EYatyeQo83tBdveiaQIs9f-oYCZn1uXTzeo9ft7Uq7EJlmaVzUHmy3c0IvYZUU4jwM_Swj0xjYLHPE5KnBfcr5oIWD48NhTUsHjXPh0Wz_k1XaAk_f71PaLmutJ_BIbW6LajXMTErg4d1ivRnUeQS8_ecRZLs4CDA3RGKcRf3Y59YknV-WWD0TttpS1xyQB0hoSLFle3dFQgEyfxgasFYQtf7Dqany9emonf-i-GMtVPt_X7WV9YtHwoRD6xWL76mFYMr-QRPgv-CqkSesY2bTPUV6n8oqG7nzXJQ\",\"e\":\"AQAB\",\"kid\":\"rsa-1\",\"use\":\"sig\",\"alg\":\"RS256\"},\{\"kty\":\"EC\",\"x\":\"cXii1vvH3I2yiZKHZ7_hGNborZ_9q_MsIXOmjKmYwE8\",\"y\":\"vubd3ETtp5UX0WJrsUBZybHqIqUyzreujSJ-yKl2u_A\",\"crv\":\"P-256\",\"kid\":\"ec-1\",\"use\":\"sig\"},\{\"kty\":\"oct\",\"kid\":\"ignored\",\"k\":\"AAAA\"}]}";
+
+  checksAt now::Int = { Jwt.checks | now = now, expectIssuer = Just "https://issuer.example", expectAudience = Just "forg-app" };
+
+  withSecret now::Int = { checksAt now | allowed = ["HS256"], secret = Just (Bytes.fromString "a shared secret of 32 bytes!!!!!") };
+
+  outcome r = match r [ Ok c -> describeClaims c; Err e -> Jwt.describe e ];
+
+  describeClaims c::Jwt.Claims = "ok {c.subject} {c.audience}";
+
+  tokens = [
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjoiZm9yZy1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsIm5iZiI6MTcwMDAwMDAwMH0.RAWHO293IJdYk_oaHY_0D03XsmwjA25TsLAkYmLQRO29TvUmT2zb-s7Kz6ZsuKTBPm0RgEe51z6Tzqze1wVpUVOcQQ88htz759KNnhA3GZGAT34_5X-1sJCwFUQB1x-x1x0yM8R53WhBaNCk5AHglb8fqVU86eBpOOj4sABcC78CaoC2ht-mnOMy60peixiEhczYFGocTKH1EQgqoaPVG637A-Lo0Hp4J4FyxDT66M8QeABSp8hkTyn1Odn2q0cJxAkcMF5ge-yHMOxoUJpCMncFy9YlqSLgp9SxSyE8DVvktSNEI7i4xSKnUjIpvdwhvnuKp84FiwMRI8CgDhCAxg",
+    "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVjLTEifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjpbIm90aGVyIiwiZm9yZy1hcHAiXSwiZXhwIjo0MTAyNDQ0ODAwLCJuYmYiOjE3MDAwMDAwMDB9.khCMcNkoulQjRUSr4aypcenjGS4zAkIRta9xlq-boc6MsqWPTY2il3V-rK-jH1CSANrsEv3FVwyuY8MrAO8fRg",
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjoiZm9yZy1hcHAiLCJleHAiOjE3MDAwMDAxMDAsIm5iZiI6MTcwMDAwMDAwMH0.SR4oW3avFQFe1N-QV60Sj5KAjtM5S2s3xYV9FvTHAyWMkyAy97lHrH3PYVulIyc4jm3y0bPWjCYiGZxWccvDdtHjDSL6nZ3-7rhTgvoycn85bAlBTIC4Fx9xpSy9AsyEWQ2o9X-UG9CmunvSQQebF_JVitjACnaxyRoeZhKBm3E_KxoB18CgqC5iivneyJ7YH-Y4NOaISYsutwVUAaNldnw2G0uvCYUHUUjf11FXeWrRgHV-pFya4wOL5N5-qdok3cSJ9mWdfCi7RgoCkp-ZEYI4TVRWsTK37dK1rr5HxI0X5UrCAFp4tExTMb1XH9xbSWHWip9rCAe4PQuuryW23w",
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0yIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjoiZm9yZy1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsIm5iZiI6MTcwMDAwMDAwMH0.ftjlfvXQ0bdizP7orYR88vfeEPow4U3e15SKomJwFJ0tiW-_lrjNJoIGtJMvxzdGlPzunhqpGj7gGqYgD2ZUqlzBoCMZ-Nd5AmO9F-wowRvBe9MBBrz-co5upa5DquwlBlv9fVl2YE3tuLBWZN0vTte6UtAcwVRNYAKBIh-zf6j3-5kmDDlphq4jj8hJaYe9PpN-3SF9V_JCds_mBJZxZePfmzhfxMoCTyph_S8x6ao4ttbq9IpD53Zdz9mCV5j_5Quz8ncYCnKQ5yD1WMPEScxJNHcA5bOn6ehNvE4QrB6rKXp1uONI9nX8fOo1-tiVuZwgLdSnGd4WLugHqy900A",
+    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjoiZm9yZy1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsIm5iZiI6MTcwMDAwMDAwMH0."
+  ];
+
+  hs = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjoiZm9yZy1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsIm5iZiI6MTcwMDAwMDAwMH0.GkF5uPfUQl8ta8i-PvQ42d6TtkBiC7JrFOYMcyWf7cM";
+
+  checkAll c keys ts::List<String> world::World =
+    match ts [
+      [] -> world;
+      [t, ...rest] -> Jwt.verify c keys t (r -> Console.print (outcome r)) world wait checkAll c keys rest
+    ];
+
+  tampered t::String = String.replace ".eyJ" ".eyK" t;
+
+  main world::World =
+    match Jwt.parseJwks jwks [
+      Err e -> Console.print (Jwt.describe e) world;
+      Ok keys -> Time.now (now ->
+        Console.print "keys: {List.length keys}"
+          wait checkAll (checksAt now) keys tokens
+          wait checkAll (checksAt now) keys [tampered (match tokens [ [t, ..._] -> t; [] -> "" ])]
+          wait checkAll (withSecret now) keys [hs]
+          wait checkAll (checksAt now) keys [hs]) world
+    ]
+]

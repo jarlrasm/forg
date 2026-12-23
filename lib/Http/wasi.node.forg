@@ -24,7 +24,11 @@ Http = module where [
     pure ChunkStep.get_value :: ChunkStep -> Buffer
   ];
   import js "node:http2" as NodeHttp2 where [
-    NodeHttp2.createSecureServer :: SecureOptions -> (IncomingMessage -> ServerResponse -> World -> World) -> Server
+    NodeHttp2.createSecureServer :: SecureOptions -> (IncomingMessage -> ServerResponse -> World -> World) -> Server;
+    SecureConnections.on :: SecureConnections -> String -> (NetSocket -> World -> World) -> World
+  ];
+  import js "globalThis" as NodeCast where [
+    pure NodeCast.Object :: Server -> SecureConnections
   ];
   import js "globalThis" as NodeGlobal where [
     pure NodeGlobal.get_Object :: ObjectClass;
@@ -35,7 +39,7 @@ Http = module where [
     pure TextBufferClass.from :: TextBufferClass -> String -> Buffer;
     pure Buffer.get_length :: Buffer -> Int;
     pure NodeGlobal.get_JSON :: JsonObject;
-    pure JsonObject.parse :: JsonObject -> String -> ZlibOptions;
+    pure JsonObject.parse :: JsonObject -> String -> Options;
     ReflectObject.set :: ReflectObject -> SecureOptions -> String -> Bool -> Bool;
     pure NodeGlobal.get_process :: NodeProcess;
     pure NodeGlobal.get_Array :: ArrayClass;
@@ -55,10 +59,10 @@ Http = module where [
   ];
   import js "node:stream/consumers" as NodeConsumers where [
     NodeConsumers.text :: IncomingMessage -> String;
-    NodeConsumers.buffer :: IncomingMessage -> Buffer
+    NodeConsumers.buffer :: IncomingMessage -> Bytes
   ];
   import js "node:fs" as NodeFs where [
-    NodeFs.createReadStream :: String -> ReadStream
+    NodeFs.createReadStream :: String -> Options -> ReadStream
   ];
   import js "node:fs/promises" as NodeFiles where [
     NodeFiles.stat :: String -> Stats;
@@ -75,9 +79,9 @@ Http = module where [
   ];
   import js "node:zlib" as NodeZlib where [
     NodeZlib.gzipSync :: Buffer -> Buffer;
-    NodeZlib.brotliCompressSync :: Buffer -> ZlibOptions -> Buffer;
+    NodeZlib.brotliCompressSync :: Buffer -> Options -> Buffer;
     NodeZlib.createGzip :: ReadStream;
-    NodeZlib.createBrotliCompress :: ZlibOptions -> ReadStream;
+    NodeZlib.createBrotliCompress :: Options -> ReadStream;
     ReadStream.pipe :: ReadStream -> ServerResponse -> ServerResponse;
     ReadStream.write :: ReadStream -> Buffer -> Bool;
     ReadStream.flush :: ReadStream -> World;
@@ -85,18 +89,33 @@ Http = module where [
   ];
   import js "node:buffer" as NodeBuffer where [
     pure NodeBuffer.get_Buffer :: BufferClass;
-    pure BufferClass.from :: BufferClass -> List<Int> -> Buffer
+    pure BufferClass.from :: BufferClass -> Bytes -> Buffer
   ];
 
-  serveWith cfg::Config handler::Handler world::World =
+  serveWith cfg::Config handler::Handler world::World = serveOnNode (server -> w -> w) cfg handler world;
+
+  serveOnNode onServer cfg::Config handler::Handler world::World =
     NodeEvents.set_captureRejections True world
-      wait createServer cfg (req res -> onRequest cfg handler req res) (orFail (server ->
-        Server.on server "error" (e -> Console.printError "Http.serve: {e}" wait Process.exit 1)
-          wait Upgrades.on (NodeGlobal.Object server) "upgrade" (req socket head -> onUpgrade cfg handler req socket head)
-          wait NodeProcess.once NodeGlobal.get_process "SIGTERM" (_ -> shutDown cfg server)
-          wait NodeProcess.once NodeGlobal.get_process "SIGINT" (_ -> shutDown cfg server)
-          wait Server.listen server cfg.port cfg.address
-          wait NodeEvents.once server "close"));
+      wait Ref.new 0 (lastId -> Ref.new Map.empty (connections ->
+        createServer cfg (req res -> onRequest cfg handler req res) (orFail (server ->
+          onServer server
+            wait Server.on server "error" (e -> Console.printError "Http.serve: {e}" wait Process.exit 1)
+            wait trackConnections cfg server lastId connections
+            wait Upgrades.on (NodeGlobal.Object server) "upgrade" (req socket head -> onUpgrade cfg handler req socket head)
+            wait NodeProcess.once NodeGlobal.get_process "SIGTERM" (_ -> shutDown cfg server connections)
+            wait NodeProcess.once NodeGlobal.get_process "SIGINT" (_ -> shutDown cfg server connections)
+            wait Server.listen server cfg.port cfg.address
+            wait NodeEvents.once server "close"))));
+
+  private trackConnections cfg::Config server lastId::Ref<Int> connections world::World =
+    match cfg.tls [
+      NoTls -> world;
+      CertFile _ _ ->
+        SecureConnections.on (NodeCast.Object server) "secureConnection" (socket ->
+          Ref.modify lastId (n -> n + 1) (id ->
+            Ref.modify connections (Map.insert id socket) (_ ->
+              NetSocket.on socket "close" (Ref.modify connections (Map.remove id) (_ -> (w -> w)))))) world
+    ];
 
   private createServer cfg::Config onRequest k world::World =
     match cfg.tls [
@@ -109,17 +128,19 @@ Http = module where [
                 NodeHttp2.createSecureServer options onRequest k)))))))) world
     ];
 
-  private shutDown cfg::Config server world::World =
+  private shutDown cfg::Config server connections world::World =
     Call.current (me ->
       Server.close server
         also (NodeEvents.once server "close" wait Call.cancel me)
-        also (Time.sleep cfg.shutdownTimeout wait closeAll cfg server me)) world;
+        also (Time.sleep cfg.shutdownTimeout wait closeAll cfg server connections me)) world;
 
-  private closeAll cfg::Config server me world::World =
+  private closeAll cfg::Config server connections me world::World =
     match cfg.tls [
       NoTls -> Server.closeAllConnections server world;
-      CertFile _ _ -> Call.cancel me world
+      CertFile _ _ -> Ref.read connections (open -> destroyAll open wait Call.cancel me) world
     ];
+
+  private destroyAll open = List.foldl (socket rest -> NetSocket.destroy socket also rest) (w -> w) (Map.values open);
 
   randomToken k world::World = NodeCrypto.randomBytes 16 (orFail (bytes -> k (Buffer.toString bytes "hex"))) world;
 
@@ -180,7 +201,7 @@ Http = module where [
           NetSocket.write socket (textBuffer "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n") (_ ->
             NetSocket.iterator socket (orDrop socket (chunks ->
               framed cfg.maxBodyBytes (ArrayClass.from NodeGlobal.get_Array head) (readChunk chunks)
-                (bytes -> NetSocket.write socket (BufferClass.from NodeBuffer.get_Buffer bytes) (_ -> w -> w))
+                (bytes -> NetSocket.write socket (BufferClass.from NodeBuffer.get_Buffer (Bytes.fromList bytes)) (_ -> w -> w))
                 (NetSocket.end socket)
                 (s -> session s wait s.close)))))))))) world;
 
@@ -243,7 +264,7 @@ Http = module where [
   private readBodyBytes req k world::World =
     NodeConsumers.buffer req (r ->
       match r [
-        Ok b -> k (Ok (Bytes.fromList (ArrayClass.from NodeGlobal.get_Array b)));
+        Ok b -> k (Ok b);
         Err e -> k (Err (ReadError e))
       ]) world;
 
@@ -269,8 +290,8 @@ Http = module where [
         Just e -> writeCompressed res e (TextBufferClass.from NodeGlobal.get_Buffer s) world
       ];
       Bytes data -> match encoding [
-        Nothing -> writeBuffer res (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world;
-        Just e -> writeCompressed res e (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world
+        Nothing -> writeBuffer res (bufferOf data) world;
+        Just e -> writeCompressed res e (bufferOf data) world
       ];
       Stream produce -> match encoding [
         Nothing -> produce (chunk -> ServerResponse.write res (bufferOf chunk)) world wait ServerResponse.end res "";
@@ -279,12 +300,16 @@ Http = module where [
             produce (chunk -> ReadStream.write through (bufferOf chunk) (_ -> ReadStream.flush through))
               wait ReadStream.end through))) world
       ];
-      FromFile path -> NodeFs.createReadStream path (orEnd res (stream ->
-        compressor encoding (orEnd res (through ->
-          NodeStreams.pipeline stream through res (_ -> w -> w))))) world
+      FromFile path -> sendFile res encoding path (options "\{}") world;
+      FilePart path start length -> sendFile res encoding path (options "\{\"start\": {start}, \"end\": {start + length - 1}}") world
     ];
 
-  private bufferOf data::Bytes = BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data);
+  private sendFile res encoding::Maybe<String> path::String range world::World =
+    NodeFs.createReadStream path range (orEnd res (stream ->
+      compressor encoding (orEnd res (through ->
+        NodeStreams.pipeline stream through res (_ -> w -> w))))) world;
+
+  private bufferOf data::Bytes = BufferClass.from NodeBuffer.get_Buffer data;
 
   private writeBuffer res buffer world::World =
     ServerResponse.appendHeader res "Content-Length" (String.fromInt (Buffer.get_length buffer)) world
@@ -301,7 +326,9 @@ Http = module where [
       Nothing -> PassThrough.new k world
     ];
 
-  private brotliOptions = JsonObject.parse NodeGlobal.get_JSON "\{\"params\": \{\"1\": 4}}";
+  private brotliOptions = options "\{\"params\": \{\"1\": 4}}";
+
+  private options json::String = JsonObject.parse NodeGlobal.get_JSON json;
 
   private orEnd res next r =
     match r [

@@ -1,0 +1,12 @@
+HooksOnNode = module where [
+  import Http;
+  import js "globalThis" as HookGlobal where [
+    pure HookGlobal.get_Reflect :: HookReflect;
+    HookReflect.set :: HookReflect -> Server -> String -> Int -> Bool
+  ];
+
+  onServer server = HookReflect.set HookGlobal.get_Reflect server "maxHeadersCount" 6 (_ -> Console.print "server hook");
+
+  main world::World =
+    Http.serveOnNode onServer { Http.defaults | port = 18771, shutdownTimeout = 1000 } (Http.pureHandler (req::Http.Request -> Http.text 200 "headers {List.length req.headers}")) world
+]

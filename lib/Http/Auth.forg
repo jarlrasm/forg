@@ -1,5 +1,7 @@
 Auth = module where [
   import Http;
+  import Crypto;
+  import Jwt;
 
   AuthError = type | Missing | Invalid String;
 
@@ -24,6 +26,12 @@ Auth = module where [
       ]
     ];
 
+  jwt checks::Jwt.Checks keys::List<Jwt.Jwk> token::String k world::World =
+    Time.now (now -> Jwt.verify { checks | now = now } keys token (r -> match r [
+      Ok claims -> k (Ok claims);
+      Err e -> k (Err (Invalid (Jwt.describe e)))
+    ])) world;
+
   allow check next user req::Http.Request respond world::World =
     if check user then next user req respond world else respond (Http.text 403 "Forbidden") world;
 
@@ -43,53 +51,12 @@ Auth = module where [
     ];
 
   userAndPassword encoded::String =
-    match (base64 (String.codePoints encoded) []) [
-      Just bytes -> let text = Http.utf8Text bytes in match String.indexOf ":" text [
+    match Crypto.fromBase64 encoded [
+      Just bytes -> let text = Bytes.toStringLossy bytes in match String.indexOf ":" text [
         Just i -> Just ({ first = String.slice 0 i text, second = String.slice (i + 1) (String.length text) text } :: Pair);
         Nothing -> Nothing
       ];
       Nothing -> Nothing
-    ];
-
-  private sextet c::Int =
-    if c >= 65 && c <= 90 then Just (c - 65)
-    else if c >= 97 && c <= 122 then Just (c - 71)
-    else if c >= 48 && c <= 57 then Just (c + 4)
-    else if c == 43 then Just 62
-    else if c == 47 then Just 63
-    else Nothing;
-
-  private quot a::Int b::Int = match a / b [ Ok q -> q; Err _ -> 0 ];
-
-  private rem a::Int b::Int = a - quot a b * b;
-
-  private base64 cs::List<Int> done::List<Int> =
-    match cs [
-      [] -> Just (List.reverse done);
-      [61, ..._] -> Just (List.reverse done);
-      [a, b, ...rest] -> match ([sextet a, sextet b]) [
-        [Just x, Just y] ->
-          let first = x * 4 + quot y 16 in
-          match rest [
-            [] -> Just (List.reverse (List.cons first done));
-            [61, ..._] -> Just (List.reverse (List.cons first done));
-            [c, ...rest2] -> match sextet c [
-              Just z ->
-                let second = rem y 16 * 16 + quot z 4 in
-                match rest2 [
-                  [] -> Just (List.reverse (List.cons second (List.cons first done)));
-                  [61, ..._] -> Just (List.reverse (List.cons second (List.cons first done)));
-                  [d, ...rest3] -> match sextet d [
-                    Just v -> base64 rest3 (List.cons (rem z 4 * 64 + v) (List.cons second (List.cons first done)));
-                    Nothing -> Nothing
-                  ]
-                ];
-              Nothing -> Nothing
-            ]
-          ];
-        _ -> Nothing
-      ];
-      _ -> Nothing
     ];
 
   private checkToken token::String k = k (if token == "secret" then Ok "ada" else Err (Invalid "Unknown token."));
