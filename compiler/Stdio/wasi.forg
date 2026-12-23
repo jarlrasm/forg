@@ -1,7 +1,0 @@
-Stdio = module where [
-  available = False;
-
-  readBytes _ k = k [];
-
-  write text::String = Console.print text
-]

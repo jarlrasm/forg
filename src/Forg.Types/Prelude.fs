@@ -85,12 +85,15 @@ let htmlElements =
 
 let targetOnly =
     let stdin = [ DotNet; Wasi ]
+    let stdout = [ DotNet; Wasi ]
     let files = [ DotNet; Wasi ]
     let processes = [ DotNet; Wasi ]
     let dom = [ Browser ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
+      "Console.readBytes", "Int -> (Bytes -> World -> World) -> World -> World", stdin
+      "Console.write", "String -> World -> World", stdout
       "File.readText", "String -> (Result<String, String> -> World -> World) -> World -> World", files
       "Compiled.call", "List<Int> -> String -> String -> Int -> (Result<String, String> -> World -> World) -> World -> World", [ DotNet ]
       "File.readBytes", "String -> (Result<Bytes, String> -> World -> World) -> World -> World", files

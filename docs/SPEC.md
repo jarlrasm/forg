@@ -919,13 +919,18 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 
 | Built-in | dotnet | wasi | browser |
 |---|---|---|---|
-| `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
+| `Console.readLine`, `Console.lines`, `Console.readBytes`, `Console.write` | ✓ | ✓ | – |
 | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
 | `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
+`Console.readBytes n` gives the next `n` bytes of stdin, fewer at the end of the input and none after it. It reads
+from the same input as `Console.readLine`, so the two can be mixed: a line read after some bytes starts where the bytes
+stopped. `Console.write` writes text to stdout without a newline. In a simulation `readBytes` takes the input lines
+with a newline after each, and `write` gives a `Print` event. On wasm only `forgc` has the two; the F# wasm backend
+gives `NOT AVAILABLE ON WASM`.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
 `Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
 a `wait`. `Dom.*` and `Html.*` only exist in the browser (§9.4).
@@ -2653,10 +2658,10 @@ JavaScript calls.
 - **`compiler/Lsp.forg`** speaks the protocol and nothing else. `Forgc` gives it three services as functions:
   check a document, the type at a place (`Check.typesOf`) and the definition at a place (`Query.definitionAt`).
   Each request loads the document from memory and its imports from disk, and type-checks again.
-- **`compiler/Stdio/`** reads a number of bytes from stdin and writes stdout without a newline. On .NET it uses
-  `import dotnet` (`Console.OpenStandardInput`, `BinaryReader.ReadBytes`, `Console.Out`), so no new builtin was
-  needed; `Console.readLine` cannot read a message, since a message does not end with a newline. On wasm
-  (`wasi.forg`) `forgc lsp` says that it only runs on .NET.
+- **`compiler/Stdio.forg`** reads a number of bytes from stdin with `Console.readBytes` and writes stdout without a
+  newline with `Console.write`, since a message does not end with a newline. Both work on .NET and wasm, so `forgc
+  lsp` runs on wasmtime too; on wasm it sees only the folders it is given (`--dir`), and gives `MODULE NOT FOUND` for
+  imports outside them.
 - **Projects:** Started in a folder with a `Project.forg`, the server reads files with the project's packages, its
   grammar and its first target, as `forgc check` does; otherwise with the libraries given by `-I`. If the project
   file has errors, it says so on stderr and goes on without it. Relative paths in answers (a definition in a
@@ -2668,7 +2673,7 @@ JavaScript calls.
 - **Compile-time tests** run on every change, as in `forgc check`: a test that fails is an error at the test, and
   `TEST NOT RUN` is a warning.
 - **Tests:** `tests/lsp/session.out` is a scripted session (open a document with a type error, go to a definition,
-  fix it, hover, format, an unknown request, shutdown), and unit tests in `compiler/Lsp.forg`.
+  fix it, hover, format, an unknown request, shutdown), on .NET and wasmtime, and unit tests in `compiler/Lsp.forg`.
 
 
 ### VS Code extension (milestone 6)
@@ -2705,9 +2710,9 @@ JavaScript calls.
   `Forgc` gives it three services as functions, the same ones `forgc eval` uses: answer an expression, give its
   type, and check a list of definitions. Each line builds the module again from the file and the definitions.
 - Lines are read through `Stdio.readLine`, which reads bytes until a newline, since `Console.readLine` gives `""` both
-  for an empty line and at the end of the input. So the REPL, like the language server, only runs on .NET for now.
+  for an empty line and at the end of the input. It runs on .NET, wasmtime and Node.
 - `forgc eval` no longer prints `Found N errors.` after its messages.
-- **Tests:** `tests/repl/session.in` with the expected output in `session.out`.
+- **Tests:** `tests/repl/session.in` with the expected output in `session.out`, on .NET, wasmtime and Node.
 
 ### The effect graph as JSON (milestone 6)
 - `Graph` in `src/Forg.Runtime/World.cs` notes, besides the text line, the ids of the dependencies of each node, and

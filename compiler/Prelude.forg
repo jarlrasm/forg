@@ -70,6 +70,8 @@ Prelude = module where [
     ({ name = "List.scan", signature = "(a -> b -> b) -> b -> List<a> -> List<b>", targets = [] } :: Builtin),
     ({ name = "Console.readLine", signature = "(String -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Console.lines", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
+    ({ name = "Console.readBytes", signature = "Int -> (Bytes -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
+    ({ name = "Console.write", signature = "String -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "File.readText", signature = "String -> (Result<String, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
     ({ name = "Compiled.call", signature = "List<Int> -> String -> String -> Int -> (Result<String, String> -> World -> World) -> World -> World", targets = ["dotnet"] } :: Builtin),
     ({ name = "File.readBytes", signature = "String -> (Result<Bytes, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),

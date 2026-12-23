@@ -10,7 +10,7 @@ WasmRuntime = module where [
     (Util.sortBy (x::Util.Pair<String, Int> y::Util.Pair<String, Int> -> compare x.first y.first < 0) builtinArity)
     ++ List.map (n::String -> typedDecl ("action:" ++ n) ("action:" ++ n) tImpl) actionNames;
 
-  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend"];
+  actionNames = ["print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText", "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend", "write"];
 
   action name::String = fnIndex ("action:" ++ name);
 
@@ -28,7 +28,7 @@ WasmRuntime = module where [
   graphOn = 21; nodeCount = 22; graphNodes = 23; graphEdges = 24;
   evalStack = 25; evalDepth = 26; trackEval = 27; stepBase = 28; mainBarrier = 29; jsPending = 30; mainReported = 31; currentNode = 32; hostDriven = 33;
 
-  kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6; kCancel = 7; kTimeout = 8; kTimer = 9;
+  kJoin = 0; kCont = 1; kBuild = 2; kCall = 3; kJsCall = 4; kSleep = 5; kReadLine = 6; kCancel = 7; kTimeout = 8; kTimer = 9; kReadBytes = 10;
 
   init = [I32Const 0, ArrayNewDefault tEnv, GlobalSet emptyEnv, I32Const 263168, ArrayNewDefault tEnv, GlobalSet smallInts, I32Const 64, ArrayNewDefault tStr, GlobalSet acc];
 
@@ -47,6 +47,8 @@ WasmRuntime = module where [
     Util.pair "Process.exit" 2,
     Util.pair "Float.toBytes" 1,
     Util.pair "Console.readLine" 2,
+    Util.pair "Console.readBytes" 3,
+    Util.pair "Console.write" 2,
     Util.pair "File.readText" 3,
     Util.pair "File.readBytes" 3,
     Util.pair "Bytes.length" 1,
@@ -261,6 +263,9 @@ WasmRuntime = module where [
     fnDecl "fillStdin" "fillStdin" [] [],
     fnDecl "tryReadLine" "tryReadLine" [] [I32],
     fnDecl "serveStdin" "serveStdin" [] [],
+    fnDecl "tryReadBytes" "tryReadBytes" [I32] [I32],
+    fnDecl "tryServe" "tryServe" [(refNull tNode)] [I32],
+    fnDecl "servedValue" "servedValue" [(refNull tNode), I32] [a],
     fnDecl "readLine" "readLine" [] [str],
     fnDecl "copyToMem" "copyToMem" [str, I32] [],
     fnDecl "resolvePath" "resolvePath" [str] [],
@@ -501,6 +506,9 @@ WasmRuntime = module where [
   fillStdin = fnIndex "fillStdin";
   tryReadLine = fnIndex "tryReadLine";
   serveStdin = fnIndex "serveStdin";
+  tryReadBytes = fnIndex "tryReadBytes";
+  tryServe = fnIndex "tryServe";
+  servedValue = fnIndex "servedValue";
   readFile = fnIndex "readFile";
   bytesOf = fnIndex "bytesOf";
   mkBytes = fnIndex "mkBytes";
@@ -628,6 +636,8 @@ WasmRuntime = module where [
   withCall w::Int k::Int name::String = (arg w) ++ [(I32Const (labelled kCall (actionCode name))), (RefFunc (action name)), (I32Const 0), (L 0), (StructNew tPartial), (Call env1)] ++ (arg k) ++ [(Call withResult)];
   none = [(RefNull Any)];
   private printTo fd::Int = [(I32Const fd)] ++ (arg 0) ++ [(Call strOf), (Call writeStr), (I32Const fd), (Seq (strI "\n")), (Call writeStr)] ++ none;
+  private writeTo fd::Int = [(I32Const fd)] ++ (arg 0) ++ [(Call strOf), (Call writeStr)] ++ none;
+  private growAcc = [(GlobalGet accLen), (GlobalGet acc), ArrayLen, I32Eq, (If NoResult [(GlobalGet acc), ArrayLen, (I32Const 2), I32Mul, (ArrayNewDefault tStr), (S 2), (L 2), (I32Const 0), (GlobalGet acc), (I32Const 0), (GlobalGet accLen), (ArrayCopy tStr tStr), (L 2), (GlobalSet acc)] [])];
   private refOfArg = (arg 0) ++ [forceI, (RefCast (Idx tRef))];
   private actionCodes = [
     Util.pair "print" "Console.print", Util.pair "printError" "Console.printError", Util.pair "writeBytes" "File.writeBytes",
@@ -636,7 +646,7 @@ WasmRuntime = module where [
     Util.pair "writeText" "File.writeText", Util.pair "refNew" "Ref.new", Util.pair "refRead" "Ref.read",
     Util.pair "refWrite" "Ref.write", Util.pair "refModify" "Ref.modify", Util.pair "lines" "Console.lines",
     Util.pair "domApp" "Dom.app", Util.pair "domQuery" "Dom.query", Util.pair "nodeSetAttribute" "Node.setAttribute",
-    Util.pair "domAppWith" "Dom.appWith", Util.pair "domSend" "send"
+    Util.pair "domAppWith" "Dom.appWith", Util.pair "domSend" "send", Util.pair "write" "Console.write"
   ];
 
   private actionCode name::String =
@@ -655,7 +665,7 @@ WasmRuntime = module where [
       ++ [Util.pair codeBarrier "barrier", Util.pair codeJoin "join", Util.pair codeContinuation "continuation", Util.pair codeStart "start"];
 
   private kindTexts = [
-    Util.pair kSleep "Time.sleep", Util.pair kReadLine "Console.readLine", Util.pair kCancel "Call.cancel", Util.pair kTimeout "Call.timeout",
+    Util.pair kSleep "Time.sleep", Util.pair kReadLine "Console.readLine", Util.pair kReadBytes "Console.readBytes", Util.pair kCancel "Call.cancel", Util.pair kTimeout "Call.timeout",
     Util.pair kTimer "timer", Util.pair kJsCall "js", Util.pair kCont "continuation", Util.pair kBuild "continuation", Util.pair kJoin "join"
   ];
 
@@ -777,6 +787,7 @@ WasmRuntime = module where [
       ++ (case kCancel ((argN 0) ++ [forceI, (RefCast (Idx tCallInfo)), (Call callCancel)] ++ nodeDone))
       ++ (case kTimeout ((argN 0) ++ [(Call intOf), (I64Const 0), I64LeS, (If NoResult nodeDone [])] ++ [(I32Const kTimer), (RefNull (Idx tEnv)), (Call newNode), (S 8), (L 8), (Call now)] ++ (argN 0) ++ [(Call intOf), (I64Const 1000000), I64Mul, I64Add, (StructSet tNode 7), (L 8), (I32Const 1), (StructSet tNode 0), (L 8), (L 0), (nodeField 8), (StructSet tNode 8), (L 8), (GlobalGet sleeps), (StructNew tNodeList), (GlobalSet sleeps)] ++ nodeDone))
       ++ (case kReadLine [(GlobalGet waitHead), RefIsNull, (If NoResult [(Call tryReadLine), (S 7), (L 7), (If NoResult ([(L 0), (L 7)] ++ lineOrEmpty ++ [(Call complete), Return]) [])] []), (L 0), (I32Const 1), (StructSet tNode 0), (L 0), (Call waitPush), Return])
+      ++ (case kReadBytes [(GlobalGet waitHead), RefIsNull, (If NoResult [(L 0), (Call tryServe), (S 7), (L 7), (If NoResult [(L 0), (L 0), (L 7), (Call servedValue), (Call complete), Return] [])] []), (L 0), (I32Const 1), (StructSet tNode 0), (L 0), (Call waitPush), Return])
       ++ (case kBuild ((argN 0) ++ (nodeArg 1) ++ [(nodeField 5), (Call apply)] ++ (argN 2) ++ [(Call apply), (Call worldOf), (S 5)] ++ (nodeArg 3) ++ [(L 5), (StructGet tWorld 0), (Call addDep)] ++ (nodeArg 4) ++ [(L 5), (StructGet tWorld 0), (Call addDep), (L 5), (StructGet tWorld 1), (S 6), (forEach 6 ((nodeArg 4) ++ (item 6) ++ [(Call addDep)]))] ++ (nodeArg 3) ++ [(Call release)] ++ (nodeArg 4) ++ [(Call release)] ++ nodeDone))
       ++ nodeDone),
     def worldFor [(refNull tNode)] (joinLabelled codeStart ++ [(S 1), (L 1), (I32Const 2), (StructSet tNode 0), (L 1), (RefNull (Idx tNodeList)), (L 0), (StructNew tWorld)]),
@@ -840,7 +851,10 @@ WasmRuntime = module where [
       (L 6), (If NoResult [(Call fillStdin), (Call serveStdin)] [])]),
     def fillStdin [I32] [(GlobalGet inPos), (GlobalGet inLen), I32LtS, (GlobalGet inEof), I32Or, (If NoResult [Return] []), (I32Const 16), (I32Const inBuf), (I32Store 0), (I32Const 20), (I32Const bufSize), (I32Store 0), (I32Const 0), (I32Const 16), (I32Const 1), (I32Const 24), (Call fdRead), (S 0), (L 0), (I32Const errnoAgain), I32Eq, (If NoResult [Return] []), (L 0), (If NoResult [(I32Const 1), (GlobalSet inEof), Return] []), (I32Const 24), (I32Load 0), I32Eqz, (If NoResult [(I32Const 1), (GlobalSet inEof), Return] []), (I32Const 24), (I32Load 0), (GlobalSet inLen), (I32Const 0), (GlobalSet inPos)],
     def tryReadLine [I32, (refNull tStr)] [(Block NoResult [(Loop NoResult ([(GlobalGet inPos), (GlobalGet inLen), I32GeS, (If NoResult ([(GlobalGet inEof), I32Eqz, (If NoResult [(I32Const 0), Return] []), (GlobalGet accStarted), I32Eqz, (If NoResult [(I32Const 2), Return] [])] ++ lineDone ++ [(I32Const 1), Return]) []), (GlobalGet inPos), (I32Const inBuf), I32Add, (I32Load8U 0), (S 0), (GlobalGet inPos), (I32Const 1), I32Add, (GlobalSet inPos), (I32Const 1), (GlobalSet accStarted), (L 0), (I32Const 10), I32Eq, (If NoResult (lineDone ++ [(I32Const 1), Return]) []), (L 0), (I32Const 13), I32Ne, (If NoResult [(GlobalGet accLen), (GlobalGet acc), ArrayLen, I32Eq, (If NoResult [(GlobalGet acc), ArrayLen, (I32Const 2), I32Mul, (ArrayNewDefault tStr), (S 1), (L 1), (I32Const 0), (GlobalGet acc), (I32Const 0), (GlobalGet accLen), (ArrayCopy tStr tStr), (L 1), (GlobalSet acc)] []), (GlobalGet acc), (GlobalGet accLen), (L 0), (ArraySet tStr), (GlobalGet accLen), (I32Const 1), I32Add, (GlobalSet accLen)] []), (Br 0)]))]), (I32Const 0)],
-    def serveStdin [I32] [(whileLoop [(GlobalGet waitHead), RefIsNull, I32Eqz] ([(Call tryReadLine), (S 0), (L 0), I32Eqz, (BrIf 1), (Call waitPop), (L 0)] ++ lineOrEmpty ++ [(Call complete)]))],
+    def serveStdin [I32, (refNull tNode)] [(whileLoop [(GlobalGet waitHead), RefIsNull, I32Eqz] [(GlobalGet waitHead), (StructGet tNodeList 0), (S 1), (L 1), (Call tryServe), (S 0), (L 0), I32Eqz, (BrIf 1), (Call waitPop), (L 1), (L 0), (Call servedValue), (Call complete)])],
+    def tryReadBytes [I32, (refNull tStr)] [(Block NoResult [(Loop NoResult ([(GlobalGet accLen), (L 0), I32GeS, (If NoResult (lineDone ++ [(I32Const 1), Return]) []), (GlobalGet inPos), (GlobalGet inLen), I32GeS, (If NoResult ([(GlobalGet inEof), I32Eqz, (If NoResult [(I32Const 0), Return] []), (GlobalGet accLen), I32Eqz, (If NoResult [(I32Const 2), Return] [])] ++ lineDone ++ [(I32Const 1), Return]) []), (GlobalGet inPos), (I32Const inBuf), I32Add, (I32Load8U 0), (S 1), (GlobalGet inPos), (I32Const 1), I32Add, (GlobalSet inPos)] ++ growAcc ++ [(GlobalGet acc), (GlobalGet accLen), (L 1), (ArraySet tStr), (GlobalGet accLen), (I32Const 1), I32Add, (GlobalSet accLen), (Br 0)]))]), (I32Const 0)],
+    def tryServe [] [(L 0), (nodeField 3), (I32Const kReadBytes), I32Eq, (If (Result I32) [(L 0), (nodeField 4), (I32Const 0), (ArrayGet tEnv), (Call intOf), I32WrapI64, (Call tryReadBytes)] [(Call tryReadLine)])],
+    def servedValue [] [(L 0), (nodeField 3), (I32Const kReadBytes), I32Eq, (If (Result anyref) [(L 1), (I32Const 1), I32Eq, (If (Result anyref) [(GlobalGet lineOut)] [(I32Const 0), (ArrayNewDefault tStr)]), (Call mkBytes)] ([(L 1)] ++ lineOrEmpty))],
     def builtinStep [(refNull tPartial), (refNull tEnv)] ([(L 0), (I32Const 0), (ArrayGet tEnv), (RefCast (Idx tPartial)), (S 2), (L 2), (StructGet tPartial 2), ArrayLen, (I32Const 1), I32Add, (ArrayNewDefault tEnv), (S 3), (L 3), (I32Const 0), (L 2), (StructGet tPartial 2), (I32Const 0), (L 2), (StructGet tPartial 2), ArrayLen, (ArrayCopy tEnv tEnv), (L 3), (L 2), (StructGet tPartial 2), ArrayLen, (L 1), (ArraySet tEnv), (L 3), ArrayLen, (L 2), (StructGet tPartial 1), I32Eq, (If (Result anyref) [(L 3), RefAsNonNull, (L 2), (StructGet tPartial 0), (CallRef tImpl)] [(RefFunc builtinStep), (L 2), (StructGet tPartial 0), (L 2), (StructGet tPartial 1), (L 3), RefAsNonNull, (StructNew tPartial), (Call env1), (StructNew tClosure)])]),
     def readLine [I32] [(Block NoResult [(Loop NoResult [(Call tryReadLine), (S 0), (L 0), (I32Const 1), I32Eq, (If NoResult [(GlobalGet lineOut), Return] []), (L 0), (I32Const 2), I32Eq, (If NoResult [(RefNull (Idx tStr)), Return] []), (I32Const 1), (GlobalSet inBlocking), (Call waitHost), (I32Const 0), (GlobalSet inBlocking), (Br 0)])]), (RefNull (Idx tStr))],
     def resolvePath [I32, I32, I32, I32, I32, I32, I32] ([(I32Const 3), (S 2), (I32Const 0), (S 3), (L 0), ArrayLen, (I32Const 0), I32GtS, (If NoResult [(L 0), (I32Const 0), (ArrayGetU tStr), (I32Const 47), I32Eq, (If NoResult [(I32Const 3), (S 1), (whileLoop [(L 1), (I32Const 16), (Call fdPrestatGet), I32Eqz] [(I32Const 20), (I32Load 0), (S 4), (L 4), (I32Const 400), I32LeU, (L 4), (L 0), ArrayLen, I32LeU, I32And, (L 4), (L 3), I32GtU, I32And, (If NoResult [(L 1), (I32Const 512), (L 4), (Call fdPrestatDirName), Drop, (I32Const 1), (S 6), (I32Const 0), (S 5), (whileLoop [(L 5), (L 4), I32LtU] [(I32Const 512), (L 5), I32Add, (I32Load8U 0), (L 0), (L 5), (ArrayGetU tStr), I32Ne, (If NoResult [(I32Const 0), (S 6)] []), (L 5), (I32Const 1), I32Add, (S 5)]), (L 6), (L 4), (L 0), ArrayLen, I32Eq, (L 4), (L 0), ArrayLen, I32LtU, (If (Result I32) [(L 0), (L 4), (ArrayGetU tStr), (I32Const 47), I32Eq] [(I32Const 0)]), I32Or, (I32Const 511), (L 4), I32Add, (I32Load8U 0), (I32Const 47), I32Eq, I32Or, I32And, (If NoResult [(L 1), (S 2), (L 4), (S 3)] [])] []), (L 1), (I32Const 1), I32Add, (S 1)])] [])] []), (L 3), (S 7), (L 7), (L 0), ArrayLen, I32LtU, (If NoResult [(L 0), (L 7), (ArrayGetU tStr), (I32Const 47), I32Eq, (If NoResult [(L 7), (I32Const 1), I32Add, (S 7)] [])] []), (I32Const 0), (S 5), (whileLoop [(L 7), (L 5), I32Add, (L 0), ArrayLen, I32LtU] [(I32Const outBuf), (L 5), I32Add, (L 0), (L 7), (L 5), I32Add, (ArrayGetU tStr), (I32Store8 0), (L 5), (I32Const 1), I32Add, (S 5)]), (L 5), I32Eqz, (If NoResult [(I32Const outBuf), (I32Const 46), (I32Store8 0), (I32Const 1), (S 5)] []), (I32Const 24), (L 2), (I32Store 0), (I32Const 28), (L 5), (I32Store 0)]),
@@ -914,6 +928,9 @@ WasmRuntime = module where [
     def (action "print") [] (printTo 1),
     def (impl "Console.readLine") [] ((arg 1) ++ [(I32Const kReadLine), (RefNull (Idx tEnv))] ++ (arg 0) ++ [(Call withResult)]),
     def (impl "Console.printError") [] (doCall 1 "printError"),
+    def (impl "Console.write") [] (doCall 1 "write"),
+    def (action "write") [] (writeTo 1),
+    def (impl "Console.readBytes") [] ((arg 2) ++ [(I32Const kReadBytes)] ++ (arg 0) ++ [(Call env1)] ++ (arg 1) ++ [(Call withResult)]),
     def (action "printError") [] (printTo 2),
     def (impl "File.writeBytes") [] (doCall 2 "writeBytes"),
     def (action "writeBytes") [] ((arg 0) ++ (arg 1) ++ [(Call writeBytes)] ++ none),

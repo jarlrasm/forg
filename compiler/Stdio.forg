@@ -1,9 +1,7 @@
 Stdio = module where [
-  StdioSig = sig where [
-    available :: Bool;
-    readBytes :: Int -> (List<Int> -> World -> World) -> World -> World;
-    write :: String -> World -> World
-  ];
+  readBytes count::Int k = Console.readBytes count (bytes -> k (Bytes.toList bytes));
+
+  write text::String = Console.write text;
 
   readLine k world::World = lineFrom [] k world;
 

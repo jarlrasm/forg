@@ -1,0 +1,5 @@
+first three bytes: 97 98 99
+the rest of the line: def
+bytes of a line with é: 104 195 169 108 108 111 10
+what is left: 3 bytes
+after the end: 0 bytes

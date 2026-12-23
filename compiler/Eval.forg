@@ -1,6 +1,7 @@
 Eval = module where [
   import Util;
   import Binary;
+  import Stdio;
   import Core exposing [ CExpr; CPat ];
 
   Value = type
@@ -349,6 +350,19 @@ Eval = module where [
   ints v::Value = toList v |> andThen (mapE int);
 
   private stringList ts::List<String> = fromList (List.map VStr ts);
+
+  private simulatedBytes count::Int input::List<String> taken::List<Int> =
+    if count <= 0 then Util.pair taken input
+    else match input [
+      [] -> Util.pair taken input;
+      [line, ...rest] ->
+        let bytes = Binary.utf8 line ++ [10] in
+        if List.length bytes <= count then simulatedBytes (count - List.length bytes) rest (taken ++ bytes)
+        else Util.pair (taken ++ List.take count bytes) (List.cons (Stdio.decodeUtf8 (List.take (List.length bytes - count - 1) (Util.drop count bytes)) []) rest)
+    ];
+
+  test "simulated bytes take the lines of the input with their newlines" =
+    simulatedBytes 4 ["ab", "cde"] [] == Util.pair [97, 98, 10, 99] ["de"];
 
   private signatureArity t::String = arrows (String.codePoints t) 0 0;
 
@@ -965,6 +979,7 @@ Eval = module where [
       "Call.onCancel" -> onCancel a b;
       "Call.label" -> str a |> next (whnf b);
       "Console.print" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
+      "Console.write" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
       "Console.printError" -> effect b (sim::Sim -> str a |> map (t -> Util.pair (Just (event 7 "PrintError" [VStr t])) sim));
       "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) sim));
       "File.createFolder" -> effect b (sim::Sim -> str a |> map (path -> Util.pair (Just (event 11 "CreateFolder" [VStr path])) sim));
@@ -998,6 +1013,9 @@ Eval = module where [
           Just t -> ok (VStr t);
           Nothing -> err (VStr "Could not find file '{path}'.")
         ])) sim));
+      "Console.readBytes" -> withResult c b (sim::Sim -> int a |> map (count ->
+        let taken = simulatedBytes count sim.input [] in
+        Util.pair (Util.pair (Just (event 1 "ReadLine" [])) (bytesValue taken.first)) { sim | input = taken.second }));
       "File.readBytes" -> withResult c b (sim::Sim -> str a |> map (path ->
         Util.pair (Util.pair (Just (event 2 "ReadFile" [VStr path])) (match Map.get path sim.files [
           Just t -> ok (bytesValue (Binary.utf8 t));

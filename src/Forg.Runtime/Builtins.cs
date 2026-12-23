@@ -190,11 +190,18 @@ public static class Builtins
     private static readonly Dictionary<string, object> TargetOnly = WithHtmlElements(new()
     {
         ["Console.readLine"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.readLine",
-            () => Console.In.ReadLine() ?? "",
+            () => StandardInput.ReadLine() ?? "",
             sim => (Simulation.ReadLine, sim.Input.Count > 0 ? sim.Input.Dequeue() : ""),
             k)),
+        ["Console.readBytes"] = Fn.Of((count, k, w) => Effects.WithResult(w, "Console.readBytes",
+            () => new Bytes(StandardInput.Read((int)Int(count))),
+            sim => (Simulation.ReadLine, new Bytes(SimulatedBytes(sim.Input, (int)Int(count)))),
+            k)),
+        ["Console.write"] = Fn.Of((s, w) => Effects.Do(w, "Console.write",
+            () => { Console.Out.Write(Str(s)); Console.Out.Flush(); },
+            sim => Simulation.Print(Str(s)))),
         ["Console.lines"] = Fn.Of((k, w) => Effects.WithResult(w, "Console.lines",
-            () => Events.Lines(Console.In),
+            () => StandardInput.Lines(),
             sim => (null, Data.FromEnumerable(sim.Input.ToList().Select(s => (object)s))),
             k)),
 
@@ -335,6 +342,23 @@ public static class Builtins
             var head = d[0];
             return Scan(f, new Thunk(_ => Fn.Call(Fn.Call(f, head), acc)), d[1]);
         }));
+
+    private static byte[] SimulatedBytes(Queue<string> input, int count)
+    {
+        var taken = new List<byte>();
+        while (taken.Count < count && input.Count > 0)
+        {
+            var line = System.Text.Encoding.UTF8.GetBytes(input.Peek() + "\n");
+            var wanted = Math.Min(count - taken.Count, line.Length);
+            taken.AddRange(line[..wanted]);
+            var rest = line[wanted..];
+            var others = input.Skip(1).ToList();
+            input.Clear();
+            if (rest.Length > 0) input.Enqueue(System.Text.Encoding.UTF8.GetString(rest[..^1]));
+            foreach (var other in others) input.Enqueue(other);
+        }
+        return taken.ToArray();
+    }
 
     private static byte[] ByteArray(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
 

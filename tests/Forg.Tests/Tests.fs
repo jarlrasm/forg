@@ -1557,8 +1557,13 @@ type LanguageServer() =
                 next (headerEnd + 4 + length) (Text.Encoding.UTF8.GetString(bytes, headerEnd + 4, length) :: acc)
         next 0 []
 
-    [<Fact>]
-    member _.``forgc lsp answers a scripted session``() =
+    [<Theory>]
+    [<InlineData("dotnet")>]
+    [<InlineData("wasmtime")>]
+    member _.``forgc lsp answers a scripted session``(host: string) =
+      match forgcCommand host with
+      | None -> ()
+      | Some(exe, args) ->
         // arrange
         let file = Path.GetFullPath "tests/query/shapes.forg"
         let uri = Text.Json.JsonSerializer.Serialize("file://" + file)
@@ -1576,7 +1581,6 @@ type LanguageServer() =
               """{"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{"query":""}}"""
               """{"jsonrpc":"2.0","id":6,"method":"shutdown"}"""
               """{"jsonrpc":"2.0","method":"exit"}""" ]
-        let exe, args = (forgcCommand "dotnet").Value
 
         // act
         let output, err, code, _ = runIn repoRoot exe (args @ [ "lsp"; "-I"; "lib" ]) (messages |> List.map frame |> String.concat "")
@@ -1702,18 +1706,23 @@ type Evaluation() =
         golden (Path.GetFullPath(Path.ChangeExtension(file, ".out"))) answers
 
 type ReadEvalLoop() =
-    [<Fact>]
-    member _.``forgc repl answers a session read from stdin``() =
-        // arrange
-        let input = File.ReadAllText "tests/repl/session.in"
-        let exe, args = (forgcCommand "dotnet").Value
+    [<Theory>]
+    [<InlineData("dotnet")>]
+    [<InlineData("wasmtime")>]
+    [<InlineData("node")>]
+    member _.``forgc repl answers a session read from stdin``(host: string) =
+        match forgcCommand host with
+        | None -> ()
+        | Some(exe, args) ->
+            // arrange
+            let input = File.ReadAllText "tests/repl/session.in"
 
-        // act
-        let output, err, code, _ = runIn repoRoot exe (args @ [ "repl" ]) input
+            // act
+            let output, err, code, _ = runIn repoRoot exe (args @ [ "repl" ]) input
 
-        // assert
-        Assert.True((code = 0), err)
-        golden (Path.GetFullPath "tests/repl/session.out") output
+            // assert
+            Assert.True((code = 0), err)
+            golden (Path.GetFullPath "tests/repl/session.out") output
 
 type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
     static let effectOrder (dump: string) =

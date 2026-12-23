@@ -1,0 +1,11 @@
+ReadBytes = module where [
+  shown bytes::Bytes = String.join " " (List.map (b -> "{b}") (Bytes.toList bytes));
+
+  main world::World =
+    Console.write "first three bytes: " world
+      wait Console.readBytes 3 (b -> Console.print (shown b))
+      wait Console.readLine (line -> Console.print "the rest of the line: {line}")
+      wait Console.readBytes 7 (b -> Console.print "bytes of a line with é: {shown b}")
+      wait Console.readBytes 100 (b -> Console.print "what is left: {List.length (Bytes.toList b)} bytes")
+      wait Console.readBytes 5 (b -> Console.print "after the end: {List.length (Bytes.toList b)} bytes")
+]
