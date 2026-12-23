@@ -1,0 +1,107 @@
+Route = module where [
+  import Http;
+
+  Rule = type method::String, pattern::List<String>, handler::(List<Http.Header> -> Http.Handler);
+
+  on method::String pattern::String handler = ({ method = method, pattern = Http.splitPath pattern, handler = handler } :: Rule);
+
+  get pattern::String handler = on "GET" pattern handler;
+  post pattern::String handler = on "POST" pattern handler;
+  put pattern::String handler = on "PUT" pattern handler;
+  patch pattern::String handler = on "PATCH" pattern handler;
+  delete pattern::String handler = on "DELETE" pattern handler;
+
+  param name::String params::List<Http.Header> =
+    match List.filter (h::Http.Header -> h.name == name) params [
+      [h, ..._] -> h.value;
+      [] -> ""
+    ];
+
+  routes rules::List<Rule> req::Http.Request respond world::World =
+    let matching = List.filter (r::Rule -> captures r.pattern req.path != Nothing) rules in
+    match List.filter (r::Rule -> r.method == req.method) matching [
+      [rule, ..._] -> run rule req respond world;
+      [] -> match List.filter (r::Rule -> r.method == "GET") matching [
+        [rule, ..._] ->
+          if req.method == "HEAD" then run rule req (resp -> respond { resp | body = Http.Empty }) world
+          else others matching req respond world;
+        [] -> others matching req respond world
+      ]
+    ];
+
+  private others matching::List<Rule> req::Http.Request respond world::World =
+    if List.length matching == 0 then respond Http.notFound world
+    else if req.method == "OPTIONS" then respond (withAllow matching { Http.text 204 "" | body = Http.Empty }) world
+    else respond (withAllow matching (Http.text 405 "Method Not Allowed")) world;
+
+  private run rule::Rule req::Http.Request respond world::World =
+    match captures rule.pattern req.path [
+      Just params -> rule.handler params req respond world;
+      Nothing -> respond Http.notFound world
+    ];
+
+  allowed matching::List<Rule> =
+    let methods = unique (List.map (r::Rule -> r.method) matching) in
+    if List.length (List.filter (m -> m == "GET") methods) > 0 && List.length (List.filter (m -> m == "HEAD") methods) == 0
+    then methods ++ ["HEAD"]
+    else methods;
+
+  private withAllow matching::List<Rule> resp::Http.Response = Http.withHeader "Allow" (String.join ", " (allowed matching)) resp;
+
+  private unique xs::List<String> =
+    List.foldl (x seen -> if List.length (List.filter (s -> s == x) seen) > 0 then seen else seen ++ [x]) [] xs;
+
+  captures pattern::List<String> path::List<String> =
+    match pattern [
+      [] -> if List.length path == 0 then Just [] else Nothing;
+      [p, ...ps] ->
+        if String.slice 0 1 p == "*" then Just [Http.entry (String.slice 1 (String.length p) p) (String.join "/" path)]
+        else match path [
+          [] -> Nothing;
+          [s, ...ss] ->
+            if String.slice 0 1 p == ":" then
+              match captures ps ss [
+                Just rest -> Just (List.cons (Http.entry (String.slice 1 (String.length p) p) s) rest);
+                Nothing -> Nothing
+              ]
+            else if p == s then captures ps ss
+            else Nothing
+        ]
+    ];
+
+  private say text::String params::List<Http.Header> = Http.pureHandler (r::Http.Request -> Http.text 200 text);
+
+  private app = routes [
+    get "/" (say "home"),
+    get "/users/:id" (params -> Http.pureHandler (r::Http.Request -> Http.text 200 "user {param "id" params}")),
+    delete "/users/:id" (say "deleted"),
+    get "/files/*rest" (params -> Http.pureHandler (r::Http.Request -> Http.text 200 (param "rest" params)))
+  ];
+
+  private headerOf name::String resp::Http.Response =
+    match List.filter (h::Http.Header -> String.toLower h.name == String.toLower name) resp.headers [
+      [h, ..._] -> Just h.value;
+      [] -> Nothing
+    ];
+
+  test "a route parameter is captured" = (Http.simulate [] app (Http.get "/users/42")).body == Http.Text "user 42";
+
+  test "a rest pattern captures the remaining path" = (Http.simulate [] app (Http.get "/files/a/b.txt")).body == Http.Text "a/b.txt";
+
+  test "an unknown path is 404" = (Http.simulate [] app (Http.get "/nope")).status == 404;
+
+  test "a known path with another method is 405 with Allow" =
+    let resp = Http.simulate [] app ({ Http.get "/users/1" | method = "PUT" }) in
+    resp.status == 405 && headerOf "Allow" resp == Just "GET, DELETE, HEAD";
+
+  test "HEAD runs the GET route without a body" =
+    let resp = Http.simulate [] app ({ Http.get "/users/1" | method = "HEAD" }) in
+    resp.status == 200 && resp.body == Http.Empty;
+
+  test "OPTIONS lists the allowed methods" =
+    let resp = Http.simulate [] app ({ Http.get "/" | method = "OPTIONS" }) in
+    resp.status == 204 && headerOf "Allow" resp == Just "GET, HEAD";
+
+  test "a later route with the request method wins over an earlier one with another" =
+    (Http.simulate [] app ({ Http.get "/users/7" | method = "DELETE" })).body == Http.Text "deleted"
+]

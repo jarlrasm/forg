@@ -197,6 +197,7 @@ compile-time tests with `Http.simulate`:
 | `Http.Cookies` | `Cookies.get name req`, `Cookies.set name value resp` (`Path=/; HttpOnly; SameSite=Lax`), `Cookies.setWith` and `Cookies.clear` |
 | `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403 |
 | `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
+| `Http.Route` | `Route.routes [Route.get "/users/:id" h, Route.delete "/users/:id" h2, Route.get "/files/*rest" h3]` is an optional router. `h` gets the captured parameters (`Route.param "id" params`) before the request. A path that matches with another method gives 405 with `Allow`, `HEAD` runs the `GET` route without a body, `OPTIONS` gives 204 with `Allow`, and an unknown path gives 404. Pattern matching on `List.cons req.method req.path` stays the main way to route |
 
 ```
 import Http.Cors;
@@ -212,7 +213,7 @@ main world::World =
 `Content-Length` or the body itself is larger, on both hosts. `Http.problem` turns an `HttpError` into a response: 413
 for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a simulated request.
 
-**Still open:** TLS, HTTP/2, compression, sessions, OIDC, `Http.Route`, forms, static files, streaming, binary
+**Still open:** TLS, HTTP/2, compression, sessions, OIDC, forms, static files, streaming, binary
 bodies and WebSockets.
 
 ## Roadmap to production
