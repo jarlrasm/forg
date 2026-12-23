@@ -4,13 +4,16 @@ HttpServer = module where [
   import Http.Sessions;
   import Http.Static;
   import Http.WebSocket;
+  import Http.Client;
 
-  handle store visits req::Http.Request respond =
+  handle client store visits kept req::Http.Request respond =
     match List.cons req.method req.path [
       ["GET"] -> respond (Http.text 200 "Hei fra forg");
       ["GET", "visits"] -> Ref.modify visits (n -> n + 1) (n -> respond (Http.text 200 "visitor {n}"));
       ["GET", "users", id] -> respond (Http.text 200 "user {id}" |> Http.withContentType "application/json" |> Http.withHeader "X-Forg" "yes");
       ["GET", "query"] -> respond (Http.text 200 (String.join "," (List.map (h::Http.Header -> "{h.name}={h.value}") req.query)));
+      ["GET", "keep"] -> Ref.write kept "{String.join "," (List.map (h::Http.Header -> h.value) req.query)} {Http.header "x-name" req}" wait respond (Http.text 200 "kept");
+      ["GET", "kept"] -> Ref.read kept (k -> respond (Http.text 200 k));
       ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
       ["POST", "echo"] -> Http.readText req (r ->
         try respond (Http.text 200 "echo: {r?}")
@@ -41,13 +44,30 @@ HttpServer = module where [
       ["GET", "silent"] -> (w -> w);
       ["GET", "slow"] -> Call.onCancel (Console.print "cancelled slow") wait (Time.sleep 3000 wait Console.print "slow finished" wait respond (Http.text 200 "slow"));
       ["GET", "pause"] -> Time.sleep 800 wait respond (Http.text 200 "paused");
+      ["GET", "hold"] -> Time.sleep 60000 wait respond (Http.text 200 "held");
       ["GET", "crash"] -> respond (Http.text 200 "{selfDependent 1}");
+      ["GET", "proxy"] -> Client.send client (Client.post "http://localhost:18766/echo" "via the client") (r ->
+        match r [
+          Ok resp -> respond (Http.text 200 "proxied {resp.status}: {Client.readText resp}");
+          Err e -> respond (Http.text 502 "{e}")
+        ]);
+      ["GET", "proxy-header"] -> Client.send client (Client.get "http://localhost:18766/header" |> Client.withHeader "X-Name" "client") (r ->
+        match r [
+          Ok resp -> respond (Http.text 200 "header {Client.readText resp}, type {Client.header "content-type" resp}");
+          Err e -> respond (Http.text 502 "{e}")
+        ]);
+      ["GET", "refused"] -> Client.send client (Client.get "http://localhost:1/") (r ->
+        match r [
+          Ok resp -> respond (Http.text 200 "unexpected {resp.status}");
+          Err (Client.ConnectError _) -> respond (Http.text 502 "connect error");
+          Err e -> respond (Http.text 500 "{e}")
+        ]);
       _ -> respond Http.notFound
     ];
 
   selfDependent n::Int = let x = x + n in x;
 
-  withVisits req respond = Ref.new 0 (visits -> Sessions.start (k -> k "test") 0 0 (store -> handle store visits req respond));
+  withVisits req respond = Ref.new 0 (visits -> Ref.new "" (kept -> Sessions.start (k -> k "test") 0 0 (store -> handle (Client.fromHandler (Http.pureHandler (r::Http.Request -> Http.text 200 "fake"))) store visits kept req respond)));
 
   test "root answers" = (Http.simulate [] withVisits (Http.get "/")).status == 200;
 
@@ -76,16 +96,16 @@ HttpServer = module where [
 
   main world::World =
     Process.args (args ->
-      Ref.new 0 (visits -> Sessions.start Http.randomToken 0 0 (store ->
-        let app = Static.filesAt "static" "tests/servers/public" (handle store visits) in
+      Ref.new 0 (visits -> Ref.new "" (kept -> Sessions.start Http.randomToken 0 0 (store -> Client.start Client.defaults (client ->
+        let app = Static.filesAt "static" "tests/servers/public" (handle client store visits kept) in
         Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000, compression = True } app
-          also secure args app))) world
+          also secure args app))))) world
       wait Console.print "stopped";
 
   secure args::List<String> app::Http.Handler =
     match List.reverse args [
       [key, cert, ..._] ->
-        if String.endsWith ".pem" key then Http.serveWith { Http.defaults | port = 18767, shutdownTimeout = 5000, tls = Http.certFile cert key } app
+        if String.endsWith ".pem" key then Http.serveWith { Http.defaults | port = 18767, shutdownTimeout = 5000, tls = Http.certFile cert key, compression = True, compressionOverTls = True } app
         else (w -> w);
       _ -> (w -> w)
     ]

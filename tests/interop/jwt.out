@@ -1,0 +1,9 @@
+keys: 2
+ok ada ["forg-app"]
+ok ada ["other", "forg-app"]
+the token has expired
+no key fits the token
+the algorithm none is not allowed
+malformed token: The payload is not base64url JSON.
+ok ada ["forg-app"]
+the algorithm HS256 is not allowed

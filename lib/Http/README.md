@@ -53,12 +53,12 @@ Routing is pattern matching on `List.cons req.method req.path`. There is no rout
 Header     = type name::String, value::String;
 Request    = type method::String, path::List<String>, query::List<Header>, headers::List<Header>,
                   readBody::(…), readBodyBytes::(…);
-Body       = type | Empty | Text String | Bytes Bytes | FromFile String;
+Body       = type | Empty | Text String | Bytes Bytes | FromFile String | FilePart String Int Int | Stream (…) | Upgrade (…);
 Response   = type status::Int, headers::List<Header>, body::Body;
 Handler    = Request -> (Response -> World -> World) -> World -> World;   # an Eff<Response>
 Middleware = Handler -> Handler;
 Config     = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls,
-                  compression::Bool;
+                  compression::Bool, compressionOverTls::Bool;
 Tls        = type | NoTls | CertFile String String;     # Http.certFile "cert.pem" "key.pem"
 HttpError  = type | ReadError String | InvalidBody String;
 
@@ -188,8 +188,8 @@ Http = module where [
 - `tests/servers/http.forg` sends real requests: startup, routing, 404, 500, `respond` that is never called, a handler
   that crashes, headers, query, UTF-8 in the body, JSON (`HttpJson`), sessions, binary bodies, static files, a port
   that is in use, and HTTPS with HTTP/2 and HTTP/1.1 on a second port (18767) with a certificate the test makes. The
-  same test runs on .NET and on Node when forgc builds the server (`ForgcServers`), and on .NET when the F# compiler
-  does (`Servers`). The F# backend for wasm has no `Bytes`, so it no longer builds `lib/Http` for Node.
+  same test runs on .NET and on Node, built by forgc (`ForgcServers`). The F# compiler no longer builds `lib/Http`:
+  it maps `byte[]` to `List<Int>`, and its wasm backend has no `Bytes`.
 
 ## Middleware and limits
 
@@ -201,13 +201,15 @@ compile-time tests with `Http.simulate`:
 | `Http.Cors` | `Cors.allow origins` adds `Access-Control-Allow-Origin` for listed origins (`"*"` for all) and answers preflight `OPTIONS` requests |
 | `Http.Secure` | `Secure.headers` adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Cross-Origin-Opener-Policy`, unless the handler set them |
 | `Http.Log` | `Log.requests` prints `GET /path 200` for each request |
+| `Http.RequestId` | `RequestId.use (id -> handler)` keeps an incoming `X-Request-Id` (1 to 128 visible ASCII characters) or makes one with `Http.randomToken`, passes it on as a typed argument and sets it on the response |
+| `Http.Errors` | `Errors.pages page next` replaces the body of a 4xx or 5xx response that is empty or plain text with `page status` (a `Maybe<Response>`), and keeps the status and the headers other than `Content-Type` and `Content-Length`. JSON and other bodies are left alone |
 | `Http.Cookies` | `Cookies.get name req`, `Cookies.set name value resp` (`Path=/; HttpOnly; SameSite=Lax`), `Cookies.setWith` and `Cookies.clear` |
-| `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403 |
-| `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
+| `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403. `Auth.jwt checks keys` is a `verify` for `Auth.bearer` that checks a JWT with `lib/Jwt.forg` against the clock (`Time.now`) and passes on its `Jwt.Claims` |
+| `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function. The counting is a `Store` (`countHit key k`): `RateLimit.memoryStore window` is the one `start` uses, and `RateLimit.limitWith store limit keyOf` takes any other, such as a shared store for several servers |
 | `Http.Route` | `Route.routes [Route.get "/users/:id" h, Route.delete "/users/:id" h2, Route.get "/files/*rest" h3]` is an optional router. `h` gets the captured parameters (`Route.param "id" params`) before the request. A path that matches with another method gives 405 with `Allow`, `HEAD` runs the `GET` route without a body, `OPTIONS` gives 204 with `Allow`, and an unknown path gives 404. Pattern matching on `List.cons req.method req.path` stays the main way to route |
-| `Http.Form` | `Form.read req k` gives the fields of an `application/x-www-form-urlencoded` body as `Result<List<Header>, HttpError>`, with `Form.field name` and `Form.values name`. `Form.readMultipart req k` gives the parts of a `multipart/form-data` body (`Part` has `name`, `filename`, `contentType` and `content`), and `Form.fieldsOf` the parts that are not files. `Form.encode` writes a form. Another content type gives `InvalidBody`. Multipart parts are read as UTF-8 text, so binary uploads are read with `Http.readBytes` |
+| `Http.Form` | `Form.read req k` gives the fields of an `application/x-www-form-urlencoded` body as `Result<List<Header>, HttpError>`, with `Form.field name` and `Form.values name`. `Form.readMultipart req k` gives the parts of a `multipart/form-data` body (`Part` has `name`, `filename`, `contentType` and `content`), and `Form.fieldsOf` the parts that are not files. `Form.encode` writes a form. Another content type gives `InvalidBody`. `Form.readMultipart` reads parts as UTF-8 text; `Form.readMultipartBytes` keeps each part as `Bytes` (`BinaryPart` has `partName`, `partFilename`, `partType` and `partData`, found with `Form.binaryPart`), for binary uploads |
 | `Http.Sessions` | `Sessions.start Http.randomToken empty maxAge (store -> …)` makes a session store in a `Ref`. `Sessions.use store (session -> handler)` finds the session from the `session` cookie or makes a new one with `empty` as its value, and passes it on as a typed argument (`Session<a>` has `id`, `value` and `isNew`). `Sessions.save store session value` stores it, and only then does a new session get its cookie (`HttpOnly; SameSite=Lax`). `Sessions.end` removes it and clears the cookie. A session that is not used for `maxAge` ms (0 for never) is removed within `2 * maxAge`. The sweep runs until the program stops, so a program that should end after `serve` ends with `Process.exit` |
-| `Http.Static` | `Static.files root next` serves files under the folder `root` for `GET` and `HEAD`, and `Static.filesAt "/assets" root next` only under a path prefix. Everything else goes to `next`. A folder gives its `index.html`. The response has `Content-Type` from the extension, `Content-Length` and an `ETag` from the size and time of change, and a matching `If-None-Match` gives 304. Segments that start with `.` (so also `..`) or that contain `/`, `\` or NUL after decoding are never served. The body is `FromFile path`, which the host sends itself (`SendFileAsync` on ASP.NET Core, a stream `pipeline` on Node). Ranges and `Last-Modified` are not done yet |
+| `Http.Static` | `Static.files root next` serves files under the folder `root` for `GET` and `HEAD`, and `Static.filesAt "/assets" root next` only under a path prefix. Everything else goes to `next`. A folder gives its `index.html`. The response has `Content-Type` from the extension, `Content-Length`, an `ETag` from the size and time of change, `Last-Modified` and `Accept-Ranges: bytes`. A matching `If-None-Match` gives 304, and without `If-None-Match` so does an `If-Modified-Since` that is not older than the file. `Range: bytes=a-b`, `a-` or `-n` gives 206 with `Content-Range` and the body `FilePart path start length`, and a range past the end gives 416 with `Content-Range: bytes */size`. Only one range is served: several ranges, another unit or a broken range give the whole file as 200. An `If-Range` with another ETag or date also gives the whole file. `HEAD` gets the same headers without a body. Segments that start with `.` (so also `..`) or that contain `/`, `\` or NUL after decoding are never served. The body is `FromFile path` or `FilePart path start length`, which the host sends itself (`SendFileAsync` with offset and count on ASP.NET Core, `createReadStream` with `start` and `end` on Node), and neither a part nor a 206 is compressed |
 
 ```
 import Http.Cors;
@@ -226,18 +228,21 @@ for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a 
 host's cryptographic random generator (`RandomNumberGenerator` on .NET, `crypto.randomBytes` on Node).
 
 **Binary bodies:** `Http.readBytes` reads the body as `Bytes`, and `Http.bytes status data` answers with a `Bytes`
-body. Both count against `maxBodyBytes`. At the host boundary a `byte[]` (.NET) or `Buffer` (Node) is copied through
-a `List<Int>`, because `Bytes` is not mapped to them yet, so large bodies are slower than they need to be.
+body. Both count against `maxBodyBytes`. At the host boundary `Bytes` becomes a `byte[]` (.NET) or a `Uint8Array`
+(Node) with one copy (SPEC §9.2).
 
 **Files:** `Http.fileStat path k` gives `Just { size, modified }` for a file and `Nothing` for a folder or a missing
-file, on both hosts. A response with the body `FromFile path` is sent by the host without reading the file into forg.
+file, on both hosts. `modified` is in Unix milliseconds. A response with the body `FromFile path`, or `FilePart path
+start length` for a part, is sent by the host without reading the file into forg. `Http.httpDate ms` writes an HTTP
+date (`Sun, 06 Nov 1994 08:49:37 GMT`), and `Http.parseHttpDate` reads one back as `Maybe<Int>`.
 
 **TLS and HTTP/2:** `{ Http.defaults | port = 443, tls = Http.certFile "cert.pem" "key.pem" }` serves HTTPS with
 the certificate and private key in PEM files. HTTP/2 is negotiated with ALPN, and HTTP/1.1 still works. On ASP.NET
 Core, Kestrel gets the files as its default certificate (`Kestrel:Certificates:Default`, with
 `UseKestrelHttpsConfiguration`, which the slim builder needs). On Node the server is `http2.createSecureServer` with
 `allowHTTP1`, whose compatibility API has the same requests and responses as `node:http`. The HTTP/2 server has no
-`closeAllConnections`, so after `shutdownTimeout` `serve` is done even if connections are still open. HTTP/2 without
+`closeAllConnections`, so `serve` keeps the open TLS sockets (from `secureConnection` until their `close`) in a `Ref`
+and destroys each one after `shutdownTimeout`. That closes HTTP/2 sessions and HTTP/1.1 connections alike. HTTP/2 without
 TLS (h2c) and HTTP/3 are left out: browsers only use HTTP/2 over TLS, and HTTP/3 needs `libmsquic` for Kestrel and has
 no stable server in Node.
 
@@ -246,8 +251,14 @@ no stable server in Node.
 `application/javascript`, `application/json`, `text/json`, `application/xml`, `text/xml` and `application/wasm` are
 compressed, the default list of ASP.NET Core, and those responses get `Vary: Accept-Encoding`. ASP.NET Core uses its
 `ResponseCompression` middleware. Node uses `node:zlib`, in one go for `Text` and `Bytes` bodies and as a stream for
-files. Over TLS nothing is compressed on either host, which is ASP.NET Core's default because of BREACH. Turning it
-on there needs an options callback, and such a callback runs as its own call that the host does not wait for.
+files. Over TLS nothing is compressed on either host unless `compressionOverTls = True` is set too, which is
+ASP.NET Core's default (`EnableForHttps = false`). On ASP.NET Core the field sets `EnableForHttps` through
+`ResponseCompressionSetup` in `Forg.Runtime`, and on Node `encodingFor` follows it.
+
+> **BREACH warning:** compressing over TLS lets an attacker who can put text into a response and watch its size guess
+> secrets in the same response (CSRF tokens, session ids) byte by byte. Only turn on `compressionOverTls` for responses
+> that hold no secrets next to text an attacker controls, like static sites and public APIs.
+
 `Http.chooseEncoding` and `Http.encodingFor` are the shared rules.
 
 **Streaming:** `Http.stream status contentType (write -> …)` answers with a body that is written while the
@@ -301,10 +312,62 @@ socket is closed when the session effect is done. A request that is not an upgra
 The README first sketched incoming messages as a lazy list. That needs a lazy list that effects fill (see
 "Streaming"), so `receive` is an effect, like `Console.readLine`.
 
-**Deferred: OIDC.** `Http.Oidc` needs three things forg does not have yet: an HTTP client for discovery, the token
-exchange and the provider's keys (JWKS); a `Crypto` module that checks RS256 and ES256 signatures on the ID token;
-and a clock for `exp` and `nbf`. `Http.Sessions` and `Http.Cookies` already cover the state and the redirect. It
-should be built once `Crypto` and an HTTP client exist.
+**HTTP client:** `import Http.Client` sends requests from forg, with the same `Header`, `Body` and `Response` as
+the server.
+
+```
+Client.start Client.defaults (client ->
+  Client.send client (Client.get "https://example.com/users/1" |> Client.withHeader "Accept" "application/json") (r ->
+    match r [
+      Ok resp -> Console.print "{resp.status}: {Client.readText resp}";
+      Err e -> Console.printError "{e}"
+    ]))
+```
+
+- `Client.start config k` makes one client: an `HttpClient` from a `Forg.Runtime` helper (`HttpExchange`) on .NET,
+  and `fetch` on Node. `Client.defaults` has `maxBytes = 0` (no limit) and `followRedirects = False`, so a 3xx comes
+  back as it is.
+- `Client.get`, `Client.post` (text), `Client.postBytes`, `Client.postForm`, `Client.withHeader` and
+  `Client.withMethod` make a `ClientRequest`. `Client.send` gives `Result<Http.Response, ClientError>`, where
+  `ClientError` is `ConnectError String`, `TooLarge Int` or `InvalidUrl String` (only `http://` and `https://`). The
+  body of the response is `Bytes`; `Client.readText` decodes it as UTF-8 and `Client.header` finds a header.
+- `Client.fromHandler handler` is a client that calls an `Http.Handler` directly, for tests at compile time:
+  `simulateValue [] (k -> Client.send (Client.fromHandler fakeProvider) request k)`. `Client.withLimit n` puts a
+  `maxBytes` limit on any client.
+- Whole bodies only. Streaming responses, cancelling a request on the wire when its call is cancelled, and a browser
+  target are left for later.
+
+**OIDC:** `import Http.Oidc` logs users in with OpenID Connect: the authorization code flow with PKCE (S256),
+`state` and `nonce`, and `client_secret_post`.
+
+```
+Client.start Client.defaults (client ->
+  Oidc.start client (Oidc.config "https://login.example.com" "my-app" secret "https://app.example.com/callback") (r ->
+    match r [
+      Ok oidc -> Http.serve 8080 (req respond -> match req.path [
+        ["callback"] -> Oidc.callback oidc req respond;
+        ["logout"] -> Oidc.logout oidc req respond;
+        _ -> Oidc.require oidc (claims::Jwt.Claims -> Api.handle claims) req respond
+      ]);
+      Err e -> Console.printError e
+    ]))
+```
+
+- `Oidc.start` reads `/.well-known/openid-configuration` and the JWKS with `Http.Client`, and checks that the
+  document's `issuer` is the configured one.
+- `Oidc.require oidc next` passes the ID token's `Jwt.Claims` to `next` when the browser is signed in, and otherwise
+  redirects to the provider with a new `state`, `nonce` and PKCE challenge, remembering the path to come back to.
+  `Oidc.login` does the redirect on its own.
+- `Oidc.callback` checks `state`, exchanges the code at the token endpoint, checks the ID token with `Jwt` (signature
+  from the JWKS, `iss`, `aud` = client id, `exp`, `nbf`, then `nonce`) and redirects back. A token signed with a key
+  that is not in the JWKS makes it fetch the JWKS again, at most once a minute.
+- `Oidc.logout` forgets the login, clears the cookie and redirects to `end_session_endpoint` (when the provider has
+  one) with `post_logout_redirect_uri`, or to `afterLogout`.
+- The state of a login is kept in memory under the cookie `oidc` (`HttpOnly; SameSite=Lax`). `Oidc.email` and
+  `Oidc.name` read those claims.
+- `Oidc.startWith deps` takes the random values, the PKCE challenge and the token check as arguments, so the whole
+  flow is tested at compile time against a fake provider through `Client.fromHandler`.
+- Refresh tokens, userinfo and `client_secret_basic` are left for later.
 
 ## Roadmap to production
 
@@ -316,7 +379,7 @@ The minimal API above is designed so that everything below can be added without 
 |---|---|---|---|
 | **1. Portable middleware** | logic on requests and responses | `Middleware = Handler -> Handler` in forg | all targets the module and its dependencies support |
 | **2. Host config** | what the host does best: TLS, HTTP/2, compression, limits, timeouts, shutdown | fields in `Config`, implemented in each `<target>.forg` | all targets Http supports |
-| **3. Escape hatch** | things only one host has (ASP.NET middleware from NuGet, Node plugins) | `Http.Dotnet.configure` in `dotnet.forg`, `Http.Node.configure` in `wasi.node.forg` | only that one host |
+| **3. Escape hatch** | things only one host has (ASP.NET middleware from NuGet, Node plugins) | `Http.serveOnDotnet` in `dotnet.forg`, `Http.serveOnNode` in `wasi.node.forg` | only that one host |
 
 Rule: If it can be written as a pure `Handler -> Handler`, it goes in layer 1. If it needs sockets, TLS or
 performance from the host, it goes in layer 2. If it exists on only one host, it goes in layer 3. Layer 1 can be
@@ -333,6 +396,32 @@ main world::World =
                    maxBodyBytes = 1000000, compression = True } app world;      # layer 2
 ```
 
+### Layer 3: host hooks
+
+`Http.serveOnDotnet onBuilder onApp config handler` (only in `dotnet.forg`) is `serveWith` with two hooks:
+`onBuilder :: WebApplicationBuilder -> World -> World` runs before `Build`, and `onApp :: IApplicationBuilder ->
+World -> World` runs after forg's own middleware (compression, WebSockets) and before the handler. On Node,
+`Http.serveOnNode onServer config handler` (only in `wasi.node.forg`) runs `onServer :: Server -> World -> World`
+before `listen`. A program that uses one of them only builds for that host.
+
+```
+import dotnet "Microsoft.AspNetCore.Builder" where [ UsePathBaseExtensions.UsePathBase ];
+import dotnet "Microsoft.AspNetCore.Http" where [ pure PathString.new :: String -> PathString ];
+
+main world::World =
+  Http.serveOnDotnet (b -> w -> w) (app -> UsePathBaseExtensions.UsePathBase app (PathString.new "/base") (_ -> w -> w))
+    Http.defaults handler world;
+```
+
+- The hooks are plain effects, so anything that takes values works: middleware, config keys, services. ASP.NET
+  APIs that configure through an `Action<TOptions>` callback still do not, because a forg `Action` callback runs as
+  its own call that the host does not wait for (SPEC §9.2). That needs synchronous callbacks, which are left for
+  when a program needs them.
+- HTTP/3 is not reachable this way yet. With the slim builder, Kestrel did not pick up `Kestrel:Limits:*` keys set
+  in `onBuilder` (tried with `MaxRequestHeaderCount`), so `Kestrel:EndpointDefaults:Protocols` most likely needs
+  `ConfigureKestrel`, an `Action<KestrelServerOptions>` callback, and so synchronous callbacks too. It also needs
+  `libmsquic` and TLS. Until then HTTP/3 stays out, also because Node has no QUIC server.
+
 ### Context is passed as arguments
 
 Middleware that finds something, such as the logged-in user, a session or a request id, passes it on as a **typed
@@ -340,7 +429,7 @@ argument**. There is no `HttpContext.Items`:
 
 ```
 Auth.bearer  :: (String -> Eff<Result<User, AuthError>>) -> (User -> Handler) -> Handler;   # import Http.Auth
-Auth.require :: Role -> (User -> Handler) -> (User -> Handler);
+Auth.allow   :: (User -> Bool) -> (User -> Handler) -> (User -> Handler);
 Sessions.use :: Store -> (Session -> Handler) -> Handler;                                  # import Http.Sessions
 
 routes req respond = match [req.method, ...req.path] [
@@ -355,18 +444,18 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 
 | Feature | Layer | Module / field | Note |
 |---|---|---|---|
-| CORS, security headers, request id, error pages | 1 | `Http.Cors`, `Http.Secure` | pure forg |
+| CORS, security headers, request id, error pages | 1 | `Http.Cors`, `Http.Secure`, `Http.RequestId`, `Http.Errors` | pure forg |
 | Logging and access log | 1 | `Http.Log` | structured logging is a separate module (`Log`) |
-| Bearer/JWT, API keys, Basic | 1 | `Http.Auth` | needs `Crypto` for signatures |
+| Bearer/JWT, API keys, Basic | 1 | `Http.Auth`, `Jwt` | signatures through `Crypto` |
 | Cookies and sessions | 1 | `Http.Cookies`, `Http.Sessions` | storage via `Ref` or external storage |
-| OIDC/OAuth login | 1 | `Http.Oidc` | redirect flow in forg, keys via `Crypto` |
-| Rate limiting | 1 | `Http.RateLimit` | `Ref` counter per key. Distributed variant later |
+| OIDC/OAuth login | 1 | `Http.Oidc` | code flow with PKCE in forg, tokens via `Jwt` and `Crypto` |
+| Rate limiting | 1 | `Http.RateLimit` | `Ref` counter per key behind a `Store`. A distributed store later |
 | Routing with parameters, 405, HEAD | 1 | `Http.Route` | optional. Pattern matching is the main way |
 | JSON | – | `Json` + the bridge `HttpJson` | [Json](../Json/README.md) knows nothing about Http |
 | Forms and multipart | 1 | `Http.Form` | |
 | Health checks | 1 | ordinary routes | no separate module |
 | OpenAPI | 1 | `Http.OpenApi` | can be derived from types at compile time, later |
-| TLS, HTTP/2, HTTP/3 | 2 | `Config.tls`, `Config.protocols` | Kestrel or `node:https`/`node:http2` |
+| TLS, HTTP/2 | 2 | `Config.tls` | Kestrel or `node:http2`. h2c and HTTP/3 are deferred (see "Left out on purpose") |
 | Compression | 2 | `Config.compression` | the host's own, for performance |
 | Limits | 2 | `Config.maxBodyBytes` | enforced by the host and `readText` |
 | Static files | 2 | `Http.Static.files :: Path -> Middleware` | portable API, implementation per target (sendfile, ETag) |
@@ -374,13 +463,20 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 | Binary bodies | core | `Body = … \| Bytes Bytes`, `Http.readBytes` | needs a `Bytes` type in the core |
 | WebSockets | core | `Http.webSocket :: (Socket -> Effect) -> Handler`, `Http.WebSocket` | `receive` is an effect, not a lazy list (see "WebSockets") |
 | Config and secrets | – | `Env.get` | general standard library, not Http |
-| Metrics and tracing | 3, later 1 | `Http.Dotnet.configure` (OpenTelemetry) | a portable `Telemetry` module when the need arises |
+| Metrics and tracing | 3, later 1 | `Http.serveOnDotnet` hooks (OpenTelemetry) | a portable `Telemetry` module when the need arises |
 
 **Left out on purpose:**
 - **ASP.NET DI** (`IServiceCollection`). In forg, dependencies are passed as arguments or modules, and functors and
   implicits are used to swap them out in tests. A DI container does nothing here that the language does not already do.
 - **ASP.NET Identity**, a ready-made user system on EF Core. It ties the app to .NET and a specific database setup.
   Users and passwords are instead built from `Http.Auth`, `Crypto` (password hashing) and the app's own storage.
+- **`Http.requests` as a lazy list** (SPEC §7.1) next to `serve`. A lazy list cannot be filled by effects (see
+  "Streaming"), and `serve` already gives each request its own call with its own World.
+- **h2c and HTTP/3 for now.** Browsers only use HTTP/2 over TLS, so h2c is only for proxies and clients with prior
+  knowledge, and it waits until a program needs it. HTTP/3 needs `libmsquic` for Kestrel, and Node 24 has no QUIC
+  server, so a portable `Config` field would break the rule that every layer-2 field works on every host.
+- **WebSockets over HTTP/2 on Node** (RFC 8441). Browsers open a separate HTTP/1.1 connection for a WebSocket when the
+  server does not offer it, and that works over TLS today. Kestrel accepts them by itself.
 
 ### Rules that keep the API stable
 
@@ -393,6 +489,5 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 
 ## Open questions
 
-- Whether `Http.requests` as a lazy list (SPEC §7.1) should exist alongside `serve`.
 - The syntax `import js "…" as Name`.
 - Whether `wasi.forg` should come through `wasi:http` (WASI 0.3), so that Http also works on wasmtime.

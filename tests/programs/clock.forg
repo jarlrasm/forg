@@ -1,0 +1,8 @@
+Clock = module where [
+  main world::World =
+    Time.now (t -> Console.print "after 2023: {t > 1700000000000}") world
+      wait Time.monotonic (a -> Time.sleep 20 wait Time.monotonic (b -> Console.print "monotonic: {b - a >= 15}"));
+
+  test "the simulated clock starts at 0 and moves with Time.sleep" =
+    simulateValue [] (k -> Time.now (a -> Time.sleep 1500 wait Time.now (b -> Time.monotonic (c -> k [a, b, c])))) == Just [0, 1500, 1500]
+]

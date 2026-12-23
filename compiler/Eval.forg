@@ -22,7 +22,7 @@ Eval = module where [
 
   Reason = type | TooManySteps Int | TooDeep Int | Crash String | Foreign String;
 
-  Sim = type input::List<String>, files::Map<String, String>, fileOrder::List<String>, events::List<Value>, since::Bool, cancelled::Bool, cleanups::List<Value>;
+  Sim = type input::List<String>, files::Map<String, String>, fileOrder::List<String>, events::List<Value>, since::Bool, cancelled::Bool, cleanups::List<Value>, clock::Int;
 
   St = type heap::Map<Int, Cell>, next::Int, steps::Int, limit::Int, depth::Int, sims::Map<Int, Sim>, refs::Map<Int, Value>, globals::Map<String, Value>;
 
@@ -321,6 +321,19 @@ Eval = module where [
       VData _ "<bytes>" [l] _ -> toList l |> andThen (mapE int);
       _ -> crash "Internal error: expected Bytes."
     ]);
+
+  private strictText cps::List<Int> =
+    if List.length (List.filter (c -> c < 0) cps) > 0 then nothing else just (VStr (String.fromCodePoints cps));
+
+  private replaceInvalid c::Int = if c < 0 then 65533 else c;
+
+  private sliceOf start::Int end::Int ns::List<Int> =
+    let n = List.length ns in
+    let from = clampTo n start in
+    let to = clampTo n end in
+    if to <= from then [] else List.take (to - from) (Util.drop from ns);
+
+  private clampTo n::Int i::Int = if i < 0 then 0 else if i > n then n else i;
 
   private byteAt i::Int ns::List<Int> =
     match (if i >= 0 then List.head (Util.drop i ns) else Nothing) [
@@ -641,7 +654,7 @@ Eval = module where [
   private simulate input::Value eff::Value =
     strings input |> andThen (lines -> get |> andThen (s::St ->
       let id = s.next + 1 in
-      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [] } :: Sim) x.sims })
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [], clock = 0 } :: Sim) x.sims })
         |> next (call eff (VWorld id))
         |> next get
         |> map (after::St -> match Map.get id after.sims [
@@ -658,7 +671,7 @@ Eval = module where [
             VData 1 "Nothing" _ _ -> writeRef cell (just v);
             _ -> ret True
           ])) |> next (ret w)))))) in
-      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [] } :: Sim) x.sims })
+      modify (x::St -> { x | next = id, sims = Map.insert id ({ input = lines, files = Map.empty, fileOrder = [], events = [], since = False, cancelled = False, cleanups = [], clock = 0 } :: Sim) x.sims })
         |> next (call eff continuation)
         |> andThen (f -> call f (VWorld id))
         |> andThen whnf
@@ -903,6 +916,10 @@ Eval = module where [
       "Bytes.length" -> bytes a |> map (ns -> VInt (List.length ns));
       "Bytes.toList" -> bytes a |> map (ns -> fromList (List.map VInt ns));
       "Bytes.fromList" -> toList a |> andThen (mapE int) |> map (ns -> bytesValue (List.map (n -> Util.floorMod n 256) ns));
+      "Bytes.concat" -> toList a |> andThen (mapE bytes) |> map (nss -> bytesValue (Util.concatMap (ns -> ns) nss));
+      "Bytes.fromString" -> str a |> map (t -> bytesValue (Binary.utf8 t));
+      "Bytes.toString" -> bytes a |> map (ns -> strictText (Binary.utf8CodePoints ns));
+      "Bytes.toStringLossy" -> bytes a |> map (ns -> VStr (String.fromCodePoints (List.map replaceInvalid (Binary.utf8CodePoints ns))));
       "String.trim" -> str a |> map (t -> VStr (String.trim t));
       "String.toUpper" -> str a |> map (t -> VStr (String.toUpper t));
       "String.toLower" -> str a |> map (t -> VStr (String.toLower t));
@@ -968,7 +985,7 @@ Eval = module where [
       "Call.label" -> str a |> next (whnf b);
       "Console.print" -> str a |> andThen (t -> effect b (sim::Sim -> same sim (Just (event 0 "Print" [VStr t]))));
       "Console.printError" -> effect b (sim::Sim -> str a |> map (t -> Util.pair (Just (event 7 "PrintError" [VStr t])) sim));
-      "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) sim));
+      "Time.sleep" -> effect b (sim::Sim -> int a |> map (ms -> Util.pair (Just (event 4 "Sleep" [VInt ms])) { sim | clock = sim.clock + ms }));
       "File.createFolder" -> effect b (sim::Sim -> str a |> map (path -> Util.pair (Just (event 11 "CreateFolder" [VStr path])) sim));
       "Process.exit" -> effect b (sim::Sim -> int a |> map (c -> Util.pair (Just (event 9 "Exit" [VInt c])) sim));
       "Console.readLine" -> withResult b a (sim::Sim -> match sim.input [
@@ -977,6 +994,8 @@ Eval = module where [
       ]);
       "Console.lines" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (stringList sim.input)) sim));
       "Process.args" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing nil) sim));
+      "Time.now" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (VInt sim.clock)) sim));
+      "Time.monotonic" -> withResult b a (sim::Sim -> ret (Util.pair (Util.pair Nothing (VInt sim.clock)) sim));
       "Html.attr" -> ret (plainAttr a b);
       _ -> if String.startsWith "Html." name then ret (element (VStr (String.slice 5 1000000 name)) a b)
         else crash "Internal error: unknown builtin {name}."
@@ -985,6 +1004,7 @@ Eval = module where [
   private ternary name::String a::Value b::Value c::Value =
     match name [
       "String.slice" -> int a |> andThen (x -> int b |> andThen (y -> str c |> map (t -> VStr (String.slice x y t))));
+      "Bytes.slice" -> int a |> andThen (x -> int b |> andThen (y -> bytes c |> map (ns -> bytesValue (sliceOf x y ns))));
       "String.replace" -> str a |> andThen (x -> str b |> andThen (y -> str c |> map (t -> VStr (String.replace x y t))));
       "List.foldl" -> foldlV a b c;
       "List.scan" -> lazyScan a b c;

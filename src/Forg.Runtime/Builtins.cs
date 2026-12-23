@@ -23,8 +23,20 @@ public static class Builtins
                 {
                     if (call.Token.WaitHandle.WaitOne((int)Int(ms))) throw new CallCancelledException();
                 },
-                sim => Simulation.Sleep(Int(ms)));
+                sim =>
+                {
+                    sim.Clock += (long)Int(ms);
+                    return Simulation.Sleep(Int(ms));
+                });
         }),
+        ["Time.now"] = Fn.Of((k, w) => Effects.WithResult(w, "Time.now",
+            () => Prims.IntOf(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+            sim => (null, Prims.IntOf(sim.Clock)),
+            k)),
+        ["Time.monotonic"] = Fn.Of((k, w) => Effects.WithResult(w, "Time.monotonic",
+            () => Prims.IntOf(Environment.TickCount64),
+            sim => (null, Prims.IntOf(sim.Clock)),
+            k)),
         ["simulate"] = Fn.Of((input, effect) => Simulation.Run(input, effect)),
         ["simulateValue"] = Fn.Of((input, effect) => Simulation.RunValue(input, effect)),
 
@@ -143,6 +155,27 @@ public static class Builtins
         }),
         ["Bytes.toList"] = Fn.Of(b => Data.FromEnumerable(((Bytes)F(b)).Data.Select(x => Prims.IntOf(x)))),
         ["Bytes.fromList"] = Fn.Of(xs => new Bytes(ByteArray(xs))),
+        ["Bytes.slice"] = Fn.Of((start, end, b) =>
+        {
+            var data = ((Bytes)F(b)).Data;
+            var from = Clamp(Int(start), data.Length);
+            var to = Math.Max(from, Clamp(Int(end), data.Length));
+            return new Bytes(data[from..to]);
+        }),
+        ["Bytes.concat"] = Fn.Of(xs => new Bytes(Data.Enumerate(xs).SelectMany(b => ((Bytes)F(b)).Data).ToArray())),
+        ["Bytes.fromString"] = Fn.Of(s => new Bytes(System.Text.Encoding.UTF8.GetBytes(Str(s)))),
+        ["Bytes.toString"] = Fn.Of(b =>
+        {
+            try
+            {
+                return Data.Just(StrictUtf8.GetString(((Bytes)F(b)).Data));
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                return Data.Nothing;
+            }
+        }),
+        ["Bytes.toStringLossy"] = Fn.Of(b => System.Text.Encoding.UTF8.GetString(((Bytes)F(b)).Data)),
         ["Float.toBytes"] = Fn.Of(f => Data.FromEnumerable(BitConverter.GetBytes((double)F(f)).Select(b => Prims.IntOf(b)))),
         ["Char.isDigit"] = Fn.Of(c => IsAscii(c, ch => ch is >= '0' and <= '9')),
         ["Char.isAlpha"] = Fn.Of(c => IsAscii(c, ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z')),
@@ -356,6 +389,8 @@ public static class Builtins
             var head = d[0];
             return Scan(f, new Thunk(_ => Fn.Call(Fn.Call(f, head), acc)), d[1]);
         }));
+
+    private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
 
     private static byte[] ByteArray(object list) => Data.Enumerate(list).Select(b => (byte)(int)(Int(b) & 0xFF)).ToArray();
 

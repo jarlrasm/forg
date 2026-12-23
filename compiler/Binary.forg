@@ -40,6 +40,32 @@ Binary = module where [
     else if c < 65536 then [224 + Util.floorDiv c 4096, m (Util.floorDiv c 64), m c]
     else [240 + Util.floorDiv c 262144, m (Util.floorDiv c 4096), m (Util.floorDiv c 64), m c];
 
+  utf8CodePoints ns::List<Int> = List.reverse (decodeFrom ns []);
+
+  private decodeFrom ns::List<Int> acc::List<Int> =
+    match ns [
+      [] -> acc;
+      [b, ...rest] ->
+        if b < 128 then decodeFrom rest (List.cons b acc)
+        else if b < 194 || b > 244 then decodeFrom rest (List.cons (-1) acc)
+        else
+          let n = if b < 224 then 2 else if b < 240 then 3 else 4 in
+          let lo = if b == 224 then 160 else if b == 240 then 144 else 128 in
+          let hi = if b == 237 then 159 else if b == 244 then 143 else 191 in
+          continueFrom rest (n - 1) lo hi (leadBits b n) acc
+    ];
+
+  private leadBits b::Int n::Int = if n == 2 then b - 192 else if n == 3 then b - 224 else b - 240;
+
+  private continueFrom ns::List<Int> left::Int lo::Int hi::Int cp::Int acc::List<Int> =
+    if left == 0 then decodeFrom ns (List.cons cp acc)
+    else match ns [
+      [c, ...rest] ->
+        if c >= lo && c <= hi then continueFrom rest (left - 1) 128 191 (cp * 64 + c - 128) acc
+        else decodeFrom ns (List.cons (-1) acc);
+      [] -> decodeFrom ns (List.cons (-1) acc)
+    ];
+
   utf16 s::String = Util.concatMap utf16Of (String.codePoints s);
 
   private utf16Of c::Int =

@@ -5,6 +5,7 @@ public sealed class SimulationState(IEnumerable<string> input)
     public readonly Queue<string> Input = new(input);
     public readonly Dictionary<string, string> Files = new();
     public readonly List<object> Events = [];
+    public long Clock;
     private bool _sinceBarrier;
 
     public void Record(object? ev)

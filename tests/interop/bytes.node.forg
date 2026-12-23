@@ -1,0 +1,33 @@
+BytesOnNode = module where [
+  import js "node:crypto" as NodeCrypto where [
+    NodeCrypto.createHash :: String -> Hash;
+    Hash.update :: Hash -> Bytes -> Hash;
+    Hash.digest :: Hash -> Bytes
+  ];
+  import js "node:buffer" as NodeBuffer where [
+    pure NodeBuffer.get_Buffer :: BufferClass;
+    pure BufferClass.from :: BufferClass -> String -> String -> Bytes;
+    pure BufferClass.byteLength :: BufferClass -> Bytes -> Int
+  ];
+  import js "globalThis" as G where [
+    pure G.get_Promise :: Promises;
+    pure Promises.resolve :: Promises -> Bytes -> Thenable;
+    Thenable.then :: Thenable -> (Bytes -> World -> World) -> World
+  ];
+
+  digest data::Bytes k world::World =
+    NodeCrypto.createHash "sha256" (r -> match r [
+      Ok h -> Hash.update h data (u -> match u [
+        Ok updated -> Hash.digest updated (d -> match d [ Ok bytes -> k bytes; Err e -> Console.print e ]);
+        Err e -> Console.print e
+      ]);
+      Err e -> Console.print e
+    ]) world;
+
+  main world::World =
+    Console.print "from base64: {Bytes.toList (BufferClass.from NodeBuffer.get_Buffer "aGk=" "base64")}" world
+      wait Console.print "length: {BufferClass.byteLength NodeBuffer.get_Buffer (Bytes.fromList [0, 128, 255])}"
+      wait digest (Bytes.fromString "abc") (d -> Console.print "sha256: {Bytes.length d} {List.take 4 (Bytes.toList d)}")
+      wait Thenable.then (Promises.resolve G.get_Promise (Bytes.fromList [7, 8, 9])) (b -> Console.print "callback: {Bytes.toList b}")
+      wait Time.sleep 50
+]

@@ -1,7 +1,9 @@
 # Libraries (`lib/`)
 
-> Status: `Combinators`, `Command`, `Json`, `HttpJson`, `Http`, `HttpClient`, `HttpClientJson`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and
-> `HttpJson` on .NET and Node, `HttpClient` and `HttpClientJson` in the browser, on .NET and on Node. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
+> Status: `Combinators`, `Command`, `Json`, `HttpJson`, `Http`, `HttpClient`, `HttpClientJson`, `Crypto`, `Jwt`,
+> `Syntax`, `Do`, `JsonRecord` and `Logic` work. `Http`, `HttpJson`, `Crypto` and `Jwt` work on .NET and Node,
+> `HttpClient` and `HttpClientJson` in the browser, on .NET and on Node. `Syntax`, `Do`, `JsonRecord` and `Logic` are
+> for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
 > [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
 `lib/` holds forg libraries that are not part of the core. The core is the built-in functions: `Console`,
@@ -65,7 +67,7 @@ lib/
   It supports: dotnet, and wasi on node.
   ```
 
-- **Escape hatches.** A target file can have an extra submodule (such as `Http.Dotnet`) with things only that host
+- **Escape hatches.** A target file can have an extra submodule (such as `Http.serveOnDotnet`) with things only that host
   has. A program that uses it is locked to that target.
 - **Submodules** live in their own folders (`lib/Http/Auth/`) and follow the same convention. The module name is the
   last segment (`Auth`), as in §4.1b.
@@ -78,6 +80,8 @@ lib/
 | [`Command`](Command/README.md) | ✓ | – | ✓ `node:child_process` | – | ✓ | works |
 | [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | – | works |
 | [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
+| [`Crypto`](Crypto/README.md) | ✓ | – | ✓ | – | – | works |
+| `Jwt` | ✓ | – | ✓ | – | – | works (intersection of Crypto and Json) |
 | `HttpJson` | ✓ | – | ✓ | – | – | works (intersection of Http and Json) |
 | [`HttpClient`](HttpClient/README.md) | ✓ `HttpClient` | – | ✓ `fetch` | ✓ `fetch` | – | works |
 | `HttpClientJson` | ✓ | – | ✓ | ✓ | – | works (intersection of HttpClient and Json) |

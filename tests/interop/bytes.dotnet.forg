@@ -1,0 +1,22 @@
+BytesOnDotnet = module where [
+  import dotnet "System" where [
+    pure Convert.ToBase64String :: Bytes -> String;
+    pure Convert.FromBase64String;
+    pure BitConverter.ToString :: List<Int> -> String
+  ];
+  import dotnet "System.Text" where [
+    pure Encoding.UTF8;
+    pure Encoding.GetBytes :: Encoding -> String -> Bytes;
+    pure Encoding.GetString :: Encoding -> Bytes -> String
+  ];
+  import dotnet "System.Security.Cryptography" where [
+    pure SHA256.HashData :: Bytes -> Bytes
+  ];
+
+  main world::World =
+    Console.print "base64: {Convert.ToBase64String (Bytes.fromString "hi\u{e6}")}" world
+      wait Console.print "from base64: {Bytes.toList (Convert.FromBase64String "aGk=")}"
+      wait Console.print "utf8: {Bytes.toList (Encoding.GetBytes Encoding.UTF8 "\u{e6}")} {Encoding.GetString Encoding.UTF8 (Bytes.fromList [104, 195, 166])}"
+      wait Console.print "sha256: {Bytes.length (SHA256.HashData (Bytes.fromString "abc"))} {List.take 4 (Bytes.toList (SHA256.HashData (Bytes.fromString "abc")))}"
+      wait Console.print "as a list: {BitConverter.ToString [1, 171, 255]}"
+]
