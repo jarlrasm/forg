@@ -3134,6 +3134,13 @@ wasmtime, and after about a million on .NET. Two mechanisms now handle it, witho
     the `catch`, and a thunk resets itself in a `finally` rather than with `catch` and rethrow, which made each restart
     quadratic in the depth. On wasm the restart is the exception tag 0 (`throw` and `try_table`); wasmtime now runs with
     `-W …,exceptions=y`. On LLVM it is `setjmp`/`longjmp` with a list of the thunks being evaluated.
+  - **The F# compiler's wasm backend** (`src/Forg.Backend.Wasm`, which builds the `WasmOnWasmtime` and `WasmOnNode`
+    tests) has the same restart in `thunkEval`, `thunkRun` and `thunkCatching` in `Runtime.fs`, with the same limits,
+    exception tag 0 and a `nodeCount` that `newNode` raises. `Wasm.fs` encodes `throw`, `try_table` and the tag
+    section. It has no cheap eagerness. Restarts are off in its builds for `--host node` with JavaScript imports, for
+    the browser and for components: there threads switch stacks while a thunk is being evaluated, the browser keeps its
+    own list of thunks being evaluated, and components run without `exceptions=y`. Those builds evaluate deep chains
+    as before.
 - **Test:** `tests/programs/chains.forg` (input 300 000) runs a lazy record counter, a record field updated through a
   function, a pair rebuilt in a lazy argument and a chain carried across effects, and never forces a field whose value
   loops forever. It gives the same output on .NET, wasmtime, Node and LLVM. Before, it ran out of stack on wasmtime and

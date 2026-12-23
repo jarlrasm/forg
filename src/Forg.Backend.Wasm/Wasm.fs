@@ -44,6 +44,8 @@ type BlockType =
     | NoResult
     | Result of ValType
 
+type Catch = CatchTag of tag: int * label: int
+
 type Instr =
     | Seq of Instr list
     | Unreachable
@@ -54,6 +56,8 @@ type Instr =
     | Br of int
     | BrIf of int
     | Return
+    | Throw of int
+    | TryTable of BlockType * Catch list * Instr list
     | Call of int
     | CallRef of int
     | ReturnCall of int
@@ -214,7 +218,8 @@ type Module =
       ImportMemory: bool
       Data: byte[] list
       Exports: (string * int) list
-      Declared: int list }
+      Declared: int list
+      Tags: int list }
 
 type private Writer() =
     let ms = new MemoryStream()
@@ -336,6 +341,21 @@ let rec private instr (w: Writer) (i: Instr) =
         op 0x0D
         w.U32(uint32 d)
     | Return -> op 0x0F
+    | Throw t ->
+        op 0x08
+        w.U32(uint32 t)
+    | TryTable(bt, catches, body) ->
+        op 0x1F
+        blockType w bt
+        w.Len catches.Length
+
+        for CatchTag(t, l) in catches do
+            w.Byte 0x00uy
+            w.U32(uint32 t)
+            w.U32(uint32 l)
+
+        List.iter (instr w) body
+        op 0x0B
     | Call f ->
         op 0x10
         w.U32(uint32 f)
@@ -628,6 +648,14 @@ let encode (m: Module) : byte[] =
             w.Len 1
             w.Byte 0x00uy
             w.U32(uint32 m.MemoryPages))
+
+    if not m.Tags.IsEmpty then
+        section out 13uy (fun w ->
+            w.Len m.Tags.Length
+
+            for t in m.Tags do
+                w.Byte 0x00uy
+                w.U32(uint32 t))
 
     section out 6uy (fun w ->
         w.Len m.Globals.Length
