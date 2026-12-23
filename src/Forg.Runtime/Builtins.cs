@@ -285,6 +285,8 @@ public static class Builtins
                 Dom.Simulate(sim, selector, app);
                 return null;
             })),
+        ["Dom.appWith"] = Fn.Of((selector, app, effects, w) =>
+            throw new ForgRuntimeException("`Dom.appWith` is only in forgc (build the page with forgc --target browser).")),
         ["Dom.render"] = Fn.Of(views => Dom.App(views)),
         ["Dom.query"] = Fn.Of((selector, k, w) => Effects.WithResult(w, "Dom.query",
             () => throw NotInBrowser("Dom.query"),

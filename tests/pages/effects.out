@@ -1,0 +1,9 @@
+<body><div id="root"><div><button id="load">load</button><button id="clear">clear</button><p> (0)</p></div></div></body> (7 new nodes)
+> click #load
+loading
+<body><div id="root"><div><button id="load">load</button><button id="clear">clear</button><p>loading (1)</p></div></div></body> (0 new nodes)
+> wait 80
+loaded data
+<body><div id="root"><div><button id="load">load</button><button id="clear">clear</button><p>got data (1)</p></div></div></body> (0 new nodes)
+> click #clear
+<body><div id="root"><div><button id="load">load</button><button id="clear">clear</button><p> (1)</p></div></div></body> (0 new nodes)

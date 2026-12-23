@@ -1,0 +1,77 @@
+Host = module where [
+  import dotnet "System.IO" where [
+    Path.GetTempPath :: String
+  ];
+  import dotnet "System.Diagnostics" where [
+    ProcessStartInfo.new :: String -> List<String> -> ProcessStartInfo;
+    Process.Start :: ProcessStartInfo -> Maybe<Process>;
+    Process.WaitForExit :: Process -> World;
+    Process.get_ExitCode :: Process -> Int
+  ];
+  import dotnet "System.Net" where [
+    HttpListener.new :: HttpListener;
+    HttpListener.get_Prefixes :: HttpListener -> HttpListenerPrefixCollection;
+    HttpListenerPrefixCollection.Add :: HttpListenerPrefixCollection -> String -> World;
+    HttpListener.Start :: HttpListener -> World;
+    HttpListener.GetContextAsync :: HttpListener -> HttpListenerContext;
+    HttpListenerContext.get_Request :: HttpListenerContext -> HttpListenerRequest;
+    HttpListenerContext.get_Response :: HttpListenerContext -> HttpListenerResponse;
+    HttpListenerRequest.get_Url :: HttpListenerRequest -> Maybe<Uri>;
+    HttpListenerResponse.set_StatusCode :: HttpListenerResponse -> Int -> World;
+    HttpListenerResponse.set_ContentType :: HttpListenerResponse -> String -> World;
+    HttpListenerResponse.Close :: HttpListenerResponse -> List<Int> -> Bool -> World
+  ];
+  import dotnet "System" where [
+    Uri.get_AbsolutePath :: Uri -> String;
+    pure Uri.UnescapeDataString :: String -> String
+  ];
+
+  available = True;
+
+  private ok k r = match r [ Ok x -> k x; Err e -> Console.printError "forgc: {e}" ];
+
+  tempFolder k world::World = Path.GetTempPath (ok k) world;
+
+  run program::String args::List<String> k world::World =
+    ProcessStartInfo.new program args (ok (info ->
+      Process.Start info (ok (started ->
+        match started [
+          Just p -> Process.WaitForExit p wait Process.get_ExitCode p (r -> match r [ Ok code -> k code; Err _ -> k 1 ]);
+          Nothing -> k 1
+        ])))) world;
+
+  serve folder::String port::Int world::World =
+    HttpListener.new (ok (listener ->
+      HttpListener.get_Prefixes listener (ok (prefixes ->
+        HttpListenerPrefixCollection.Add prefixes "http://localhost:{port}/"
+          wait HttpListener.Start listener
+          wait Console.print "Serving {folder} at http://localhost:{port}/ (stop with Ctrl+C)"
+          wait accept folder listener)))) world;
+
+  private accept folder::String listener world::World =
+    HttpListener.GetContextAsync listener (ok (context -> answer folder context also accept folder listener)) world;
+
+  private answer folder::String context =
+    HttpListenerContext.get_Request context (ok (request ->
+      HttpListenerRequest.get_Url request (ok (url ->
+        match url [
+          Just u -> Uri.get_AbsolutePath u (ok (path -> respond folder context (Uri.UnescapeDataString path)));
+          Nothing -> send context 400 "text/plain" []
+        ]))));
+
+  private respond folder::String context urlPath::String =
+    match localPath urlPath [
+      Just path -> File.readBytes (folder ++ "/" ++ path) (r ->
+        match r [
+          Ok bytes -> send context 200 (contentType path) (Bytes.toList bytes);
+          Err _ -> send context 404 "text/plain" []
+        ]);
+      Nothing -> send context 404 "text/plain" []
+    ];
+
+  private send context status::Int kind::String body::List<Int> =
+    HttpListenerContext.get_Response context (ok (response ->
+      HttpListenerResponse.set_StatusCode response status
+        wait HttpListenerResponse.set_ContentType response kind
+        wait HttpListenerResponse.Close response body False))
+]

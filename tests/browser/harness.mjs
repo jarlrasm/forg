@@ -108,6 +108,12 @@ const events = eventsFile ? readFileSync(eventsFile, 'utf8').split('\n').filter(
 const checks = { check: true, uncheck: false };
 for (const line of events) {
   const [verb, selector, ...rest] = line.split(' ');
+  if (verb === 'wait') {
+    console.log(`> ${line}`);
+    await new Promise((resolve) => setTimeout(resolve, Number(selector)));
+    show();
+    continue;
+  }
   const type = verb in checks ? 'change' : verb;
   const target = [...body.elements()].find((e) => e.matches(selector) && e.listeners[type]);
   console.log(`> ${line}`);

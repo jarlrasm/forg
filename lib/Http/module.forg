@@ -3,7 +3,7 @@ Http = module where [
 
   Body = type | Empty | Text String;
 
-  HttpError = type | ReadError String | InvalidBody String;
+  HttpError = type | ReadError String | InvalidBody String | TooLarge Int;
 
   Request = type
     method::String,
@@ -18,7 +18,7 @@ Http = module where [
 
   Middleware = type Handler -> Handler;
 
-  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int;
+  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int;
 
   HttpSig = sig where [
     serve :: Int -> Handler -> World -> World;
@@ -36,7 +36,7 @@ Http = module where [
     post :: String -> String -> Request
   ];
 
-  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000 } :: Config);
+  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000, maxBodyBytes = 0 } :: Config);
 
   cancelledResponse = text 503 "The request was cancelled before it was answered.";
 
@@ -65,6 +65,32 @@ Http = module where [
       Just resp -> resp;
       Nothing -> text 500 "The handler did not respond."
     ];
+
+  withRequestHeader name::String v::String req::Request = { req | headers = req.headers ++ [entry name v] };
+
+  limited cfg::Config req::Request =
+    if cfg.maxBodyBytes <= 0 then req
+    else match (match header "Content-Length" req [ Just v -> String.toInt v; Nothing -> Nothing ]) [
+      Just n -> if n > cfg.maxBodyBytes then { req | readBody = k -> k (Err (TooLarge cfg.maxBodyBytes)) } else checkedBody cfg.maxBodyBytes req;
+      Nothing -> checkedBody cfg.maxBodyBytes req
+    ];
+
+  private checkedBody max::Int req::Request =
+    { req | readBody = k -> req.readBody (r -> match r [
+      Ok text -> if utf8Length text > max then k (Err (TooLarge max)) else k (Ok text);
+      Err e -> k (Err e)
+    ]) };
+
+  problem e::HttpError =
+    match e [
+      TooLarge n -> text 413 "The body is larger than {n} bytes.";
+      InvalidBody m -> text 400 "InvalidBody {m}";
+      ReadError m -> text 400 "ReadError {m}"
+    ];
+
+  utf8Length text::String = List.foldl (c n -> n + List.length (toUtf8 c)) 0 (String.codePoints text);
+
+  utf8Text bytes::List<Int> = String.fromCodePoints (fromUtf8 bytes);
 
   get target::String = request "GET" target "";
 
@@ -142,6 +168,15 @@ Http = module where [
     ];
 
   entry name::String v::String = ({ name = name, value = v } :: Header);
+
+  test "a body over the limit is refused" =
+    simulateValue [] (k -> readText (limited { defaults | maxBodyBytes = 3 } (post "/" "\u{e6}\u{e6}")) k) == Just (Err (TooLarge 3));
+
+  test "a body under the limit is read" =
+    simulateValue [] (k -> readText (limited { defaults | maxBodyBytes = 4 } (post "/" "\u{e6}\u{e6}")) k) == Just (Ok "\u{e6}\u{e6}");
+
+  test "a too large Content-Length is refused before reading" =
+    simulateValue [] (k -> readText (limited { defaults | maxBodyBytes = 3 } (post "/" "" |> withRequestHeader "Content-Length" "10")) k) == Just (Err (TooLarge 3));
 
   test "paths are split and decoded" = (get "/users/%C3%A6%20b/x?q=1&r=a%2Fb").path == ["users", "\u{e6} b", "x"];
 
