@@ -1,0 +1,78 @@
+Http = module where [
+  serveWith cfg::Config handler::Handler world::World = Serve.requests (onRequest cfg handler) world;
+
+  randomToken k world::World = Serve.token k world;
+
+  fileStat path::String k world::World = k Nothing world;
+
+  private onRequest cfg::Config handler::Handler id::Int method::String target::String headers::List<String> world::World =
+    let request = limited cfg (toRequest id method target headers) in
+    Ref.new 0 (answers ->
+      w ->
+        let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then send id resp else x -> x) in
+        w
+          |> Call.label (describe request.method request.path)
+          |> Call.onCancel (answer cancelledResponse)
+          |> (Call.timeout cfg.timeout also handler request answer
+            wait Ref.read answers (n ->
+              if n == 0 then send id (text 500 "The handler did not respond.") else x -> x))) world;
+
+  private toRequest id::Int method::String target::String headers::List<String> =
+    let question = String.indexOf "?" target in
+    let pathPart = match question [ Just i -> String.slice 0 i target; Nothing -> target ] in
+    let queryPart = match question [ Just i -> String.slice (i + 1) (String.length target) target; Nothing -> "" ] in
+    ({
+      method = method,
+      path = splitPath (String.replace "%25" "%" pathPart),
+      query = parseQuery queryPart,
+      headers = headerPairs headers,
+      readBody = k -> body id (bytes -> k (Ok (Bytes.toStringLossy bytes))) k,
+      readBodyBytes = k -> body id (bytes -> k (Ok bytes)) k
+    } :: Request);
+
+  private body id::Int found failed world::World =
+    Serve.body id (r ->
+      match r [
+        Ok bytes -> found bytes;
+        Err e -> failed (Err (ReadError e))
+      ]) world;
+
+  private headerPairs raw::List<String> =
+    match raw [
+      [name, v, ...rest] -> List.cons (entry name v) (headerPairs rest);
+      _ -> []
+    ];
+
+  private send id::Int resp::Response world::World =
+    match resp.body [
+      Empty -> respond id resp (Bytes.fromString "") world;
+      Text s -> respond id resp (Bytes.fromString s) world;
+      Bytes data -> respond id resp data world;
+      FromFile path -> fromFile id resp path (data -> data) world;
+      FilePart path start length -> fromFile id resp path (data -> Bytes.slice start (start + length) data) world;
+      Stream produce -> collected id resp produce world;
+      Upgrade _ -> send id upgradeRequired world
+    ];
+
+  private respond id::Int resp::Response data::Bytes world::World =
+    Serve.respond id resp.status (headerStrings resp.headers) data world;
+
+  private headerStrings headers::List<Header> =
+    match headers [
+      [] -> [];
+      [h, ...rest] -> List.cons h.name (List.cons h.value (headerStrings rest))
+    ];
+
+  private fromFile id::Int resp::Response path::String part world::World =
+    File.readBytes path (r ->
+      match r [
+        Ok data -> respond id resp (part data);
+        Err _ -> send id notFound
+      ]) world;
+
+  private collected id::Int resp::Response produce world::World =
+    Ref.new [] (chunks ->
+      w ->
+        w |> produce (chunk -> Ref.modify chunks (earlier -> List.cons chunk earlier) (_ -> x -> x))
+          wait Ref.read chunks (all -> respond id resp (Bytes.concat (List.reverse all)))) world
+]

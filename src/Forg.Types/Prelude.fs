@@ -118,6 +118,7 @@ let targetOnly =
       "Serve.requests", "(Int -> String -> String -> List<String> -> World -> World) -> World -> World", served
       "Serve.body", "Int -> (Result<Bytes, String> -> World -> World) -> World -> World", served
       "Serve.respond", "Int -> Int -> List<String> -> Bytes -> World -> World", served
+      "Serve.token", "(String -> World -> World) -> World -> World", served
       "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
       "Dom.appWith", "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", dom
       "Dom.render", "List<Html<msg>> -> App<msg>", dom

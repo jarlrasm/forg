@@ -14,7 +14,7 @@ The library **has replaced the built-in** `Http.serve`, `Http.method`, `Http.pat
 |---|---|
 | `dotnet` | `dotnet.forg`, ASP.NET Core (Kestrel) |
 | `wasi` on Node | `wasi.node.forg`, `node:http` |
-| `wasi` on wasmtime | – (WASI preview 1 has no sockets, see open questions) |
+| `wasi` on wasmtime | `wasi.forg`, `wasi:http` (WASI 0.3) under `wasmtime serve`; see "On wasmtime" |
 | `browser` | `browser.forg`: the types, the pure functions and `Http.Client`, but no server |
 
 ## Example
@@ -517,6 +517,22 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 - **WebSockets over HTTP/2 on Node** (RFC 8441). Browsers open a separate HTTP/1.1 connection for a WebSocket when the
   server does not offer it, and that works over TLS today. Kestrel accepts them by itself.
 
+### On wasmtime
+
+`forgc build server.forg --target wasm --component --p3` gives a component that exports `wasi:http/handler`, and
+`wasmtime serve -S p3,cli --dir . server.wasm` runs it. The host owns the listener, so this host is different from
+the other two, and the rule that every layer-2 field works on every host has this exception:
+
+- **`Config`:** `timeout` and `maxBodyBytes` work. `port`, `address`, `tls`, `shutdownTimeout`, `compression` and
+  `compressionOverTls` are ignored; `wasmtime serve --addr` and whatever stands in front of it decide them.
+- **State:** `main` runs once per instance, at its first request, and wasmtime keeps an instance for a limited number
+  of requests (128 by default) and starts others when requests come at the same time. A `Ref` made in `main` is
+  therefore shared by some requests, not by all. Keep state that has to last outside the program.
+- **Bodies:** a request's body is read whole before the handler runs. A `Stream` is collected and sent whole, so
+  server-sent events arrive together at the end. `FromFile` and `FilePart` read the file into memory.
+- **Not there:** WebSockets (`wasi:http` has no upgrade; `Http.webSocket` answers 426), `fileStat` (it gives
+  `Nothing`, so `Http.Static` finds no files), `Http.Client` and `Crypto`.
+
 ### Rules that keep the API stable
 
 - **No record literals for `Request`, `Response` or `Config` in user code.** Use helpers (`text`,
@@ -529,4 +545,5 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 ## Open questions
 
 - The syntax `import js "…" as Name`.
-- Whether `wasi.forg` should come through `wasi:http` (WASI 0.3), so that Http also works on wasmtime.
+- On wasmtime: streamed answers, `Http.Static` (it needs `fileStat`), `Http.Client` through `wasi:http`'s client, and
+  several requests at once in one instance.

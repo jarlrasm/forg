@@ -528,7 +528,7 @@ WasiP3 = module where [
     imp "mark" [] [I32],
     imp "release" [I32] [],
     imp "wit-dispatch" [I32, I32, I32] [],
-    imp "http-dispatch" [I32, I32, I32] []
+    imp "http-dispatch" [I32, I32, I32] [I32]
   ];
 
   private callImport n::String = Call (positionOf n (List.map (i::AdapterImport -> i.importName) adapterImports) 0);
@@ -567,13 +567,13 @@ WasiP3 = module where [
     GlobalGet global
   ];
 
-  private kept = [I32Const servedKeep, I32Const 0, I32Const 0, callImport "http-dispatch"];
+  private kept = [I32Const servedKeep, I32Const 0, I32Const 0, callImport "http-dispatch", Drop];
 
   private witCalls = [
     L 0,
     I32Const WasmLib.serveCall,
     I32Eq,
-    If NoResult [L 1, L 2, L 3, callImport "http-dispatch", I32Const 0, Return] [],
+    If NoResult [L 1, L 2, L 3, callImport "http-dispatch", Return] [],
     L 0,
     I32Const WasmCanon.releaseCall,
     I32GeU,
@@ -609,13 +609,13 @@ WasiP3 = module where [
     let count = List.length signatures in
     Component.moduleOf
       (List.map (s::Util.Pair<List<ValType>, List<ValType>> -> Component.funcType s.first s.second) signatures
-        ++ [Component.funcType [I32, I32, I32] []])
+        ++ [Component.funcType [I32, I32, I32] [], Component.funcType [I32, I32, I32] [I32]])
       (List.map
         (i -> ({ importModule = "wit", importName = "k{i}", importType = i } :: Wasm.Import))
         (List.range 0 (count - 1)))
       [
         Component.fn "wit-dispatch" count [] (Component.dispatchBody 0 signatures),
-        Component.fn "no-http" count [] []
+        Component.fn "no-http" (count + 1) [] [I32Const 8]
       ]
       []
       0
@@ -1925,6 +1925,7 @@ WasiP3 = module where [
   private servedInfo = 1;
   private servedRespond = 2;
   private servedKeep = 3;
+  private servedToken = 4;
 
   private steps w0::Writer fs =
     List.foldl
@@ -2085,7 +2086,8 @@ WasiP3 = module where [
     handledT::Int,
     doneFutureT::Int,
     trailersFutureT::Int,
-    handleT::Int;
+    handleT::Int,
+    randomI::Int;
 
   WithHttpTypes = type | WithHttpTypes Writer HttpTypes;
 
@@ -2106,7 +2108,11 @@ WasiP3 = module where [
         ids -> Component.typeDef (resultOf (Just (ref (at ids 10))) (Just (ref (at ids 4)))),
         ids -> Component.typeDef (futureOf (ref (at ids 11))),
         ids -> Component.typeDef (own (at ids 2)),
-        ids -> Component.typeDef (funcType True [param "request" (ref (at ids 13))] (Just (ref (at ids 6))))
+        ids -> Component.typeDef (funcType True [param "request" (ref (at ids 13))] (Just (ref (at ids 6)))),
+        _ ->
+          Component.importInstanceType
+            (interfaceName "random/random")
+            (instanceType [defined (funcType False [] (Just u64T)), exportFunc "get-random-u64" 0])
       ] in
     let ids = made.second in
     WithHttpTypes made.first {
@@ -2115,7 +2121,8 @@ WasiP3 = module where [
       handledT = at ids 6,
       doneFutureT = at ids 8,
       trailersFutureT = at ids 12,
-      handleT = at ids 14
+      handleT = at ids 14,
+      randomI = at ids 15
     };
 
   HttpContext = type
@@ -2175,7 +2182,8 @@ WasiP3 = module where [
     builtIn "drop-writable" [I32] [] (c -> all [byte 20, u32 c.byteStreamT]),
     builtIn "trailers-write" [I32, I32] [I32] (c ->
       all [byte 23, u32 c.httpTypes.trailersFutureT, Component.vec [memoryOption c.httpMemory]]),
-    builtIn "drop-done" [I32] [] (c -> all [byte 26, u32 c.httpTypes.doneFutureT])
+    builtIn "drop-done" [I32] [] (c -> all [byte 26, u32 c.httpTypes.doneFutureT]),
+    served "random" [] [I64] (c w -> lowered c.httpTypes.randomI "get-random-u64" [] w)
   ];
 
   private hcall n::String = Call (positionOf n (List.map (i::HttpImport -> i.httpName) httpImports) 0);
@@ -2361,17 +2369,21 @@ WasiP3 = module where [
       L 0,
       I32Const servedKeep,
       I32Eq,
-      If NoResult [I32Const 1, GlobalSet keptGlobal, Return] [],
+      If NoResult [I32Const 1, GlobalSet keptGlobal, I32Const 0, Return] [],
+      L 0,
+      I32Const servedToken,
+      I32Eq,
+      If NoResult [L 2, hcall "random", I64Store 0, L 2, hcall "random", I64Store 8, I32Const 0, Return] [],
       L 0,
       I32Const servedInfo,
       I32Eq,
-      If NoResult (Util.concatMap infoWord (List.range 0 (infoWords - 1)) ++ [Return]) [],
+      If NoResult (Util.concatMap infoWord (List.range 0 (infoWords - 1)) ++ [I32Const 0, Return]) [],
       L 0,
       I32Const servedRespond,
       I32Ne,
-      If NoResult [Return] [],
+      If NoResult [I32Const 0, Return] [],
       GlobalGet answeredGlobal,
-      If NoResult [Return] [],
+      If NoResult [I32Const 0, Return] [],
       I32Const 1,
       GlobalSet answeredGlobal
     ]
@@ -2459,13 +2471,13 @@ WasiP3 = module where [
       ]
       ++ cleared 3
       ++ upper 11
-      ++ [L 3, hcall "trailers-write", Drop, L 6, hcall "drop-done"];
+      ++ [L 3, hcall "trailers-write", Drop, L 6, hcall "drop-done", I32Const 0];
 
   private httpModule =
     let count = List.length httpImports in
     Component.moduleOf
       (List.map (i::HttpImport -> Component.funcType i.httpParams i.httpResults) httpImports
-        ++ [Component.funcType [I32] [], Component.funcType [] [], Component.funcType [I32, I32, I32] []])
+        ++ [Component.funcType [I32] [], Component.funcType [] [], Component.funcType [I32, I32, I32] [I32]])
       (List.map
         (ip::Util.Pair<Int, HttpImport> ->
           ({ importModule = "host", importName = ip.second.httpName, importType = ip.first } :: Wasm.Import))

@@ -161,6 +161,11 @@ Prelude = module where [
       targets = ["wasi"]
     } :: Builtin),
     ({
+      name = "Serve.token",
+      signature = "(String -> World -> World) -> World -> World",
+      targets = ["wasi"]
+    } :: Builtin),
+    ({
       name = "Dom.app",
       signature = "String -> (List<msg> -> App<msg>) -> World -> World",
       targets = ["browser"]

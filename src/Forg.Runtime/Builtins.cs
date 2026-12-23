@@ -333,6 +333,11 @@ public static class Builtins
             () => throw NotServed("Serve.respond"),
             _ => null))),
 
+        ["Serve.token"] = Fn.Of((k, w) => Effects.WithResult(w, "Serve.token",
+            () => throw NotServed("Serve.token"),
+            _ => (null, "00000000000000000000000000000000"),
+            k)),
+
         ["Dom.app"] = Fn.Of((selector, app, w) => Effects.Do(w, "Dom.app",
             () => throw NotInBrowser("Dom.app"),
             sim =>

@@ -961,14 +961,15 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
 | `Process.run` | ✓ | – | – | ✓ |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
-| `Serve.requests`, `Serve.body`, `Serve.respond` (requests from the host, for `lib/Http`) | – | ✓ | – | – |
+| `Serve.requests`, `Serve.body`, `Serve.respond`, `Serve.token` (requests from the host, for `lib/Http`) | – | ✓ | – | – |
 | `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `Serve.*` is what `lib/Http` is built on where the host owns the listener (§15, "Requests from the host on WASI
 0.3"); programs use `Http`, not these. `Serve.requests handler` registers the function that answers a request. It
 gets an id, the method, the path with its query, and the headers as a list of names and values in turn.
-`Serve.body id` gives the request's body, and `Serve.respond id status headers body` answers. They only do something
+`Serve.body id` gives the request's body, `Serve.respond id status headers body` answers, and `Serve.token` gives
+32 hex digits of random numbers from the host. They only do something
 in a component on WASI 0.3; on other wasm hosts `Serve.requests` says on stderr that the host cannot serve. The F#
 wasm backend gives `NOT AVAILABLE ON WASM`, and the compile-time evaluator cannot run them.
 `Console.readBytes n` gives the next `n` bytes of stdin, fewer at the end of the input and none after it. It reads
@@ -1684,10 +1685,10 @@ forg itself is distributed like a signed package, so the same checks apply to it
 - **Error recovery in the parser:** `forgc` recovers at top-level definitions and inside `match`, `where`,
   `module where` blocks and the blocks of custom syntax (§15, "Parser error recovery").
 - **Libraries:** versioning follows the packages (§13.6).
-- **`Http` on wasmtime and LLVM (deferred):** `lib/Http` runs on .NET and Node only. On wasmtime it would come from
-  `wasi:http` (WASI 0.3) with `wasmtime serve`, which makes a new instance for each request, so a `Ref` made in `main`
-  is not shared between requests; how state is kept has to be decided first. On LLVM it needs a server in the C
-  runtime. See [lib/Http](../lib/Http/README.md).
+- **`Http` on LLVM (deferred):** `lib/Http` runs on .NET, on Node and under `wasmtime serve` (§15, "Requests from the
+  host on WASI 0.3"). On LLVM it needs a server in the C runtime. See [lib/Http](../lib/Http/README.md).
+- **`Http` on wasmtime:** whether state should be kept outside the instance (for example through `wasi:keyvalue`),
+  since an instance only lives for some requests.
 - **LLVM:** effects that run on several threads, and a way to call C (the counterpart of `import dotnet`).
 - **Sugar for continuations:** `do Eff [ … ]` in `lib/Do.forg` (§8.3) is the library version.
   `tests/syntax/server/http.forg` is `tests/servers/http.forg` written with it and answers the same requests. It
@@ -2361,7 +2362,8 @@ Still different from §9.7 and §9.2:
   connects Http and Json. `Servers` in the tests starts `tests/servers/http.forg` and sends real requests: routing,
   404, headers, query, UTF-8 in the body, JSON, a handler that never responds and one that crashes.
 - **The built-in `Http.*` and the type `Request` are removed.** Their test (`tests/servers/counter.forg`) is replaced
-  by `tests/servers/http.forg`, and `tests/errors-wasm/http-not-on-wasi` now shows the error for the library.
+  by `tests/servers/http.forg`. (`tests/errors-wasm/http-not-on-wasi` showed the error for the library until `Http`
+  got a file for hostless wasi.)
 - **Fixed bug:** A barrier (`!`) or `&` hid errors in the effects before it, so the program ended with code 0 even
   if an effect had failed. The error now carries on, and the effects after the barrier still run (§5.6).
 - **Fixed bug:** Effects on the same object waited for each other in the order they were put on World. An effect
@@ -2624,11 +2626,20 @@ file system). `wasmtime serve` owns the listener, TLS and HTTP/2.
 - **Memory:** the data of a request is released when it ends (`mark` and `release` of the allocator), unless the
   adapter made something that has to stay during it (the file table, a file buffer, the buffer of stdin); it says
   so with the operation `keep`, and that request releases nothing.
+- **`lib/Http/wasi.forg`** puts `Http` on these builtins: `serveWith` registers with `Serve.requests`, and each
+  request gets what it gets on Node (the call's label, `timeout`, `maxBodyBytes`, only the first answer counts, 503
+  when it is cancelled, 500 when the handler does not answer). `randomToken` is `Serve.token`, 16 bytes from
+  `wasi:random` as hex. Since the file is `wasi.forg`, a hostless wasm build of a program with `Http` is no longer
+  `NOT ON THIS TARGET`; outside a served component `Serve.requests` says on stderr that the host cannot serve.
+  What differs from the other hosts is in `lib/Http/README.md`, "On wasmtime": the `Config` fields the host owns,
+  state per instance, no WebSockets, no `fileStat`.
 - **Not yet:** the body is read whole before the handler runs and written whole, so nothing is streamed.
-  `Serve.*` has no test in the suite yet; `lib/Http` and its tests on this host come next.
-- **Run by hand:** a program with a counter, an echo of 200 kB, a slow answer, a handler that prints and one that
-  does not answer, under `wasmtime serve`; the twelve WASI 0.3 golden programs and a component with exports still
-  give their output. `tests/errors/serve-on-dotnet` has the error on a target without it.
+  `Http.Static`, `Http.Client` and `Crypto` have no hostless wasi file. Several requests at once in one instance.
+- **Tests:** `ServedByWasmtime` builds `tests/servers/wasi.forg` and sends it the plain requests of the other server
+  test under `wasmtime serve`: routes, the query and its decoding, a header, bodies as text, bytes and JSON, the
+  body limit, a session with its cookie, a collected stream, a file and a part of one, 426, 404, the handler that
+  does not answer, and the timeout. `tests/errors/serve-on-dotnet` has the error on a target without the builtins.
+  `tests/errors-wasm/http-not-on-wasi` is gone, since `Http` now has a file for wasi.
 
 ### `before` and evaluating with `!`
 - **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the
@@ -2768,8 +2779,9 @@ The milestones:
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
    floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
    `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
-   `poll_oneoff`, the browser target with DOM, components on WASI 0.3 from `forgc` with sleeps, stdin and files, and
-   file reads that overlap. Remaining: Http on WASI 0.3.
+   `poll_oneoff`, the browser target with DOM, components on WASI 0.3 from `forgc` with sleeps, stdin and files,
+   file reads that overlap, and `lib/Http` under `wasmtime serve`. Remaining for Http on WASI 0.3: streamed answers,
+   static files and the client.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting. Done: `forgc fmt`, `type`, `def`, `symbols`,
    `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer, on wasm and static, and parser
    recovery, and the browser target in `forgc`. Remaining: the deviations listed in the sections below.

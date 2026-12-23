@@ -22,7 +22,7 @@ WasmRuntime = module where [
   actionNames = [
     "print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "writeText", "refNew", "refRead",
     "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend", "timeNow",
-    "timeMonotonic", "write", "serveRequests", "serveBody", "serveRespond"
+    "timeMonotonic", "write", "serveRequests", "serveBody", "serveRespond", "serveToken"
   ];
 
   action name::String = fnIndex ("action:" ++ name);
@@ -162,6 +162,7 @@ WasmRuntime = module where [
       Util.pair "Serve.requests" 2,
       Util.pair "Serve.body" 3,
       Util.pair "Serve.respond" 5,
+      Util.pair "Serve.token" 2,
       Util.pair "File.readText" 3,
       Util.pair "File.readBytes" 3,
       Util.pair "Bytes.length" 1,
@@ -1144,7 +1145,8 @@ WasmRuntime = module where [
     Util.pair "write" "Console.write",
     Util.pair "serveRequests" "Serve.requests",
     Util.pair "serveBody" "Serve.body",
-    Util.pair "serveRespond" "Serve.respond"
+    Util.pair "serveRespond" "Serve.respond",
+    Util.pair "serveToken" "Serve.token"
   ];
 
   private actionCode name::String =
@@ -7013,7 +7015,7 @@ WasmRuntime = module where [
               I32Const 2,
               Seq
                 (strI
-                  "forg: This host cannot serve requests. Build with --target wasm --component --p3 and run the component with `wasmtime serve -S p3`.\n"),
+                  "forg: This host cannot serve requests. Build with --target wasm --component --p3 and run the component with `wasmtime serve -S p3,cli`.\n"),
               Call writeStr
             ]
             []
@@ -7034,6 +7036,52 @@ WasmRuntime = module where [
       Call memStr,
       Call mkBytes,
       Call ok
+    ],
+    def (impl "Serve.token") [] (withCall 1 0 "serveToken"),
+    def (action "serveToken") [refNull tStr, I32, I32] [
+      I32Const serveCall,
+      I32Const 4,
+      I32Const 0,
+      I32Const serveInfo,
+      Call fdWrite,
+      If NoResult (panicWith "This host gives no random numbers here: build with --target wasm --component --p3.") [],
+      I32Const 32,
+      ArrayNewDefault tStr,
+      S 1,
+      whileLoop [L 2, I32Const 32, I32LtS] [
+        I32Const serveInfo,
+        L 2,
+        I32Const 1,
+        I32ShrU,
+        I32Add,
+        I32Load8U 0,
+        I32Const 4,
+        I32Const 0,
+        L 2,
+        I32Const 1,
+        I32And,
+        Select,
+        I32ShrU,
+        I32Const 15,
+        I32And,
+        S 3,
+        L 1,
+        L 2,
+        L 3,
+        I32Const 87,
+        I32Const 48,
+        L 3,
+        I32Const 9,
+        I32GtU,
+        Select,
+        I32Add,
+        ArraySet tStr,
+        L 2,
+        I32Const 1,
+        I32Add,
+        S 2
+      ],
+      L 1
     ],
     def (impl "Serve.respond") [] (doCall 4 "serveRespond"),
     def
