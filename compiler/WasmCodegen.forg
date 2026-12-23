@@ -684,9 +684,7 @@ WasmCodegen = module where [
 
   compileNode dumpGraph::Bool p::Core.Program = compileFor Node dumpGraph p;
 
-  private compileFor host::Host dumpGraph::Bool whole::Core.Program =
-    let kept = Core.reachable "main" whole in
-    let p = { whole | globals = List.filter (g::Core.Global -> Set.member g.globalName kept) whole.globals } in
+  private compileFor host::Host dumpGraph::Bool p::Core.Program =
     let start0 = ({
       fn = emptyFn, types = runtimeTypes, programFns = [], fnCount = 0, bodies = Map.empty, globals = List.reverse runtimeGlobals,
       globalCount = List.length runtimeGlobals, data = [], dataCount = 0, dataIndex = Map.empty, names = Map.empty, nameLists = Map.empty, declared = [], declaredSet = Set.empty, builtins = Map.empty, builtinOrder = [],

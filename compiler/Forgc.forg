@@ -595,9 +595,10 @@ Forgc = module where [
     else w -> emitFor o loaded program frameworks w wait (if o.command == "run" then launch o program else (x -> x));
 
   private emitFor o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
-    if o.target == "wasi" then emitWasm o loaded program
-    else if o.target == "browser" then emitPage o loaded program
-    else emitDotnet o program frameworks;
+    let live = Core.withoutDeadCode "main" program in
+    if o.target == "wasi" then emitWasm o loaded live
+    else if o.target == "browser" then emitPage o loaded live
+    else emitDotnet o live frameworks;
 
   private built o::Options file::String = if o.command == "run" then (w -> w) else Console.print "Built {file}";
 

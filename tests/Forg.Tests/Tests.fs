@@ -1185,6 +1185,31 @@ type ForgcPrograms() =
             let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
             Assert.Equal(normalize (File.ReadAllText golden), normalize output)
 
+    [<Fact>]
+    member _.``forgc leaves out definitions that main does not reach``() =
+        // arrange
+        let out = workDir "forgc-dead-code-dotnet"
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/programs/deadcode.forg"; "-I"; "lib"; "-o"; out; "--runtime"; runtimeDll ]).Value
+
+        // assert
+        Assert.True((code = 0), err)
+        let names = Text.Encoding.ASCII.GetString(File.ReadAllBytes(Path.Combine(out, "DeadCode.dll")))
+        Assert.Contains("G_main", names)
+        Assert.DoesNotContain("homeFolder", names)
+
+    [<Fact>]
+    member _.``an unused definition that wasm cannot run does not stop a wasm build``() =
+        // arrange
+        let out = workDir "forgc-dead-code-wasm"
+
+        // act
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/programs/deadcode.forg"; "-I"; "lib"; "-o"; out; "--target"; "wasm" ]).Value
+
+        // assert
+        Assert.True((code = 0), err)
+
 let private forgcPage (file: string) (name: string) =
     let out = workDir ("forgc-page-" + name)
     let _, err, code, _ = (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "--target"; "browser"; "-o"; out ]).Value
