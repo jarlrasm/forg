@@ -201,6 +201,7 @@ compile-time tests with `Http.simulate`:
 | `Http.Cors` | `Cors.allow origins` adds `Access-Control-Allow-Origin` for listed origins (`"*"` for all) and answers preflight `OPTIONS` requests |
 | `Http.Secure` | `Secure.headers` adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Cross-Origin-Opener-Policy`, unless the handler set them |
 | `Http.Log` | `Log.requests` prints `GET /path 200` for each request |
+| `Http.RequestId` | `RequestId.use (id -> handler)` keeps an incoming `X-Request-Id` (1 to 128 visible ASCII characters) or makes one with `Http.randomToken`, passes it on as a typed argument and sets it on the response |
 | `Http.Cookies` | `Cookies.get name req`, `Cookies.set name value resp` (`Path=/; HttpOnly; SameSite=Lax`), `Cookies.setWith` and `Cookies.clear` |
 | `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403. `Auth.jwt checks keys` is a `verify` for `Auth.bearer` that checks a JWT with `lib/Jwt.forg` against the clock (`Time.now`) and passes on its `Jwt.Claims` |
 | `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
