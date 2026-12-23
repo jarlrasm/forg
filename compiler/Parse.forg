@@ -651,7 +651,9 @@ Parse = module where [
           spanFrom start |> map (sp ->
             Ast.DSigDecl ({ sigName = h.headerName, sigParams = h.headerParams, members = members ms, abstractTypes = abstracts ms, sigSpan = sp } :: Ast.SigDecl)))));
 
-  private entryName = located (map (n -> sp -> Ast.name n sp) (lexeme (map2 (t m -> t ++ "." ++ m) upperRaw (char "." |> next (upperRaw |> orElse lowerRaw)))));
+  private entryName = located (map (n -> sp -> Ast.name n sp) (lexeme (map2 (t m -> t ++ "." ++ m) upperRaw (char "." |> next (upperRaw |> orElse lowerRaw))) |> orElse (attempt (lexeme lowerRaw |> andThen plainEntry))));
+
+  private plainEntry n::String = if Set.member n keywords then Combinators.never else succeed n;
 
   private entry =
     located (map3 (p n t -> sp -> ({ isPure = Util.isJust p, entryName = n, entryType = t, entrySpan = sp } :: Ast.Entry))
@@ -665,7 +667,7 @@ Parse = module where [
       |> next (lexeme quoted |> label "a namespace in quotes, like \"System\"")
       |> andThen (ns ->
         (keyword "where" |> next (bracketBlock entry)) |> context "the import of \"{ns}\"" |> andThen (es ->
-          spanFrom start |> map (sp -> Ast.DImport ({ kind = "dotnet", namespace = ns, alias = Nothing, entries = es, importSpan = sp } :: Ast.DotnetImport))));
+          spanFrom start |> map (sp -> Ast.DImport ({ kind = "dotnet", namespace = ns, alias = Nothing, from = Nothing, entries = es, importSpan = sp } :: Ast.DotnetImport))));
 
   private jsImport start::Combinators.Pos =
     attempt (lexeme (string "js") |> skip (notFollowedBy "" (char ".")))
@@ -673,7 +675,15 @@ Parse = module where [
       |> andThen (spec ->
         (keyword "as" |> next upperIdent |> label "`as` and a name for \"{spec}\", like `as NodeHttp`") |> andThen (alias ->
           (keyword "where" |> next (bracketBlock entry)) |> context "the import of \"{spec}\"" |> andThen (es ->
-            spanFrom start |> map (sp -> Ast.DImport ({ kind = "js", namespace = spec, alias = Just alias, entries = es, importSpan = sp } :: Ast.DotnetImport)))));
+            spanFrom start |> map (sp -> Ast.DImport ({ kind = "js", namespace = spec, alias = Just alias, from = Nothing, entries = es, importSpan = sp } :: Ast.DotnetImport)))));
+
+  private witImport start::Combinators.Pos =
+    attempt (lexeme (string "wit") |> skip (notFollowedBy "" (char ".")))
+      |> next (lexeme quoted |> label "a WIT interface in quotes, like \"wasi:cli/environment\"")
+      |> andThen (ns ->
+        (keyword "from" |> next (lexeme quoted |> label "the path of a .wit file or folder in quotes")) |> label "`from \"file.wit\"`" |> andThen (path ->
+          (keyword "where" |> next (bracketBlock entry)) |> context "the import of \"{ns}\"" |> andThen (es ->
+            spanFrom start |> map (sp -> Ast.DImport ({ kind = "wit", namespace = ns, alias = Nothing, from = Just path, entries = es, importSpan = sp } :: Ast.DotnetImport)))));
 
   private moduleImport start::Combinators.Pos =
     map2 (p e -> pair p e)
@@ -685,7 +695,7 @@ Parse = module where [
 
   private importDecl =
     position |> andThen (start ->
-      keyword "import" |> next (dotnetImport start |> orElse (jsImport start) |> orElse (moduleImport start) |> label "a module name like `Shapes`, `dotnet` or `js`"));
+      keyword "import" |> next (dotnetImport start |> orElse (jsImport start) |> orElse (witImport start) |> orElse (moduleImport start) |> label "a module name like `Shapes`, `dotnet`, `js` or `wit`"));
 
   private testDecl =
     position |> andThen (start ->
@@ -722,10 +732,16 @@ Parse = module where [
     declarationLength ({ offset = 0, line = 1, column = 3 } :: Combinators.Pos) (String.codePoints "b = (2\n  c = 3") == 9;
 
   private recoveringModule =
-    map3 (n items notes -> Util.pair ({ moduleName = n, decls = Util.concatMap okOnly items } :: Ast.Module) (inOrder (Util.concatMap errOnly items ++ notes)))
-      (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
-      (recoveringItems [] |> skip eof)
+    map3 (head items notes -> Util.pair ({ moduleName = head.first, decls = Util.concatMap okOnly items.first ++ exportDecl head.second items.second } :: Ast.Module) (inOrder (Util.concatMap errOnly items.first ++ notes)))
+      (map2 (n e -> Util.pair n e) (ws |> next upperIdent |> skip equals) (optional (located (keyword "export" |> map (_ -> sp -> sp))) |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "[")))
+      (map2 (items signature -> Util.pair items signature) (recoveringItems []) (optional (colons |> next upperIdent |> label "the name of the signature to export")) |> skip eof)
       Combinators.notes;
+
+  private exportDecl at::Maybe<Diagnostics.Span> signature::Maybe<Ast.Name> =
+    match at [
+      Just sp -> [Ast.DExport signature sp];
+      Nothing -> []
+    ];
 
   private inOrder problems::List<Combinators.Problem> = Util.sortBy (a::Combinators.Problem b::Combinators.Problem -> a.at.offset < b.at.offset) problems;
 
@@ -801,7 +817,7 @@ Parse = module where [
 
   private moduleStart build =
     succeed build
-      |> keep (ws |> next upperIdent |> skip equals |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
+      |> keep (ws |> next upperIdent |> skip equals |> skip (optional (keyword "export")) |> skip (keyword "module") |> skip (keyword "where") |> skip (sym "["))
       |> keep (sepEndBy importDecl semi);
 
   private structural = ["`;`", "`]`", "`)`", "`}`", "`then`", "`else`", "`in`", "`->`", "`=`", "`,`", "`>`", "`where`"];

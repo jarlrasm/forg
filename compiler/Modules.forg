@@ -414,6 +414,7 @@ Modules = module where [
         Ast.DTest name nameSpan body sp -> [Ast.DTest name nameSpan (renameExpr r locals types body) sp];
         Ast.DImport _ -> [d];
         Ast.DForm _ _ _ -> [d];
+        Ast.DExport _ _ -> [d];
         Ast.DModuleImport _ -> []
       ]) ds;
 

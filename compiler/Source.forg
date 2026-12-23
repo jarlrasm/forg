@@ -397,16 +397,22 @@ Source = module where [
       Ast.DImport i -> Layout.Group (join [
         text ("import " ++ i.kind ++ " "), quoted i.namespace,
         match i.alias [ Just n -> join [text " as ", name n]; Nothing -> Layout.empty ],
+        match i.from [ Just f -> join [text " from ", quoted f]; Nothing -> Layout.empty ],
         text " where ", block (List.map entry i.entries)]);
       Ast.DModuleImport i -> Layout.Group (join [
         text "import ", Layout.separated (text ".") (List.map name i.path),
         match i.exposed [ [] -> Layout.empty; ns -> join [text " exposing ", exposedNames ns] ]]);
       Ast.DForm word parts _ -> form word parts;
-      Ast.DTest title _ body _ -> hanging (join [text "test ", quoted title, text " ="]) (expr body)
+      Ast.DTest title _ body _ -> hanging (join [text "test ", quoted title, text " ="]) (expr body);
+      Ast.DExport _ _ -> Layout.empty
     ];
 
   moduleDoc m::Ast.Module =
-    join [name m.moduleName, text " = module where [", Layout.Head m.moduleName.span.start.line, Layout.Nest (join (List.cons Layout.Line (declLines m.decls) ++ [Layout.Tail everything])), Layout.Line, text "]"];
+    let exported = Util.concatMap (d -> match d [ Ast.DExport signature _ -> [signature]; _ -> [] ]) m.decls in
+    let decls = List.filter (d -> match d [ Ast.DExport _ _ -> False; _ -> True ]) m.decls in
+    join [name m.moduleName, text (if exported == [] then " = module where [" else " = export module where ["), Layout.Head m.moduleName.span.start.line,
+      Layout.Nest (join (List.cons Layout.Line (declLines decls) ++ [Layout.Tail everything])), Layout.Line, text "]",
+      match exported [ [Just n, ..._] -> join [text " :: ", name n]; _ -> Layout.empty ]];
 
   private everything = 1000000000;
 

@@ -79,7 +79,7 @@ Ast = module where [
 
   Entry = type isPure::Bool, entryName::Name, entryType::Maybe<TypeExpr>, entrySpan::Span;
 
-  DotnetImport = type kind::String, namespace::String, alias::Maybe<Name>, entries::List<Entry>, importSpan::Span;
+  DotnetImport = type kind::String, namespace::String, alias::Maybe<Name>, from::Maybe<String>, entries::List<Entry>, importSpan::Span;
 
   ModuleImport = type path::List<Name>, exposed::List<Name>, moduleImportSpan::Span;
 
@@ -91,7 +91,8 @@ Ast = module where [
     | DImport DotnetImport
     | DModuleImport ModuleImport
     | DForm Name List<FormPart> Span
-    | DTest String Span Expr Span;
+    | DTest String Span Expr Span
+    | DExport (Maybe<Name>) Span;
 
   Module = type moduleName::Name, decls::List<Decl>;
 
@@ -197,6 +198,7 @@ Ast = module where [
       DSigDecl s -> s.sigSpan;
       DImport i -> i.importSpan;
       DModuleImport i -> i.moduleImportSpan;
+      DExport _ sp -> sp;
       DForm _ _ s -> s;
       DTest _ _ _ s -> s
     ]

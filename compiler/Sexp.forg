@@ -126,10 +126,11 @@ Sexp = module where [
         spanned "signature" s.sigSpan
           ([s.sigName.text, node "tparams" (texts s.sigParams), node "abstract" (texts s.abstractTypes)]
             ++ List.map (m::Ast.Member -> node "member" [m.memberName.text, typeExpr m.memberType]) s.members);
-      Ast.DImport i -> spanned ("import-" ++ i.kind) i.importSpan (List.cons (quote i.namespace) (List.map named (Util.maybeToList i.alias) ++ List.map entry i.entries));
+      Ast.DImport i -> spanned ("import-" ++ i.kind) i.importSpan (List.cons (quote i.namespace) (List.map named (Util.maybeToList i.alias) ++ List.map (f -> "from " ++ quote f) (Util.maybeToList i.from) ++ List.map entry i.entries));
       Ast.DForm word parts s -> spanned "form" s (List.cons word.text (List.map formPart parts));
       Ast.DModuleImport i -> spanned "import" i.moduleImportSpan [node "path" (List.map named i.path), node "exposing" (List.map named i.exposed)];
-      Ast.DTest name nameSpan body s -> spanned "test" s [quote name ++ at nameSpan, expr body]
+      Ast.DTest name nameSpan body s -> spanned "test" s [quote name ++ at nameSpan, expr body];
+      Ast.DExport signature s -> spanned "export" s (List.map named (Util.maybeToList signature))
     ];
 
   moduleText file::String m::Ast.Module =
