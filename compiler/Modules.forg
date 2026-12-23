@@ -5,6 +5,10 @@ Modules = module where [
   import Template;
   import Walk;
   import Sexp;
+  import AstCodec;
+  import Host;
+  import Digest;
+  import Binary;
   import Diagnostics exposing [ Diagnostic; Span ];
 
   preludePrefix = "<prelude>/";
@@ -983,23 +987,103 @@ Modules = module where [
         match Map.get key st.grammars [
           Just extension -> readExtended extension file text st k world;
           Nothing ->
-            extensionOf e file text head stack st (result ->
-              match result [
-                Err failed ->
-                  k
-                    Nothing
-                    {
-                      st | problems = st.problems ++ failed.first,
-                      sources = List.foldl
-                        (x::Map.Entry<String, String> acc -> Map.insert x.key x.value acc)
-                        st.sources
-                        (Map.toList failed.second)
-                    };
-                Ok extension ->
-                  readExtended extension file text { st | grammars = Map.insert key extension st.grammars } k
-              ]) world
+            Host.compilerStamp (stamp ->
+              if stamp == "" || Digest.available == False then computed e file text head stack key st k
+              else Host.cacheFolder (folder ->
+                cachedOrComputed e file text head stack key st (folder ++ "/grammars") stamp k)) world
         ]
     ];
+
+  private failedGrammar st::LoadState failed::Util.Pair<List<Diagnostic>, Map<String, String>> k =
+    k
+      Nothing
+      {
+        st | problems = st.problems ++ failed.first,
+        sources = List.foldl
+          (x::Map.Entry<String, String> acc -> Map.insert x.key x.value acc)
+          st.sources
+          (Map.toList failed.second)
+      };
+
+  private cachedOrComputed e::Env file::String text::String head::Ast.Module stack::List<String> key::String st::LoadState folder::String stamp::String k world::World =
+    grammarProgram e file text head stack st (result ->
+      match result [
+        Err failed -> failedGrammar st failed k;
+        Ok loaded ->
+          let path =
+            folder
+              ++ "/"
+              ++ Digest.hex (Digest.sha256 (Binary.utf8 (cacheKey stamp key file text (sourcesOf loaded)))) in
+          File.readText path (r ->
+            match (match r [ Ok written -> AstCodec.decode file written; Err _ -> Nothing ]) [
+              Just found -> k (Just found.cachedModule) (fromCache file found st);
+              Nothing ->
+                extendGrammar e file st loaded (extended ->
+                  match extended [
+                    Err failed -> failedGrammar st failed k;
+                    Ok extension ->
+                      readExtended
+                        extension
+                        file
+                        text
+                        { st | grammars = Map.insert key extension st.grammars }
+                        (m after::LoadState ->
+                          match m [
+                            Just expanded ->
+                              if List.length after.problems == List.length st.problems then
+                                w ->
+                                  File.createFolder folder w
+                                    wait File.writeText path (AstCodec.encode file (toCache file expanded st after))
+                                    wait k m after
+                              else k m after;
+                            Nothing -> k m after
+                          ])
+                  ])
+            ])
+      ]) world;
+
+  private sourcesOf l::Loaded = l.sources;
+
+  private cacheKey stamp::String key::String file::String text::String sources::Map<String, String> =
+    String.join
+      ""
+      (List.map
+        (part -> "{String.length part}:{part}")
+        ([stamp, key, file, text]
+          ++ Util.concatMap (x::Map.Entry<String, String> -> [x.key, x.value]) (Map.toList sources)));
+
+  private toCache file::String expanded::Ast.Module before::LoadState after::LoadState =
+    ({
+      cachedModule = expanded,
+      cachedWords = match Map.get file after.wordsOfFiles [
+        Just (FormsOf words) ->
+          Just (Map.toList words |> List.map (x::Map.Entry<String, List<String>> -> Util.pair x.key x.value));
+        _ -> Nothing
+      ],
+      cachedUses = List.map
+        (u::FormUse -> Util.pair u.useSpan u.useWord)
+        (Util.drop (List.length before.formUses) after.formUses)
+    } :: AstCodec.CacheEntry);
+
+  private fromCache file::String found::AstCodec.CacheEntry st::LoadState = {
+    st | formUses = st.formUses ++ List.map (u::Util.Pair<Span, String> -> formUse u.first u.second) found.cachedUses,
+    wordsOfFiles = Map.insert
+      file
+      (match found.cachedWords [
+        Just words ->
+          FormsOf
+            (List.foldl (w::Util.Pair<String, List<String>> acc -> Map.insert w.first w.second acc) Map.empty words);
+        Nothing -> WrittenInLanguage
+      ])
+      st.wordsOfFiles
+  };
+
+  private computed e::Env file::String text::String head::Ast.Module stack::List<String> key::String st::LoadState k world::World =
+    extensionOf e file text head stack st (result ->
+      match result [
+        Err failed -> failedGrammar st failed k;
+        Ok extension -> readExtended extension file text { st | grammars = Map.insert key extension st.grammars } k
+      ]) world;
 
   private readExtended extension::Extension file::String text::String st::LoadState k world::World =
     match extension.language [
@@ -1110,6 +1194,13 @@ Modules = module where [
       ++ String.join "\n" (List.map (d -> Sexp.withoutSpans (Sexp.decl d)) head.decls);
 
   private extensionOf e::Env file::String text::String head::Ast.Module stack::List<String> st::LoadState k world::World =
+    grammarProgram e file text head stack st (result ->
+      match result [
+        Err failed -> k (Err failed);
+        Ok loaded -> extendGrammar e file st loaded k
+      ]) world;
+
+  private grammarProgram e::Env file::String text::String head::Ast.Module stack::List<String> st::LoadState k world::World =
     let project = projectOf e file st in
     loadRoot
       e
@@ -1117,13 +1208,12 @@ Modules = module where [
       (typedGrammar (match project [ Just p -> [p.grammarName]; Nothing -> [] ]) head)
       stack
       (ownedBy (ownerOf file st) file (withSource file text (startState e)))
-      (result ->
-        let outer = match project [ Just p -> [p.grammarName]; Nothing -> [] ] in
-        match result [
-          Err failed -> k (Err failed);
-          Ok loaded -> extendWith e (outer ++ ["grammar"]) loaded k
-        ])
+      k
       world;
+
+  private extendGrammar e::Env file::String st::LoadState loaded::Loaded k world::World =
+    let outer = match projectOf e file st [ Just p -> [p.grammarName]; Nothing -> [] ] in
+    extendWith e (outer ++ ["grammar"]) loaded k world;
 
   readerName = "readSource^";
 

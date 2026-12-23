@@ -853,9 +853,21 @@ to give the same syntax tree.
 The grammar of a project is loaded and computed once, before the program. Its modules become part of the program, since
 generated code can use them. The `grammar` of a module is called with the result of the one for the project.
 
-**Not implemented yet:**
-- Grammars are not kept between runs. A cache on disk would have to keep the places in the module's own text that
-  errors point to, so it is left open (§14).
+**Grammar cache on disk.** `forgc` on .NET keeps the result of reading a module with a grammar in
+`$FORG_CACHE/grammars/` (or `$HOME/.cache/forg/grammars/`), one file per module:
+- **What is kept:** the expanded module as `compiler/AstCodec.forg` writes it, with every span, so errors still point into
+  the module's own text; the words of its forms (for `forgc fmt`), or that it is written in a language; and where its
+  forms were used, for the paragraph that blames the syntax.
+- **Key:** the sha256 of the path of `forgc`'s own assembly and the time it was written, the grammar's key, the module's
+  path and text, and the path and text of every file of the grammar's program. A change in any of them gives another file. The grammar's
+  program is still parsed to get those texts, but it is not type-checked or run.
+- **Safety:** a file that cannot be read back, or that does not give the same text when it is written again, counts as
+  missing and is computed and written again. Only a module that was read without problems is kept.
+- **Not on wasm or llvm:** `forgc` there has no sha256 and no own path, so it computes the grammar every time.
+- **Measured** with `forgc` on .NET, the first run and the next one: `tests/syntax/logic.forg` 2.43 s and 1.35 s,
+  `tests/syntax/generated.forg` 1.96 s and 1.55 s, `tests/syntax/server/http.forg` 10.4 s and 6.6 s.
+- **Tests:** `CustomSyntax` checks that the result is the same from the cache, after the cache file is damaged, and after
+  the module changes. The other tests write their cache to a folder of their own.
 
 **Languages.** `Syntax.language` makes a syntax that reads the text of the module itself. It gives the same definitions as a
 declaration, or a `Problem` with an offset in the text and a message:

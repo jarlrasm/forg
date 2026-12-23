@@ -961,12 +961,7 @@ Forgc = module where [
             ])) world
     ];
 
-  private withCache k world::World =
-    Host.environment "FORG_CACHE" (cache ->
-      match cache [
-        Just folder -> k folder;
-        Nothing -> Host.environment "HOME" (home -> k (Util.withDefault "." home ++ "/.cache/forg"))
-      ]) world;
+  private withCache k world::World = Host.cacheFolder k world;
 
   private withGrammar grammar::Maybe<Modules.ProjectGrammar> project::Packages.Opened =
     match grammar [

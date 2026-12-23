@@ -10,8 +10,16 @@ Host = module where [
     exists :: String -> (Bool -> World -> World) -> World -> World;
     download :: String -> (Result<List<Int>, String> -> World -> World) -> World -> World;
     unzip :: String -> String -> (Bool -> World -> World) -> World -> World;
-    removeFolder :: String -> World -> World
+    removeFolder :: String -> World -> World;
+    compilerStamp :: (String -> World -> World) -> World -> World
   ];
+
+  cacheFolder k world::World =
+    environment "FORG_CACHE" (cache ->
+      match cache [
+        Just folder -> k folder;
+        Nothing -> environment "HOME" (home -> k ((match home [ Just h -> h; Nothing -> "." ]) ++ "/.cache/forg"))
+      ]) world;
 
   contentType path::String =
     if String.endsWith ".html" path then "text/html; charset=utf-8"

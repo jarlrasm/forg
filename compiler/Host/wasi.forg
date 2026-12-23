@@ -19,5 +19,7 @@ Host = module where [
 
   unzip _ _ k = k False;
 
-  removeFolder _ world::World = world
+  removeFolder _ world::World = world;
+
+  compilerStamp k = k ""
 ]

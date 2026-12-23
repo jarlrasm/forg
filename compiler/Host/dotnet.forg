@@ -5,6 +5,7 @@ Host = module where [
     Directory.Exists :: String -> Bool;
     File.Exists :: String -> Bool;
     Directory.Delete :: String -> Bool -> World;
+    File.GetLastWriteTimeUtc :: String -> DateTime;
     pure SearchOption.AllDirectories :: SearchOption
   ];
   import dotnet "System.IO.Compression" where [ ZipFile.ExtractToDirectory :: String -> String -> World ];
@@ -31,10 +32,15 @@ Host = module where [
     HttpListenerResponse.set_ContentType :: HttpListenerResponse -> String -> World;
     HttpListenerResponse.Close :: HttpListenerResponse -> List<Int> -> Bool -> World
   ];
+  import dotnet "System.Reflection" where [
+    Assembly.GetEntryAssembly :: Maybe<Assembly>;
+    Assembly.get_Location :: Assembly -> String
+  ];
   import dotnet "System" where [
     Environment.GetEnvironmentVariable :: String -> Maybe<String>;
     pure AppContext.BaseDirectory :: String;
     Uri.get_AbsolutePath :: Uri -> String;
+    DateTime.get_Ticks :: DateTime -> Int;
     pure Uri.UnescapeDataString :: String -> String
   ];
 
@@ -135,5 +141,22 @@ Host = module where [
       (ok (response ->
         HttpListenerResponse.set_StatusCode response status
           wait HttpListenerResponse.set_ContentType response kind
-          wait HttpListenerResponse.Close response body False))
+          wait HttpListenerResponse.Close response body False));
+
+  compilerStamp k world::World =
+    Assembly.GetEntryAssembly (entry ->
+      match entry [
+        Ok (Just assembly) ->
+          Assembly.get_Location assembly (location ->
+            match location [
+              Ok path ->
+                File.GetLastWriteTimeUtc path (written ->
+                  match written [
+                    Ok time -> DateTime.get_Ticks time (ticks -> match ticks [ Ok t -> k "{path} {t}"; Err _ -> k "" ]);
+                    Err _ -> k ""
+                  ]);
+              Err _ -> k ""
+            ]);
+        _ -> k ""
+      ]) world
 ]

@@ -1,0 +1,501 @@
+AstCodec = module where [
+  import Ast;
+  import Util;
+  import Diagnostics exposing [ Span ];
+
+  Tree = type | NInt Int | NStr String | NList List<Tree> | NTag Int List<Tree>;
+
+  CacheEntry = type
+    cachedModule::Ast.Module,
+    cachedWords::Maybe<List<Util.Pair<String, List<String>>>>,
+    cachedUses::List<Util.Pair<Span, String>>;
+
+  encode file::String e::CacheEntry = text (entry file e);
+
+  decode file::String written::String =
+    match read (String.codePoints written) [
+      Got node [] -> let e = entryOf file node in if encode file e == written then Just e else Nothing;
+      _ -> Nothing
+    ];
+
+  private entry file::String e::CacheEntry =
+    NTag 0 [
+      moduleNode file e.cachedModule,
+      maybe
+        (ws ->
+          NList
+            (List.map (w::Util.Pair<String, List<String>> -> NTag 0 [NStr w.first, NList (List.map NStr w.second)]) ws))
+        e.cachedWords,
+      NList (List.map (u::Util.Pair<Span, String> -> NTag 0 [span file u.first, NStr u.second]) e.cachedUses)
+    ];
+
+  private entryOf file::String n::Tree =
+    match n [
+      NTag 0 [m, words, uses] ->
+        ({
+          cachedModule = moduleOf file m,
+          cachedWords = maybeOf (ws ->
+            listOf (w ->
+              match w [
+                NTag 0 [first, rest] -> Util.pair (stringOf first) (listOf stringOf rest);
+                _ -> Util.pair "" []
+              ]) ws) words,
+          cachedUses = listOf (u ->
+            match u [
+              NTag 0 [s, w] -> Util.pair (spanOf file s) (stringOf w);
+              _ -> Util.pair Diagnostics.noSpan ""
+            ]) uses
+        } :: CacheEntry);
+      _ ->
+        ({
+          cachedModule = ({ moduleName = Ast.name "" Diagnostics.noSpan, decls = [] } :: Ast.Module),
+          cachedWords = Nothing,
+          cachedUses = []
+        } :: CacheEntry)
+    ];
+
+  private text n::Tree = String.join "" (List.reverse (pieces n []));
+
+  private pieces n::Tree done::List<String> =
+    match n [
+      NInt i -> List.cons "i{i};" done;
+      NStr s -> List.cons s (List.cons "s{List.length (String.codePoints s)}:" done);
+      NList xs -> List.foldl (x acc -> pieces x acc) (List.cons "l{List.length xs};" done) xs;
+      NTag t xs -> List.foldl (x acc -> pieces x acc) (List.cons "t{t},{List.length xs};" done) xs
+    ];
+
+  Parsed = type | Got Tree List<Int> | Bad;
+
+  private read codes::List<Int> =
+    match codes [
+      [105, ...rest] -> afterNumber rest (n more -> match more [ [59, ...after] -> Got (NInt n) after; _ -> Bad ]);
+      [115, ...rest] ->
+        afterNumber rest (n more ->
+          match more [
+            [58, ...after] -> Got (NStr (String.fromCodePoints (List.take n after))) (Util.drop n after);
+            _ -> Bad
+          ]);
+      [108, ...rest] -> afterNumber rest (n more -> match more [ [59, ...after] -> items n after [] NList; _ -> Bad ]);
+      [116, ...rest] ->
+        afterNumber rest (t more ->
+          match more [
+            [44, ...after] ->
+              afterNumber after (n more2 -> match more2 [ [59, ...after2] -> items n after2 [] (NTag t); _ -> Bad ]);
+            _ -> Bad
+          ]);
+      _ -> Bad
+    ];
+
+  private afterNumber codes::List<Int> k = let p = number codes 0 False in k p.first p.second;
+
+  private items count::Int codes::List<Int> done::List<Tree> make =
+    if count <= 0 then Got (make (List.reverse done)) codes
+    else match read codes [
+      Got n rest -> items (count - 1) rest (List.cons n done) make;
+      Bad -> Bad
+    ];
+
+  private number codes::List<Int> n::Int negative::Bool =
+    match codes [
+      [45, ...rest] -> number rest n True;
+      [c, ...rest] ->
+        if c >= 48 && c <= 57 then number rest (n * 10 + c - 48) negative
+        else Util.pair (if negative then 0 - n else n) codes;
+      [] -> Util.pair (if negative then 0 - n else n) codes
+    ];
+
+  private bool b::Bool = NInt (if b then 1 else 0);
+
+  private boolOf n::Tree = n == NInt 1;
+
+  private intOf n::Tree = match n [ NInt i -> i; _ -> 0 ];
+
+  private stringOf n::Tree = match n [ NStr s -> s; _ -> "" ];
+
+  private list f xs = NList (List.map f xs);
+
+  private listOf f n::Tree = match n [ NList xs -> List.map f xs; _ -> [] ];
+
+  private maybe f m = match m [ Just x -> NTag 1 [f x]; Nothing -> NTag 0 [] ];
+
+  private maybeOf f n::Tree = match n [ NTag 1 [x] -> Just (f x); _ -> Nothing ];
+
+  private span file::String s::Span =
+    NTag 0 [
+      if s.file == file then NInt 0 else NStr s.file,
+      NInt s.start.line,
+      NInt s.start.col,
+      NInt s.end.line,
+      NInt s.end.col,
+      NInt s.node
+    ];
+
+  private spanOf file::String n::Tree =
+    match n [
+      NTag 0 [f, l1, c1, l2, c2, node] ->
+        ({
+          file = match f [ NStr other -> other; _ -> file ],
+          start = Diagnostics.pos (intOf l1) (intOf c1),
+          end = Diagnostics.pos (intOf l2) (intOf c2),
+          node = intOf node
+        } :: Span);
+      _ -> Diagnostics.noSpan
+    ];
+
+  private name file::String n::Ast.Name = NTag 0 [NStr n.text, span file n.span];
+
+  private nameOf file::String n::Tree =
+    match n [ NTag 0 [t, s] -> Ast.name (stringOf t) (spanOf file s); _ -> Ast.name "" Diagnostics.noSpan ];
+
+  private typeExpr file::String t::Ast.TypeExpr =
+    match t [
+      Ast.TName n args s -> NTag 0 [name file n, list (typeExpr file) args, span file s];
+      Ast.TVar n -> NTag 1 [name file n];
+      Ast.TFun a b s -> NTag 2 [typeExpr file a, typeExpr file b, span file s]
+    ];
+
+  private typeOf file::String n::Tree =
+    match n [
+      NTag 0 [x, args, s] -> Ast.TName (nameOf file x) (listOf (typeOf file) args) (spanOf file s);
+      NTag 1 [x] -> Ast.TVar (nameOf file x);
+      NTag 2 [a, b, s] -> Ast.TFun (typeOf file a) (typeOf file b) (spanOf file s);
+      _ -> Ast.TVar (Ast.name "" Diagnostics.noSpan)
+    ];
+
+  private pattern file::String p::Ast.Pattern =
+    match p [
+      Ast.PWild s -> NTag 0 [span file s];
+      Ast.PVar n -> NTag 1 [name file n];
+      Ast.PInt i s -> NTag 2 [NInt i, span file s];
+      Ast.PString t s -> NTag 3 [NStr t, span file s];
+      Ast.PCon n ps s -> NTag 4 [name file n, list (pattern file) ps, span file s];
+      Ast.PList ps rest s -> NTag 5 [list (pattern file) ps, maybe (pattern file) rest, span file s];
+      Ast.PSplice e s -> NTag 6 [expr file e, span file s]
+    ];
+
+  private patternOf file::String n::Tree =
+    match n [
+      NTag 0 [s] -> Ast.PWild (spanOf file s);
+      NTag 1 [x] -> Ast.PVar (nameOf file x);
+      NTag 2 [i, s] -> Ast.PInt (intOf i) (spanOf file s);
+      NTag 3 [t, s] -> Ast.PString (stringOf t) (spanOf file s);
+      NTag 4 [x, ps, s] -> Ast.PCon (nameOf file x) (listOf (patternOf file) ps) (spanOf file s);
+      NTag 5 [ps, rest, s] -> Ast.PList (listOf (patternOf file) ps) (maybeOf (patternOf file) rest) (spanOf file s);
+      NTag 6 [e, s] -> Ast.PSplice (exprOf file e) (spanOf file s);
+      _ -> Ast.PWild Diagnostics.noSpan
+    ];
+
+  private expr file::String e::Ast.Expr =
+    let s = x -> span file x in
+    let ex = x -> expr file x in
+    match e [
+      Ast.EVar n -> NTag 0 [name file n];
+      Ast.ECon n -> NTag 1 [name file n];
+      Ast.EInt i sp -> NTag 2 [NInt i, s sp];
+      Ast.EFloat f sp -> NTag 3 [NStr (show f), s sp];
+      Ast.EString parts sp -> NTag 4 [list (part file) parts, s sp];
+      Ast.EApp f a sp -> NTag 5 [ex f, ex a, s sp];
+      Ast.ELam ps body sp -> NTag 6 [list (param file) ps, ex body, s sp];
+      Ast.EIf c t f sp -> NTag 7 [ex c, ex t, ex f, s sp];
+      Ast.EMatch subject arms sp -> NTag 8 [ex subject, list (arm file) arms, s sp];
+      Ast.ELet v body sp -> NTag 9 [value file v, ex body, s sp];
+      Ast.EBinOp op a b sp -> NTag 10 [name file op, ex a, ex b, s sp];
+      Ast.EBarrier a sp -> NTag 11 [ex a, s sp];
+      Ast.EForce a sp -> NTag 12 [ex a, s sp];
+      Ast.ENeg a sp -> NTag 13 [ex a, s sp];
+      Ast.EField a f sp -> NTag 14 [ex a, name file f, s sp];
+      Ast.ERecord fs sp -> NTag 15 [list (field file) fs, s sp];
+      Ast.EUpdate a fs sp -> NTag 16 [ex a, list (field file) fs, s sp];
+      Ast.EList xs sp -> NTag 17 [list ex xs, s sp];
+      Ast.EAnnot a t sp -> NTag 18 [ex a, typeExpr file t, s sp];
+      Ast.ETry a b sp -> NTag 19 [ex a, ex b, s sp];
+      Ast.EQuestion a sp -> NTag 20 [ex a, s sp];
+      Ast.EModule ds sp -> NTag 21 [list (decl file) ds, s sp];
+      Ast.EImplicitArg a sp -> NTag 22 [ex a, s sp];
+      Ast.EQuote a sp -> NTag 23 [ex a, s sp];
+      Ast.ESplice a sp -> NTag 24 [ex a, s sp];
+      Ast.EForm word parts sp -> NTag 25 [name file word, list (formPart file) parts, s sp]
+    ];
+
+  private exprOf file::String n::Tree =
+    let s = x -> spanOf file x in
+    let ex = x -> exprOf file x in
+    match n [
+      NTag 0 [x] -> Ast.EVar (nameOf file x);
+      NTag 1 [x] -> Ast.ECon (nameOf file x);
+      NTag 2 [i, sp] -> Ast.EInt (intOf i) (s sp);
+      NTag 3 [f, sp] -> Ast.EFloat (Util.withDefault 0.0 (String.toFloat (stringOf f))) (s sp);
+      NTag 4 [parts, sp] -> Ast.EString (listOf (partOf file) parts) (s sp);
+      NTag 5 [f, a, sp] -> Ast.EApp (ex f) (ex a) (s sp);
+      NTag 6 [ps, body, sp] -> Ast.ELam (listOf (paramOf file) ps) (ex body) (s sp);
+      NTag 7 [c, t, f, sp] -> Ast.EIf (ex c) (ex t) (ex f) (s sp);
+      NTag 8 [subject, arms, sp] -> Ast.EMatch (ex subject) (listOf (armOf file) arms) (s sp);
+      NTag 9 [v, body, sp] -> Ast.ELet (valueOf file v) (ex body) (s sp);
+      NTag 10 [op, a, b, sp] -> Ast.EBinOp (nameOf file op) (ex a) (ex b) (s sp);
+      NTag 11 [a, sp] -> Ast.EBarrier (ex a) (s sp);
+      NTag 12 [a, sp] -> Ast.EForce (ex a) (s sp);
+      NTag 13 [a, sp] -> Ast.ENeg (ex a) (s sp);
+      NTag 14 [a, f, sp] -> Ast.EField (ex a) (nameOf file f) (s sp);
+      NTag 15 [fs, sp] -> Ast.ERecord (listOf (fieldOf file) fs) (s sp);
+      NTag 16 [a, fs, sp] -> Ast.EUpdate (ex a) (listOf (fieldOf file) fs) (s sp);
+      NTag 17 [xs, sp] -> Ast.EList (listOf ex xs) (s sp);
+      NTag 18 [a, t, sp] -> Ast.EAnnot (ex a) (typeOf file t) (s sp);
+      NTag 19 [a, b, sp] -> Ast.ETry (ex a) (ex b) (s sp);
+      NTag 20 [a, sp] -> Ast.EQuestion (ex a) (s sp);
+      NTag 21 [ds, sp] -> Ast.EModule (listOf (declOf file) ds) (s sp);
+      NTag 22 [a, sp] -> Ast.EImplicitArg (ex a) (s sp);
+      NTag 23 [a, sp] -> Ast.EQuote (ex a) (s sp);
+      NTag 24 [a, sp] -> Ast.ESplice (ex a) (s sp);
+      NTag 25 [word, parts, sp] -> Ast.EForm (nameOf file word) (listOf (formPartOf file) parts) (s sp);
+      _ -> Ast.EList [] Diagnostics.noSpan
+    ];
+
+  private formPart file::String p::Ast.FormPart =
+    match p [
+      Ast.FExpr e -> NTag 0 [expr file e];
+      Ast.FPattern x -> NTag 1 [pattern file x];
+      Ast.FType t -> NTag 2 [typeExpr file t];
+      Ast.FItems items ->
+        NTag 3 [list (i::Ast.FormItem -> NTag 0 [NStr i.itemOption, list (formPart file) i.itemParts]) items];
+      Ast.FWord w -> NTag 4 [NStr w]
+    ];
+
+  private formPartOf file::String n::Tree =
+    match n [
+      NTag 0 [e] -> Ast.FExpr (exprOf file e);
+      NTag 1 [x] -> Ast.FPattern (patternOf file x);
+      NTag 2 [t] -> Ast.FType (typeOf file t);
+      NTag 3 [items] ->
+        Ast.FItems
+          (listOf (i ->
+            match i [
+              NTag 0 [o, ps] -> ({ itemOption = stringOf o, itemParts = listOf (formPartOf file) ps } :: Ast.FormItem);
+              _ -> ({ itemOption = "", itemParts = [] } :: Ast.FormItem)
+            ]) items);
+      NTag 4 [w] -> Ast.FWord (stringOf w);
+      _ -> Ast.FWord ""
+    ];
+
+  private part file::String p::Ast.Part =
+    match p [ Ast.Lit t -> NTag 0 [NStr t]; Ast.Interp e -> NTag 1 [expr file e] ];
+
+  private partOf file::String n::Tree =
+    match n [ NTag 1 [e] -> Ast.Interp (exprOf file e); NTag 0 [t] -> Ast.Lit (stringOf t); _ -> Ast.Lit "" ];
+
+  private arm file::String a::Ast.Arm = NTag 0 [pattern file a.armPattern, expr file a.armBody];
+
+  private armOf file::String n::Tree =
+    match n [
+      NTag 0 [p, b] -> Ast.arm (patternOf file p) (exprOf file b);
+      _ -> Ast.arm (Ast.PWild Diagnostics.noSpan) (Ast.EList [] Diagnostics.noSpan)
+    ];
+
+  private field file::String f::Ast.Field = NTag 0 [name file f.fieldName, expr file f.fieldValue];
+
+  private fieldOf file::String n::Tree =
+    match n [
+      NTag 0 [x, v] -> Ast.field (nameOf file x) (exprOf file v);
+      _ -> Ast.field (Ast.name "" Diagnostics.noSpan) (Ast.EList [] Diagnostics.noSpan)
+    ];
+
+  private param file::String p::Ast.Param =
+    NTag 0 [name file p.paramName, maybe (typeExpr file) p.paramType, bool p.isImplicit];
+
+  private paramOf file::String n::Tree =
+    match n [
+      NTag 0 [x, t, i] -> Ast.param (nameOf file x) (maybeOf (typeOf file) t) (boolOf i);
+      _ -> Ast.param (Ast.name "" Diagnostics.noSpan) Nothing False
+    ];
+
+  private value file::String v::Ast.Value =
+    NTag 0 [
+      name file v.valueName,
+      list (param file) v.params,
+      expr file v.body,
+      list (decl file) v.locals,
+      bool v.isPrivate,
+      bool v.isImplicitValue,
+      span file v.valueSpan
+    ];
+
+  private valueOf file::String n::Tree =
+    match n [
+      NTag 0 [x, ps, body, locals, hidden, given, s] ->
+        ({
+          valueName = nameOf file x,
+          params = listOf (paramOf file) ps,
+          body = exprOf file body,
+          locals = listOf (declOf file) locals,
+          isPrivate = boolOf hidden,
+          isImplicitValue = boolOf given,
+          valueSpan = spanOf file s
+        } :: Ast.Value);
+      _ ->
+        ({
+          valueName = Ast.name "" Diagnostics.noSpan,
+          params = [],
+          body = Ast.EList [] Diagnostics.noSpan,
+          locals = [],
+          isPrivate = False,
+          isImplicitValue = False,
+          valueSpan = Diagnostics.noSpan
+        } :: Ast.Value)
+    ];
+
+  private ctor file::String c::Ast.Ctor =
+    NTag 0 [
+      name file c.ctorName,
+      list (f::Ast.CtorField -> NTag 0 [maybe (name file) f.label, typeExpr file f.ctorFieldType]) c.ctorFields,
+      bool c.isPrivateCtor
+    ];
+
+  private ctorOf file::String n::Tree =
+    match n [
+      NTag 0 [x, fs, hidden] ->
+        ({
+          ctorName = nameOf file x,
+          ctorFields = listOf (f ->
+            match f [
+              NTag 0 [l, t] -> ({ label = maybeOf (nameOf file) l, ctorFieldType = typeOf file t } :: Ast.CtorField);
+              _ -> ({ label = Nothing, ctorFieldType = Ast.TVar (Ast.name "" Diagnostics.noSpan) } :: Ast.CtorField)
+            ]) fs,
+          isPrivateCtor = boolOf hidden
+        } :: Ast.Ctor);
+      _ -> ({ ctorName = Ast.name "" Diagnostics.noSpan, ctorFields = [], isPrivateCtor = False } :: Ast.Ctor)
+    ];
+
+  private typeBody file::String b::Ast.TypeBody =
+    match b [
+      Ast.Record fs ->
+        NTag 0 [list (f::Ast.RecordField -> NTag 0 [name file f.recordFieldName, typeExpr file f.recordFieldType]) fs];
+      Ast.Sum cs -> NTag 1 [list (ctor file) cs];
+      Ast.Alias t -> NTag 2 [typeExpr file t]
+    ];
+
+  private typeBodyOf file::String n::Tree =
+    match n [
+      NTag 0 [fs] ->
+        Ast.Record
+          (listOf (f ->
+            match f [
+              NTag 0 [x, t] ->
+                ({ recordFieldName = nameOf file x, recordFieldType = typeOf file t } :: Ast.RecordField);
+              _ ->
+                ({
+                  recordFieldName = Ast.name "" Diagnostics.noSpan,
+                  recordFieldType = Ast.TVar (Ast.name "" Diagnostics.noSpan)
+                } :: Ast.RecordField)
+            ]) fs);
+      NTag 1 [cs] -> Ast.Sum (listOf (ctorOf file) cs);
+      NTag 2 [t] -> Ast.Alias (typeOf file t);
+      _ -> Ast.Sum []
+    ];
+
+  private decl file::String d::Ast.Decl =
+    match d [
+      Ast.DValue v -> NTag 0 [value file v];
+      Ast.DSig n t s -> NTag 1 [name file n, typeExpr file t, span file s];
+      Ast.DType t ->
+        NTag 2 [name file t.typeName, list (name file) t.typeParams, typeBody file t.typeBody, span file t.typeSpan];
+      Ast.DSigDecl g ->
+        NTag 3 [
+          name file g.sigName,
+          list (name file) g.sigParams,
+          list (m::Ast.Member -> NTag 0 [name file m.memberName, typeExpr file m.memberType]) g.members,
+          list (name file) g.abstractTypes,
+          span file g.sigSpan
+        ];
+      Ast.DImport i ->
+        NTag 4 [
+          NStr i.kind,
+          NStr i.namespace,
+          maybe (name file) i.alias,
+          maybe NStr i.from,
+          list
+            (x::Ast.Entry ->
+              NTag 0 [bool x.isPure, name file x.entryName, maybe (typeExpr file) x.entryType, span file x.entrySpan])
+            i.entries,
+          span file i.importSpan
+        ];
+      Ast.DModuleImport i -> NTag 5 [list (name file) i.path, list (name file) i.exposed, span file i.moduleImportSpan];
+      Ast.DForm word parts s -> NTag 6 [name file word, list (formPart file) parts, span file s];
+      Ast.DTest t s1 e s2 -> NTag 7 [NStr t, span file s1, expr file e, span file s2];
+      Ast.DExport n s -> NTag 8 [maybe (name file) n, span file s]
+    ];
+
+  private declOf file::String n::Tree =
+    let s = x -> spanOf file x in
+    let nm = x -> nameOf file x in
+    match n [
+      NTag 0 [v] -> Ast.DValue (valueOf file v);
+      NTag 1 [x, t, sp] -> Ast.DSig (nm x) (typeOf file t) (s sp);
+      NTag 2 [x, ps, body, sp] ->
+        Ast.DType
+          ({
+            typeName = nm x,
+            typeParams = listOf nm ps,
+            typeBody = typeBodyOf file body,
+            typeSpan = s sp
+          } :: Ast.TypeDecl);
+      NTag 3 [x, ps, members, opaque, sp] ->
+        Ast.DSigDecl
+          ({
+            sigName = nm x,
+            sigParams = listOf nm ps,
+            members = listOf (m ->
+              match m [
+                NTag 0 [y, t] -> ({ memberName = nm y, memberType = typeOf file t } :: Ast.Member);
+                _ -> ({ memberName = nm (NTag 0 []), memberType = Ast.TVar (nm (NTag 0 [])) } :: Ast.Member)
+              ]) members,
+            abstractTypes = listOf nm opaque,
+            sigSpan = s sp
+          } :: Ast.SigDecl);
+      NTag 4 [kindN, spaceN, aliasN, fromN, entries, sp] ->
+        Ast.DImport
+          ({
+            kind = stringOf kindN,
+            namespace = stringOf spaceN,
+            alias = maybeOf nm aliasN,
+            from = maybeOf stringOf fromN,
+            entries = listOf (x ->
+              match x [
+                NTag 0 [pureN, y, t, esp] ->
+                  ({
+                    isPure = boolOf pureN,
+                    entryName = nm y,
+                    entryType = maybeOf (typeOf file) t,
+                    entrySpan = s esp
+                  } :: Ast.Entry);
+                _ ->
+                  ({
+                    isPure = False,
+                    entryName = nm (NTag 0 []),
+                    entryType = Nothing,
+                    entrySpan = Diagnostics.noSpan
+                  } :: Ast.Entry)
+              ]) entries,
+            importSpan = s sp
+          } :: Ast.DotnetImport);
+      NTag 5 [path, exposed, sp] ->
+        Ast.DModuleImport
+          ({ path = listOf nm path, exposed = listOf nm exposed, moduleImportSpan = s sp } :: Ast.ModuleImport);
+      NTag 6 [word, parts, sp] -> Ast.DForm (nm word) (listOf (formPartOf file) parts) (s sp);
+      NTag 7 [t, s1, e, s2] -> Ast.DTest (stringOf t) (s s1) (exprOf file e) (s s2);
+      NTag 8 [x, sp] -> Ast.DExport (maybeOf nm x) (s sp);
+      _ -> Ast.DExport Nothing Diagnostics.noSpan
+    ];
+
+  private moduleNode file::String m::Ast.Module = NTag 0 [name file m.moduleName, list (decl file) m.decls];
+
+  private moduleOf file::String n::Tree =
+    match n [
+      NTag 0 [x, ds] -> ({ moduleName = nameOf file x, decls = listOf (declOf file) ds } :: Ast.Module);
+      _ -> ({ moduleName = Ast.name "" Diagnostics.noSpan, decls = [] } :: Ast.Module)
+    ];
+
+  test "a node is read back from its text" =
+    let n = NTag 3 [NInt (-12), NStr "a;b:\"é\"", NList [NInt 0, NList []]] in
+    read (String.codePoints (text n)) == Got n [];
+
+  test "a damaged entry is not read" = decode "A.forg" "t0,3;i1;" == Nothing
+]

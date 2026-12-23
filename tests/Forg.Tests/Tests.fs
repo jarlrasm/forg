@@ -74,8 +74,13 @@ module private Limits =
     let timeout = TimeSpan.FromMinutes 10.0
 
 /// Apply the limits to a process that is about to start.
+let private testCache = lazy (workDir "forg-cache")
+
 let private limit (psi: ProcessStartInfo) =
     psi.Environment["DOTNET_GCHeapHardLimit"] <- sprintf "0x%X" (Limits.heapMegabytes * 1024L * 1024L)
+
+    if not (psi.Environment.ContainsKey "FORG_CACHE") then
+        psi.Environment["FORG_CACHE"] <- testCache.Force()
 
     match Path.GetFileNameWithoutExtension psi.FileName with
     | "wasmtime" when psi.ArgumentList.Count > 0 && psi.ArgumentList[0] = "run" ->
@@ -2662,6 +2667,43 @@ type CustomSyntax() =
             let psi = ProcessStartInfo("dotnet")
             psi.ArgumentList.Add(Path.Combine(out, "HttpServerDo.dll"))
             psi)
+
+    [<Fact>]
+    member _.``a module read from the grammar cache gives the same result``() =
+        // arrange
+        let work = workDir "grammar-cache"
+        let cache = Path.Combine(work, "cache")
+        let file = Path.Combine(work, "Generated.forg")
+        File.Copy("tests/syntax/generated.forg", file)
+        let check () =
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add(forgcDll.Force())
+
+            for a in [ "check"; file; "-I"; Path.GetFullPath "lib"; "-I"; Path.GetFullPath "tests/syntax" ] do
+                psi.ArgumentList.Add a
+
+            psi.Environment["FORG_CACHE"] <- cache
+            let output, err, code, _ = execute psi None
+            Assert.True((code = 0), err)
+            output
+        let entries () = Directory.GetFiles(Path.Combine(cache, "grammars"))
+
+        // act
+        let cold = check ()
+        let written = entries ()
+        let warm = check ()
+        File.WriteAllText(written[0], "t0,1;")
+        let damaged = check ()
+        File.AppendAllText(file, "\n")
+        let changed = check ()
+
+        // assert
+        Assert.Contains("9 tests passed", cold)
+        Assert.Single(written) |> ignore
+        Assert.Equal(cold, warm)
+        Assert.Equal(cold, damaged)
+        Assert.Equal(cold, changed)
+        Assert.Equal(2, entries().Length)
 
     [<Fact>]
     member _.``forgc on wasm reads a language in the evaluator``() =
