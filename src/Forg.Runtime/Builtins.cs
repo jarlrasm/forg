@@ -300,6 +300,13 @@ public static class Builtins
         ["Html.class"] = Fn.Of(value => Dom.Attr("class", value)),
         ["Html.onClick"] = Fn.Of(msg => Dom.On("click", msg)),
         ["Html.onInput"] = Fn.Of(f => Dom.OnValue("input", f)),
+        ["Html.onChange"] = Fn.Of(f => Dom.OnValue("change", f)),
+        ["Html.onSubmit"] = Fn.Of(msg => Dom.On("submit", msg)),
+        ["Html.onKeyDown"] = Fn.Of(f => Dom.OnValue("keydown", f)),
+        ["Html.onFocus"] = Fn.Of(msg => Dom.On("focus", msg)),
+        ["Html.onBlur"] = Fn.Of(msg => Dom.On("blur", msg)),
+        ["Html.onCheck"] = Fn.Of(f => Dom.OnChecked(f)),
+        ["Html.key"] = Fn.Of(k => Dom.Key(k)),
     });
 
     private static string[] HtmlElements =>

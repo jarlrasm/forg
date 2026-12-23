@@ -1,0 +1,31 @@
+Keyed = module where [
+  Msg = type | AddFront | Reverse | DropFirst;
+  State = type items::List<String>, next::Int;
+
+  item name::String = Html.li [Html.key name] [Html.text name];
+
+  view state::State =
+    Html.div [] [
+      Html.button [Html.id "front", Html.onClick AddFront] [Html.text "add"],
+      Html.button [Html.id "reverse", Html.onClick Reverse] [Html.text "reverse"],
+      Html.button [Html.id "drop", Html.onClick DropFirst] [Html.text "drop"],
+      Html.ul [] (List.map item state.items)
+    ];
+
+  update msg::Msg state::State =
+    match msg [
+      AddFront -> { state | items = List.cons "item {state.next}" state.items, next = state.next + 1 };
+      Reverse -> { state | items = List.reverse state.items };
+      DropFirst -> match state.items [ [_, ...rest] -> { state | items = rest }; [] -> state ]
+    ];
+
+  start = { items = ["a", "b", "c"], next = 1 };
+
+  app msgs::List<Msg> = Dom.render (List.scan update start msgs |> List.map view);
+
+  main world::World = Dom.app "#root" app world;
+
+  test "keys are not shown" =
+    simulate [] (Dom.app "#root" app)
+      == [Render "<div><button id=\"front\">add</button><button id=\"reverse\">reverse</button><button id=\"drop\">drop</button><ul><li>a</li><li>b</li><li>c</li></ul></div>"]
+]

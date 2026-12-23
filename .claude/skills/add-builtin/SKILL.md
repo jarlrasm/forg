@@ -53,6 +53,19 @@ Browser-only builtins (`Dom.*`, `Html.*`) go in `src/Forg.Backend.Wasm/Dom.fs` i
 `arity` and a `def` in `DefineBuiltins`. A new DOM operation is a JS function in the page glue
 (`browserGlue` in `Codegen.fs`) and in the fake DOM of `tests/browser/harness.mjs`.
 
+## 4b. forgc: `compiler/Eval.forg`, `compiler/WasmRuntime.forg`, `compiler/WasmDom.forg`
+
+The F# compiler is being replaced by the self-hosted `forgc`, so new builtins must work there:
+- The evaluator (`compiler/Eval.forg`, `unary`, `binaryBuiltin`, `ternary`, `builtin`) runs compile-time tests and
+  `forgc eval`, with the same simulated events as `Builtins.cs`.
+- Wasm: `"Name", arity` in `builtinArity` in `compiler/WasmRuntime.forg` and a `def (impl "Name") …` in its
+  `definitions`. Browser-only builtins go in `pageArity` there and in the `builtins` of `compiler/WasmDom.forg`; a
+  new DOM operation is a `pageDecl` in `WasmRuntime.declarations`, a JS function in `WasmDom.pageRunner` and in the
+  fake DOM of `tests/browser/harness.mjs`.
+- A builtin that only `forgc` has still needs its name and type in `Prelude.fs` (and a name in `Builtins.cs` for
+  `BuiltinLists`), because `compiler/Prelude.forg` is generated from it. Its page tests go in `tests/pages`, which
+  only `ForgcBrowser` runs.
+
 `compiler/Prelude.forg` is generated from `Prelude.fs`: run `FORG_UPDATE_GOLDEN=1 dotnet test --filter GeneratedForg`
 after changing either list, and add new `Event` constructors to `eventCtors` in `compiler/Check.forg` too.
 
