@@ -577,7 +577,9 @@ main world::World = Http.serve 8080 handle world;
   After `shutdownTimeout` (30 s by default) the remaining connections are closed, which cancels their requests. Then
   `Http.serve` is done, so `Http.serve 8080 handle wait Console.print "stopped"` prints when the server has stopped.
 - Middleware is `Handler -> Handler`. Values such as the logged-in user are passed on as typed arguments.
-  The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README.
+  The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README. Middleware
+  for CORS, security headers, logging, cookies, Bearer and Basic auth and rate limiting, and `Config.maxBodyBytes`,
+  are done (README, "Middleware and limits").
 
 ---
 

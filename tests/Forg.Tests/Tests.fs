@@ -562,6 +562,11 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             r.Content <- new System.Net.Http.StringContent(text)
             send r
 
+        let tooLarge =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/echo")
+            r.Content <- new System.Net.Http.StringContent(String.replicate 2000 "x")
+            send r
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
@@ -615,6 +620,7 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
         Assert.Equal("Ada", body header)
         Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
+        Assert.Equal((413, "The body is larger than 1000 bytes."), (status tooLarge, body tooLarge))
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
@@ -721,6 +727,7 @@ type Browser(output: Xunit.Abstractions.ITestOutputHelper) =
                 Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
                 Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
 
+[<Xunit.Collection("Http servers on port 18766")>]
 type Servers() =
     [<Fact>]
     member _.``lib/Http serves real requests on ASP.NET Core``() =
@@ -1259,6 +1266,7 @@ type ForgcBrowser(output: Xunit.Abstractions.ITestOutputHelper) =
                 Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
                 Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
 
+[<Xunit.Collection("Http servers on port 18766")>]
 type ForgcServers() =
     let build (work: string) (args: string list) =
         let out = workDir work

@@ -1,7 +1,8 @@
 # Http
 
 > Status: `module.forg`, `dotnet.forg` (ASP.NET Core) and `wasi.node.forg` (`node:http`) work, with the same tests on
-> both. Deviations from the sketches below are listed in SPEC §15 ("Deviations from the design for Http and Json" and
+> both, from the F# compiler and from forgc. The middleware modules and `maxBodyBytes` are described under
+> "Middleware and limits". Deviations from the sketches below are listed in SPEC §15 ("Deviations from the design for Http and Json" and
 > "JS import, JSPI and Http on Node").
 
 Http services with **the same API on ASP.NET Core and Node**. The library is written in forg. The only thing it
@@ -182,6 +183,37 @@ Http = module where [
 - `tests/servers/http.forg` sends real requests: startup, routing, 404, 500, `respond` that is never called, a handler
   that crashes, headers, query, UTF-8 in the body, JSON (`HttpJson`) and a port that is in use. The same test runs on
   .NET and on Node (`Servers` in the tests).
+
+## Middleware and limits
+
+These parts of the roadmap below are done. Each module is pure forg, works on every target Http supports, and has
+compile-time tests with `Http.simulate`:
+
+| Module | What |
+|---|---|
+| `Http.Cors` | `Cors.allow origins` adds `Access-Control-Allow-Origin` for listed origins (`"*"` for all) and answers preflight `OPTIONS` requests |
+| `Http.Secure` | `Secure.headers` adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Cross-Origin-Opener-Policy`, unless the handler set them |
+| `Http.Log` | `Log.requests` prints `GET /path 200` for each request |
+| `Http.Cookies` | `Cookies.get name req`, `Cookies.set name value resp` (`Path=/; HttpOnly; SameSite=Lax`), `Cookies.setWith` and `Cookies.clear` |
+| `Http.Auth` | `Auth.bearer verify next`, `Auth.basic verify next` (base64 and UTF-8) and `Auth.allow check next`. `verify` is an effect that gives `Result<user, AuthError>`, and `next` gets the user as a typed argument. Missing or invalid credentials give 401 with `WWW-Authenticate`, a failed `allow` gives 403 |
+| `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
+
+```
+import Http.Cors;
+import Http.Secure;
+import Http.Log;
+
+main world::World =
+  Http.serveWith { Http.defaults | port = 8080, maxBodyBytes = 1000000 }
+    (Api.handle |> Cors.allow ["https://example.com"] |> Secure.headers |> Log.requests) world;
+```
+
+**Limits:** `Config.maxBodyBytes` (0, the default, means no limit) makes `Http.readText` give `Err (TooLarge n)` when
+`Content-Length` or the body itself is larger, on both hosts. `Http.problem` turns an `HttpError` into a response: 413
+for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a simulated request.
+
+**Still open:** TLS, HTTP/2, compression, sessions, OIDC, `Http.Route`, forms, static files, streaming, binary
+bodies and WebSockets.
 
 ## Roadmap to production
 
