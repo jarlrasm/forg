@@ -1974,6 +1974,14 @@ type Projects() =
         Assert.Contains("No errors in src/Main.forg. 2 tests passed.", output)
 
     [<Fact>]
+    member _.``forgc why says which packages are effectful and why``() =
+        // act
+        let output = succeeds (Path.Combine(folder, "shop")) [ "why" ]
+
+        // assert
+        golden (Path.Combine(folder, "shop", "why.out")) output
+
+    [<Fact>]
     member _.``check of a library checks its modules``() =
         // act
         let output = succeeds (Path.Combine(folder, "shapes")) [ "check"; "--target"; "dotnet" ]

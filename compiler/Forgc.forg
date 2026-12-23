@@ -14,6 +14,7 @@ Forgc = module where [
   import WasiP3;
   import Wit;
   import WitImports;
+  import Effectful;
   import WasmDom;
   import WasmHost;
   import CilCodegen;
@@ -36,11 +37,11 @@ Forgc = module where [
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>, port::Int, forgLib::Maybe<String>;
+  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>, port::Int, forgLib::Maybe<String>, packageWanted::String;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [], port = 8080, forgLib = Nothing } :: Options);
+  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [], port = 8080, forgLib = Nothing, packageWanted = "" } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -67,7 +68,7 @@ Forgc = module where [
   private usage =
     "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new [<skeleton>] <name>           make a folder with a new project; the skeletons are\n                                          console (the default), server, browser and library\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|browser] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, for WebAssembly with --target wasm,\n                                          or for a web page with --target browser;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc run [<file.forg>] [--target wasm|browser] [--host node] [--port <port>] [<argument>...]\n                                          build a program and run it; a page is served on localhost (.NET only)\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--input <line>]... [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module\n\n  --lib <folder>                          where `forgLib` in a project file points; the folder `lib` next to\n                                          the runtime if it is left out";
 
-  private projectCommands = ["check", "build", "run", "expand", "types", "core", "resolve", "type", "def", "fmt"];
+  private projectCommands = ["check", "build", "run", "expand", "types", "core", "resolve", "type", "def", "fmt", "why"];
 
   private queries = ["type", "def"];
 
@@ -79,7 +80,8 @@ Forgc = module where [
       ]
     else startAt o world;
 
-  private startAt o::Options world::World =
+  private startAt given::Options world::World =
+    let o = if given.command == "why" then { given | packageWanted = given.file, file = "" } else given in
     if o.command == "new" && o.file != "" then newProject o world
     else if o.command == "parse" && o.file != "" then
       readFirst [o.file] (found ->
@@ -519,6 +521,7 @@ Forgc = module where [
         "build" -> buildOf o u loaded;
         "run" -> runOf o u loaded;
         "check" -> checkOf o u loaded;
+        "why" -> whyOf o u loaded;
         "type" -> typeAtPlace o u loaded;
         _ -> typesOf o u loaded
       ])) world;
@@ -694,6 +697,18 @@ Forgc = module where [
     match ds [
       [] -> world;
       _ -> Console.printError (dropNewline (Diagnostics.render False (linesOf sources) ds)) world
+    ];
+
+  private whyOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
+    match Check.check o.target u loaded.program [
+      Err ds -> report o loaded.sources ds;
+      Ok c ->
+        let all = Effectful.reports o.workspace.packages loaded c in
+        let wanted = List.filter (r::Effectful.Report -> o.packageWanted == "" || r.reportName == o.packageWanted || r.reportFolder == o.packageWanted) all in
+        match wanted [
+          [] -> stop (if all == [] then "This project has no packages." else "There is no package {o.packageWanted}. The packages are: {String.join ", " (List.map (r::Effectful.Report -> r.reportName) all)}.");
+          rs -> Console.print (String.join "\n\n" (List.map Effectful.describe rs))
+        ]
     ];
 
   private checkOf o::Options u::DotNet.Universe loaded::Modules.Loaded =

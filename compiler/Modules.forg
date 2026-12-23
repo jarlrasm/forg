@@ -234,7 +234,7 @@ Modules = module where [
         } :: Checked)
     ];
 
-  Loaded = type program::Ast.Module, files::List<String>, sources::Map<String, String>, forms::List<FormUse>;
+  Loaded = type program::Ast.Module, files::List<String>, sources::Map<String, String>, forms::List<FormUse>, moduleFiles::Map<String, String>, fileOwners::Map<String, String>;
 
   Exports = type
     moduleName::String,
@@ -1050,7 +1050,9 @@ Modules = module where [
               program = { root | decls = rootRenamed.renamedDecls ++ Util.concatMap (r::Renamed -> r.renamedDecls) importedRenamed },
               files = List.cons rootFile st.order,
               sources = st.sources,
-              forms = st.formUses
+              forms = st.formUses,
+              moduleFiles = List.foldl (e::Map.Entry<String, Ast.Module> acc -> Map.insert e.value.moduleName.text e.key acc) Map.empty all,
+              fileOwners = st.owners
             } :: Loaded)) world
         ]
     ]

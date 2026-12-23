@@ -1,0 +1,19 @@
+test/words (../words) is pure.
+It is imported by Main, Shapes.
+
+../../../lib (../../../lib) is effectful, so it has to be signed when it is downloaded:
+  - `Syntax.standard` has the type `Syntax.Syntax`
+  - `Syntax.language` has the type `(String -> Result<List<Syntax.Declaration>, Syntax.Problem>) -> Syntax.Syntax`
+  - `Syntax.isLanguage` has the type `Syntax.Syntax -> Bool`
+  - `Syntax.readWith` has the type `Syntax.Syntax -> String -> Result<List<Syntax.Declaration>, Syntax.Problem>`
+  - `Syntax.form` has the type `String -> List<Syntax.Piece> -> (List<Syntax.Code> -> Result<Syntax.Code, String>) -> Syntax.Syntax -> Syntax.Syntax`
+  - and 10 more
+It is imported by Grammar.
+
+test/shapes (../shapes) is effectful, so it has to be signed when it is downloaded:
+  - it has a grammar for its projects
+  - `Grammar` has a grammar
+It is imported by Main.
+
+../plain (../plain) is pure.
+It is imported by Main.
