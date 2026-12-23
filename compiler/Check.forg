@@ -3375,6 +3375,27 @@ Check = module where [
 
   private unknownArg = ({ argName = "?", args = [] } :: ImplicitArg);
 
+  private checkExports env::Env decls::List<Ast.Decl> =
+    let exported = Util.concatMap (d -> match d [ Ast.DExport (Just n) _ -> [n]; _ -> [] ]) decls in
+    Types.each (sigName::Ast.Name ->
+      Types.each
+        (s::Ast.SigDecl ->
+          if s.sigName.text != sigName.text then ret True
+          else Types.each
+            (x::Ast.Member ->
+              match Map.get x.memberName.text env.locals [
+                Just b ->
+                  flexible Map.empty x.memberType
+                    |> Types.andThen (wanted::Converted ->
+                      Types.instantiate b.bindScheme
+                        |> Types.andThen (t ->
+                          unify (ModuleMember x.memberName.text sigName.text sigName.span) wanted.converted t))
+                    |> catching report;
+                Nothing -> ret True
+              ])
+            s.members)
+        (sigDecls decls)) exported;
+
   private checkAll u::DotNet.Universe program::Ast.Module =
     let decls = program.decls in
     Types.setLevel 0
@@ -3390,6 +3411,7 @@ Check = module where [
               x.globals
               (Map.toList env.locals)
           })
+          |> Types.next (checkExports env decls)
           |> Types.next (checkTests env decls))
       |> Types.next (settleOperators 0)
       |> Types.next resolvePending
@@ -3439,7 +3461,9 @@ Check = module where [
     } :: St);
 
   check target::String u::DotNet.Universe m::Ast.Module =
-    let program = { m | decls = Number.decls (Parse.parseDecls "<prelude>" Prelude.source ++ m.decls) } in
+    let program = {
+      m | decls = Number.decls (Parse.parseDecls "<prelude>" Prelude.source ++ m.decls)
+    } in
     match Types.runStep (checkAll u program) (Types.emptyUnifier (initialState target program)) [
       Types.Failed _ u -> Err u.checker.diagnostics;
       Types.Done chosen u ->

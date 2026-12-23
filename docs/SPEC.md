@@ -2816,9 +2816,11 @@ the build is a program as before.
 - **Deviations from §9.7:** the field of a constructor is `value`, not its name, since a WIT variant has no field
   names and a constructor has at most one field. Functions, `Bytes` and abstract types cannot cross. There is no
   layer for the browser.
-- **Found on the way, not fixed:** `forgc check` does not compare the members of an `export module` with the types
-  in its signature (`half :: Int -> Int; half n = "text"` passes; the F# compiler reports it). A wrong signature
-  then fails at the boundary when the program runs, on every target.
+- **Members against the signature:** `forgc` took the types at the boundary from the signature without comparing
+  them with the members, so `half :: Int -> Int; half n = "text"` passed and failed at the boundary when the
+  program ran. `Check.checkExports` now unifies each member of the exported signature with its definition, after
+  the module is inferred, and gives the `TYPE MISMATCH` the F# compiler gives ("The `half` member of this module
+  does not match the `Api` signature", `tests/wit/errors/wrong-member`).
 - **Tests:** `tests/wit/geometry.mjs` calls every export of `Geometry` from Node, with the golden
   `tests/wit/geometry.node.out` and the declarations in `tests/wit/Geometry.d.ts`; unit tests in `JsExports`.
 
