@@ -21,6 +21,10 @@ Http = module where [
     NodeEvents.set_captureRejections :: Bool -> World;
     NodeEvents.once :: Server -> String -> World
   ];
+  import js "node:crypto" as NodeCrypto where [
+    NodeCrypto.randomBytes :: Int -> Buffer;
+    pure Buffer.toString :: Buffer -> String -> String
+  ];
   import js "node:stream/consumers" as NodeConsumers where [
     NodeConsumers.text :: IncomingMessage -> String
   ];
@@ -39,6 +43,8 @@ Http = module where [
       Server.close server
         also (NodeEvents.once server "close" wait Call.cancel me)
         also (Time.sleep cfg.shutdownTimeout wait Server.closeAllConnections server)) world;
+
+  randomToken k world::World = NodeCrypto.randomBytes 16 (orFail (bytes -> k (Buffer.toString bytes "hex"))) world;
 
   private orFail next r =
     match r [

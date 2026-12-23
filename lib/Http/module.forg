@@ -25,6 +25,7 @@ Http = module where [
     serveWith :: Config -> Handler -> World -> World;
     defaults :: Config;
     readText :: Request -> (Result<String, HttpError> -> World -> World) -> World -> World;
+    randomToken :: (String -> World -> World) -> World -> World;
     text :: Int -> String -> Response;
     withContentType :: String -> Response -> Response;
     withHeader :: String -> String -> Response -> Response;

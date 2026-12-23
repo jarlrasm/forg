@@ -49,6 +49,9 @@ Http = module where [
     StreamReader.new :: Stream -> StreamReader;
     StreamReader.ReadToEndAsync :: StreamReader -> String
   ];
+  import dotnet "System.Security.Cryptography" where [
+    RandomNumberGenerator.GetHexString :: Int -> Bool -> String
+  ];
   import dotnet "System.Text" where [
     pure Encoding.UTF8;
     pure Encoding.GetByteCount :: Encoding -> String -> Int
@@ -61,6 +64,8 @@ Http = module where [
           WebApplicationBuilder.Build builder (orFail (app ->
             RunExtensions.Run app (ctx -> onRequest cfg handler ctx)
               wait WebApplication.RunAsync app "http://{cfg.address}:{cfg.port}")))))))) world;
+
+  randomToken k world::World = RandomNumberGenerator.GetHexString 32 True (orFail k) world;
 
   private orFail next r =
     match r [

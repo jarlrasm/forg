@@ -546,6 +546,7 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let user = get "/users/42"
         let query = get "/query?a=1&b=x%20y"
         let decoded = [ "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c"; "/query?q=a+b&r=%2B&s=x%2Fy" ] |> List.map get
+        let sessions = [ get "/session"; get "/session" ]
 
         let header =
             let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
@@ -619,6 +620,9 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal("a=1,b=x y", body query)
         Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
         Assert.Equal("Ada", body header)
+        Assert.Equal<string list>([ "session 1, id of 32"; "session 2, id of 32" ], sessions |> List.map body)
+        let _, _, firstSession = sessions.Head
+        Assert.Matches("^session=[0-9a-f]{32}; Path=/; HttpOnly; SameSite=Lax$", Seq.exactlyOne (firstSession.Headers.GetValues "Set-Cookie"))
         Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
         Assert.Equal((413, "The body is larger than 1000 bytes."), (status tooLarge, body tooLarge))
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))

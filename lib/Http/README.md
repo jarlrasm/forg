@@ -199,6 +199,7 @@ compile-time tests with `Http.simulate`:
 | `Http.RateLimit` | `RateLimit.start limit windowMs keyOf k` gives a middleware that answers 429 after `limit` requests per key in a window. `RateLimit.byHeader` is a key function |
 | `Http.Route` | `Route.routes [Route.get "/users/:id" h, Route.delete "/users/:id" h2, Route.get "/files/*rest" h3]` is an optional router. `h` gets the captured parameters (`Route.param "id" params`) before the request. A path that matches with another method gives 405 with `Allow`, `HEAD` runs the `GET` route without a body, `OPTIONS` gives 204 with `Allow`, and an unknown path gives 404. Pattern matching on `List.cons req.method req.path` stays the main way to route |
 | `Http.Form` | `Form.read req k` gives the fields of an `application/x-www-form-urlencoded` body as `Result<List<Header>, HttpError>`, with `Form.field name` and `Form.values name`. `Form.readMultipart req k` gives the parts of a `multipart/form-data` body (`Part` has `name`, `filename`, `contentType` and `content`), and `Form.fieldsOf` the parts that are not files. `Form.encode` writes a form. Another content type gives `InvalidBody`. Until binary bodies arrive, multipart parts are read as UTF-8 text |
+| `Http.Sessions` | `Sessions.start Http.randomToken empty maxAge (store -> …)` makes a session store in a `Ref`. `Sessions.use store (session -> handler)` finds the session from the `session` cookie or makes a new one with `empty` as its value, and passes it on as a typed argument (`Session<a>` has `id`, `value` and `isNew`). `Sessions.save store session value` stores it, and only then does a new session get its cookie (`HttpOnly; SameSite=Lax`). `Sessions.end` removes it and clears the cookie. A session that is not used for `maxAge` ms (0 for never) is removed within `2 * maxAge`. The sweep runs until the program stops, so a program that should end after `serve` ends with `Process.exit` |
 
 ```
 import Http.Cors;
@@ -213,9 +214,10 @@ main world::World =
 **Limits:** `Config.maxBodyBytes` (0, the default, means no limit) makes `Http.readText` give `Err (TooLarge n)` when
 `Content-Length` or the body itself is larger, on both hosts. `Http.problem` turns an `HttpError` into a response: 413
 for `TooLarge`, 400 for the others. `Http.withRequestHeader` adds a header to a simulated request, and
-`Http.encodeComponent` percent-encodes a string as UTF-8.
+`Http.encodeComponent` percent-encodes a string as UTF-8. `Http.randomToken` gives 32 random hex digits from the
+host's cryptographic random generator (`RandomNumberGenerator` on .NET, `crypto.randomBytes` on Node).
 
-**Still open:** TLS, HTTP/2, compression, sessions, OIDC, static files, streaming, binary
+**Still open:** TLS, HTTP/2, compression, OIDC, static files, streaming, binary
 bodies and WebSockets.
 
 ## Roadmap to production

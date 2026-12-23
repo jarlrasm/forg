@@ -1,8 +1,9 @@
 HttpServer = module where [
   import Http;
   import HttpJson;
+  import Http.Sessions;
 
-  handle visits req::Http.Request respond =
+  handle store visits req::Http.Request respond =
     match List.cons req.method req.path [
       ["GET"] -> respond (Http.text 200 "Hei fra forg");
       ["GET", "visits"] -> Ref.modify visits (n -> n + 1) (n -> respond (Http.text 200 "visitor {n}"));
@@ -17,6 +18,9 @@ HttpServer = module where [
           Ok xs -> respond (HttpJson.ok 200 (List.map (n::Int -> n * 2) xs));
           Err e -> respond (Http.text 400 "{e}")
         ]);
+      ["GET", "session"] -> Sessions.use store (session::Sessions.Session<Int> r::Http.Request answer ->
+        Sessions.save store session (session.value + 1)
+          wait answer (Http.text 200 "session {session.value + 1}, id of {String.length session.id}")) req respond;
       ["GET", "silent"] -> (w -> w);
       ["GET", "slow"] -> Call.onCancel (Console.print "cancelled slow") wait (Time.sleep 3000 wait Console.print "slow finished" wait respond (Http.text 200 "slow"));
       ["GET", "pause"] -> Time.sleep 800 wait respond (Http.text 200 "paused");
@@ -26,7 +30,7 @@ HttpServer = module where [
 
   selfDependent n::Int = let x = x + n in x;
 
-  withVisits req respond = Ref.new 0 (visits -> handle visits req respond);
+  withVisits req respond = Ref.new 0 (visits -> Sessions.start (k -> k "test") 0 0 (store -> handle store visits req respond));
 
   test "root answers" = (Http.simulate [] withVisits (Http.get "/")).status == 200;
 
@@ -39,9 +43,12 @@ HttpServer = module where [
       ["/users/a%2Fb", "/users/a%252Fb", "/users/a+b%20c", "/query?q=a+b&r=%2B&s=x%2Fy"]
       == [Http.Text "user a/b", Http.Text "user a/b", Http.Text "user a+b c", Http.Text "q=a b,r=+,s=x/y"];
 
+  test "a session is kept" = (Http.simulate [] withVisits (Http.get "/session")).body == Http.Text "session 1, id of 4";
+
   test "echo reads the body" = (Http.simulate [] withVisits (Http.post "/echo" "hi")).body == Http.Text "echo: hi";
 
   main world::World =
-    Ref.new 0 (visits -> Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } (handle visits)) world
+    Ref.new 0 (visits -> Sessions.start Http.randomToken 0 0 (store ->
+      Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } (handle store visits))) world
       wait Console.print "stopped"
 ]
