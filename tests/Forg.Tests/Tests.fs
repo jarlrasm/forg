@@ -1142,9 +1142,74 @@ let private runForgc (host: string) (file: string) =
         Assert.True((code = 0), sprintf "forgc on %s exited with %d:\n%s" host code err)
         normalize out, elapsed)
 
-let private fsharpCli (args: string list) =
+let private fsharpProcess (args: string list) =
     let forg = typeof<Driver.Compiled>.Assembly.Location
     runIn repoRoot "dotnet" (forg :: args) ""
+
+type private ThreadOutput() =
+    [<ThreadStatic; DefaultValue>]
+    static val mutable private out: TextWriter
+
+    [<ThreadStatic; DefaultValue>]
+    static val mutable private err: TextWriter
+
+    static member Out
+        with get () = ThreadOutput.out
+        and set (writer: TextWriter) = ThreadOutput.out <- writer
+
+    static member Err
+        with get () = ThreadOutput.err
+        and set (writer: TextWriter) = ThreadOutput.err <- writer
+
+type private WriterOfThread(shared: TextWriter, ofThread: unit -> TextWriter) =
+    inherit TextWriter()
+
+    member private _.Current =
+        match ofThread () with
+        | null -> shared
+        | writer -> writer
+
+    override _.Encoding = shared.Encoding
+    override this.Write(c: char) = this.Current.Write c
+    override this.Write(text: string) = this.Current.Write text
+
+let private consolePerThread =
+    lazy
+        (Environment.SetEnvironmentVariable("NO_COLOR", "1")
+         Console.SetOut(new WriterOfThread(Console.Out, (fun () -> ThreadOutput.Out)))
+         Console.SetError(new WriterOfThread(Console.Error, (fun () -> ThreadOutput.Err))))
+
+let private compilerStack = 256 * 1024 * 1024
+
+let rec private withoutKnownLibraries (args: string list) =
+    match args with
+    | "-I" :: folder :: rest when List.contains folder Driver.libraryDirs -> withoutKnownLibraries rest
+    | a :: rest -> a :: withoutKnownLibraries rest
+    | [] -> []
+
+let private fsharpCli (args: string list) =
+    consolePerThread.Force()
+    let args = withoutKnownLibraries args
+    let out = new StringWriter()
+    let err = new StringWriter()
+    let mutable code = 0
+    let mutable failure: exn = null
+    let sw = Stopwatch.StartNew()
+
+    let compile () =
+        ThreadOutput.Out <- out
+        ThreadOutput.Err <- err
+
+        try
+            code <- Program.main (Array.ofList args)
+        with e ->
+            failure <- e
+
+    let thread = Threading.Thread(compile, compilerStack)
+    thread.Start()
+    thread.Join()
+    if not (isNull failure) then raise (Exception("The F# compiler failed.", failure))
+    out.ToString(), err.ToString(), code, sw.Elapsed
 
 let private fsharpParse (file: string) =
     match Driver.parseFiles file (File.ReadAllText file) with
@@ -3206,7 +3271,7 @@ let private ms (t: TimeSpan) = sprintf "%7.0f ms" t.TotalMilliseconds
 [<Collection("Performance")>]
 type SelfHostedPerformance(output: Xunit.Abstractions.ITestOutputHelper) =
     let fsharpCli () =
-        let _, _, code, elapsed = fsharpCli [ "parse"; forgcSource; "-I"; "lib" ]
+        let _, _, code, elapsed = fsharpProcess [ "parse"; forgcSource; "-I"; "lib" ]
         Assert.Equal(0, code)
         elapsed
 
