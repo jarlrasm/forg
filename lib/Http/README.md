@@ -250,7 +250,12 @@ files. Over TLS nothing is compressed on either host, which is ASP.NET Core's de
 on there needs an options callback, and such a callback runs as its own call that the host does not wait for.
 `Http.chooseEncoding` and `Http.encodingFor` are the shared rules.
 
-**Still open:** OIDC, streaming and WebSockets.
+**Still open:** streaming and WebSockets.
+
+**Deferred: OIDC.** `Http.Oidc` needs three things forg does not have yet: an HTTP client for discovery, the token
+exchange and the provider's keys (JWKS); a `Crypto` module that checks RS256 and ES256 signatures on the ID token;
+and a clock for `exp` and `nbf`. `Http.Sessions` and `Http.Cookies` already cover the state and the redirect. It
+should be built once `Crypto` and an HTTP client exist.
 
 ## Roadmap to production
 
