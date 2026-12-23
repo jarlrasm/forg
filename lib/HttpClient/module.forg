@@ -1,0 +1,61 @@
+HttpClient = module where [
+  Header = type name::String, value::String;
+
+  Request = type method::String, url::String, headers::List<Header>, body::String;
+
+  Response = type status::Int, body::String;
+
+  ClientError = type | NetworkError String | BadStatus Int String | InvalidBody String;
+
+  Client = type Request -> (Result<Response, ClientError> -> World -> World) -> World -> World;
+
+  HttpClientSig = sig where [
+    send :: Client;
+    fake :: (Request -> Response) -> Client;
+    get :: String -> Request;
+    post :: String -> String -> Request;
+    request :: String -> String -> String -> Request;
+    withHeader :: String -> String -> Request -> Request;
+    expectText :: Client -> Request -> (Result<String, ClientError> -> World -> World) -> World -> World;
+    text :: String -> (Result<String, ClientError> -> World -> World) -> World -> World;
+    describe :: ClientError -> String
+  ];
+
+  request method::String url::String body::String = ({ method = method, url = url, headers = [], body = body } :: Request);
+
+  get url::String = request "GET" url "";
+
+  post url::String body::String = request "POST" url body;
+
+  withHeader name::String v::String req::Request = { req | headers = req.headers ++ [({ name = name, value = v } :: Header)] };
+
+  fake answer req::Request k world::World = k (Ok (answer req)) world;
+
+  expectText client::Client req::Request k world::World =
+    client req (r -> k (match r [
+      Ok resp -> if resp.status >= 200 && resp.status < 300 then Ok resp.body else Err (BadStatus resp.status resp.body);
+      Err e -> Err e
+    ])) world;
+
+  text url::String k world::World = expectText send (get url) k world;
+
+  describe e::ClientError =
+    match e [
+      NetworkError message -> "The request failed: {message}";
+      BadStatus status body -> "The server answered {status}: {body}";
+      InvalidBody message -> "The answer could not be read: {message}"
+    ];
+
+  private echo req::Request = ({ status = if req.url == "/missing" then 404 else 200, body = "{req.method} {req.url} {req.body}" } :: Response);
+
+  private collected client::Client req::Request =
+    simulateValue [] (expectText client req) == Just (Ok "{req.method} {req.url} {req.body}");
+
+  test "a fake client answers with the function" = collected (fake echo) (post "/notes" "hi");
+
+  test "a status that is not 2xx is an error" =
+    simulateValue [] (expectText (fake echo) (get "/missing")) == Just (Err (BadStatus 404 "GET /missing "));
+
+  test "headers are kept in order" =
+    List.map (h::Header -> h.name) (get "/" |> withHeader "Accept" "text/plain" |> withHeader "X-Id" "7").headers == ["Accept", "X-Id"]
+]

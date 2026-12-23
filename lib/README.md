@@ -1,7 +1,7 @@
 # Libraries (`lib/`)
 
-> Status: `Combinators`, `Json`, `HttpJson`, `Http`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and `HttpJson` on .NET and
-> Node. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
+> Status: `Combinators`, `Json`, `HttpJson`, `Http`, `HttpClient`, `HttpClientJson`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and
+> `HttpJson` on .NET and Node, `HttpClient` and `HttpClientJson` in the browser. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
 > [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
 `lib/` holds forg libraries that are not part of the core. The core is the built-in functions: `Console`,
@@ -77,5 +77,7 @@ lib/
 | [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | works |
 | [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
 | `HttpJson` | ✓ | – | ✓ | – | works (intersection of Http and Json) |
+| [`HttpClient`](HttpClient/README.md) | – | – | – | ✓ `fetch` | works |
+| `HttpClientJson` | – | – | – | ✓ | works (intersection of HttpClient and Json) |
 
 The compiler will eventually generate this table from the files and the dependencies.

@@ -1,0 +1,16 @@
+<body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p></p></div></div></body> (9 new nodes)
+> click #hello
+<body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>loading /hello</p></div></div></body> (0 new nodes)
+> wait 50
+fetch GET /hello
+<body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>GET /hello</p></div></div></body> (0 new nodes)
+> click #missing
+<body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>loading /missing</p></div></div></body> (0 new nodes)
+> wait 50
+fetch GET /missing
+<body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>The server answered 404: not here</p></div></div></body> (0 new nodes)
+> click #send
+<body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>sending</p></div></div></body> (0 new nodes)
+> wait 50
+fetch POST /echo body=hei [x-name: Ada]
+<body><div id="root"><div><button id="hello">hello</button><button id="missing">missing</button><button id="send">send</button><p>POST /echo hei</p></div></div></body> (0 new nodes)

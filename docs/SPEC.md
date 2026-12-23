@@ -1035,7 +1035,7 @@ page's message list, which runs `effects` for it too. So a click can load data a
 
 ```
 effects msg send = match msg [
-  Load -> Fetch.text "/data" (r -> send (Loaded r));
+  Load -> HttpClient.text "/data" (r -> send (Loaded r));          # lib/HttpClient
   _ -> (w -> w)
 ];
 
@@ -2453,6 +2453,21 @@ JavaScript calls.
   serves with `HttpListener` through `import dotnet`, and `wasi.forg` says that `run` only works when forgc runs on
   .NET. `lib/Http` is not used here, since its bodies are text and a page needs to send `.wasm` files.
 - **Tests:** `ForgcRun` checks the arguments and the exit code of a program, and that a page is served.
+
+### `lib/HttpClient` (milestone 6)
+`lib/HttpClient` is an HTTP client for pages, written in forg on top of JS import (§9.2). Its API is in
+[lib/HttpClient/README.md](../lib/HttpClient/README.md).
+
+- **Only a browser file:** `module.forg` has the types, the signature `HttpClientSig` and everything pure. `browser.forg`
+  has `send`, so the library only exists on the browser target. A server uses `Http`.
+- **No object literals in forg:** The second argument of `fetch` is built with `Object.fromEntries` from a list of
+  pairs, and the headers are put on it with `Reflect.set` as a list of pairs, which `fetch` takes as `HeadersInit`.
+  A GET or HEAD gets no `body` entry, because `fetch` refuses a body on them even when it is empty.
+- **The client is a value:** `Client` is the type of `send`. Code that fetches takes a `Client`, so compile-time
+  tests can pass `HttpClient.fake`, which answers with a pure function. `fetch` cannot run in `simulate`.
+- **Tests:** `tests/pages/httpclient.forg` clicks through a GET, a 404 and a POST with a header. `harness.mjs` answers
+  `fetch` for paths that start with `/` and prints each request, and passes other URLs to Node's own `fetch`.
+  `lib/HttpClient/module.forg` and `lib/HttpClientJson.forg` have compile-time tests with `HttpClient.fake`.
 
 ### Formatter (milestone 6)
 - **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that
