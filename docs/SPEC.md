@@ -845,7 +845,6 @@ The grammar of a project is loaded and computed once, before the program. Its mo
 generated code can use them. The `grammar` of a module is called with the result of the one for the project.
 
 **Not implemented yet:**
-- Signing of packages with syntax.
 - Grammars are not kept between runs. A cache on disk would have to keep the places in the module's own text that
   errors point to, so it is left open (§14).
 
@@ -1437,6 +1436,7 @@ Project = module where [
 
 ### 13.4 Signing
 A dependency must be signed if it touches World, exports syntax or is a wrapper. Other pure packages need no signature.
+What `forgc` does of this so far is in §15, "Packages from git, the lock file and signing".
 
 - **The compiler decides whether a package is effectful:** It is if a public value has `World` or `Syntax` in its
   type, if it uses a built-in effect, or if it is a wrapper. This is computed again on the user's side, so the
@@ -2711,3 +2711,39 @@ JavaScript calls.
   F# wasm backend.
 - **Tests:** `GraphParity` builds `parallel`, `barrier`, `wait` and `continuations` for .NET and for wasm, and checks
   that for every effect the effects it waits for (through barriers and joins) are the same on .NET, wasmtime and Node.
+
+### Packages from git, the lock file and signing (milestone 6)
+- **Sources:** `deps` takes `git "<address>" "<tag or commit>"` and `url "<address>" "<sha256>"` (a zip archive) next
+  to `path`. `forgc fetch` gets them, and the packages they use, into the cache: `$FORG_CACHE`, or
+  `$HOME/.cache/forg`. A git package is a shallow clone without `.git`; a url is checked against its sha256 before it
+  is unpacked. Before the fetch, `check`, `build` and `run` stop with `PACKAGE NOT FETCHED`.
+- **Lock file:** `forg.lock` has one line per package: `git <address> <pinned> sha256:<tree> key:<public key or ->`.
+  The tree hash is the sha256 of every file's path, length and bytes, sorted by path, without `forg.sig`, `forg.lock`,
+  `releases.forg`, hidden files and `out/`. Every `check`, `build` and `run` computes it again, so a package that was
+  changed in the cache is an error, and `forgc fetch` refuses a package that now has other files for the same version.
+- **Effectful:** `Effectful.reportOf` (`compiler/Effectful.forg`) finds a package effectful if it has a grammar, uses
+  host imports, or has a public value with `World`, `Syntax.Syntax` or `Syntax.Code` in its type. `forgc why` lists the
+  packages, which are effectful, the first five reasons, and which packages use them.
+- **Keys and signatures:** Ed25519 (RFC 8032) is written in forg (`compiler/Ed25519.forg`), with SHA-512 and SHA-256
+  from the host (`compiler/Digest/`). `forgc key new <file>` writes a secret seed as hex and prints the public key.
+  `forgc publish --key <file>` writes `forg.sig`: the package name, tree hash, whether it is effectful, the public key,
+  and the signature of those lines.
+- **Checks:** For each effectful package from git or a url, the signature must be valid, be for the files in the cache,
+  not call an effectful package pure, use the key in `forg.lock` if one is there (`KeyChanged` otherwise), and use a
+  trusted key. Trusted keys are `trust = [...]` in the project file and the lines of `$HOME/.config/forg/trust`, which
+  `forgc trust <key>` adds to. Each problem has its own message, which says what to do.
+- **Release list:** `forgc publish --version <v>` also adds `release <v> tree <hash> effectful yes|no` to
+  `releases.forg` and signs the whole list. A version that is there with other files is an error. `forgc withdraw <v>
+  yanked|compromised <reason>` marks a version, and `forgc handover --key <old> --new-key <new>` adds a line in which the
+  old key signs the new one, which then signs the list. `forgc fetch` clones the default branch of each git package,
+  checks the chain of keys and the signature of its `releases.forg`, and that the fetched version is in it with the same
+  tree hash. It keeps the last accepted list in the cache (`releases/<address>/accepted.forg`); a newer list must have
+  every version of it with the same tree, and a new key needs a handover. A yanked version is a warning, a compromised
+  one an error. A package without `releases.forg` is not checked against one.
+- **Not done yet:** trust lists with `include`, `distrust` and `only`; the hash of the public signature and `native` in
+  the manifest and the list; `forg add`, `update`, `vendor`, `diff` and `--offline`; a content-addressed cache of
+  compiled modules; release lists for url packages; on wasm, `forgc` has no `download`, `run` or `unzip`, so `fetch`
+  works only on .NET.
+- **Tests:** `Signing` (RFC 8032's first key, the effectful flow from untrusted to trusted to tampered, a pure package
+  that is locked, the release list with yank, handover, compromise and a changed list), `Projects` (`forgc why`,
+  `PACKAGE NOT FETCHED`), and the tests in `Ed25519.forg`, `Lock.forg`, `Signing.forg` and `Releases.forg`.
