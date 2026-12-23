@@ -58,7 +58,7 @@ Response   = type status::Int, headers::List<Header>, body::Body;
 Handler    = Request -> (Response -> World -> World) -> World -> World;   # an Eff<Response>
 Middleware = Handler -> Handler;
 Config     = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls,
-                  compression::Bool;
+                  compression::Bool, compressionOverTls::Bool;
 Tls        = type | NoTls | CertFile String String;     # Http.certFile "cert.pem" "key.pem"
 HttpError  = type | ReadError String | InvalidBody String;
 
@@ -249,8 +249,14 @@ no stable server in Node.
 `application/javascript`, `application/json`, `text/json`, `application/xml`, `text/xml` and `application/wasm` are
 compressed, the default list of ASP.NET Core, and those responses get `Vary: Accept-Encoding`. ASP.NET Core uses its
 `ResponseCompression` middleware. Node uses `node:zlib`, in one go for `Text` and `Bytes` bodies and as a stream for
-files. Over TLS nothing is compressed on either host, which is ASP.NET Core's default because of BREACH. Turning it
-on there needs an options callback, and such a callback runs as its own call that the host does not wait for.
+files. Over TLS nothing is compressed on either host unless `compressionOverTls = True` is set too, which is
+ASP.NET Core's default (`EnableForHttps = false`). On ASP.NET Core the field sets `EnableForHttps` through
+`ResponseCompressionSetup` in `Forg.Runtime`, and on Node `encodingFor` follows it.
+
+> **BREACH warning:** compressing over TLS lets an attacker who can put text into a response and watch its size guess
+> secrets in the same response (CSRF tokens, session ids) byte by byte. Only turn on `compressionOverTls` for responses
+> that hold no secrets next to text an attacker controls, like static sites and public APIs.
+
 `Http.chooseEncoding` and `Http.encodingFor` are the shared rules.
 
 **Streaming:** `Http.stream status contentType (write -> …)` answers with a body that is written while the

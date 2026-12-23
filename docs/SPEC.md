@@ -2164,6 +2164,12 @@ Still different from §9.7 and §9.2:
   another unit, also gives 200. The part is `Body | FilePart path start length`, a new constructor next to
   `FromFile`. Neither `FilePart` nor a 206 is compressed; ASP.NET Core's `ResponseCompression` also leaves responses
   with `Content-Range` alone.
+- **`Forg.Runtime` has `ResponseCompressionSetup.Add services enableForHttps`** for `Config.compressionOverTls` on
+  ASP.NET Core. `EnableForHttps` can only be set in an options callback, and a forg `Action<T>` callback runs as its
+  own call that the host does not wait for (§9.2), so the helper calls `AddResponseCompression` with the callback
+  itself. `Forg.Runtime` has a `FrameworkReference` to `Microsoft.AspNetCore.App` for it. Compression over TLS is
+  opt-in because of BREACH; `encodingFor` allows it only when both `compression` and `compressionOverTls` are on,
+  so Node follows the same rule.
 - **HTTP dates:** `Http.httpDate` writes IMF-fixdate from Unix milliseconds, and `Http.parseHttpDate` only reads
   IMF-fixdate. The two obsolete forms (RFC 850 and asctime) give `Nothing`, so such an `If-Modified-Since` is ignored
   and an `If-Range` with one never matches. Dates are compared to the second.

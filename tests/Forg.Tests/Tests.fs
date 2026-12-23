@@ -625,10 +625,7 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let overHttp2 = secure (Version(2, 0)) "/"
         let overHttp11 = secure (Version(1, 1)) "/static/hello.txt"
 
-        let compressed (encoding: string) (path: string) =
-            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path)
-            r.Headers.Add("Accept-Encoding", encoding)
-            let response = client.Send r
+        let decompressed (response: System.Net.Http.HttpResponseMessage) =
             let raw = response.Content.ReadAsStream()
             use decoded =
                 match Seq.tryHead response.Content.Headers.ContentEncoding with
@@ -638,6 +635,19 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             use copy = new MemoryStream()
             decoded.CopyTo copy
             String.concat "," response.Content.Headers.ContentEncoding, copy.ToArray()
+
+        let compressed (encoding: string) (path: string) =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path)
+            r.Headers.Add("Accept-Encoding", encoding)
+            decompressed (client.Send r)
+
+        let compressedOverTls =
+            use handler = new System.Net.Http.SocketsHttpHandler()
+            handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            use tlsClient = new System.Net.Http.HttpClient(handler)
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://localhost:18767/static/hello.txt")
+            r.Headers.Add("Accept-Encoding", "br")
+            decompressed (tlsClient.Send r)
 
         let gzipped = compressed "gzip" "/users/42"
         let brotli = compressed "gzip, br" "/static/hello.txt"
@@ -770,6 +780,7 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal(("gzip", "user 42"), (fst gzipped, Text.Encoding.UTF8.GetString(snd gzipped)))
         Assert.Equal(("br", "Hello from a file ✓\n"), (fst brotli, Text.Encoding.UTF8.GetString(snd brotli)))
         Assert.Equal(("", [| 0uy; 255uy; 16uy; 128uy |]), binaryUncompressed)
+        Assert.Equal(("br", "Hello from a file ✓\n"), (fst compressedOverTls, Text.Encoding.UTF8.GetString(snd compressedOverTls)))
         let eventType, firstEvent, firstAt, restOfEvents, eventsDone = events
         Assert.Equal(("text/event-stream", "data: one"), (eventType, firstEvent))
         Assert.Equal("\nevent: note\nid: 2\ndata: two\ndata: lines\n\n", restOfEvents.Replace("\r", ""))

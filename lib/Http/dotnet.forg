@@ -8,7 +8,6 @@ Http = module where [
     pure WebApplicationBuilder.Services;
     ResponseCompressionBuilderExtensions.UseResponseCompression :: WebApplication -> IApplicationBuilder;
     WebSocketMiddlewareExtensions.UseWebSockets :: WebApplication -> IApplicationBuilder;
-    ResponseCompressionServicesExtensions.AddResponseCompression :: IServiceCollection -> IServiceCollection;
     RunExtensions.Run :: WebApplication -> (HttpContext -> World -> World) -> World;
     WebApplication.RunAsync :: WebApplication -> String -> World
   ];
@@ -74,6 +73,7 @@ Http = module where [
     pure FileInfo.LastWriteTimeUtc :: FileInfo -> DateTime
   ];
   import dotnet "Forg.Runtime" where [
+    ResponseCompressionSetup.Add :: IServiceCollection -> Bool -> IServiceCollection;
     WebSocketReceiver.new :: WebSocket -> Int -> WebSocketReceiver;
     WebSocketReceiver.ReceiveAsync :: WebSocketReceiver -> WebSocketMessage;
     WebSocketSender.new :: WebSocket -> WebSocketSender;
@@ -102,7 +102,7 @@ Http = module where [
               wait WebApplication.RunAsync app "{scheme cfg}://{cfg.address}:{cfg.port}")))))))))) world;
 
   private withCompression cfg::Config builder next world::World =
-    if cfg.compression then ResponseCompressionServicesExtensions.AddResponseCompression (WebApplicationBuilder.Services builder) (orFail (_ -> next)) world
+    if cfg.compression then ResponseCompressionSetup.Add (WebApplicationBuilder.Services builder) cfg.compressionOverTls (orFail (_ -> next)) world
     else next world;
 
   private useCompression cfg::Config app next world::World =
