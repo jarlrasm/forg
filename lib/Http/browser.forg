@@ -4,7 +4,8 @@ Http = module where [
     PageRandom.randomUUID :: PageRandom -> String
   ];
 
-  serveWith cfg::Config handler::Handler world::World = Console.printError "Http.serveWith: a page cannot serve HTTP." world;
+  serveWith cfg::Config handler::Handler world::World =
+    Console.printError "Http.serveWith: a page cannot serve HTTP." world;
 
   randomToken k world::World =
     PageRandom.randomUUID PageCrypto.get_crypto (r ->

@@ -2201,13 +2201,18 @@ type Formatter() =
     [<Fact>]
     member _.``forgc fmt can format every file of the compiler and the libraries``() =
         // arrange
-        let files = filesIn [ "compiler"; "lib" ]
+        let files =
+            [ "compiler"; "lib" ]
+            |> List.collect (fun d -> Directory.GetFiles(d, "*.forg", SearchOption.AllDirectories) |> Array.sort |> List.ofArray)
+            |> List.map (fun f -> f.Replace('\\', '/'))
+            |> List.filter (fun f -> Path.GetFileName f <> "Project.forg")
 
         // act
-        let _, err, _, _ = Formatter.Format("--check" :: files)
+        let output, err, _, _ = Formatter.Format("--check" :: "-I" :: "lib" :: files)
 
         // assert
         Assert.Equal("", err)
+        Assert.Equal("", output)
 
 type ParserRecovery() =
     static member Files = syntaxFiles "tests/recovery" |> Array.map (fun f -> [| box f |])

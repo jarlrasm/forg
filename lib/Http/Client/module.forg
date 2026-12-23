@@ -4,15 +4,18 @@ Client = module where [
 
   ClientRequest = type verb::String, url::String, sentHeaders::List<Http.Header>, payload::Http.Body;
 
-  ClientError = type | ConnectError String | TooLarge Int | InvalidUrl String | BadStatus Int String | InvalidBody String;
+  ClientError = type
+    | ConnectError String
+    | TooLarge Int
+    | InvalidUrl String
+    | BadStatus Int String
+    | InvalidBody String;
 
   ClientConfig = type maxBytes::Int, followRedirects::Bool;
 
-  HttpClient = type exchange::(ClientRequest -> (Result<Http.Response, ClientError> -> World -> World) -> World -> World);
+  HttpClient = type exchange::ClientRequest -> (Result<Http.Response, ClientError> -> World -> World) -> World -> World;
 
-  ClientSig = sig where [
-    start :: ClientConfig -> (HttpClient -> World -> World) -> World -> World
-  ];
+  ClientSig = sig where [ start :: ClientConfig -> (HttpClient -> World -> World) -> World -> World ];
 
   defaults = ({ maxBytes = 0, followRedirects = False } :: ClientConfig);
 
@@ -20,24 +23,30 @@ Client = module where [
     if validUrl request.url then client.exchange (withTextType request) k world
     else k (Err (InvalidUrl request.url)) world;
 
-  validUrl url::String = String.startsWith "http://" url || String.startsWith "https://" url || String.startsWith "/" url;
+  validUrl url::String =
+    String.startsWith "http://" url || String.startsWith "https://" url || String.startsWith "/" url;
 
   private withTextType request::ClientRequest =
     match request.payload [
       Http.Empty -> request;
-      _ -> match List.filter isContentType request.sentHeaders [
-        [] -> withHeader "Content-Type" "text/plain; charset=utf-8" request;
-        _ -> request
-      ]
+      _ ->
+        match List.filter isContentType request.sentHeaders [
+          [] -> withHeader "Content-Type" "text/plain; charset=utf-8" request;
+          _ -> request
+        ]
     ];
 
   private isContentType h::Http.Header = String.toLower h.name == "content-type";
 
   expectText client::HttpClient request::ClientRequest k world::World =
-    send client request (r -> k (match r [
-      Ok resp -> if resp.status >= 200 && resp.status < 300 then Ok (readText resp) else Err (BadStatus resp.status (readText resp));
-      Err e -> Err e
-    ])) world;
+    send client request (r ->
+      k
+        (match r [
+          Ok resp ->
+            if resp.status >= 200 && resp.status < 300 then Ok (readText resp)
+            else Err (BadStatus resp.status (readText resp));
+          Err e -> Err e
+        ])) world;
 
   getText client::HttpClient url::String k world::World = expectText client (get url) k world;
 
@@ -54,14 +63,23 @@ Client = module where [
 
   post url::String text::String = request "POST" url text;
 
-  request method::String url::String text::String = { get url | verb = method, payload = if text == "" then Http.Empty else Http.Text text };
+  request method::String url::String text::String = {
+    get url | verb = method,
+    payload = if text == "" then Http.Empty else Http.Text text
+  };
 
-  postBytes url::String data::Bytes = withHeader "Content-Type" "application/octet-stream" { get url | verb = "POST", payload = Http.Bytes data };
+  postBytes url::String data::Bytes =
+    withHeader "Content-Type" "application/octet-stream" { get url | verb = "POST", payload = Http.Bytes data };
 
   postForm url::String fields::List<Http.Header> =
-    withHeader "Content-Type" "application/x-www-form-urlencoded" { get url | verb = "POST", payload = Http.Text (Form.encode fields) };
+    withHeader
+      "Content-Type"
+      "application/x-www-form-urlencoded"
+      { get url | verb = "POST", payload = Http.Text (Form.encode fields) };
 
-  withHeader name::String value::String request::ClientRequest = { request | sentHeaders = request.sentHeaders ++ [Http.entry name value] };
+  withHeader name::String value::String request::ClientRequest = {
+    request | sentHeaders = request.sentHeaders ++ [Http.entry name value]
+  };
 
   withMethod method::String request::ClientRequest = { request | verb = method };
 
@@ -82,18 +100,28 @@ Client = module where [
 
   fake answer = fromHandler (Http.pureHandler answer);
 
-  fromHandler handler::Http.Handler = ({ exchange = request -> k -> handler (toServerRequest request) (resp -> collected resp (r -> k (Ok r))) } :: HttpClient);
+  fromHandler handler::Http.Handler =
+    ({
+      exchange = request -> k -> handler (toServerRequest request) (resp -> collected resp (r -> k (Ok r)))
+    } :: HttpClient);
 
   limited maxBytes::Int resp::Http.Response =
     if maxBytes > 0 && Bytes.length (bodyBytes resp.body) > maxBytes then Err (TooLarge maxBytes) else Ok resp;
 
-  withLimit maxBytes::Int client::HttpClient = ({ exchange = request -> k -> client.exchange request (r -> match r [
-    Ok resp -> k (limited maxBytes resp);
-    Err e -> k (Err e)
-  ]) } :: HttpClient);
+  withLimit maxBytes::Int client::HttpClient =
+    ({
+      exchange = request ->
+        k ->
+          client.exchange request (r ->
+            match r [
+              Ok resp -> k (limited maxBytes resp);
+              Err e -> k (Err e)
+            ])
+    } :: HttpClient);
 
   targetOf url::String =
-    let rest = match String.indexOf "://" url [ Just i -> String.slice (i + 3) (String.length url) url; Nothing -> url ] in
+    let rest =
+      match String.indexOf "://" url [ Just i -> String.slice (i + 3) (String.length url) url; Nothing -> url ] in
     match String.indexOf "/" rest [
       Just i -> String.slice i (String.length rest) rest;
       Nothing -> "/"
@@ -110,41 +138,65 @@ Client = module where [
       _ -> k resp world
     ];
 
-  private echo = Http.pureHandler (r::Http.Request -> Http.text 200 "{r.method} {String.join "/" r.path} {match Http.header "X-Name" r [ Just v -> v; Nothing -> "-" ]}");
+  private echo =
+    Http.pureHandler (r::Http.Request ->
+      Http.text
+        200
+        "{r.method} {String.join "/" r.path} {match Http.header "X-Name" r [ Just v -> v; Nothing -> "-" ]}");
 
-  private reading = (req::Http.Request respond -> Http.readText req (r -> match r [
-    Ok t -> respond (Http.text 201 "got {t}");
-    Err e -> respond (Http.problem e)
-  ]));
+  private reading =
+    req::Http.Request respond ->
+      Http.readText req (r ->
+        match r [
+          Ok t -> respond (Http.text 201 "got {t}");
+          Err e -> respond (Http.problem e)
+        ]);
 
   private asking handler request::ClientRequest = simulateValue [] (k -> send (fromHandler handler) request k);
 
-  private contentType = Http.pureHandler (r::Http.Request -> Http.text 200 (match Http.header "Content-Type" r [ Just v -> v; Nothing -> "none" ]));
+  private contentType =
+    Http.pureHandler (r::Http.Request ->
+      Http.text 200 (match Http.header "Content-Type" r [ Just v -> v; Nothing -> "none" ]));
 
-  private textOf r = match r [ Just (Ok resp) -> "{resp.status} {readText resp}"; Just (Err e) -> "{e}"; Nothing -> "nothing" ];
+  private textOf r =
+    match r [ Just (Ok resp) -> "{resp.status} {readText resp}"; Just (Err e) -> "{e}"; Nothing -> "nothing" ];
 
   test "a GET reaches the handler with its path and headers" =
     textOf (asking echo (get "http://example.com/users/42?x=1" |> withHeader "X-Name" "ada")) == "200 GET users/42 ada";
 
-  test "a POST sends its body" = textOf (asking reading (post "https://example.com/echo" "hi \u{e6}")) == "201 got hi \u{e6}";
+  test "a POST sends its body" =
+    textOf (asking reading (post "https://example.com/echo" "hi \u{e6}")) == "201 got hi \u{e6}";
 
-  test "a form is encoded" = textOf (asking reading (postForm "http://h/f" [Http.entry "a b" "c&d"])) == "201 got a+b=c%26d";
+  test "a form is encoded" =
+    textOf (asking reading (postForm "http://h/f" [Http.entry "a b" "c&d"])) == "201 got a+b=c%26d";
 
-  test "the status is passed through" = textOf (asking (Http.pureHandler (r::Http.Request -> Http.notFound)) (get "http://h/x")) == "404 Not Found";
+  test "the status is passed through" =
+    textOf (asking (Http.pureHandler (r::Http.Request -> Http.notFound)) (get "http://h/x")) == "404 Not Found";
 
-  test "a URL without http, https or / is refused" = textOf (asking echo (get "ftp://h/x")) == "{InvalidUrl "ftp://h/x"}";
+  test "a URL without http, https or / is refused" =
+    textOf (asking echo (get "ftp://h/x")) == "{InvalidUrl "ftp://h/x"}";
 
   test "a path on the same server is allowed" = textOf (asking echo (get "/users/7")) == "200 GET users/7 -";
 
   test "a body gets a text content type unless it has one" =
-    List.map (r -> textOf (asking contentType r)) [post "http://h/" "x", post "http://h/" "x" |> withHeader "content-type" "a/b", get "http://h/"]
+    List.map (r -> textOf (asking contentType r)) [
+      post "http://h/" "x",
+      post "http://h/" "x" |> withHeader "content-type" "a/b",
+      get "http://h/"
+    ]
       == ["200 text/plain; charset=utf-8", "200 a/b", "200 none"];
 
   test "expectText gives BadStatus for a status that is not 2xx" =
-    simulateValue [] (expectText (fake (r::Http.Request -> Http.text 503 "down")) (get "http://h/")) == Just (Err (BadStatus 503 "down"));
+    simulateValue [] (expectText (fake (r::Http.Request -> Http.text 503 "down")) (get "http://h/"))
+      == Just (Err (BadStatus 503 "down"));
 
   test "a fake client answers with the function" =
-    simulateValue [] (expectText (fake (r::Http.Request -> Http.text 200 "{r.method} {String.join "/" r.path}")) (request "PUT" "/things/7" "seven")) == Just (Ok "PUT things/7");
+    simulateValue
+      []
+      (expectText
+        (fake (r::Http.Request -> Http.text 200 "{r.method} {String.join "/" r.path}"))
+        (request "PUT" "/things/7" "seven"))
+      == Just (Ok "PUT things/7");
 
   test "a body over the limit gives TooLarge" =
     simulateValue [] (k -> send (withLimit 3 (fromHandler echo)) (get "http://h/a") k) == Just (Err (TooLarge 3));

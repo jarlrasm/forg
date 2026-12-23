@@ -45,7 +45,12 @@ Syntax = module where [
 
   Option = type optionName::String, optionPieces::List<Piece>;
 
-  Form = type word::String, kind::String, replaces::Bool, pieces::List<Piece>, expand::(List<Code> -> Result<Output, String>);
+  Form = type
+    word::String,
+    kind::String,
+    replaces::Bool,
+    pieces::List<Piece>,
+    expand::List<Code> -> Result<Output, String>;
 
   Problem = type offset::Int, message::String;
 
@@ -55,7 +60,8 @@ Syntax = module where [
 
   standard = ({ forms = [], reader = Nothing } :: Syntax);
 
-  language read::(String -> Result<List<Declaration>, Problem>) = ({ forms = [], reader = Just (Reader read) } :: Syntax);
+  language read::(String -> Result<List<Declaration>, Problem>) =
+    ({ forms = [], reader = Just (Reader read) } :: Syntax);
 
   problem offset::Int message::String = ({ offset = offset, message = message } :: Problem);
 
@@ -78,21 +84,25 @@ Syntax = module where [
       ]) syntax;
 
   declaration word::String pieces::List<Piece> expand::(List<Code> -> Result<List<Declaration>, String>) syntax::Syntax =
-    adding word "declaration" pieces (parts -> match expand parts [ Ok ds -> Ok (Declarations ds); Err message -> Err message ]) syntax;
+    adding word "declaration" pieces (parts ->
+      match expand parts [ Ok ds -> Ok (Declarations ds); Err message -> Err message ]) syntax;
 
   replace notation::(Syntax -> Syntax) syntax::Syntax = List.foldl replacing syntax (notation standard).forms;
 
   private replacing new::Form syntax::Syntax =
-    if List.length (List.filter (f::Form -> f.word == new.word) syntax.forms) > 0
-    then { syntax | forms = List.map (f::Form -> if f.word == new.word then new else f) syntax.forms }
+    if List.length (List.filter (f::Form -> f.word == new.word) syntax.forms) > 0 then
+      { syntax | forms = List.map (f::Form -> if f.word == new.word then new else f) syntax.forms }
     else { syntax | forms = syntax.forms ++ [{ new | replaces = True }] };
 
-  private expression expand parts::List<Code> = match expand parts [ Ok code -> Ok (Expression code); Err message -> Err message ];
+  private expression expand parts::List<Code> =
+    match expand parts [ Ok code -> Ok (Expression code); Err message -> Err message ];
 
   private sideText side::Side = match side [ Left n -> "left:{n}"; Right n -> "right:{n}" ];
 
-  private adding word::String kind::String pieces::List<Piece> expand::(List<Code> -> Result<Output, String>) syntax::Syntax =
-    { syntax | forms = syntax.forms ++ [({ word = word, kind = kind, replaces = False, pieces = pieces, expand = expand } :: Form)] };
+  private adding word::String kind::String pieces::List<Piece> expand::(List<Code> -> Result<Output, String>) syntax::Syntax = {
+    syntax | forms = syntax.forms
+      ++ [({ word = word, kind = kind, replaces = False, pieces = pieces, expand = expand } :: Form)]
+  };
 
   text code::Code =
     match code [
@@ -114,7 +124,10 @@ Syntax = module where [
       _ -> []
     ];
 
-  shapes syntax::Syntax = List.map (f::Form -> ["word:" ++ f.word, f.kind, if f.replaces then "replaces" else "new"] ++ tokensOf f.pieces) syntax.forms;
+  shapes syntax::Syntax =
+    List.map
+      (f::Form -> ["word:" ++ f.word, f.kind, if f.replaces then "replaces" else "new"] ++ tokensOf f.pieces)
+      syntax.forms;
 
   private tokensOf pieces::List<Piece> = joined (List.map tokens pieces);
 
@@ -128,12 +141,16 @@ Syntax = module where [
       Type -> ["type"];
       TypeName -> ["typename"];
       Word w -> ["word:" ++ w];
-      Block options -> ["block"] ++ joined (List.map (o::Option -> ["option:" ++ o.optionName] ++ tokensOf o.optionPieces ++ ["end"]) options) ++ ["end"];
+      Block options ->
+        ["block"]
+          ++ joined (List.map (o::Option -> ["option:" ++ o.optionName] ++ tokensOf o.optionPieces ++ ["end"]) options)
+          ++ ["end"];
       Commas inner -> ["commas"] ++ tokensOf inner ++ ["end"];
       Optional inner -> ["optional"] ++ tokensOf inner ++ ["end"]
     ];
 
-  expand _notation::(Syntax -> Syntax) _source::String = (Err "Only the compiler can expand syntax." :: Result<String, String>);
+  expand _notation::(Syntax -> Syntax) _source::String =
+    (Err "Only the compiler can expand syntax." :: Result<String, String>);
 
   expandAt syntax::Syntax index::Int parts::List<Code> =
     match nth index syntax.forms [

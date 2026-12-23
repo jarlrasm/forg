@@ -18,14 +18,20 @@ PartialEval = module where [
   attempt limit::Int m::E<a> s::St =
     match Eval.runE m { s | steps = 0, limit = limit, depth = 0 } [
       Eval.Fine x s2 -> Util.pair (Done x) s2;
-      Eval.Stop r s2 -> Util.pair (match r [ Eval.Crash message -> Crashed message; other -> GaveUp other ]) { s2 | heap = restore s2.heap }
+      Eval.Stop r s2 ->
+        Util.pair
+          (match r [ Eval.Crash message -> Crashed message; other -> GaveUp other ])
+          { s2 | heap = restore s2.heap }
     ];
 
   private thousands n::Int =
     let digits = show n in
     let count = String.length digits in
-    String.fromCodePoints (Util.concatMap (ic::Util.Pair<Int, Int> ->
-      if ic.first > 0 && Util.floorMod (count - ic.first) 3 == 0 then [44, ic.second] else [ic.second]) (Util.indexed (String.codePoints digits)));
+    String.fromCodePoints
+      (Util.concatMap
+        (ic::Util.Pair<Int, Int> ->
+          if ic.first > 0 && Util.floorMod (count - ic.first) 3 == 0 then [44, ic.second] else [ic.second])
+        (Util.indexed (String.codePoints digits)));
 
   gaveUpText r::Reason =
     match r [
@@ -45,16 +51,43 @@ PartialEval = module where [
   startState p::Core.Program =
     let base = List.length p.globals in
     ({
-      heap = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc) Map.empty (Util.indexed p.globals),
-      next = base, steps = 0, limit = 0, depth = 0, sims = Map.empty, refs = Map.empty, graph = Nothing,
-      globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc) Map.empty (Util.indexed p.globals)
+      heap = List.foldl
+        (ig::Util.Pair<Int, Core.Global> acc ->
+          Map.insert (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc)
+        Map.empty
+        (Util.indexed p.globals),
+      next = base,
+      steps = 0,
+      limit = 0,
+      depth = 0,
+      sims = Map.empty,
+      refs = Map.empty,
+      graph = Nothing,
+      globals = List.foldl
+        (ig::Util.Pair<Int, Core.Global> acc -> Map.insert ig.second.globalName (Eval.VThunk (ig.first + 1)) acc)
+        Map.empty
+        (Util.indexed p.globals)
     } :: St);
 
   optimize known::Map<String, Value> p::Core.Program =
     let empty = startState p in
-    let start = { empty | globals = List.foldl (e::Map.Entry<String, Value> acc -> Map.insert e.key e.value acc) empty.globals (Map.toList known) } in
-    let globals = List.foldl (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> -> globalStep p ig acc) (Util.pair (Util.pair [] []) start) (Util.indexed p.globals) in
-    let tests = List.foldl (t::Core.Test acc::Util.Pair<List<Diagnostic>, St> -> testStep t acc) (Util.pair [] globals.second) p.tests in
+    let start = {
+      empty | globals = List.foldl
+        (e::Map.Entry<String, Value> acc -> Map.insert e.key e.value acc)
+        empty.globals
+        (Map.toList known)
+    } in
+    let globals =
+      List.foldl
+        (ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> ->
+          globalStep p ig acc)
+        (Util.pair (Util.pair [] []) start)
+        (Util.indexed p.globals) in
+    let tests =
+      List.foldl
+        (t::Core.Test acc::Util.Pair<List<Diagnostic>, St> -> testStep t acc)
+        (Util.pair [] globals.second)
+        p.tests in
     let testDiagnostics = List.reverse tests.first in
     ({
       program = { p | globals = List.reverse globals.first.first },
@@ -64,8 +97,14 @@ PartialEval = module where [
 
   private isTrivial e::CExpr =
     match e [
-      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CBuiltin _ -> True; Core.CInt _ -> True;
-      Core.CFloat _ -> True; Core.CString _ -> True; Core.CBool _ -> True; Core.CLam _ _ -> True;
+      Core.CLocal _ -> True;
+      Core.CGlobal _ -> True;
+      Core.CBuiltin _ -> True;
+      Core.CInt _ -> True;
+      Core.CFloat _ -> True;
+      Core.CString _ -> True;
+      Core.CBool _ -> True;
+      Core.CLam _ _ -> True;
       Core.CCon _ _ _ [] -> True;
       _ -> False
     ];
@@ -76,11 +115,14 @@ PartialEval = module where [
 
   private foldClosed e::CExpr s::St =
     if isTrivial e || hasLambda e || Strictness.freeVars e != [] then foldInside e s
-    else match Eval.runE (Eval.evalIn Map.empty e |> Eval.andThen (v -> Eval.reify maxNodes v)) { s | steps = 0, limit = subexpressionBudget, depth = 0 } [
-      Eval.Fine r _ -> match r.first [
-        Eval.Reified c -> foldedAs c s;
-        Eval.NotReified -> foldInside e s
-      ];
+    else match Eval.runE
+      (Eval.evalIn Map.empty e |> Eval.andThen (v -> Eval.reify maxNodes v))
+      { s | steps = 0, limit = subexpressionBudget, depth = 0 } [
+      Eval.Fine r _ ->
+        match r.first [
+          Eval.Reified c -> foldedAs c s;
+          Eval.NotReified -> foldInside e s
+        ];
       Eval.Stop _ _ -> foldInside e s
     ];
 
@@ -96,40 +138,79 @@ PartialEval = module where [
 
   private foldInside e::CExpr s::St =
     match e [
-      Core.CApp f a -> match (foldAll [f, a] s []) [ r -> match listOf r [ [g, b] -> foldedAs (Core.CApp g b) r.foldState; _ -> foldedAs e s ] ];
+      Core.CApp f a ->
+        match foldAll ([f, a]) s ([]) [
+          r -> match listOf r [ [g, b] -> foldedAs (Core.CApp g b) r.foldState; _ -> foldedAs e s ]
+        ];
       Core.CLam v b -> match foldClosed b s [ r -> foldedAs (Core.CLam v r.folded) r.foldState ];
       Core.CLet binds body ->
-        match (foldAll (List.map (b::Core.Bind -> b.bindValue) binds ++ [body]) s []) [ r ->
-          let xs = listOf r in
-          foldedAs (Core.CLet (List.map (p::Util.Pair<Core.Bind, CExpr> -> { p.first | bindValue = p.second }) (Util.zip binds xs)) (Util.withDefault body (Util.last xs))) r.foldState ];
-      Core.CCon t n names args -> match (foldAll args s []) [ r -> foldedAs (Core.CCon t n names (listOf r)) r.foldState ];
-      Core.CPrim op args -> match (foldAll args s []) [ r -> foldedAs (Core.CPrim op (listOf r)) r.foldState ];
-      Core.CIf c t f -> match (foldAll [c, t, f] s []) [ r -> match listOf r [ [a, b, d] -> foldedAs (Core.CIf a b d) r.foldState; _ -> foldedAs e s ] ];
+        match foldAll (List.map (b::Core.Bind -> b.bindValue) binds ++ ([body])) s ([]) [
+          r ->
+            let xs = listOf r in
+            foldedAs
+              (Core.CLet
+                (List.map (p::Util.Pair<Core.Bind, CExpr> -> { p.first | bindValue = p.second }) (Util.zip binds xs))
+                (Util.withDefault body (Util.last xs)))
+              r.foldState
+        ];
+      Core.CCon t n names args ->
+        match foldAll args s ([]) [ r -> foldedAs (Core.CCon t n names (listOf r)) r.foldState ];
+      Core.CPrim op args -> match foldAll args s ([]) [ r -> foldedAs (Core.CPrim op (listOf r)) r.foldState ];
+      Core.CIf c t f ->
+        match foldAll ([c, t, f]) s ([]) [
+          r -> match listOf r [ [a, b, d] -> foldedAs (Core.CIf a b d) r.foldState; _ -> foldedAs e s ]
+        ];
       Core.CMatch scrutinee cases ->
-        match (foldAll (List.cons scrutinee (List.map (c::Core.Case -> c.caseBody) cases)) s []) [ r -> match listOf r [
-          [x, ...bodies] -> foldedAs (Core.CMatch x (List.map (p::Util.Pair<Core.Case, CExpr> -> { p.first | caseBody = p.second }) (Util.zip cases bodies))) r.foldState;
-          [] -> foldedAs e s
-        ] ];
+        match foldAll (List.cons scrutinee (List.map (c::Core.Case -> c.caseBody) cases)) s ([]) [
+          r ->
+            match listOf r [
+              [x, ...bodies] ->
+                foldedAs
+                  (Core.CMatch
+                    x
+                    (List.map
+                      (p::Util.Pair<Core.Case, CExpr> -> { p.first | caseBody = p.second })
+                      (Util.zip cases bodies)))
+                  r.foldState;
+              [] -> foldedAs e s
+            ]
+        ];
       Core.CField r0 i -> match foldClosed r0 s [ r -> foldedAs (Core.CField r.folded i) r.foldState ];
       Core.CForce x -> match foldClosed x s [ r -> foldedAs (Core.CForce r.folded) r.foldState ];
       Core.CUpdate r0 sets ->
-        match (foldAll (List.cons r0 (List.map (u::Core.FieldSet -> u.setValue) sets)) s []) [ r -> match listOf r [
-          [x, ...values] -> foldedAs (Core.CUpdate x (List.map (p::Util.Pair<Core.FieldSet, CExpr> -> { p.first | setValue = p.second }) (Util.zip sets values))) r.foldState;
-          [] -> foldedAs e s
-        ] ];
+        match foldAll (List.cons r0 (List.map (u::Core.FieldSet -> u.setValue) sets)) s ([]) [
+          r ->
+            match listOf r [
+              [x, ...values] ->
+                foldedAs
+                  (Core.CUpdate
+                    x
+                    (List.map
+                      (p::Util.Pair<Core.FieldSet, CExpr> -> { p.first | setValue = p.second })
+                      (Util.zip sets values)))
+                  r.foldState;
+              [] -> foldedAs e s
+            ]
+        ];
       Core.CConcat parts ->
-        match (foldAll (Util.concatMap (p -> match p [ Core.PExpr x -> [x]; _ -> [] ]) parts) s []) [ r ->
-          foldedAs (Core.CConcat (replaceExprs parts (listOf r))) r.foldState ];
+        match foldAll (Util.concatMap (p -> match p [ Core.PExpr x -> [x]; _ -> [] ]) parts) s ([]) [
+          r -> foldedAs (Core.CConcat (replaceExprs parts (listOf r))) r.foldState
+        ];
       _ -> foldedAs e s
     ];
 
   private replaceExprs parts::List<Core.Piece> xs::List<CExpr> =
     match parts [
       [] -> [];
-      [p, ...rest] -> match p [
-        Core.PExpr _ -> match xs [ [x, ...more] -> List.cons (Core.PExpr x) (replaceExprs rest more); [] -> List.cons p (replaceExprs rest xs) ];
-        other -> List.cons other (replaceExprs rest xs)
-      ]
+      [p, ...rest] ->
+        match p [
+          Core.PExpr _ ->
+            match xs [
+              [x, ...more] -> List.cons (Core.PExpr x) (replaceExprs rest more);
+              [] -> List.cons p (replaceExprs rest xs)
+            ];
+          other -> List.cons other (replaceExprs rest xs)
+        ]
     ];
 
   private keepFolded g::Core.Global s::St keep =
@@ -137,7 +218,9 @@ PartialEval = module where [
 
   private globalStep p::Core.Program ig::Util.Pair<Int, Core.Global> acc::Util.Pair<Util.Pair<List<Core.Global>, List<Diagnostic>>, St> =
     let g = ig.second in
-    let keep = gl::Core.Global ws::List<Diagnostic> s::St -> Util.pair (Util.pair (List.cons gl acc.first.first)! (ws ++ acc.first.second)!)! s in
+    let keep =
+      gl::Core.Global ws::List<Diagnostic> s::St ->
+        Util.pair (Util.pair (List.cons gl acc.first.first)! (ws ++ acc.first.second)!)! s in
     match g.globalExpr [
       Core.CLam _ _ -> keepFolded g acc.second keep;
       _ ->
@@ -148,20 +231,41 @@ PartialEval = module where [
           Done _ ->
             let reified = attempt globalBudget (Eval.reify maxNodes value) forced.second in
             match reified.first [
-              Done r -> match r.first [
-                Eval.Reified c -> keep { g | globalExpr = c } [] reified.second;
-                Eval.NotReified -> keepFolded g reified.second keep
-              ];
+              Done r ->
+                match r.first [
+                  Eval.Reified c -> keep { g | globalExpr = c } [] reified.second;
+                  Eval.NotReified -> keepFolded g reified.second keep
+                ];
               _ -> keepFolded g reified.second keep
             ];
           GaveUp (Eval.Foreign _) -> keep g [] forced.second;
-          GaveUp r -> keep g [warning "GAVE UP AT COMPILE TIME" span
-            "I tried to compute {code g.globalName} while compiling, but gave up {gaveUpText r}:"
-            [Diagnostics.Text "It will be computed when the program runs instead."]
-            (Just "If it should finish quickly, check for a recursion that never reaches its base case.")] forced.second;
-          Crashed message -> keep g [warning "CRASH AT COMPILE TIME" span "Computing {code g.globalName} fails:"
-            [Diagnostics.Text message, Diagnostics.Text "The program will fail the same way if it uses this value when it runs."]
-            Nothing] forced.second
+          GaveUp r ->
+            keep
+              g
+              [
+                warning
+                  "GAVE UP AT COMPILE TIME"
+                  span
+                  "I tried to compute {code g.globalName} while compiling, but gave up {gaveUpText r}:"
+                  [Diagnostics.Text "It will be computed when the program runs instead."]
+                  (Just "If it should finish quickly, check for a recursion that never reaches its base case.")
+              ]
+              forced.second;
+          Crashed message ->
+            keep
+              g
+              [
+                warning
+                  "CRASH AT COMPILE TIME"
+                  span
+                  "Computing {code g.globalName} fails:"
+                  [
+                    Diagnostics.Text message,
+                    Diagnostics.Text "The program will fail the same way if it uses this value when it runs."
+                  ]
+                  Nothing
+              ]
+              forced.second
         ]
     ];
 
@@ -176,13 +280,36 @@ PartialEval = module where [
     let r = attempt testBudget (Eval.evalIn Map.empty t.testExpr |> Eval.andThen Eval.whnf) acc.second in
     let add = d::Diagnostic s::St -> Util.pair (List.cons d acc.first) s in
     match r.first [
-      Done v -> if v == Eval.VBool True then Util.pair acc.first r.second else failure t r.second |> (f::Util.Pair<Diagnostic, St> -> add f.first f.second);
-      GaveUp (Eval.Foreign _) -> add (warning "TEST NOT RUN" t.testSpan "The test \"{t.testName}\" was not run:"
-        [Diagnostics.Text "It calls .NET, and forgc cannot do that while compiling."] Nothing) r.second;
-      GaveUp reason -> add (Diagnostics.error "TEST DID NOT FINISH" t.testSpan "The test \"{t.testName}\" did not finish:"
-        [Diagnostics.Text "I gave up {gaveUpText reason}."]
-        (Just "Check for a recursion that never reaches its base case, or an infinite list that is used in full.")) r.second;
-      Crashed message -> add (Diagnostics.error "TEST CRASHED" t.testSpan "The test \"{t.testName}\" crashed:" [Diagnostics.Text message] Nothing) r.second
+      Done v ->
+        if v == Eval.VBool True then Util.pair acc.first r.second
+        else failure t r.second |> (f::Util.Pair<Diagnostic, St> -> add f.first f.second);
+      GaveUp (Eval.Foreign _) ->
+        add
+          (warning
+            "TEST NOT RUN"
+            t.testSpan
+            "The test \"{t.testName}\" was not run:"
+            [Diagnostics.Text "It calls .NET, and forgc cannot do that while compiling."]
+            Nothing)
+          r.second;
+      GaveUp reason ->
+        add
+          (Diagnostics.error
+            "TEST DID NOT FINISH"
+            t.testSpan
+            "The test \"{t.testName}\" did not finish:"
+            [Diagnostics.Text "I gave up {gaveUpText reason}."]
+            (Just "Check for a recursion that never reaches its base case, or an infinite list that is used in full."))
+          r.second;
+      Crashed message ->
+        add
+          (Diagnostics.error
+            "TEST CRASHED"
+            t.testSpan
+            "The test \"{t.testName}\" crashed:"
+            [Diagnostics.Text message]
+            Nothing)
+          r.second
     ];
 
   private failure t::Core.Test s::St =
@@ -190,14 +317,22 @@ PartialEval = module where [
       Core.CPrim Core.Eq [l, r] ->
         let left = showOrGiveUp l s in
         let right = showOrGiveUp r left.second in
-        Util.pair (testFailed t [
-          Diagnostics.Text "I expected these two values to be equal, but they are not. The left side is:",
-          Diagnostics.Block left.first,
-          Diagnostics.Text "And the right side is:",
-          Diagnostics.Block right.first]) right.second;
+        Util.pair
+          (testFailed t [
+            Diagnostics.Text "I expected these two values to be equal, but they are not. The left side is:",
+            Diagnostics.Block left.first,
+            Diagnostics.Text "And the right side is:",
+            Diagnostics.Block right.first
+          ])
+          right.second;
       Core.CPrim Core.Neq [l, _] ->
         let left = showOrGiveUp l s in
-        Util.pair (testFailed t [Diagnostics.Text "I expected these two values to be different, but both are:", Diagnostics.Block left.first]) left.second;
+        Util.pair
+          (testFailed t [
+            Diagnostics.Text "I expected these two values to be different, but both are:",
+            Diagnostics.Block left.first
+          ])
+          left.second;
       _ -> Util.pair (testFailed t [Diagnostics.Text "The test evaluated to `False`."]) s
     ];
 

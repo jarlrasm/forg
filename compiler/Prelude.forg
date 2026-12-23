@@ -16,14 +16,22 @@ Prelude = module where [
     ({ name = "Ref.new", signature = "a -> (Ref<a> -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.read", signature = "Ref<a> -> (a -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Ref.write", signature = "Ref<a> -> a -> World -> World", targets = [] } :: Builtin),
-    ({ name = "Ref.modify", signature = "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World", targets = [] } :: Builtin),
+    ({
+      name = "Ref.modify",
+      signature = "Ref<a> -> (a -> a) -> (a -> World -> World) -> World -> World",
+      targets = []
+    } :: Builtin),
     ({ name = "Call.current", signature = "(Call -> World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Call.cancel", signature = "Call -> World -> World", targets = [] } :: Builtin),
     ({ name = "Call.timeout", signature = "Int -> World -> World", targets = [] } :: Builtin),
     ({ name = "Call.onCancel", signature = "(World -> World) -> World -> World", targets = [] } :: Builtin),
     ({ name = "Call.label", signature = "String -> World -> World", targets = [] } :: Builtin),
     ({ name = "simulate", signature = "List<String> -> (World -> World) -> List<Event>", targets = [] } :: Builtin),
-    ({ name = "simulateValue", signature = "List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>", targets = [] } :: Builtin),
+    ({
+      name = "simulateValue",
+      signature = "List<String> -> ((a -> World -> World) -> World -> World) -> Maybe<a>",
+      targets = []
+    } :: Builtin),
     ({ name = "show", signature = "a -> String", targets = [] } :: Builtin),
     ({ name = "compare", signature = "a -> a -> Int", targets = [] } :: Builtin),
     ({ name = "String.length", signature = "String -> Int", targets = [] } :: Builtin),
@@ -75,27 +83,95 @@ Prelude = module where [
     ({ name = "List.sum", signature = "List<Int> -> Int", targets = [] } :: Builtin),
     ({ name = "List.cons", signature = "a -> List<a> -> List<a>", targets = [] } :: Builtin),
     ({ name = "List.scan", signature = "(a -> b -> b) -> b -> List<a> -> List<b>", targets = [] } :: Builtin),
-    ({ name = "Console.readLine", signature = "(String -> World -> World) -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "Console.lines", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "Console.readBytes", signature = "Int -> (Bytes -> World -> World) -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
+    ({
+      name = "Console.readLine",
+      signature = "(String -> World -> World) -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "Console.lines",
+      signature = "(List<String> -> World -> World) -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "Console.readBytes",
+      signature = "Int -> (Bytes -> World -> World) -> World -> World",
+      targets = ["dotnet", "wasi"]
+    } :: Builtin),
     ({ name = "Console.write", signature = "String -> World -> World", targets = ["dotnet", "wasi"] } :: Builtin),
-    ({ name = "File.readText", signature = "String -> (Result<String, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "Compiled.call", signature = "List<Int> -> String -> String -> Int -> (Result<String, String> -> World -> World) -> World -> World", targets = ["dotnet"] } :: Builtin),
-    ({ name = "File.readBytes", signature = "String -> (Result<Bytes, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "File.writeText", signature = "String -> String -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "File.writeBytes", signature = "String -> List<Int> -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "File.createFolder", signature = "String -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "File.list", signature = "String -> (Result<List<String>, String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "Process.args", signature = "(List<String> -> World -> World) -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
+    ({
+      name = "File.readText",
+      signature = "String -> (Result<String, String> -> World -> World) -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "Compiled.call",
+      signature = "List<Int> -> String -> String -> Int -> (Result<String, String> -> World -> World) -> World -> World",
+      targets = ["dotnet"]
+    } :: Builtin),
+    ({
+      name = "File.readBytes",
+      signature = "String -> (Result<Bytes, String> -> World -> World) -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "File.writeText",
+      signature = "String -> String -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "File.writeBytes",
+      signature = "String -> List<Int> -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "File.createFolder",
+      signature = "String -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "File.list",
+      signature = "String -> (Result<List<String>, String> -> World -> World) -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
+      name = "Process.args",
+      signature = "(List<String> -> World -> World) -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
     ({ name = "Process.exit", signature = "Int -> World -> World", targets = ["dotnet", "wasi", "llvm"] } :: Builtin),
-    ({ name = "Process.run", signature = "String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World", targets = ["dotnet", "llvm"] } :: Builtin),
-    ({ name = "Dom.app", signature = "String -> (List<msg> -> App<msg>) -> World -> World", targets = ["browser"] } :: Builtin),
-    ({ name = "Dom.appWith", signature = "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", targets = ["browser"] } :: Builtin),
+    ({
+      name = "Process.run",
+      signature = "String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World",
+      targets = ["dotnet", "llvm"]
+    } :: Builtin),
+    ({
+      name = "Dom.app",
+      signature = "String -> (List<msg> -> App<msg>) -> World -> World",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Dom.appWith",
+      signature = "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World",
+      targets = ["browser"]
+    } :: Builtin),
     ({ name = "Dom.render", signature = "List<Html<msg>> -> App<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Dom.query", signature = "String -> (Maybe<Node> -> World -> World) -> World -> World", targets = ["browser"] } :: Builtin),
-    ({ name = "Node.setAttribute", signature = "Node -> String -> String -> World -> World", targets = ["browser"] } :: Builtin),
+    ({
+      name = "Dom.query",
+      signature = "String -> (Maybe<Node> -> World -> World) -> World -> World",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Node.setAttribute",
+      signature = "Node -> String -> String -> World -> World",
+      targets = ["browser"]
+    } :: Builtin),
     ({ name = "Html.text", signature = "String -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.node", signature = "String -> List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
+    ({
+      name = "Html.node",
+      signature = "String -> List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
     ({ name = "Html.attr", signature = "String -> String -> Attr<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.id", signature = "String -> Attr<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.class", signature = "String -> Attr<msg>", targets = ["browser"] } :: Builtin),
@@ -108,25 +184,101 @@ Prelude = module where [
     ({ name = "Html.onBlur", signature = "msg -> Attr<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.onCheck", signature = "(Bool -> msg) -> Attr<msg>", targets = ["browser"] } :: Builtin),
     ({ name = "Html.key", signature = "String -> Attr<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.div", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.span", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.p", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.h1", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.h2", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.h3", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.button", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.input", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.label", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.ul", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.ol", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.li", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.a", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.section", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.header", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.footer", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.form", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.strong", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin),
-    ({ name = "Html.em", signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>", targets = ["browser"] } :: Builtin)
+    ({
+      name = "Html.div",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.span",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.p",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.h1",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.h2",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.h3",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.button",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.input",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.label",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.ul",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.ol",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.li",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.a",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.section",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.header",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.footer",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.form",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.strong",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin),
+    ({
+      name = "Html.em",
+      signature = "List<Attr<msg>> -> List<Html<msg>> -> Html<msg>",
+      targets = ["browser"]
+    } :: Builtin)
   ];
 
   builtinTypes = [
@@ -159,11 +311,21 @@ Prelude = module where [
     ({ operator = ">=", signature = "Ord", member = "compare" } :: OperatorMember)
   ];
 
-  source = "\nNum<a> = sig where [\n  add :: a -> a -> a;\n  sub :: a -> a -> a;\n  mul :: a -> a -> a;\n  negate :: a -> a\n];\nOrd<a> = sig where [ compare :: a -> a -> Int ];\nAppend<a> = sig where [ append :: a -> a -> a ];\n\nimplicit NumInt = module where [\n  add a b = a + b; sub a b = a - b; mul a b = a * b; negate a = -a\n] :: Num<Int>;\nimplicit NumFloat = module where [\n  add a b = a + b; sub a b = a - b; mul a b = a * b; negate a = -a\n] :: Num<Float>;\nimplicit OrdInt = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<Int>;\nimplicit OrdFloat = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<Float>;\nimplicit OrdString = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<String>;\nimplicit AppendString = module where [ append a b = a ++ b ] :: Append<String>;\nimplicit AppendList = module where [ append a b = a ++ b ] :: Append<List<a>>\n";
+  source =
+    "\nNum<a> = sig where [\n  add :: a -> a -> a;\n  sub :: a -> a -> a;\n  mul :: a -> a -> a;\n  negate :: a -> a\n];\nOrd<a> = sig where [ compare :: a -> a -> Int ];\nAppend<a> = sig where [ append :: a -> a -> a ];\n\nimplicit NumInt = module where [\n  add a b = a + b; sub a b = a - b; mul a b = a * b; negate a = -a\n] :: Num<Int>;\nimplicit NumFloat = module where [\n  add a b = a + b; sub a b = a - b; mul a b = a * b; negate a = -a\n] :: Num<Float>;\nimplicit OrdInt = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<Int>;\nimplicit OrdFloat = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<Float>;\nimplicit OrdString = module where [ compare a b = if a < b then -1 else if a > b then 1 else 0 ] :: Ord<String>;\nimplicit AppendString = module where [ append a b = a ++ b ] :: Append<String>;\nimplicit AppendList = module where [ append a b = a ++ b ] :: Append<List<a>>\n";
 
   modules = [
-    ({ moduleName = "Map", text = "Map = module where [\n  Map<k, v> = type | MapEmpty | MapNode Map<k, v> k v Map<k, v> Int;\n  Entry<k, v> = type key::k, value::v;\n\n  empty = MapEmpty;\n\n  singleton key value = MapNode MapEmpty key value MapEmpty 1;\n\n  private height m = match m [ MapEmpty -> 0; MapNode _ _ _ _ h -> h ];\n\n  private node l k v r =\n    let hl = height l in\n    let hr = height r in\n    MapNode l k v r (if hl > hr then hl + 1 else hr + 1);\n\n  private balance l k v r =\n    let hl = height l in\n    let hr = height r in\n    if hl > hr + 1 then\n      match l [\n        MapNode ll lk lv lr _ ->\n          if height ll >= height lr then node ll lk lv (node lr k v r)\n          else\n            match lr [\n              MapNode lrl lrk lrv lrr _ -> node (node ll lk lv lrl) lrk lrv (node lrr k v r);\n              MapEmpty -> node l k v r\n            ];\n        MapEmpty -> node l k v r\n      ]\n    else if hr > hl + 1 then\n      match r [\n        MapNode rl rk rv rr _ ->\n          if height rr >= height rl then node (node l k v rl) rk rv rr\n          else\n            match rl [\n              MapNode rll rlk rlv rlr _ -> node (node l k v rll) rlk rlv (node rlr rk rv rr);\n              MapEmpty -> node l k v r\n            ];\n        MapEmpty -> node l k v r\n      ]\n    else node l k v r;\n\n  insert key value m =\n    match m [\n      MapEmpty -> singleton key value;\n      MapNode l k v r h ->\n        let c = compare key k in\n        if c < 0 then balance (insert key value l) k v r\n        else if c > 0 then balance l k v (insert key value r)\n        else MapNode l key value r h\n    ];\n\n  get key m =\n    match m [\n      MapEmpty -> Nothing;\n      MapNode l k v r _ ->\n        let c = compare key k in\n        if c < 0 then get key l else if c > 0 then get key r else Just v\n    ];\n\n  member key m = match get key m [ Just _ -> True; Nothing -> False ];\n\n  private removeMin m =\n    match m [\n      MapNode MapEmpty _ _ r _ -> r;\n      MapNode l k v r _ -> balance (removeMin l) k v r;\n      MapEmpty -> MapEmpty\n    ];\n\n  private leftmost m =\n    match m [\n      MapNode MapEmpty _ _ _ _ -> m;\n      MapNode l _ _ _ _ -> leftmost l;\n      MapEmpty -> m\n    ];\n\n  private join l r =\n    match leftmost r [\n      MapNode _ k v _ _ -> balance l k v (removeMin r);\n      MapEmpty -> l\n    ];\n\n  remove key m =\n    match m [\n      MapEmpty -> MapEmpty;\n      MapNode l k v r _ ->\n        let c = compare key k in\n        if c < 0 then balance (remove key l) k v r\n        else if c > 0 then balance l k v (remove key r)\n        else join l r\n    ];\n\n  update key f m = match f (get key m) [ Just v -> insert key v m; Nothing -> remove key m ];\n\n  foldl f acc m = match m [ MapEmpty -> acc; MapNode l k v r _ -> foldl f (f k v (foldl f acc l)) r ];\n  foldr f acc m = match m [ MapEmpty -> acc; MapNode l k v r _ -> foldr f (f k v (foldr f acc r)) l ];\n\n  size m = foldl (k v n -> n + 1) 0 m;\n  isEmpty m = match m [ MapEmpty -> True; MapNode _ _ _ _ _ -> False ];\n  toList m = foldr (k v rest -> List.cons \{ key = k, value = v } rest) [] m;\n  fromList entries = List.foldl (e::Entry<k, v> m -> insert e.key e.value m) empty entries;\n  keys m = foldr (k v rest -> List.cons k rest) [] m;\n  values m = foldr (k v rest -> List.cons v rest) [] m;\n  map f m = match m [ MapEmpty -> MapEmpty; MapNode l k v r h -> MapNode (map f l) k (f v) (map f r) h ];\n  filter p m = foldl (k v acc -> if p k v then insert k v acc else acc) empty m;\n  union a b = foldl (k v acc -> insert k v acc) b a\n]" } :: ModuleSource),
-    ({ moduleName = "Set", text = "Set = module where [\n  import Map exposing [ Map ];\n\n  Set<a> = type | SetOf Map<a, Bool>;\n\n  empty = SetOf Map.empty;\n  singleton x = SetOf (Map.singleton x True);\n\n  private items s = match s [ SetOf m -> m ];\n\n  insert x s = SetOf (Map.insert x True (items s));\n  remove x s = SetOf (Map.remove x (items s));\n  member x s = Map.member x (items s);\n  size s = Map.size (items s);\n  isEmpty s = Map.isEmpty (items s);\n  toList s = Map.keys (items s);\n  fromList xs = List.foldl insert empty xs;\n  union a b = SetOf (Map.union (items a) (items b));\n  intersect a b = SetOf (Map.filter (k v -> member k b) (items a));\n  diff a b = SetOf (Map.filter (k v -> member k b == False) (items a));\n  filter p s = SetOf (Map.filter (k v -> p k) (items s));\n  map f s = fromList (List.map f (toList s));\n  foldl f acc s = List.foldl f acc (toList s)\n]" } :: ModuleSource),
-    ({ moduleName = "Vector", text = "Vector = module where [\n  Vector<a> = type | VecEmpty | VecNode Vector<a> a Vector<a> Int Int;\n\n  empty = VecEmpty;\n\n  length v = match v [ VecEmpty -> 0; VecNode _ _ _ n _ -> n ];\n\n  private height v = match v [ VecEmpty -> 0; VecNode _ _ _ _ h -> h ];\n\n  private node l x r =\n    let hl = height l in\n    let hr = height r in\n    VecNode l x r (length l + length r + 1) (if hl > hr then hl + 1 else hr + 1);\n\n  private balance l x r =\n    let hl = height l in\n    let hr = height r in\n    if hl > hr + 1 then\n      match l [\n        VecNode ll lx lr _ _ ->\n          if height ll >= height lr then node ll lx (node lr x r)\n          else\n            match lr [\n              VecNode lrl lrx lrr _ _ -> node (node ll lx lrl) lrx (node lrr x r);\n              VecEmpty -> node l x r\n            ];\n        VecEmpty -> node l x r\n      ]\n    else if hr > hl + 1 then\n      match r [\n        VecNode rl rx rr _ _ ->\n          if height rr >= height rl then node (node l x rl) rx rr\n          else\n            match rl [\n              VecNode rll rlx rlr _ _ -> node (node l x rll) rlx (node rlr rx rr);\n              VecEmpty -> node l x r\n            ];\n        VecEmpty -> node l x r\n      ]\n    else node l x r;\n\n  get i v =\n    match v [\n      VecEmpty -> Nothing;\n      VecNode l x r _ _ ->\n        let n = length l in\n        if i < n then get i l else if i == n then Just x else get (i - n - 1) r\n    ];\n\n  set i y v =\n    match v [\n      VecEmpty -> VecEmpty;\n      VecNode l x r n h ->\n        let k = length l in\n        if i < k then VecNode (set i y l) x r n h\n        else if i == k then VecNode l y r n h\n        else VecNode l x (set (i - k - 1) y r) n h\n    ];\n\n  push y v =\n    match v [\n      VecEmpty -> VecNode VecEmpty y VecEmpty 1 1;\n      VecNode l x r _ _ -> balance l x (push y r)\n    ];\n\n  foldl f acc v = match v [ VecEmpty -> acc; VecNode l x r _ _ -> foldl f (f x (foldl f acc l)) r ];\n  foldr f acc v = match v [ VecEmpty -> acc; VecNode l x r _ _ -> foldr f (f x (foldr f acc r)) l ];\n\n  fromList xs = List.foldl push empty xs;\n  toList v = foldr List.cons [] v;\n  isEmpty v = length v == 0;\n  map f v = match v [ VecEmpty -> VecEmpty; VecNode l x r n h -> VecNode (map f l) (f x) (map f r) n h ]\n]" } :: ModuleSource)
+    ({
+      moduleName = "Map",
+      text = "Map = module where [\n  Map<k, v> = type | MapEmpty | MapNode Map<k, v> k v Map<k, v> Int;\n  Entry<k, v> = type key::k, value::v;\n\n  empty = MapEmpty;\n\n  singleton key value = MapNode MapEmpty key value MapEmpty 1;\n\n  private height m = match m [ MapEmpty -> 0; MapNode _ _ _ _ h -> h ];\n\n  private node l k v r =\n    let hl = height l in\n    let hr = height r in\n    MapNode l k v r (if hl > hr then hl + 1 else hr + 1);\n\n  private balance l k v r =\n    let hl = height l in\n    let hr = height r in\n    if hl > hr + 1 then\n      match l [\n        MapNode ll lk lv lr _ ->\n          if height ll >= height lr then node ll lk lv (node lr k v r)\n          else\n            match lr [\n              MapNode lrl lrk lrv lrr _ -> node (node ll lk lv lrl) lrk lrv (node lrr k v r);\n              MapEmpty -> node l k v r\n            ];\n        MapEmpty -> node l k v r\n      ]\n    else if hr > hl + 1 then\n      match r [\n        MapNode rl rk rv rr _ ->\n          if height rr >= height rl then node (node l k v rl) rk rv rr\n          else\n            match rl [\n              MapNode rll rlk rlv rlr _ -> node (node l k v rll) rlk rlv (node rlr rk rv rr);\n              MapEmpty -> node l k v r\n            ];\n        MapEmpty -> node l k v r\n      ]\n    else node l k v r;\n\n  insert key value m =\n    match m [\n      MapEmpty -> singleton key value;\n      MapNode l k v r h ->\n        let c = compare key k in\n        if c < 0 then balance (insert key value l) k v r\n        else if c > 0 then balance l k v (insert key value r)\n        else MapNode l key value r h\n    ];\n\n  get key m =\n    match m [\n      MapEmpty -> Nothing;\n      MapNode l k v r _ ->\n        let c = compare key k in\n        if c < 0 then get key l else if c > 0 then get key r else Just v\n    ];\n\n  member key m = match get key m [ Just _ -> True; Nothing -> False ];\n\n  private removeMin m =\n    match m [\n      MapNode MapEmpty _ _ r _ -> r;\n      MapNode l k v r _ -> balance (removeMin l) k v r;\n      MapEmpty -> MapEmpty\n    ];\n\n  private leftmost m =\n    match m [\n      MapNode MapEmpty _ _ _ _ -> m;\n      MapNode l _ _ _ _ -> leftmost l;\n      MapEmpty -> m\n    ];\n\n  private join l r =\n    match leftmost r [\n      MapNode _ k v _ _ -> balance l k v (removeMin r);\n      MapEmpty -> l\n    ];\n\n  remove key m =\n    match m [\n      MapEmpty -> MapEmpty;\n      MapNode l k v r _ ->\n        let c = compare key k in\n        if c < 0 then balance (remove key l) k v r\n        else if c > 0 then balance l k v (remove key r)\n        else join l r\n    ];\n\n  update key f m = match f (get key m) [ Just v -> insert key v m; Nothing -> remove key m ];\n\n  foldl f acc m = match m [ MapEmpty -> acc; MapNode l k v r _ -> foldl f (f k v (foldl f acc l)) r ];\n  foldr f acc m = match m [ MapEmpty -> acc; MapNode l k v r _ -> foldr f (f k v (foldr f acc r)) l ];\n\n  size m = foldl (k v n -> n + 1) 0 m;\n  isEmpty m = match m [ MapEmpty -> True; MapNode _ _ _ _ _ -> False ];\n  toList m = foldr (k v rest -> List.cons \{ key = k, value = v } rest) [] m;\n  fromList entries = List.foldl (e::Entry<k, v> m -> insert e.key e.value m) empty entries;\n  keys m = foldr (k v rest -> List.cons k rest) [] m;\n  values m = foldr (k v rest -> List.cons v rest) [] m;\n  map f m = match m [ MapEmpty -> MapEmpty; MapNode l k v r h -> MapNode (map f l) k (f v) (map f r) h ];\n  filter p m = foldl (k v acc -> if p k v then insert k v acc else acc) empty m;\n  union a b = foldl (k v acc -> insert k v acc) b a\n]"
+    } :: ModuleSource),
+    ({
+      moduleName = "Set",
+      text = "Set = module where [\n  import Map exposing [ Map ];\n\n  Set<a> = type | SetOf Map<a, Bool>;\n\n  empty = SetOf Map.empty;\n  singleton x = SetOf (Map.singleton x True);\n\n  private items s = match s [ SetOf m -> m ];\n\n  insert x s = SetOf (Map.insert x True (items s));\n  remove x s = SetOf (Map.remove x (items s));\n  member x s = Map.member x (items s);\n  size s = Map.size (items s);\n  isEmpty s = Map.isEmpty (items s);\n  toList s = Map.keys (items s);\n  fromList xs = List.foldl insert empty xs;\n  union a b = SetOf (Map.union (items a) (items b));\n  intersect a b = SetOf (Map.filter (k v -> member k b) (items a));\n  diff a b = SetOf (Map.filter (k v -> member k b == False) (items a));\n  filter p s = SetOf (Map.filter (k v -> p k) (items s));\n  map f s = fromList (List.map f (toList s));\n  foldl f acc s = List.foldl f acc (toList s)\n]"
+    } :: ModuleSource),
+    ({
+      moduleName = "Vector",
+      text = "Vector = module where [\n  Vector<a> = type | VecEmpty | VecNode Vector<a> a Vector<a> Int Int;\n\n  empty = VecEmpty;\n\n  length v = match v [ VecEmpty -> 0; VecNode _ _ _ n _ -> n ];\n\n  private height v = match v [ VecEmpty -> 0; VecNode _ _ _ _ h -> h ];\n\n  private node l x r =\n    let hl = height l in\n    let hr = height r in\n    VecNode l x r (length l + length r + 1) (if hl > hr then hl + 1 else hr + 1);\n\n  private balance l x r =\n    let hl = height l in\n    let hr = height r in\n    if hl > hr + 1 then\n      match l [\n        VecNode ll lx lr _ _ ->\n          if height ll >= height lr then node ll lx (node lr x r)\n          else\n            match lr [\n              VecNode lrl lrx lrr _ _ -> node (node ll lx lrl) lrx (node lrr x r);\n              VecEmpty -> node l x r\n            ];\n        VecEmpty -> node l x r\n      ]\n    else if hr > hl + 1 then\n      match r [\n        VecNode rl rx rr _ _ ->\n          if height rr >= height rl then node (node l x rl) rx rr\n          else\n            match rl [\n              VecNode rll rlx rlr _ _ -> node (node l x rll) rlx (node rlr rx rr);\n              VecEmpty -> node l x r\n            ];\n        VecEmpty -> node l x r\n      ]\n    else node l x r;\n\n  get i v =\n    match v [\n      VecEmpty -> Nothing;\n      VecNode l x r _ _ ->\n        let n = length l in\n        if i < n then get i l else if i == n then Just x else get (i - n - 1) r\n    ];\n\n  set i y v =\n    match v [\n      VecEmpty -> VecEmpty;\n      VecNode l x r n h ->\n        let k = length l in\n        if i < k then VecNode (set i y l) x r n h\n        else if i == k then VecNode l y r n h\n        else VecNode l x (set (i - k - 1) y r) n h\n    ];\n\n  push y v =\n    match v [\n      VecEmpty -> VecNode VecEmpty y VecEmpty 1 1;\n      VecNode l x r _ _ -> balance l x (push y r)\n    ];\n\n  foldl f acc v = match v [ VecEmpty -> acc; VecNode l x r _ _ -> foldl f (f x (foldl f acc l)) r ];\n  foldr f acc v = match v [ VecEmpty -> acc; VecNode l x r _ _ -> foldr f (f x (foldr f acc r)) l ];\n\n  fromList xs = List.foldl push empty xs;\n  toList v = foldr List.cons [] v;\n  isEmpty v = length v == 0;\n  map f v = match v [ VecEmpty -> VecEmpty; VecNode l x r n h -> VecNode (map f l) (f x) (map f r) n h ]\n]"
+    } :: ModuleSource)
   ]
 ]

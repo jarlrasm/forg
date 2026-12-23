@@ -2,8 +2,13 @@ WasmDom = module where [
   import Util;
   import WasmHost;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType ];
-  import WasmLib exposing [ Def; L; S; Tee; def; strI; nameI; whileLoop; tEnv; tStr; tData; tThunk; tImpl; a; str; externref ];
-  import WasmRuntime exposing [ fnIndex; impl; arg; panicWith; doCall; withCall; none; htmlElements; evalStack; evalDepth; stepBase; force; strOf; copyToMem; panic; concat2; mkData; mkThunk; cons; apply; just; nothing; strEq; evalPush; evalReset ];
+  import WasmLib exposing [
+    Def; L; S; Tee; def; strI; nameI; whileLoop; tEnv; tStr; tData; tThunk; tImpl; a; str; externref
+  ];
+  import WasmRuntime exposing [
+    fnIndex; impl; arg; panicWith; doCall; withCall; none; htmlElements; evalStack; evalDepth; stepBase; force; strOf;
+    copyToMem; panic; concat2; mkData; mkThunk; cons; apply; just; nothing; strEq; evalPush; evalReset
+  ];
 
   strBuf = 1024;
   valueBuf = 131072;
@@ -74,239 +79,682 @@ WasmDom = module where [
 
   private oldChild i::Int = [L 9, L i, ArrayGet tEnv, RefCast (Idx tEnv)];
 
-  definitions = [
-    def evalPush [env] [
-      GlobalGet evalStack, RefIsNull,
-      If NoResult [I32Const 64, ArrayNewDefault tEnv, GlobalSet evalStack] [],
-      GlobalGet evalDepth, GlobalGet evalStack, ArrayLen, I32Eq,
-      If NoResult [
-        GlobalGet evalStack, ArrayLen, I32Const 2, I32Mul, ArrayNewDefault tEnv, S 1,
-        L 1, I32Const 0, GlobalGet evalStack, I32Const 0, GlobalGet evalDepth, ArrayCopy tEnv tEnv,
-        L 1, GlobalSet evalStack
-      ] [],
-      GlobalGet evalStack, GlobalGet evalDepth, L 0, ArraySet tEnv,
-      GlobalGet evalDepth, I32Const 1, I32Add, GlobalSet evalDepth
-    ],
-
-    def evalReset [I32, Wasm.refNull tThunk] [
-      L 0, S 1,
-      whileLoop [L 1, GlobalGet evalDepth, I32LtS] [
-        GlobalGet evalStack, L 1, ArrayGet tEnv, RefCast (Idx tThunk), S 2,
-        L 2, StructGet tThunk 0, I32Const 1, I32Eq, If NoResult [L 2, I32Const 0, StructSet tThunk 0] [],
-        GlobalGet evalStack, L 1, RefNull Any, ArraySet tEnv,
-        L 1, I32Const 1, I32Add, S 1
+  definitions =
+    [
+      def evalPush [env] [
+        GlobalGet evalStack,
+        RefIsNull,
+        If NoResult [I32Const 64, ArrayNewDefault tEnv, GlobalSet evalStack] [],
+        GlobalGet evalDepth,
+        GlobalGet evalStack,
+        ArrayLen,
+        I32Eq,
+        If
+          NoResult
+          [
+            GlobalGet evalStack,
+            ArrayLen,
+            I32Const 2,
+            I32Mul,
+            ArrayNewDefault tEnv,
+            S 1,
+            L 1,
+            I32Const 0,
+            GlobalGet evalStack,
+            I32Const 0,
+            GlobalGet evalDepth,
+            ArrayCopy tEnv tEnv,
+            L 1,
+            GlobalSet evalStack
+          ]
+          [],
+        GlobalGet evalStack,
+        GlobalGet evalDepth,
+        L 0,
+        ArraySet tEnv,
+        GlobalGet evalDepth,
+        I32Const 1,
+        I32Add,
+        GlobalSet evalDepth
       ],
-      L 0, GlobalSet evalDepth
-    ],
 
-    def stage [] ([
-      L 0, ArrayLen, L 1, I32Add, I32Const (strBuf + strBufSize), I32GtU,
-      If NoResult (panicWith "A string sent to the page is too long (more than 127 KiB).") [],
-      L 0, L 1, Call copyToMem, L 0, ArrayLen
-    ]),
+      def evalReset [I32, Wasm.refNull tThunk] [
+        L 0,
+        S 1,
+        whileLoop [L 1, GlobalGet evalDepth, I32LtS] [
+          GlobalGet evalStack,
+          L 1,
+          ArrayGet tEnv,
+          RefCast (Idx tThunk),
+          S 2,
+          L 2,
+          StructGet tThunk 0,
+          I32Const 1,
+          I32Eq,
+          If NoResult [L 2, I32Const 0, StructSet tThunk 0] [],
+          GlobalGet evalStack,
+          L 1,
+          RefNull Any,
+          ArraySet tEnv,
+          L 1,
+          I32Const 1,
+          I32Add,
+          S 1
+        ],
+        L 0,
+        GlobalSet evalDepth
+      ],
 
-    def memToStr [str, I32] [
-      L 1, ArrayNewDefault tStr, S 2, I32Const 0, S 3,
-      whileLoop [L 3, L 1, I32LtS] [L 2, L 3, L 0, L 3, I32Add, I32Load8U 0, ArraySet tStr, L 3, I32Const 1, I32Add, S 3],
-      L 2
-    ],
+      def stage [] [
+        L 0,
+        ArrayLen,
+        L 1,
+        I32Add,
+        I32Const (strBuf + strBufSize),
+        I32GtU,
+        If NoResult (panicWith "A string sent to the page is too long (more than 127 KiB).") [],
+        L 0,
+        L 1,
+        Call copyToMem,
+        L 0,
+        ArrayLen
+      ],
 
-    def setAttr [a, I32] ([L 1, Call force, S 2] ++ local 2 tagOf ++ [I32Const keyTag, I32Eq, If NoResult [Return] []] ++ local 2 tagOf ++ [I32Eqz,
-      If NoResult
-        (staged (local 2 (fieldOf 0)) [I32Const strBuf] ++ [S 3]
-          ++ hostNode 0 ++ [I32Const strBuf, L 3, I32Const strBuf, L 3, I32Add]
-          ++ staged (local 2 (fieldOf 1)) [I32Const strBuf, L 3, I32Add]
-          ++ [Call setAttrHost])
-        (hostNode 0 ++ [I32Const strBuf] ++ staged (local 2 (fieldOf 0)) [I32Const strBuf] ++ [L 2, ExternConvertAny, Call listen])]),
+      def memToStr [str, I32] [
+        L 1,
+        ArrayNewDefault tStr,
+        S 2,
+        I32Const 0,
+        S 3,
+        whileLoop [L 3, L 1, I32LtS] [
+          L 2,
+          L 3,
+          L 0,
+          L 3,
+          I32Add,
+          I32Load8U 0,
+          ArraySet tStr,
+          L 3,
+          I32Const 1,
+          I32Add,
+          S 3
+        ],
+        L 2
+      ],
 
-    def removeAttr [] (
-      let args = hostNode 0 ++ [I32Const strBuf] ++ staged (local 1 (fieldOf 0)) [I32Const strBuf] in
-      [L 1, Call force, S 1] ++ local 1 tagOf ++ [I32Const keyTag, I32Eq, If NoResult [Return] []]
-        ++ local 1 tagOf ++ [I32Eqz, If NoResult (args ++ [Call removeAttrHost]) (args ++ [Call unlisten])]),
+      def
+        setAttr
+        [a, I32]
+        ([L 1, Call force, S 2]
+          ++ local 2 tagOf
+          ++ [I32Const keyTag, I32Eq, If NoResult [Return] []]
+          ++ local 2 tagOf
+          ++ [
+            I32Eqz,
+            If
+              NoResult
+              (staged (local 2 (fieldOf 0)) [I32Const strBuf]
+                ++ [S 3]
+                ++ hostNode 0
+                ++ [I32Const strBuf, L 3, I32Const strBuf, L 3, I32Add]
+                ++ staged (local 2 (fieldOf 1)) [I32Const strBuf, L 3, I32Add]
+                ++ [Call setAttrHost])
+              (hostNode 0
+                ++ [I32Const strBuf]
+                ++ staged (local 2 (fieldOf 0)) [I32Const strBuf]
+                ++ [L 2, ExternConvertAny, Call listen])
+          ]),
 
-    def keyOf [a, a] ([L 0, Call force, S 0] ++ local 0 tagOf ++ [I32Const 0, I32Ne, If NoResult [RefNull Any, Return] []]
-      ++ local 0 (fieldOf 1) ++ [S 1]
-      ++ [eachItem 1 (headOf 1 ++ [Call force, S 2] ++ local 2 tagOf ++ [I32Const keyTag, I32Eq, If NoResult (local 2 (fieldOf 0) ++ [Call force, Return]) []])]
-      ++ [RefNull Any]),
+      def
+        removeAttr
+        []
+        (let args = hostNode 0 ++ [I32Const strBuf] ++ staged (local 1 (fieldOf 0)) [I32Const strBuf] in
+        [L 1, Call force, S 1]
+          ++ local 1 tagOf
+          ++ [I32Const keyTag, I32Eq, If NoResult [Return] []]
+          ++ local 1 tagOf
+          ++ [I32Eqz, If NoResult (args ++ [Call removeAttrHost]) (args ++ [Call unlisten])]),
 
-    def sameKey [] [
-      L 0, RefIsNull, L 1, RefIsNull, I32Or,
-      If NoResult [L 0, RefIsNull, L 1, RefIsNull, I32And, Return] [],
-      L 0, Call strOf, L 1, Call strOf, Call strEq
-    ],
+      def
+        keyOf
+        [a, a]
+        ([L 0, Call force, S 0]
+          ++ local 0 tagOf
+          ++ [I32Const 0, I32Ne, If NoResult [RefNull Any, Return] []]
+          ++ local 0 (fieldOf 1)
+          ++ [S 1]
+          ++ [
+            eachItem
+              1
+              (headOf 1
+                ++ [Call force, S 2]
+                ++ local 2 tagOf
+                ++ [I32Const keyTag, I32Eq, If NoResult (local 2 (fieldOf 0) ++ [Call force, Return]) []])
+          ]
+          ++ [RefNull Any]),
 
-    def findAttr [a, a] ([L 1, Call force, S 1, L 0, S 2,
-      whileLoop ([L 2, Call force, Tee 2] ++ tagOf ++ [I32Const 1, I32Eq]) (
-        [L 2] ++ head ++ [Call force, S 3]
-          ++ local 3 tagOf ++ [I32Eqz] ++ local 1 tagOf ++ [I32Eqz, I32Eq]
-          ++ sameText (local 3 (fieldOf 0)) (local 1 (fieldOf 0)) ++ [I32And,
-          If NoResult [L 3, Return] []]
-          ++ [L 2] ++ tail ++ [S 2]),
-      RefNull Any]),
+      def sameKey [] [
+        L 0,
+        RefIsNull,
+        L 1,
+        RefIsNull,
+        I32Or,
+        If NoResult [L 0, RefIsNull, L 1, RefIsNull, I32And, Return] [],
+        L 0,
+        Call strOf,
+        L 1,
+        Call strOf,
+        Call strEq
+      ],
 
-    def vCreate [a, a, a, I32, env, I32, env] (
-      [L 0, Call force, S 1] ++ local 1 tagOf ++ [I32Const 1, I32Eq,
-        If NoResult ([I32Const strBuf] ++ staged (local 1 (fieldOf 0)) [I32Const strBuf]
-          ++ [Call text, AnyConvertExtern, S 2, L 1, L 2, RefNull (Idx tEnv), ArrayNewFixed tEnv 3, Return]) [],
-        I32Const strBuf]
-      ++ staged (local 1 (fieldOf 0)) [I32Const strBuf]
-      ++ [Call create, AnyConvertExtern, S 2]
-      ++ local 1 (fieldOf 1) ++ [S 3]
-      ++ [eachItem 3 ([L 2] ++ headOf 3 ++ [Call setAttr])]
-      ++ [I32Const 0, S 4] ++ local 1 (fieldOf 2) ++ [S 3]
-      ++ [eachItem 3 [L 4, I32Const 1, I32Add, S 4]]
-      ++ [L 4, ArrayNewDefault tEnv, S 5, I32Const 0, S 6] ++ local 1 (fieldOf 2) ++ [S 3]
-      ++ [eachItem 3 (headOf 3 ++ [Call vCreate, S 7] ++ hostNode 2 ++ local 7 (slot 1) ++ [ExternConvertAny, Call appendHost,
-          L 5, L 6, L 7, ArraySet tEnv, L 6, I32Const 1, I32Add, S 6])]
-      ++ [L 1, L 2, L 5, ArrayNewFixed tEnv 3]),
+      def findAttr [a, a] [
+        L 1,
+        Call force,
+        S 1,
+        L 0,
+        S 2,
+        whileLoop
+          ([L 2, Call force, Tee 2] ++ tagOf ++ [I32Const 1, I32Eq])
+          ([L 2]
+            ++ head
+            ++ [Call force, S 3]
+            ++ local 3 tagOf
+            ++ [I32Eqz]
+            ++ local 1 tagOf
+            ++ [I32Eqz, I32Eq]
+            ++ sameText (local 3 (fieldOf 0)) (local 1 (fieldOf 0))
+            ++ [I32And, If NoResult [L 3, Return] []]
+            ++ [L 2]
+            ++ tail
+            ++ [S 2]),
+        RefNull Any
+      ],
 
-    def vPatch [a, a, a, a, a, I32, env, env, I32, env, str, a, I32, I32] (
-      [L 0] ++ slot 0 ++ [S 2, L 1, Call force, S 3, L 0] ++ slot 1 ++ [S 4]
-      ++ local 2 tagOf ++ local 3 tagOf ++ [I32Ne, If NoResult replaceView []]
-      ++ local 3 tagOf ++ [I32Const 1, I32Eq,
-        If NoResult (sameText (local 2 (fieldOf 0)) (local 3 (fieldOf 0)) ++ [I32Eqz,
-          If NoResult (hostNode 4 ++ [I32Const strBuf] ++ staged (local 3 (fieldOf 0)) [I32Const strBuf] ++ [Call setText]) [],
-          L 3, L 4, RefNull (Idx tEnv), ArrayNewFixed tEnv 3, Return]) []]
-      ++ sameText (local 2 (fieldOf 0)) (local 3 (fieldOf 0)) ++ [I32Eqz, If NoResult replaceView []]
-      ++ local 2 (fieldOf 1) ++ [S 5]
-      ++ [eachItem 5 (local 3 (fieldOf 1) ++ headOf 5 ++ [Call findAttr, RefIsNull, If NoResult ([L 4] ++ headOf 5 ++ [Call removeAttr]) []])]
-      ++ local 3 (fieldOf 1) ++ [S 5]
-      ++ [eachItem 5 (local 2 (fieldOf 1) ++ headOf 5 ++ [Call findAttr, S 6, L 6, RefIsNull] ++ headOf 5 ++ [Call force] ++ tagOf ++ [I32Const 0, I32Ne, I32Or,
-          If (Result I32) [I32Const 1] (sameText (local 6 (fieldOf 1)) (headOf 5 ++ [Call force] ++ fieldOf 1) ++ [I32Eqz]),
-          If NoResult ([L 4] ++ headOf 5 ++ [Call setAttr]) []])]
-      ++ patchChildren
-      ++ [L 3, L 4, L 8, ArrayNewFixed tEnv 3]),
+      def
+        vCreate
+        [a, a, a, I32, env, I32, env]
+        ([L 0, Call force, S 1]
+          ++ local 1 tagOf
+          ++ [
+            I32Const 1,
+            I32Eq,
+            If
+              NoResult
+              ([I32Const strBuf]
+                ++ staged (local 1 (fieldOf 0)) [I32Const strBuf]
+                ++ [Call text, AnyConvertExtern, S 2, L 1, L 2, RefNull (Idx tEnv), ArrayNewFixed tEnv 3, Return])
+              [],
+            I32Const strBuf
+          ]
+          ++ staged (local 1 (fieldOf 0)) [I32Const strBuf]
+          ++ [Call create, AnyConvertExtern, S 2]
+          ++ local 1 (fieldOf 1)
+          ++ [S 3]
+          ++ [eachItem 3 ([L 2] ++ headOf 3 ++ [Call setAttr])]
+          ++ [I32Const 0, S 4]
+          ++ local 1 (fieldOf 2)
+          ++ [S 3]
+          ++ [eachItem 3 [L 4, I32Const 1, I32Add, S 4]]
+          ++ [L 4, ArrayNewDefault tEnv, S 5, I32Const 0, S 6]
+          ++ local 1 (fieldOf 2)
+          ++ [S 3]
+          ++ [
+            eachItem
+              3
+              (headOf 3
+                ++ [Call vCreate, S 7]
+                ++ hostNode 2
+                ++ local 7 (slot 1)
+                ++ [ExternConvertAny, Call appendHost, L 5, L 6, L 7, ArraySet tEnv, L 6, I32Const 1, I32Add, S 6])
+          ]
+          ++ [L 1, L 2, L 5, ArrayNewFixed tEnv 3]),
 
-    def render [env] ([L 0] ++ slot 1 ++ [RefIsNull,
-      If NoResult
-        ([L 1, Call vCreate, S 2, L 0] ++ slot 0 ++ [ExternConvertAny] ++ local 2 (slot 1) ++ [ExternConvertAny, Call mount])
-        ([L 0] ++ slot 1 ++ [RefCast (Idx tEnv), L 1, Call vPatch, S 2]),
-      L 0, I32Const 1, L 2, ArraySet tEnv]),
+      def
+        vPatch
+        [a, a, a, a, a, I32, env, env, I32, env, str, a, I32, I32]
+        ([L 0]
+          ++ slot 0
+          ++ [S 2, L 1, Call force, S 3, L 0]
+          ++ slot 1
+          ++ [S 4]
+          ++ local 2 tagOf
+          ++ local 3 tagOf
+          ++ [I32Ne, If NoResult replaceView []]
+          ++ local 3 tagOf
+          ++ [
+            I32Const 1,
+            I32Eq,
+            If
+              NoResult
+              (sameText (local 2 (fieldOf 0)) (local 3 (fieldOf 0))
+                ++ [
+                  I32Eqz,
+                  If
+                    NoResult
+                    (hostNode 4
+                      ++ [I32Const strBuf]
+                      ++ staged (local 3 (fieldOf 0)) [I32Const strBuf]
+                      ++ [Call setText])
+                    [],
+                  L 3,
+                  L 4,
+                  RefNull (Idx tEnv),
+                  ArrayNewFixed tEnv 3,
+                  Return
+                ])
+              []
+          ]
+          ++ sameText (local 2 (fieldOf 0)) (local 3 (fieldOf 0))
+          ++ [I32Eqz, If NoResult replaceView []]
+          ++ local 2 (fieldOf 1)
+          ++ [S 5]
+          ++ [
+            eachItem
+              5
+              (local 3 (fieldOf 1)
+                ++ headOf 5
+                ++ [Call findAttr, RefIsNull, If NoResult ([L 4] ++ headOf 5 ++ [Call removeAttr]) []])
+          ]
+          ++ local 3 (fieldOf 1)
+          ++ [S 5]
+          ++ [
+            eachItem
+              5
+              (local 2 (fieldOf 1)
+                ++ headOf 5
+                ++ [Call findAttr, S 6, L 6, RefIsNull]
+                ++ headOf 5
+                ++ [Call force]
+                ++ tagOf
+                ++ [
+                  I32Const 0,
+                  I32Ne,
+                  I32Or,
+                  If
+                    (Result I32)
+                    [I32Const 1]
+                    (sameText (local 6 (fieldOf 1)) (headOf 5 ++ [Call force] ++ fieldOf 1) ++ [I32Eqz]),
+                  If NoResult ([L 4] ++ headOf 5 ++ [Call setAttr]) []
+                ])
+          ]
+          ++ patchChildren
+          ++ [L 3, L 4, L 8, ArrayNewFixed tEnv 3]),
 
-    def eventT [env, I32, env] (
-      [L 0] ++ slot 0 ++ [RefCast (Idx tEnv), S 1, L 0] ++ slot 1 ++ smallInt ++ [S 2,
-        L 2] ++ local 1 (slot 4) ++ smallInt ++ [I32GeU, If NoResult [Call pending, Unreachable] []]
-      ++ local 1 (slot 3) ++ [RefCast (Idx tEnv), S 3,
-        L 3, L 2, ArrayGet tEnv,
-        L 3, L 2, RefNull Any, ArraySet tEnv,
-        RefFunc eventT, L 1, L 2, I32Const 1, I32Add, RefI31, ArrayNewFixed tEnv 2, Call mkThunk,
-        Call cons]),
+      def
+        render
+        [env]
+        ([L 0]
+          ++ slot 1
+          ++ [
+            RefIsNull,
+            If
+              NoResult
+              ([L 1, Call vCreate, S 2, L 0]
+                ++ slot 0
+                ++ [ExternConvertAny]
+                ++ local 2 (slot 1)
+                ++ [ExternConvertAny, Call mount])
+              ([L 0] ++ slot 1 ++ [RefCast (Idx tEnv), L 1, Call vPatch, S 2]),
+            L 0,
+            I32Const 1,
+            L 2,
+            ArraySet tEnv
+          ]),
 
-    def step [env, a] ([GlobalGet evalDepth, GlobalSet stepBase, L 0, AnyConvertExtern, RefCast (Idx tEnv), S 1,
-      whileLoop (local 1 (slot 2) ++ isCons) (local 1 (slot 2) ++ [Call force, S 2, L 1, I32Const 2, L 2] ++ tail ++ [ArraySet tEnv,
-        L 1, RefAsNonNull, L 2] ++ head ++ [Call render])]),
+      def
+        eventT
+        [env, I32, env]
+        ([L 0]
+          ++ slot 0
+          ++ [RefCast (Idx tEnv), S 1, L 0]
+          ++ slot 1
+          ++ smallInt
+          ++ [S 2, L 2]
+          ++ local 1 (slot 4)
+          ++ smallInt
+          ++ [I32GeU, If NoResult [Call pending, Unreachable] []]
+          ++ local 1 (slot 3)
+          ++ [
+            RefCast (Idx tEnv),
+            S 3,
+            L 3,
+            L 2,
+            ArrayGet tEnv,
+            L 3,
+            L 2,
+            RefNull Any,
+            ArraySet tEnv,
+            RefFunc eventT,
+            L 1,
+            L 2,
+            I32Const 1,
+            I32Add,
+            RefI31,
+            ArrayNewFixed tEnv 2,
+            Call mkThunk,
+            Call cons
+          ]),
 
-    def dispatch [env, a, a, I32, env, env] (
-      [L 0, AnyConvertExtern, RefCast (Idx tEnv), S 3, L 1, AnyConvertExtern, S 4]
-      ++ local 4 tagOf ++ [I32Const 1, I32Eq,
-        If (Result a) (local 4 (fieldOf 1)) (local 4 (fieldOf 1) ++ local 4 tagOf ++ [I32Const 3, I32Eq,
-          If (Result a) [I32Const valueBuf, I32Load8U 0, I32Const 116, I32Eq, RefI31] [I32Const valueBuf, L 2, Call memToStr],
-          Call apply]),
-        S 5, L 3, L 5, Call push]),
+      def step [env, a] [
+        GlobalGet evalDepth,
+        GlobalSet stepBase,
+        L 0,
+        AnyConvertExtern,
+        RefCast (Idx tEnv),
+        S 1,
+        whileLoop
+          (local 1 (slot 2) ++ isCons)
+          (local 1 (slot 2)
+            ++ [Call force, S 2, L 1, I32Const 2, L 2]
+            ++ tail
+            ++ [ArraySet tEnv, L 1, RefAsNonNull, L 2]
+            ++ head
+            ++ [Call render])
+      ],
 
-    def push [env, I32, env, env] (
-      [L 0, RefCast (Idx tEnv), S 2]
-      ++ local 2 (slot 4) ++ smallInt ++ [S 3] ++ local 2 (slot 3) ++ [RefCast (Idx tEnv), S 4,
-        L 3, L 4, ArrayLen, I32Eq,
-        If NoResult [
-          L 4, ArrayLen, I32Const 2, I32Mul, ArrayNewDefault tEnv, S 5,
-          L 5, I32Const 0, L 4, I32Const 0, L 3, ArrayCopy tEnv tEnv,
-          L 5, S 4, L 2, I32Const 3, L 4, ArraySet tEnv
-        ] [],
-        L 4, L 3, L 1, ArraySet tEnv,
-        L 2, I32Const 4, L 3, I32Const 1, I32Add, RefI31, ArraySet tEnv]
-      ++ local 2 (slot 5) ++ [RefIsNull, If NoResult [Return] []]
-      ++ local 2 (slot 5) ++ [L 1, Call apply,
-        RefFunc WasmRuntime.builtinStep, RefFunc sendImpl, I32Const 3, L 2, ArrayNewFixed tEnv 1, StructNew WasmLib.tPartial, Call WasmRuntime.env1, StructNew WasmLib.tClosure,
-        Call apply, Call WasmRuntime.freshWorld, Call apply, Call WasmRuntime.startCall, Drop]),
+      def
+        dispatch
+        [env, a, a, I32, env, env]
+        ([L 0, AnyConvertExtern, RefCast (Idx tEnv), S 3, L 1, AnyConvertExtern, S 4]
+          ++ local 4 tagOf
+          ++ [
+            I32Const 1,
+            I32Eq,
+            If
+              (Result a)
+              (local 4 (fieldOf 1))
+              (local 4 (fieldOf 1)
+                ++ local 4 tagOf
+                ++ [
+                  I32Const 3,
+                  I32Eq,
+                  If (Result a) [I32Const valueBuf, I32Load8U 0, I32Const 116, I32Eq, RefI31] [
+                    I32Const valueBuf,
+                    L 2,
+                    Call memToStr
+                  ],
+                  Call apply
+                ]),
+            S 5,
+            L 3,
+            L 5,
+            Call push
+          ]),
 
-    def unwind [] [GlobalGet stepBase, Call evalReset]
-  ] ++ builtins;
+      def
+        push
+        [env, I32, env, env]
+        ([L 0, RefCast (Idx tEnv), S 2]
+          ++ local 2 (slot 4)
+          ++ smallInt
+          ++ [S 3]
+          ++ local 2 (slot 3)
+          ++ [
+            RefCast (Idx tEnv),
+            S 4,
+            L 3,
+            L 4,
+            ArrayLen,
+            I32Eq,
+            If
+              NoResult
+              [
+                L 4,
+                ArrayLen,
+                I32Const 2,
+                I32Mul,
+                ArrayNewDefault tEnv,
+                S 5,
+                L 5,
+                I32Const 0,
+                L 4,
+                I32Const 0,
+                L 3,
+                ArrayCopy tEnv tEnv,
+                L 5,
+                S 4,
+                L 2,
+                I32Const 3,
+                L 4,
+                ArraySet tEnv
+              ]
+              [],
+            L 4,
+            L 3,
+            L 1,
+            ArraySet tEnv,
+            L 2,
+            I32Const 4,
+            L 3,
+            I32Const 1,
+            I32Add,
+            RefI31,
+            ArraySet tEnv
+          ]
+          ++ local 2 (slot 5)
+          ++ [RefIsNull, If NoResult [Return] []]
+          ++ local 2 (slot 5)
+          ++ [
+            L 1,
+            Call apply,
+            RefFunc WasmRuntime.builtinStep,
+            RefFunc sendImpl,
+            I32Const 3,
+            L 2,
+            ArrayNewFixed tEnv 1,
+            StructNew WasmLib.tPartial,
+            Call WasmRuntime.env1,
+            StructNew WasmLib.tClosure,
+            Call apply,
+            Call WasmRuntime.freshWorld,
+            Call apply,
+            Call WasmRuntime.startCall,
+            Drop
+          ]),
+
+      def unwind [] [GlobalGet stepBase, Call evalReset]
+    ]
+      ++ builtins;
 
   private replaceView =
-    [L 1, Call vCreate, S 11] ++ hostNode 4 ++ local 11 (slot 1) ++ [ExternConvertAny, Call replaceHost, L 11, RefAsNonNull, Return];
+    [L 1, Call vCreate, S 11]
+      ++ hostNode 4
+      ++ local 11 (slot 1)
+      ++ [ExternConvertAny, Call replaceHost, L 11, RefAsNonNull, Return];
 
   private patchChildren =
-    [L 0] ++ slot 2 ++ [RefCast (Idx tEnv), S 9, I32Const 0, S 7] ++ local 3 (fieldOf 2) ++ [S 5]
+    [L 0]
+      ++ slot 2
+      ++ [RefCast (Idx tEnv), S 9, I32Const 0, S 7]
+      ++ local 3 (fieldOf 2)
+      ++ [S 5]
       ++ [eachItem 5 [L 7, I32Const 1, I32Add, S 7]]
-      ++ [L 7, ArrayNewDefault tEnv, S 8, L 9, ArrayLen, ArrayNewDefault tStr, S 12, I32Const 0, S 10] ++ local 3 (fieldOf 2) ++ [S 5]
-      ++ [eachItem 5 (headOf 5 ++ [Call keyOf, S 13, I32Const 0, S 15, L 13, RefIsNull,
-          If NoResult samePlace otherPlace,
-          L 15,
-          If NoResult ([L 12, L 15, I32Const 1, I32Sub, I32Const 1, ArraySet tStr, L 15, I32Const 1, I32Sub, S 14] ++ oldChild 14 ++ headOf 5 ++ [Call vPatch, S 11])
-            (headOf 5 ++ [Call vCreate, S 11]),
-          L 8, L 10, L 11, ArraySet tEnv,
-          L 10, I32Const 1, I32Add, S 10])]
-      ++ [I32Const 0, S 14, whileLoop [L 14, L 9, ArrayLen, I32LtS] ([L 12, L 14, ArrayGetU tStr, I32Eqz,
+      ++ [L 7, ArrayNewDefault tEnv, S 8, L 9, ArrayLen, ArrayNewDefault tStr, S 12, I32Const 0, S 10]
+      ++ local 3 (fieldOf 2)
+      ++ [S 5]
+      ++ [
+        eachItem
+          5
+          (headOf 5
+            ++ [
+              Call keyOf,
+              S 13,
+              I32Const 0,
+              S 15,
+              L 13,
+              RefIsNull,
+              If NoResult samePlace otherPlace,
+              L 15,
+              If
+                NoResult
+                ([L 12, L 15, I32Const 1, I32Sub, I32Const 1, ArraySet tStr, L 15, I32Const 1, I32Sub, S 14]
+                  ++ oldChild 14
+                  ++ headOf 5
+                  ++ [Call vPatch, S 11])
+                (headOf 5 ++ [Call vCreate, S 11]),
+              L 8,
+              L 10,
+              L 11,
+              ArraySet tEnv,
+              L 10,
+              I32Const 1,
+              I32Add,
+              S 10
+            ])
+      ]
+      ++ [
+        I32Const 0,
+        S 14,
+        whileLoop [L 14, L 9, ArrayLen, I32LtS] [
+          L 12,
+          L 14,
+          ArrayGetU tStr,
+          I32Eqz,
           If NoResult (oldChild 14 ++ slot 1 ++ [ExternConvertAny, Call removeHost]) [],
-          L 14, I32Const 1, I32Add, S 14])]
-      ++ [L 7, S 14, RefNull Any, S 13, whileLoop [L 14, I32Const 0, I32GtS] ([L 14, I32Const 1, I32Sub, S 14]
-          ++ hostNode 4 ++ [L 8, L 14, ArrayGet tEnv, RefCast (Idx tEnv)] ++ slot 1 ++ [ExternConvertAny, L 13, ExternConvertAny, Call place,
-          L 8, L 14, ArrayGet tEnv, RefCast (Idx tEnv)] ++ slot 1 ++ [S 13])];
+          L 14,
+          I32Const 1,
+          I32Add,
+          S 14
+        ]
+      ]
+      ++ [
+        L 7,
+        S 14,
+        RefNull Any,
+        S 13,
+        whileLoop
+          [L 14, I32Const 0, I32GtS]
+          ([L 14, I32Const 1, I32Sub, S 14]
+            ++ hostNode 4
+            ++ [L 8, L 14, ArrayGet tEnv, RefCast (Idx tEnv)]
+            ++ slot 1
+            ++ [ExternConvertAny, L 13, ExternConvertAny, Call place, L 8, L 14, ArrayGet tEnv, RefCast (Idx tEnv)]
+            ++ slot 1
+            ++ [S 13])
+      ];
 
-  private samePlace =
-    [L 10, L 9, ArrayLen, I32LtS,
-      If NoResult ([L 12, L 10, ArrayGetU tStr, I32Eqz] ++ oldChild 10 ++ slot 0 ++ [Call keyOf, RefIsNull, I32And,
-        If NoResult [L 10, I32Const 1, I32Add, S 15] []]) []];
+  private samePlace = [
+    L 10,
+    L 9,
+    ArrayLen,
+    I32LtS,
+    If
+      NoResult
+      ([L 12, L 10, ArrayGetU tStr, I32Eqz]
+        ++ oldChild 10
+        ++ slot 0
+        ++ [Call keyOf, RefIsNull, I32And, If NoResult [L 10, I32Const 1, I32Add, S 15] []])
+      []
+  ];
 
-  private otherPlace =
-    [I32Const 0, S 14,
-      whileLoop [L 14, L 9, ArrayLen, I32LtS, L 15, I32Eqz, I32And] ([L 12, L 14, ArrayGetU tStr, I32Eqz,
-        If NoResult ([L 13] ++ oldChild 14 ++ slot 0 ++ [Call keyOf, Call sameKey, If NoResult [L 14, I32Const 1, I32Add, S 15] []]) [],
-        L 14, I32Const 1, I32Add, S 14])];
+  private otherPlace = [
+    I32Const 0,
+    S 14,
+    whileLoop [L 14, L 9, ArrayLen, I32LtS, L 15, I32Eqz, I32And] [
+      L 12,
+      L 14,
+      ArrayGetU tStr,
+      I32Eqz,
+      If
+        NoResult
+        ([L 13] ++ oldChild 14 ++ slot 0 ++ [Call keyOf, Call sameKey, If NoResult [L 14, I32Const 1, I32Add, S 15] []])
+        [],
+      L 14,
+      I32Const 1,
+      I32Add,
+      S 14
+    ]
+  ];
 
   private startApp name::String effects::List<Instr> =
-    [I32Const strBuf] ++ staged (arg 0) [I32Const strBuf]
-      ++ [Call query, AnyConvertExtern, S 1, L 1, RefIsNull,
-        If NoResult (strI "{name}: nothing on the page matches " ++ arg 0 ++ [Call strOf, Call concat2, Call panic, Unreachable]) [],
-        L 1, RefNull Any, RefNull Any, I32Const 8, ArrayNewDefault tEnv, I32Const 0, RefI31] ++ effects ++ [ArrayNewFixed tEnv 6, S 2]
-      ++ arg 1 ++ [RefFunc eventT, L 2, I32Const 0, RefI31, ArrayNewFixed tEnv 2, Call mkThunk, Call apply, Call force]
-      ++ fieldOf 0 ++ [S 3, L 2, I32Const 2, L 3, ArraySet tEnv, L 2, ExternConvertAny, Call start]
+    [I32Const strBuf]
+      ++ staged (arg 0) [I32Const strBuf]
+      ++ [
+        Call query,
+        AnyConvertExtern,
+        S 1,
+        L 1,
+        RefIsNull,
+        If
+          NoResult
+          (strI "{name}: nothing on the page matches " ++ arg 0 ++ [Call strOf, Call concat2, Call panic, Unreachable])
+          [],
+        L 1,
+        RefNull Any,
+        RefNull Any,
+        I32Const 8,
+        ArrayNewDefault tEnv,
+        I32Const 0,
+        RefI31
+      ]
+      ++ effects
+      ++ [ArrayNewFixed tEnv 6, S 2]
+      ++ arg 1
+      ++ [RefFunc eventT, L 2, I32Const 0, RefI31, ArrayNewFixed tEnv 2, Call mkThunk, Call apply, Call force]
+      ++ fieldOf 0
+      ++ [S 3, L 2, I32Const 2, L 3, ArraySet tEnv, L 2, ExternConvertAny, Call start]
       ++ none;
 
   private mk tag::Int name::String fields::List<List<Instr>> =
-    [I32Const tag] ++ nameI name ++ Util.concatMap (f -> f) fields ++ [ArrayNewFixed tEnv (List.length fields), Call mkData];
+    [I32Const tag]
+      ++ nameI name
+      ++ Util.concatMap (f -> f) fields
+      ++ [ArrayNewFixed tEnv (List.length fields), Call mkData];
 
   private builtin name::String locals::List<ValType> body::List<Instr> = def (impl name) locals body;
 
-  private builtins = [
-    builtin "Html.text" [] (mk 1 "Text" [arg 0]),
-    builtin "Html.node" [] (mk 0 "Element" [arg 0, arg 1, arg 2]),
-    builtin "Html.attr" [] (mk 0 "Attr" [arg 0, arg 1]),
-    builtin "Html.id" [] (mk 0 "Attr" [strI "id", arg 0]),
-    builtin "Html.class" [] (mk 0 "Attr" [strI "class", arg 0]),
-    builtin "Html.onClick" [] (mk 1 "On" [strI "click", arg 0]),
-    builtin "Html.onInput" [] (mk 2 "OnValue" [strI "input", arg 0]),
-    builtin "Html.onChange" [] (mk 2 "OnValue" [strI "change", arg 0]),
-    builtin "Html.onSubmit" [] (mk 1 "On" [strI "submit", arg 0]),
-    builtin "Html.onKeyDown" [] (mk 2 "OnValue" [strI "keydown", arg 0]),
-    builtin "Html.onFocus" [] (mk 1 "On" [strI "focus", arg 0]),
-    builtin "Html.onBlur" [] (mk 1 "On" [strI "blur", arg 0]),
-    builtin "Html.onCheck" [] (mk 3 "OnChecked" [strI "check", arg 0]),
-    builtin "Html.key" [] (mk keyTag "Key" [arg 0]),
-    builtin "Dom.render" [] (mk 0 "App" [arg 0]),
-    builtin "Dom.app" [] (doCall 2 "domApp"),
-    def (WasmRuntime.action "domApp") [a, env, a] (startApp "Dom.app" [RefNull Any]),
-    builtin "Dom.appWith" [] (doCall 3 "domAppWith"),
-    def (WasmRuntime.action "domAppWith") [a, env, a] (startApp "Dom.appWith" (arg 2)),
-    def sendImpl [] (doCall 2 "domSend"),
-    def (WasmRuntime.action "domSend") [] (arg 0 ++ arg 1 ++ [Call push] ++ arg 0 ++ [ExternConvertAny, Call start] ++ none),
-    builtin "Dom.query" [] (withCall 2 1 "domQuery"),
-    def (WasmRuntime.action "domQuery") [a] (
-      [I32Const strBuf] ++ staged (arg 0) [I32Const strBuf]
-      ++ [Call query, AnyConvertExtern, S 1, L 1, RefIsNull, If (Result a) [Call nothing] [L 1, Call just]]),
-    builtin "Node.setAttribute" [] (doCall 3 "nodeSetAttribute"),
-    def (WasmRuntime.action "nodeSetAttribute") [I32] (
-      staged (arg 1) [I32Const strBuf] ++ [S 1]
-      ++ arg 0 ++ [Call force, ExternConvertAny, I32Const strBuf, L 1, I32Const strBuf, L 1, I32Add]
-      ++ staged (arg 2) [I32Const strBuf, L 1, I32Add]
-      ++ [Call setAttrHost]
-      ++ none)
-  ] ++ List.map (e -> builtin ("Html." ++ e) [] (mk 0 "Element" [strI e, arg 0, arg 1])) htmlElements;
+  private builtins =
+    [
+      builtin "Html.text" [] (mk 1 "Text" [arg 0]),
+      builtin "Html.node" [] (mk 0 "Element" [arg 0, arg 1, arg 2]),
+      builtin "Html.attr" [] (mk 0 "Attr" [arg 0, arg 1]),
+      builtin "Html.id" [] (mk 0 "Attr" [strI "id", arg 0]),
+      builtin "Html.class" [] (mk 0 "Attr" [strI "class", arg 0]),
+      builtin "Html.onClick" [] (mk 1 "On" [strI "click", arg 0]),
+      builtin "Html.onInput" [] (mk 2 "OnValue" [strI "input", arg 0]),
+      builtin "Html.onChange" [] (mk 2 "OnValue" [strI "change", arg 0]),
+      builtin "Html.onSubmit" [] (mk 1 "On" [strI "submit", arg 0]),
+      builtin "Html.onKeyDown" [] (mk 2 "OnValue" [strI "keydown", arg 0]),
+      builtin "Html.onFocus" [] (mk 1 "On" [strI "focus", arg 0]),
+      builtin "Html.onBlur" [] (mk 1 "On" [strI "blur", arg 0]),
+      builtin "Html.onCheck" [] (mk 3 "OnChecked" [strI "check", arg 0]),
+      builtin "Html.key" [] (mk keyTag "Key" [arg 0]),
+      builtin "Dom.render" [] (mk 0 "App" [arg 0]),
+      builtin "Dom.app" [] (doCall 2 "domApp"),
+      def (WasmRuntime.action "domApp") [a, env, a] (startApp "Dom.app" [RefNull Any]),
+      builtin "Dom.appWith" [] (doCall 3 "domAppWith"),
+      def (WasmRuntime.action "domAppWith") [a, env, a] (startApp "Dom.appWith" (arg 2)),
+      def sendImpl [] (doCall 2 "domSend"),
+      def
+        (WasmRuntime.action "domSend")
+        []
+        (arg 0 ++ arg 1 ++ [Call push] ++ arg 0 ++ [ExternConvertAny, Call start] ++ none),
+      builtin "Dom.query" [] (withCall 2 1 "domQuery"),
+      def
+        (WasmRuntime.action "domQuery")
+        [a]
+        ([I32Const strBuf]
+          ++ staged (arg 0) [I32Const strBuf]
+          ++ [Call query, AnyConvertExtern, S 1, L 1, RefIsNull, If (Result a) [Call nothing] [L 1, Call just]]),
+      builtin "Node.setAttribute" [] (doCall 3 "nodeSetAttribute"),
+      def
+        (WasmRuntime.action "nodeSetAttribute")
+        [I32]
+        (staged (arg 1) [I32Const strBuf]
+          ++ [S 1]
+          ++ arg 0
+          ++ [Call force, ExternConvertAny, I32Const strBuf, L 1, I32Const strBuf, L 1, I32Add]
+          ++ staged (arg 2) [I32Const strBuf, L 1, I32Add]
+          ++ [Call setAttrHost]
+          ++ none)
+    ]
+      ++ List.map (e -> builtin ("Html." ++ e) [] (mk 0 "Element" [strI e, arg 0, arg 1])) htmlElements;
 
   pageRunner wasmFile::String specs::List<String> =
-    "const specs = [{String.join "," specs}];\nlet exports;\nlet ex;\nconst PENDING = \{ pending: true };\nclass Exit extends Error \{ constructor(code) \{ super(`exit $\{code}`); this.code = code; } }\n\nconst bytes = (p, n) => new Uint8Array(exports.memory.buffer, p, n);\nconst str = (p, n) => decoder.decode(bytes(p, n));\n\nconst lines = \{ 1: '', 2: '' };\nfunction fdWrite(fd, iovs, count, written) \{\n  const view = new DataView(exports.memory.buffer);\n  let total = 0;\n  for (let i = 0; i < count; i++) \{\n    const p = view.getUint32(iovs + 8 * i, true), n = view.getUint32(iovs + 8 * i + 4, true);\n    lines[fd] = (lines[fd] ?? '') + str(p, n);\n    total += n;\n  }\n  let nl;\n  while ((nl = lines[fd].indexOf('\\n')) >= 0) \{\n    (fd === 2 ? console.error : console.log)(lines[fd].slice(0, nl));\n    lines[fd] = lines[fd].slice(nl + 1);\n  }\n  view.setUint32(written, total, true);\n  return 0;\n}\nconst nanos = () => BigInt(Math.round(performance.now() * 1e6));\nconst wasi = \{\n  fd_write: fdWrite,\n  fd_read: (fd, iovs, count, read) => \{ new DataView(exports.memory.buffer).setUint32(read, 0, true); return 0; },\n  path_open: () => 44,\n  fd_close: () => 0,\n  path_create_directory: () => 76,\n  fd_prestat_get: () => 8,\n  fd_prestat_dir_name: () => 8,\n  poll_oneoff: () => \{ throw new Error('A page cannot wait for input.'); },\n  clock_time_get: (id, precision, out) => \{ new DataView(exports.memory.buffer).setBigUint64(out, id === 0 ? BigInt(Date.now()) * 1000000n : nanos(), true); return 0; },\n  proc_exit: (code) => \{ throw new Exit(code); },\n  args_sizes_get: (count, size) => \{\n    const view = new DataView(exports.memory.buffer);\n    view.setUint32(count, 0, true);\n    view.setUint32(size, 0, true);\n    return 0;\n  },\n  args_get: () => 0,\n  fd_readdir: () => 52,\n};\n\nconst domEvent = (ev) => ev === 'check' ? 'change' : ev;\nconst payload = (ev, e) =>\n  ev === 'input' || ev === 'change' ? String(e.target.value ?? '')\n  : ev === 'check' ? String(Boolean(e.target.checked))\n  : ev === 'keydown' ? String(e.key ?? '')\n  : '';\nlet current = null;\nconst dom = \{\n  query: (p, n) => document.querySelector(str(p, n)),\n  create: (p, n) => document.createElement(str(p, n)),\n  text: (p, n) => document.createTextNode(str(p, n)),\n  setAttr: (node, p, n, q, m) => \{\n    const name = str(p, n), v = str(q, m);\n    if (name === 'value' || name === 'checked') node[name] = name === 'checked' ? v !== 'false' : v;\n    node.setAttribute(name, v);\n  },\n  removeAttr: (node, p, n) => node.removeAttribute(str(p, n)),\n  setText: (node, p, n) => \{ node.data = str(p, n); },\n  append: (parent, child) => parent.appendChild(child),\n  replace: (old, node) => old.replaceWith(node),\n  remove: (node) => node.remove(),\n  place: (parent, node, before) => \{ if (node.parentNode !== parent || node.nextSibling !== before) parent.insertBefore(node, before); },\n  listen: (node, p, n, handler) => \{\n    const ev = str(p, n);\n    node.__forg ??= \{};\n    if (!node.__forg[ev]) node.addEventListener(domEvent(ev), (e) => fire(node, ev, e));\n    node.__forg[ev] = \{ app: current, handler };\n  },\n  unlisten: (node, p, n) => \{ if (node.__forg) node.__forg[str(p, n)] = null; },\n  mount: (root, node) => root.replaceChildren(node),\n  start: (app) => queueMicrotask(() => step(app)),\n  pending: () => \{ throw PENDING; },\n};\n\nfunction report(e) \{\n  if (!(e instanceof Exit)) console.error(e);\n}\nconst stop = (e) => \{ report(e); finished(); };\nconst tick = () => ex.forg_tick();\n" ++ WasmHost.hostCode ++ "\n\nfunction step(app) \{\n  current = app;\n  try \{ exports.step(app); }\n  catch (e) \{ if (e !== PENDING) report(e); }\n  finally \{ exports.unwind(); current = null; }\n}\n\nconst queue = [];\nlet busy = false;\nfunction fire(node, ev, e) \{\n  const h = node.__forg && node.__forg[ev];\n  if (!h) return;\n  if (ev === 'submit') e.preventDefault?.();\n  queue.push([h, payload(ev, e)]);\n  if (busy) return;\n  busy = true;\n  try \{\n    while (queue.length) \{\n      const [\{ app, handler }, text] = queue.shift();\n      const \{ written } = encoder.encodeInto(text, bytes(131072, 65536));\n      try \{ exports.dispatch(app, handler, written); } catch (err) \{ report(err); continue; }\n      step(app);\n      kick();\n    }\n  } finally \{ busy = false; }\n}\n\nconst url = new URL('./{wasmFile}', import.meta.url);\nconst code = url.protocol === 'file:'\n  ? await (await import('node:fs/promises')).readFile(url)\n  : await (await fetch(url)).arrayBuffer();\nconst \{ instance } = await WebAssembly.instantiate(code, \{ wasi_snapshot_preview1: wasi, dom, forg: \{ call, panic: hostPanic } });\nexports = ex = instance.exports;\nawait new Promise((done) => \{\n  finished = done;\n  try \{ ex._start(); } catch (e) \{ stop(e); return; }\n  kick();\n});\n";
+    "const specs = [{String.join "," specs}];\nlet exports;\nlet ex;\nconst PENDING = \{ pending: true };\nclass Exit extends Error \{ constructor(code) \{ super(`exit $\{code}`); this.code = code; } }\n\nconst bytes = (p, n) => new Uint8Array(exports.memory.buffer, p, n);\nconst str = (p, n) => decoder.decode(bytes(p, n));\n\nconst lines = \{ 1: '', 2: '' };\nfunction fdWrite(fd, iovs, count, written) \{\n  const view = new DataView(exports.memory.buffer);\n  let total = 0;\n  for (let i = 0; i < count; i++) \{\n    const p = view.getUint32(iovs + 8 * i, true), n = view.getUint32(iovs + 8 * i + 4, true);\n    lines[fd] = (lines[fd] ?? '') + str(p, n);\n    total += n;\n  }\n  let nl;\n  while ((nl = lines[fd].indexOf('\\n')) >= 0) \{\n    (fd === 2 ? console.error : console.log)(lines[fd].slice(0, nl));\n    lines[fd] = lines[fd].slice(nl + 1);\n  }\n  view.setUint32(written, total, true);\n  return 0;\n}\nconst nanos = () => BigInt(Math.round(performance.now() * 1e6));\nconst wasi = \{\n  fd_write: fdWrite,\n  fd_read: (fd, iovs, count, read) => \{ new DataView(exports.memory.buffer).setUint32(read, 0, true); return 0; },\n  path_open: () => 44,\n  fd_close: () => 0,\n  path_create_directory: () => 76,\n  fd_prestat_get: () => 8,\n  fd_prestat_dir_name: () => 8,\n  poll_oneoff: () => \{ throw new Error('A page cannot wait for input.'); },\n  clock_time_get: (id, precision, out) => \{ new DataView(exports.memory.buffer).setBigUint64(out, id === 0 ? BigInt(Date.now()) * 1000000n : nanos(), true); return 0; },\n  proc_exit: (code) => \{ throw new Exit(code); },\n  args_sizes_get: (count, size) => \{\n    const view = new DataView(exports.memory.buffer);\n    view.setUint32(count, 0, true);\n    view.setUint32(size, 0, true);\n    return 0;\n  },\n  args_get: () => 0,\n  fd_readdir: () => 52,\n};\n\nconst domEvent = (ev) => ev === 'check' ? 'change' : ev;\nconst payload = (ev, e) =>\n  ev === 'input' || ev === 'change' ? String(e.target.value ?? '')\n  : ev === 'check' ? String(Boolean(e.target.checked))\n  : ev === 'keydown' ? String(e.key ?? '')\n  : '';\nlet current = null;\nconst dom = \{\n  query: (p, n) => document.querySelector(str(p, n)),\n  create: (p, n) => document.createElement(str(p, n)),\n  text: (p, n) => document.createTextNode(str(p, n)),\n  setAttr: (node, p, n, q, m) => \{\n    const name = str(p, n), v = str(q, m);\n    if (name === 'value' || name === 'checked') node[name] = name === 'checked' ? v !== 'false' : v;\n    node.setAttribute(name, v);\n  },\n  removeAttr: (node, p, n) => node.removeAttribute(str(p, n)),\n  setText: (node, p, n) => \{ node.data = str(p, n); },\n  append: (parent, child) => parent.appendChild(child),\n  replace: (old, node) => old.replaceWith(node),\n  remove: (node) => node.remove(),\n  place: (parent, node, before) => \{ if (node.parentNode !== parent || node.nextSibling !== before) parent.insertBefore(node, before); },\n  listen: (node, p, n, handler) => \{\n    const ev = str(p, n);\n    node.__forg ??= \{};\n    if (!node.__forg[ev]) node.addEventListener(domEvent(ev), (e) => fire(node, ev, e));\n    node.__forg[ev] = \{ app: current, handler };\n  },\n  unlisten: (node, p, n) => \{ if (node.__forg) node.__forg[str(p, n)] = null; },\n  mount: (root, node) => root.replaceChildren(node),\n  start: (app) => queueMicrotask(() => step(app)),\n  pending: () => \{ throw PENDING; },\n};\n\nfunction report(e) \{\n  if (!(e instanceof Exit)) console.error(e);\n}\nconst stop = (e) => \{ report(e); finished(); };\nconst tick = () => ex.forg_tick();\n"
+      ++ WasmHost.hostCode
+      ++ "\n\nfunction step(app) \{\n  current = app;\n  try \{ exports.step(app); }\n  catch (e) \{ if (e !== PENDING) report(e); }\n  finally \{ exports.unwind(); current = null; }\n}\n\nconst queue = [];\nlet busy = false;\nfunction fire(node, ev, e) \{\n  const h = node.__forg && node.__forg[ev];\n  if (!h) return;\n  if (ev === 'submit') e.preventDefault?.();\n  queue.push([h, payload(ev, e)]);\n  if (busy) return;\n  busy = true;\n  try \{\n    while (queue.length) \{\n      const [\{ app, handler }, text] = queue.shift();\n      const \{ written } = encoder.encodeInto(text, bytes(131072, 65536));\n      try \{ exports.dispatch(app, handler, written); } catch (err) \{ report(err); continue; }\n      step(app);\n      kick();\n    }\n  } finally \{ busy = false; }\n}\n\nconst url = new URL('./{wasmFile}', import.meta.url);\nconst code = url.protocol === 'file:'\n  ? await (await import('node:fs/promises')).readFile(url)\n  : await (await fetch(url)).arrayBuffer();\nconst \{ instance } = await WebAssembly.instantiate(code, \{ wasi_snapshot_preview1: wasi, dom, forg: \{ call, panic: hostPanic } });\nexports = ex = instance.exports;\nawait new Promise((done) => \{\n  finished = done;\n  try \{ ex._start(); } catch (e) \{ stop(e); return; }\n  kick();\n});\n";
 
   indexPage name::String script::String =
-    "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{name}</title>\n</head>\n<body>\n<div id=\"root\"></div>\n<script type=\"module\" src=\"./{script}\"></script>\n</body>\n</html>\n";
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{name}</title>\n</head>\n<body>\n<div id=\"root\"></div>\n<script type=\"module\" src=\"./{script}\"></script>\n</body>\n</html>\n"
 ]

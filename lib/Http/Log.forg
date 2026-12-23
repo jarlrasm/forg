@@ -7,5 +7,6 @@ Log = module where [
   line req::Http.Request resp::Http.Response = "{Http.describe req.method req.path} {resp.status}";
 
   test "a request is logged with its status" =
-    simulate [] (requests (Http.pureHandler (r::Http.Request -> Http.notFound)) (Http.get "/a/b") (r -> w -> w)) == [Print "GET /a/b 404"]
+    simulate [] (requests (Http.pureHandler (r::Http.Request -> Http.notFound)) (Http.get "/a/b") (r -> w -> w))
+      == [Print "GET /a/b 404"]
 ]

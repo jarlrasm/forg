@@ -12,13 +12,17 @@ Secure = module where [
       |> addIfMissing "Cross-Origin-Opener-Policy" "same-origin";
 
   private addIfMissing name::String value::String resp::Http.Response =
-    if List.length (List.filter (h::Http.Header -> String.toLower h.name == String.toLower name) resp.headers) > 0 then resp
+    if List.length (List.filter (h::Http.Header -> String.toLower h.name == String.toLower name) resp.headers) > 0 then
+      resp
     else Http.withHeader name value resp;
 
   test "security headers are added" =
-    List.length (Http.simulate [] (headers (Http.pureHandler (r::Http.Request -> Http.text 200 "ok"))) (Http.get "/")).headers == 5;
+    List.length
+      (Http.simulate [] (headers (Http.pureHandler (r::Http.Request -> Http.text 200 "ok"))) (Http.get "/")).headers
+      == 5;
 
   test "a header the handler set is kept" =
     let resp = protect (Http.text 200 "" |> Http.withHeader "X-Frame-Options" "SAMEORIGIN") in
-    List.map (h::Http.Header -> h.value) (List.filter (h::Http.Header -> h.name == "X-Frame-Options") resp.headers) == ["SAMEORIGIN"]
+    List.map (h::Http.Header -> h.value) (List.filter (h::Http.Header -> h.name == "X-Frame-Options") resp.headers)
+      == ["SAMEORIGIN"]
 ]

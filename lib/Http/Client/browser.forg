@@ -17,19 +17,49 @@ Client = module where [
     ClientBodyReflect.set :: ClientBodyReflect -> FetchInit -> String -> Bytes -> Bool
   ];
 
-  start cfg::ClientConfig k world::World = k ({ exchange = request -> answer -> exchangeWith cfg request answer } :: HttpClient) world;
+  start cfg::ClientConfig k world::World =
+    k ({ exchange = request -> answer -> exchangeWith cfg request answer } :: HttpClient) world;
 
   private exchangeWith cfg::ClientConfig request::ClientRequest answer world::World =
-    ClientObjects.fromEntries ClientGlobal.get_Object [["method", request.verb], ["redirect", "follow"]] (failing answer (init ->
-      ClientReflect.set ClientGlobal.get_Reflect init "headers" (List.map (h::Http.Header -> [h.name, h.value]) request.sentHeaders) (failing answer (_ ->
-        withBody request init (failing answer (_ ->
-          ClientGlobal.fetch request.url init (failing answer (response ->
-            FetchHeaders.entries (FetchResponse.get_headers response) (failing answer (entries ->
-              ClientArrays.from ClientGlobal.get_Array entries (failing answer (pairs ->
-                let headers = List.map headerOf pairs in
-                if tooLong cfg headers then answer (Err (TooLarge cfg.maxBytes))
-                else FetchResponse.arrayBuffer response (failing answer (data ->
-                  answer (limited cfg.maxBytes ({ status = FetchResponse.get_status response, headers = headers, body = Http.Bytes data } :: Http.Response)))))))))))))))) world;
+    ClientObjects.fromEntries
+      ClientGlobal.get_Object
+      [["method", request.verb], ["redirect", "follow"]]
+      (failing answer (init ->
+        ClientReflect.set
+          ClientGlobal.get_Reflect
+          init
+          "headers"
+          (List.map (h::Http.Header -> [h.name, h.value]) request.sentHeaders)
+          (failing answer (_ ->
+            withBody
+              request
+              init
+              (failing answer (_ ->
+                ClientGlobal.fetch
+                  request.url
+                  init
+                  (failing answer (response ->
+                    FetchHeaders.entries
+                      (FetchResponse.get_headers response)
+                      (failing answer (entries ->
+                        ClientArrays.from
+                          ClientGlobal.get_Array
+                          entries
+                          (failing answer (pairs ->
+                            let headers = List.map headerOf pairs in
+                            if tooLong cfg headers then answer (Err (TooLarge cfg.maxBytes))
+                            else FetchResponse.arrayBuffer
+                              response
+                              (failing answer (data ->
+                                answer
+                                  (limited
+                                    cfg.maxBytes
+                                    ({
+                                      status = FetchResponse.get_status response,
+                                      headers = headers,
+                                      body = Http.Bytes data
+                                    } :: Http.Response))))))))))))))))
+      world;
 
   private withBody request::ClientRequest init k world::World =
     match request.payload [
@@ -46,8 +76,9 @@ Client = module where [
     ];
 
   private tooLong cfg::ClientConfig headers::List<Http.Header> =
-    cfg.maxBytes > 0 && (match List.filter (h::Http.Header -> String.toLower h.name == "content-length") headers [
-      [h, ..._] -> match String.toInt h.value [ Just n -> n > cfg.maxBytes; Nothing -> False ];
-      [] -> False
-    ])
+    cfg.maxBytes > 0
+      && (match List.filter (h::Http.Header -> String.toLower h.name == "content-length") headers [
+        [h, ..._] -> match String.toInt h.value [ Just n -> n > cfg.maxBytes; Nothing -> False ];
+        [] -> False
+      ])
 ]

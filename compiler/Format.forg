@@ -23,7 +23,10 @@ Format = module where [
     ({ comments = List.reverse done.found, blanks = blankLines text, lastCodeLine = done.lastCode } :: Scanned);
 
   private blankLines text::String =
-    Set.fromList (Util.concatMap (p::Util.Pair<Int, String> -> if String.trim p.second == "" then [p.first + 1] else []) (Util.indexed (Util.lines text)));
+    Set.fromList
+      (Util.concatMap
+        (p::Util.Pair<Int, String> -> if String.trim p.second == "" then [p.first + 1] else [])
+        (Util.indexed (Util.lines text)));
 
   private isSpace c::Int = c == 32 || c == 9 || c == 10 || c == 13;
 
@@ -35,11 +38,12 @@ Format = module where [
   private scanFrom codes::List<Int> s::Scanner =
     match codes [
       [] -> s;
-      [c, ...rest] -> match s.modes [
-        [Quoted, ...outer] -> inString c rest s outer;
-        [Code depth, ...outer] -> inCode c rest s depth outer;
-        [] -> s
-      ]
+      [c, ...rest] ->
+        match s.modes [
+          [Quoted, ...outer] -> inString c rest s outer;
+          [Code depth, ...outer] -> inCode c rest s depth outer;
+          [] -> s
+        ]
     ];
 
   private inString c::Int rest::List<Int> s::Scanner outer::List<Mode> =
@@ -55,7 +59,12 @@ Format = module where [
   private inCode c::Int rest::List<Int> s::Scanner depth::Int outer::List<Mode> =
     if c == 35 then
       let body = untilLineEnd (List.cons c rest) [] in
-      let comment = ({ commentLine = s.atLine, commentColumn = s.atColumn, commentText = Util.trimEnd (String.fromCodePoints body.first) } :: Comment) in
+      let comment =
+        ({
+          commentLine = s.atLine,
+          commentColumn = s.atColumn,
+          commentText = Util.trimEnd (String.fromCodePoints body.first)
+        } :: Comment) in
       scanFrom body.second { s | found = List.cons comment s.found }
     else if c == 34 then scanFrom rest (step c { s | modes = List.cons Quoted (List.cons (Code depth) outer) })
     else if c == 123 then scanFrom rest (step c { s | modes = List.cons (Code (depth + 1)) outer })
@@ -77,7 +86,10 @@ Format = module where [
   private gapBefore line::Int st::Walk =
     if st.opening == False && hasBlank st.blanks (st.lastLine + 1) line then [Layout.Hard] else [];
 
-  private split until::Int cs::List<Comment> = Util.pair (List.filter (c::Comment -> c.commentLine < until) cs) (List.filter (c::Comment -> c.commentLine >= until) cs);
+  private split until::Int cs::List<Comment> =
+    Util.pair
+      (List.filter (c::Comment -> c.commentLine < until) cs)
+      (List.filter (c::Comment -> c.commentLine >= until) cs);
 
   private walk doc::Doc st::Walk =
     match doc [
@@ -94,9 +106,7 @@ Format = module where [
       _ -> Util.pair doc st
     ];
 
-  private inside wrap d::Doc st::Walk =
-    let r = walk d st in
-    Util.pair (wrap r.first) r.second;
+  private inside wrap d::Doc st::Walk = let r = walk d st in Util.pair (wrap r.first) r.second;
 
   private walkAll parts::List<Doc> st::Walk done::List<Doc> =
     match parts [
@@ -120,18 +130,24 @@ Format = module where [
     let within = split to r.second.pending in
     let onLast = split (to + 1) within.second in
     let trailing = List.map (c::Comment -> Layout.Trailing c.commentText) onLast.first in
-    let after = { r.second | pending = onLast.second, stuck = r.second.stuck ++ within.first, lastLine = to, opening = False } in
+    let after = {
+      r.second | pending = onLast.second,
+      stuck = r.second.stuck ++ within.first,
+      lastLine = to,
+      opening = False
+    } in
     Util.pair (Layout.Join (led.first ++ gap ++ [r.first] ++ trailing)) after;
 
   private head line::Int st::Walk =
     let before = split line st.pending in
     let onLine = split (line + 1) before.second in
     let trailing = List.map (c::Comment -> Layout.Trailing c.commentText) onLine.first in
-    Util.pair (Layout.Join trailing) { st | pending = onLine.second, stuck = st.stuck ++ before.first, lastLine = line };
+    Util.pair
+      (Layout.Join trailing)
+      { st | pending = onLine.second, stuck = st.stuck ++ before.first, lastLine = line };
 
   private tail until::Int st::Walk =
-    let before = split until st.pending in
-    closing before.first { st | pending = before.second } [];
+    let before = split until st.pending in closing before.first { st | pending = before.second } [];
 
   private closing cs::List<Comment> st::Walk done::List<Doc> =
     match cs [
@@ -157,52 +173,71 @@ Format = module where [
     ];
 
   private parsedWith words::Map<String, List<String>> file::String text::String =
-    if Map.isEmpty words then (match Parse.parseModule file text [ Err d -> Err [d]; Ok m -> Ok m ])
+    if Map.isEmpty words then match Parse.parseModule file text [ Err d -> Err [d]; Ok m -> Ok m ]
     else Parse.parseModuleWithAll words file text;
 
   withWords words::Map<String, List<String>> m::Ast.Module =
     if Map.isEmpty words then m
-    else
-      let visit = e::Ast.Expr _ -> Walk.Walked (match e [
-        Ast.EForm word parts sp -> match Map.get word.text words [
-          Just tokens -> let form = Shape.readForm tokens in match form.kind [
-            Shape.Operator _ _ -> match parts [ [Ast.FExpr l, Ast.FExpr r] -> Ast.EBinOp word l r sp; _ -> e ];
-            _ -> Ast.EForm word (arrange form.shapes parts) sp
-          ];
-          Nothing -> e
-        ];
-        _ -> e
-      ]) True in
-      let decl = d -> match d [
-        Ast.DForm word parts sp -> match Map.get word.text words [
-          Just tokens -> Ast.DForm word (arrange (Shape.readForm tokens).shapes parts) sp;
-          Nothing -> d
-        ];
-        _ -> d
-      ] in
-      match Walk.decls (Walk.everywhere visit) m.decls True [ Walk.Walked ds _ -> { m | decls = List.map decl ds } ];
+    else let visit =
+      e::Ast.Expr _ ->
+        Walk.Walked
+          (match e [
+            Ast.EForm word parts sp ->
+              match Map.get word.text words [
+                Just tokens ->
+                  let form = Shape.readForm tokens in
+                  match form.kind [
+                    Shape.Operator _ _ -> match parts [ [Ast.FExpr l, Ast.FExpr r] -> Ast.EBinOp word l r sp; _ -> e ];
+                    _ -> Ast.EForm word (arrange form.shapes parts) sp
+                  ];
+                Nothing -> e
+              ];
+            _ -> e
+          ])
+          True in
+    let decl =
+      d ->
+        match d [
+          Ast.DForm word parts sp ->
+            match Map.get word.text words [
+              Just tokens -> Ast.DForm word (arrange (Shape.readForm tokens).shapes parts) sp;
+              Nothing -> d
+            ];
+          _ -> d
+        ] in
+    match Walk.decls (Walk.everywhere visit) m.decls True [ Walk.Walked ds _ -> { m | decls = List.map decl ds } ];
 
   arrange shapes::List<Shape.Shape> parts::List<Ast.FormPart> =
     match shapes [
       [] -> parts;
       [Shape.Word w, ...rest] -> List.cons (Ast.FWord w) (arrange rest parts);
-      [Shape.Block options, ...rest] -> match parts [
-        [Ast.FItems items, ...more] -> List.cons (Ast.FItems (List.map (i::Ast.FormItem -> { i | itemParts = arrange (optionShapes options i.itemOption) i.itemParts }) items)) (arrange rest more);
-        _ -> parts
-      ];
-      [Shape.Commas inner, ...rest] -> match parts [
-        [Ast.FItems items, ...more] -> separatedByCommas (List.map (i::Ast.FormItem -> arrange inner i.itemParts) items) ++ arrange rest more;
-        _ -> parts
-      ];
-      [Shape.Optional inner, ...rest] -> match parts [
-        [Ast.FItems [], ...more] -> arrange rest more;
-        [Ast.FItems [i, ..._], ...more] -> arrange inner i.itemParts ++ arrange rest more;
-        _ -> parts
-      ];
-      [_, ...rest] -> match parts [
-        [p, ...more] -> List.cons p (arrange rest more);
-        [] -> []
-      ]
+      [Shape.Block options, ...rest] ->
+        match parts [
+          [Ast.FItems items, ...more] ->
+            List.cons
+              (Ast.FItems
+                (List.map (i::Ast.FormItem ->
+                  { i | itemParts = arrange (optionShapes options i.itemOption) i.itemParts }) items))
+              (arrange rest more);
+          _ -> parts
+        ];
+      [Shape.Commas inner, ...rest] ->
+        match parts [
+          [Ast.FItems items, ...more] ->
+            separatedByCommas (List.map (i::Ast.FormItem -> arrange inner i.itemParts) items) ++ arrange rest more;
+          _ -> parts
+        ];
+      [Shape.Optional inner, ...rest] ->
+        match parts [
+          [Ast.FItems [], ...more] -> arrange rest more;
+          [Ast.FItems [i, ..._], ...more] -> arrange inner i.itemParts ++ arrange rest more;
+          _ -> parts
+        ];
+      [_, ...rest] ->
+        match parts [
+          [p, ...more] -> List.cons p (arrange rest more);
+          [] -> []
+        ]
     ];
 
   private optionShapes options::List<Shape.Option> n::String =
@@ -220,13 +255,22 @@ Format = module where [
 
   asWritten text::String m::Ast.Module =
     let lines = Util.lines text in
-    let original = sp::Diagnostics.Span -> String.slice (sp.start.col - 1) (sp.end.col - 1) (Util.withDefault "" (List.head (Util.drop (sp.start.line - 1) lines))) in
-    let kept = e::Ast.Expr _ -> Walk.Walked (match e [
-      Ast.EInt _ sp -> asName original sp e;
-      Ast.EFloat _ sp -> asName original sp e;
-      Ast.EString parts sp -> if Util.all isLiteral parts then asName original sp e else e;
-      _ -> e
-    ]) True in
+    let original =
+      sp::Diagnostics.Span ->
+        String.slice
+          (sp.start.col - 1)
+          (sp.end.col - 1)
+          (Util.withDefault "" (List.head (Util.drop (sp.start.line - 1) lines))) in
+    let kept =
+      e::Ast.Expr _ ->
+        Walk.Walked
+          (match e [
+            Ast.EInt _ sp -> asName original sp e;
+            Ast.EFloat _ sp -> asName original sp e;
+            Ast.EString parts sp -> if Util.all isLiteral parts then asName original sp e else e;
+            _ -> e
+          ])
+          True in
     match Walk.decls (Walk.everywhere kept) m.decls True [ Walk.Walked ds _ -> { m | decls = ds } ];
 
   private isLiteral p::Ast.Part = match p [ Ast.Lit _ -> True; _ -> False ];
@@ -238,13 +282,18 @@ Format = module where [
     let nameLine = m.moduleName.span.start.line in
     let header = List.filter (c::Comment -> c.commentLine < nameLine) found.comments in
     let footer = List.filter (c::Comment -> c.commentLine > found.lastCodeLine) found.comments in
-    let body = List.filter (c::Comment -> c.commentLine >= nameLine && c.commentLine <= found.lastCodeLine) found.comments in
+    let body =
+      List.filter (c::Comment -> c.commentLine >= nameLine && c.commentLine <= found.lastCodeLine) found.comments in
     let start = ({ pending = body, lastLine = nameLine, opening = True, blanks = found.blanks, stuck = [] } :: Walk) in
     let r = walk (Source.moduleDoc m) start in
     match r.second.stuck [
       [] ->
         let printed = Layout.render Source.lineWidth (n -> n) r.first in
-        Ok (commentBlock found.blanks header nameLine ++ trimLines printed ++ "\n" ++ commentBlock found.blanks footer 0);
+        Ok
+          (commentBlock found.blanks header nameLine
+            ++ trimLines printed
+            ++ "\n"
+            ++ commentBlock found.blanks footer 0);
       stuck -> Err (List.map (cannotPlace file) stuck)
     ];
 
@@ -261,24 +310,38 @@ Format = module where [
 
   private cannotPlace file::String c::Comment =
     let at = Diagnostics.pos c.commentLine c.commentColumn in
-    Diagnostics.error "COMMENT I CANNOT KEEP" (Diagnostics.point file at)
+    Diagnostics.error
+      "COMMENT I CANNOT KEEP"
+      (Diagnostics.point file at)
       "This comment is inside an expression, so I cannot keep it in place when I format the file:"
-      [Diagnostics.Text "I keep comments between declarations, match arms, list items, record fields and constructors, and at the end of their lines."]
+      [
+        Diagnostics.Text
+          "I keep comments between declarations, match arms, list items, record fields and constructors, and at the end of their lines."
+      ]
       (Just "Move the comment to its own line before the declaration or arm it is about.");
 
   private verified words::Map<String, List<String>> file::String m::Ast.Module found::Scanned result::String =
     match parsedWith words file result [
-      Err ds -> Err [broken file "the formatted file does not parse: {Util.withDefault "" (List.head (List.map (d::Diagnostic -> d.intro) ds))}"];
+      Err ds ->
+        Err [
+          broken
+            file
+            "the formatted file does not parse: {Util.withDefault "" (List.head (List.map (d::Diagnostic -> d.intro) ds))}"
+        ];
       Ok again ->
-        if withoutSpans (Sexp.moduleText file again) != withoutSpans (Sexp.moduleText file m) then Err [broken file "the formatted file means something else"]
-        else if commentTexts (scan result) != commentTexts found then Err [broken file "the formatted file has other comments"]
+        if withoutSpans (Sexp.moduleText file again) != withoutSpans (Sexp.moduleText file m) then
+          Err [broken file "the formatted file means something else"]
+        else if commentTexts (scan result) != commentTexts found then
+          Err [broken file "the formatted file has other comments"]
         else Ok result
     ];
 
   private commentTexts s::Scanned = List.map (c::Comment -> c.commentText) s.comments;
 
   private broken file::String reason::String =
-    Diagnostics.error "FORMATTER BUG" (Diagnostics.point file (Diagnostics.pos 1 1))
+    Diagnostics.error
+      "FORMATTER BUG"
+      (Diagnostics.point file (Diagnostics.pos 1 1))
       "I could not format this file safely, so I left it as it is:"
       [Diagnostics.Text "I found that {reason}."]
       (Just "This is a bug in `forgc fmt`. Please report it with the file.");
@@ -291,16 +354,19 @@ Format = module where [
     formatted "A = module where [\n  # about x\n  x = 1\n]\n" == "A = module where [\n  # about x\n  x = 1\n]\n";
 
   test "a comment at the end of a line stays there" =
-    formatted "A = module where [\n  x = 1;   # one\n  y = 2\n]\n" == "A = module where [\n  x = 1;  # one\n  y = 2\n]\n";
+    formatted "A = module where [\n  x = 1;   # one\n  y = 2\n]\n"
+      == "A = module where [\n  x = 1;  # one\n  y = 2\n]\n";
 
   test "header and footer comments are kept" =
-    formatted "# head\n\nA = module where [\n  x = 1\n]\n# foot\n" == "# head\n\nA = module where [\n  x = 1\n]\n# foot\n";
+    formatted "# head\n\nA = module where [\n  x = 1\n]\n# foot\n"
+      == "# head\n\nA = module where [\n  x = 1\n]\n# foot\n";
 
   test "a comment inside an expression is an error" =
     formatted "A = module where [\n  x = f\n    # no\n    1\n]\n" == "error";
 
   test "blank lines between declarations are kept, and only one" =
-    formatted "A = module where [\n  x = 1;\n\n\n  y = 2;\n  z = 3\n]\n" == "A = module where [\n  x = 1;\n\n  y = 2;\n  z = 3\n]\n";
+    formatted "A = module where [\n  x = 1;\n\n\n  y = 2;\n  z = 3\n]\n"
+      == "A = module where [\n  x = 1;\n\n  y = 2;\n  z = 3\n]\n";
 
   test "a comment in a string is not a comment" =
     formatted "A = module where [\n  x = \"#\{\"#\"}\"\n]\n" == "A = module where [\n  x = \"#\{\"#\"}\"\n]\n"

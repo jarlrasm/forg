@@ -11,27 +11,44 @@ Client = module where [
   ];
 
   start cfg::ClientConfig k world::World =
-    HttpExchange.Create cfg.followRedirects (r -> match r [
-      Ok net -> k ({ exchange = request -> answer -> exchangeWith cfg net request answer } :: HttpClient);
-      Err e -> Console.printError "Client.start: {e}"
-    ]) world;
+    HttpExchange.Create cfg.followRedirects (r ->
+      match r [
+        Ok net -> k ({ exchange = request -> answer -> exchangeWith cfg net request answer } :: HttpClient);
+        Err e -> Console.printError "Client.start: {e}"
+      ]) world;
 
   private exchangeWith cfg::ClientConfig net request::ClientRequest answer world::World =
-    HttpExchange.SendAsync net request.verb request.url (List.map (h::Http.Header -> h.name) request.sentHeaders) (List.map (h::Http.Header -> h.value) request.sentHeaders) (bodyBytes request.payload) cfg.maxBytes (r ->
-      match r [
-        Ok response ->
-          if ClientResponse.TooLarge response then answer (Err (TooLarge cfg.maxBytes))
-          else if ClientResponse.Error response != "" then answer (Err (ConnectError (ClientResponse.Error response)))
-          else answer (Ok ({ status = ClientResponse.Status response, headers = pairsOf (ClientResponse.HeaderNames response) (ClientResponse.HeaderValues response), body = Http.Bytes (ClientResponse.Body response) } :: Http.Response));
-        Err e -> answer (Err (ConnectError e))
-      ]) world;
+    HttpExchange.SendAsync
+      net
+      request.verb
+      request.url
+      (List.map (h::Http.Header -> h.name) request.sentHeaders)
+      (List.map (h::Http.Header -> h.value) request.sentHeaders)
+      (bodyBytes request.payload)
+      cfg.maxBytes
+      (r ->
+        match r [
+          Ok response ->
+            if ClientResponse.TooLarge response then answer (Err (TooLarge cfg.maxBytes))
+            else if ClientResponse.Error response != "" then answer (Err (ConnectError (ClientResponse.Error response)))
+            else answer
+              (Ok
+                ({
+                  status = ClientResponse.Status response,
+                  headers = pairsOf (ClientResponse.HeaderNames response) (ClientResponse.HeaderValues response),
+                  body = Http.Bytes (ClientResponse.Body response)
+                } :: Http.Response));
+          Err e -> answer (Err (ConnectError e))
+        ])
+      world;
 
   private pairsOf names::List<String> values::List<String> =
     match names [
-      [n, ...ns] -> match values [
-        [v, ...vs] -> List.cons (Http.entry n v) (pairsOf ns vs);
-        [] -> []
-      ];
+      [n, ...ns] ->
+        match values [
+          [v, ...vs] -> List.cons (Http.entry n v) (pairsOf ns vs);
+          [] -> []
+        ];
       [] -> []
     ]
 ]

@@ -10,15 +10,17 @@ WitImports = module where [
 
   pathOf file::String from::String =
     if String.startsWith "/" from then from
-    else
-      let slash = Util.lastIndexOf 47 file in
-      if slash < 0 then from else String.slice 0 (slash + 1) file ++ from;
+    else let slash = Util.lastIndexOf 47 file in if slash < 0 then from else String.slice 0 (slash + 1) file ++ from;
 
   wanted program::Ast.Module =
-    Util.distinct (Util.concatMap (d -> match d [
-      Ast.DImport i -> if i.kind == "wit" then [pathOf i.importSpan.file (Util.withDefault "" i.from)] else [];
-      _ -> []
-    ]) program.decls);
+    Util.distinct
+      (Util.concatMap
+        (d ->
+          match d [
+            Ast.DImport i -> if i.kind == "wit" then [pathOf i.importSpan.file (Util.withDefault "" i.from)] else [];
+            _ -> []
+          ])
+        program.decls);
 
   hasWit program::Ast.Module = wanted program != [];
 
@@ -27,10 +29,14 @@ WitImports = module where [
   private code text::String = "`" ++ text ++ "`";
 
   prepare files::Map<String, Read> program::Ast.Module =
-    let step = d::Ast.Decl acc::Prepared -> match d [
-      Ast.DImport i -> if i.kind == "wit" then importOne files i acc else { acc | preparedProgram = withDecl acc.preparedProgram d };
-      _ -> { acc | preparedProgram = withDecl acc.preparedProgram d }
-    ] in
+    let step =
+      d::Ast.Decl acc::Prepared ->
+        match d [
+          Ast.DImport i ->
+            if i.kind == "wit" then importOne files i acc
+            else { acc | preparedProgram = withDecl acc.preparedProgram d };
+          _ -> { acc | preparedProgram = withDecl acc.preparedProgram d }
+        ] in
     let start = ({ preparedProgram = { program | decls = [] }, imports = [], problems = [] } :: Prepared) in
     let done = List.foldl step start program.decls in
     { done | preparedProgram = { done.preparedProgram | decls = List.reverse done.preparedProgram.decls } };
@@ -39,46 +45,103 @@ WitImports = module where [
 
   private importOne files::Map<String, Read> i::Ast.DotnetImport acc::Prepared =
     let path = pathOf i.importSpan.file (Util.withDefault "" i.from) in
-    let bad = message::String -> { acc | problems = acc.problems ++ [Diagnostics.error "BAD WIT IMPORT" i.importSpan "I cannot import the WIT interface {code i.namespace}:"
-      [Diagnostics.Text message] (Just "The interface is written like \"package:namespace/interface\", and `from` gives the .wit file or folder, relative to this file.")] } in
+    let bad =
+      message::String ->
+        {
+          acc | problems = acc.problems
+            ++ [
+              Diagnostics.error
+                "BAD WIT IMPORT"
+                i.importSpan
+                "I cannot import the WIT interface {code i.namespace}:"
+                [Diagnostics.Text message]
+                (Just
+                  "The interface is written like \"package:namespace/interface\", and `from` gives the .wit file or folder, relative to this file.")
+            ]
+        } in
     match Map.get path files [
       Nothing -> bad "I cannot find the WIT file or folder \"{Util.withDefault "" i.from}\".";
       Just (ReadFailed message) -> bad message;
-      Just (ReadOk parsed) -> match Wit.interfaceIn parsed i.namespace [
-        Err message -> bad message;
-        Ok iface ->
-          let entries = List.foldl (e::Ast.Entry a::Util.Pair<Prepared, List<Ast.Entry>> -> entryOf iface i e a) (Util.pair acc []) i.entries in
-          let withImport = { entries.first | preparedProgram = withDecl entries.first.preparedProgram (Ast.DImport { i | entries = List.reverse entries.second }) } in
-          withImport
-      ]
+      Just (ReadOk parsed) ->
+        match Wit.interfaceIn parsed i.namespace [
+          Err message -> bad message;
+          Ok iface ->
+            let entries =
+              List.foldl
+                (e::Ast.Entry a::Util.Pair<Prepared, List<Ast.Entry>> -> entryOf iface i e a)
+                (Util.pair acc [])
+                i.entries in
+            let withImport = {
+              entries.first | preparedProgram = withDecl
+                entries.first.preparedProgram
+                (Ast.DImport { i | entries = List.reverse entries.second })
+            } in
+            withImport
+        ]
     ];
 
   private entryOf iface::WInterface i::Ast.DotnetImport e::Ast.Entry acc::Util.Pair<Prepared, List<Ast.Entry>> =
     let wanted = e.entryName.text in
     let names = List.map (f::WFunc -> Util.pair (Wit.forgName iface f) f) iface.funcs in
-    let matches = p::Util.Pair<String, WFunc> -> p.first == wanted || (Util.indexOf 46 wanted < 0 && p.first == Wit.pascal iface.interfaceName ++ "." ++ wanted) in
+    let matches =
+      p::Util.Pair<String, WFunc> ->
+        p.first == wanted || Util.indexOf 46 wanted < 0 && p.first == Wit.pascal iface.interfaceName ++ "." ++ wanted in
     let problem = d::Diagnostic -> Util.pair { acc.first | problems = acc.first.problems ++ [d] } acc.second in
     match List.filter matches names [
-      [] -> problem (Diagnostics.error "UNKNOWN WIT FUNCTION" e.entryName.span "The WIT interface {code iface.fullName} has no function {code wanted}:"
-        [Diagnostics.Text "It has these:", Diagnostics.Block (String.join "\n" (List.map (p::Util.Pair<String, WFunc> -> p.first) names))]
-        (Just "WIT names like `greet-all` are written `greetAll` in forg, and resource functions like `Counter.new` or `Counter.get`."));
+      [] ->
+        problem
+          (Diagnostics.error
+            "UNKNOWN WIT FUNCTION"
+            e.entryName.span
+            "The WIT interface {code iface.fullName} has no function {code wanted}:"
+            [
+              Diagnostics.Text "It has these:",
+              Diagnostics.Block (String.join "\n" (List.map (p::Util.Pair<String, WFunc> -> p.first) names))
+            ]
+            (Just
+              "WIT names like `greet-all` are written `greetAll` in forg, and resource functions like `Counter.new` or `Counter.get`."));
       [found, ..._] ->
         let f = found.second in
         let types = List.map (p::Util.Pair<String, WType> -> p.second) f.funcParams ++ Util.maybeToList f.funcResult in
         match Util.withDefault Nothing (List.head (List.filter Util.isJust (List.map Wit.unsupported types))) [
-          Just what -> problem (Diagnostics.error "WIT TYPE NOT SUPPORTED" e.entryName.span "I cannot import {code found.first} yet, because its type uses {what}:"
-            [Diagnostics.Text "Forg has no type for that yet. These WIT types work: bool, the integer and float types, string, list, option, result<t, e>, record, variant, enum and resource."] Nothing);
+          Just what ->
+            problem
+              (Diagnostics.error
+                "WIT TYPE NOT SUPPORTED"
+                e.entryName.span
+                "I cannot import {code found.first} yet, because its type uses {what}:"
+                [
+                  Diagnostics.Text
+                    "Forg has no type for that yet. These WIT types work: bool, the integer and float types, string, list, option, result<t, e>, record, variant, enum and resource."
+                ]
+                Nothing);
           Nothing ->
             if e.isPure && f.funcResult == Nothing then
-              problem (Diagnostics.error "PURE WITHOUT RESULT" e.entrySpan "{code found.first} does not return anything, so it cannot be `pure`:"
-                [Diagnostics.Text "A pure function is only useful for its result. Something that returns nothing is only useful for its effect."]
-                (Just "Remove `pure`, so that it becomes an effect that runs when the World does."))
-            else
-              let sp = i.importSpan in
-              let typesAdded = List.foldl (t::WType p::Prepared -> declareType sp t p) acc.first (Util.concatMap Wit.namedTypes types) in
-              let imported = ({ importedName = found.first, importedInterface = iface, importedFunc = f, isPureImport = e.isPure } :: Wit.Imported) in
-              Util.pair { typesAdded | imports = typesAdded.imports ++ [imported] }
-                (List.cons { e | entryName = Ast.name found.first e.entryName.span, entryType = Just (entryType sp e.isPure f) } acc.second)
+              problem
+                (Diagnostics.error
+                  "PURE WITHOUT RESULT"
+                  e.entrySpan
+                  "{code found.first} does not return anything, so it cannot be `pure`:"
+                  [
+                    Diagnostics.Text
+                      "A pure function is only useful for its result. Something that returns nothing is only useful for its effect."
+                  ]
+                  (Just "Remove `pure`, so that it becomes an effect that runs when the World does."))
+            else let sp = i.importSpan in
+            let typesAdded =
+              List.foldl (t::WType p::Prepared -> declareType sp t p) acc.first (Util.concatMap Wit.namedTypes types) in
+            let imported =
+              ({
+                importedName = found.first,
+                importedInterface = iface,
+                importedFunc = f,
+                isPureImport = e.isPure
+              } :: Wit.Imported) in
+            Util.pair
+              { typesAdded | imports = typesAdded.imports ++ [imported] }
+              (List.cons
+                { e | entryName = Ast.name found.first e.entryName.span, entryType = Just (entryType sp e.isPure f) }
+                acc.second)
         ]
     ];
 
@@ -88,15 +151,43 @@ WitImports = module where [
   private declareType sp::Span t::WType p::Prepared =
     let n = Wit.pascal (Wit.typeName t) in
     if declared p n then p
-    else
-      let body = match t [
-        Wit.WRecord _ fs -> Ast.Record (List.map (f::Util.Pair<String, WType> -> ({ recordFieldName = Ast.name (Wit.camel f.first) sp, recordFieldType = typeExpr sp f.second } :: Ast.RecordField)) fs);
-        Wit.WVariant _ cs -> Ast.Sum (List.map (c::Util.Pair<String, Maybe<WType>> ->
-          ({ ctorName = Ast.name (Wit.pascal c.first) sp, ctorFields = List.map (x -> ({ label = Nothing, ctorFieldType = typeExpr sp x } :: Ast.CtorField)) (Util.maybeToList c.second), isPrivateCtor = False } :: Ast.Ctor)) cs);
-        Wit.WEnum _ cs -> Ast.Sum (List.map (c -> ({ ctorName = Ast.name (Wit.pascal c) sp, ctorFields = [], isPrivateCtor = False } :: Ast.Ctor)) cs);
-        _ -> Ast.Sum [({ ctorName = Ast.name (n ++ "$") sp, ctorFields = [({ label = Nothing, ctorFieldType = named sp "Int" [] } :: Ast.CtorField)], isPrivateCtor = False } :: Ast.Ctor)]
+    else let body =
+      match t [
+        Wit.WRecord _ fs ->
+          Ast.Record
+            (List.map (f::Util.Pair<String, WType> ->
+              ({
+                recordFieldName = Ast.name (Wit.camel f.first) sp,
+                recordFieldType = typeExpr sp f.second
+              } :: Ast.RecordField)) fs);
+        Wit.WVariant _ cs ->
+          Ast.Sum
+            (List.map (c::Util.Pair<String, Maybe<WType>> ->
+              ({
+                ctorName = Ast.name (Wit.pascal c.first) sp,
+                ctorFields = List.map
+                  (x -> ({ label = Nothing, ctorFieldType = typeExpr sp x } :: Ast.CtorField))
+                  (Util.maybeToList c.second),
+                isPrivateCtor = False
+              } :: Ast.Ctor)) cs);
+        Wit.WEnum _ cs ->
+          Ast.Sum
+            (List.map (c ->
+              ({ ctorName = Ast.name (Wit.pascal c) sp, ctorFields = [], isPrivateCtor = False } :: Ast.Ctor)) cs);
+        _ ->
+          Ast.Sum [
+            ({
+              ctorName = Ast.name (n ++ "$") sp,
+              ctorFields = [({ label = Nothing, ctorFieldType = named sp "Int" [] } :: Ast.CtorField)],
+              isPrivateCtor = False
+            } :: Ast.Ctor)
+          ]
       ] in
-      { p | preparedProgram = withDecl p.preparedProgram (Ast.DType ({ typeName = Ast.name n sp, typeParams = [], typeBody = body, typeSpan = sp } :: Ast.TypeDecl)) };
+    {
+      p | preparedProgram = withDecl
+        p.preparedProgram
+        (Ast.DType ({ typeName = Ast.name n sp, typeParams = [], typeBody = body, typeSpan = sp } :: Ast.TypeDecl))
+    };
 
   private named sp::Span n::String args::List<Ast.TypeExpr> = Ast.TName (Ast.name n sp) args sp;
 
@@ -109,7 +200,11 @@ WitImports = module where [
       Wit.WString -> named sp "String" [];
       Wit.WList x -> named sp "List" [typeExpr sp x];
       Wit.WOption x -> named sp "Maybe" [typeExpr sp x];
-      Wit.WResult a b -> named sp "Result" [match a [ Just x -> typeExpr sp x; Nothing -> named sp "Bool" [] ], match b [ Just x -> typeExpr sp x; Nothing -> named sp "String" [] ]];
+      Wit.WResult a b ->
+        named sp "Result" [
+          match a [ Just x -> typeExpr sp x; Nothing -> named sp "Bool" [] ],
+          match b [ Just x -> typeExpr sp x; Nothing -> named sp "String" [] ]
+        ];
       Wit.WTuple _ -> named sp "Tuple" [];
       Wit.WRecord n _ -> named sp (Wit.pascal n) [];
       Wit.WVariant n _ -> named sp (Wit.pascal n) [];
@@ -123,35 +218,73 @@ WitImports = module where [
   private effect sp::Span = Ast.TFun (named sp "World" []) (named sp "World" []) sp;
 
   entryType sp::Span isPure::Bool f::WFunc =
-    let result = match f.funcResult [
-      Just r -> if isPure then typeExpr sp r else Ast.TFun (Ast.TFun (typeExpr sp r) (effect sp) sp) (effect sp) sp;
-      Nothing -> effect sp
-    ] in
-    List.foldl (p::Util.Pair<String, WType> acc -> Ast.TFun (typeExpr sp p.second) acc sp) result (List.reverse f.funcParams);
+    let result =
+      match f.funcResult [
+        Just r -> if isPure then typeExpr sp r else Ast.TFun (Ast.TFun (typeExpr sp r) (effect sp) sp) (effect sp) sp;
+        Nothing -> effect sp
+      ] in
+    List.foldl
+      (p::Util.Pair<String, WType> acc -> Ast.TFun (typeExpr sp p.second) acc sp)
+      result
+      (List.reverse f.funcParams);
 
   Exports = type exportName::String, exported::List<Wit.Exported>;
 
   exportsOf program::Ast.Module =
-    match Util.concatMap (d -> match d [ Ast.DExport signature sp -> [Util.pair signature sp]; _ -> [] ]) program.decls [
+    match Util.concatMap
+      (d -> match d [ Ast.DExport signature sp -> [Util.pair signature sp]; _ -> [] ])
+      program.decls [
       [] -> Ok ({ exportName = "", exported = [] } :: Exports);
-      [found, ..._] -> match found.first [
-        Nothing -> Err [Diagnostics.error "EXPORT WITHOUT SIGNATURE" found.second "An exported module needs a signature that says what it exports:" []
-          (Just "Write the signature after the module, like `{program.moduleName.text} = export module where [ ... ] :: {program.moduleName.text}Api`.")];
-        Just sigName -> match List.filter (s::Ast.SigDecl -> s.sigName.text == sigName.text) (sigsOf program) [
-          [] -> Err [Diagnostics.error "UNKNOWN SIGNATURE" sigName.span "I cannot find the signature {code sigName.text}:" [] Nothing];
-          [s, ..._] ->
-            let missing = List.filter (m::Ast.Member -> paramNamesDefined program m.memberName.text == False) s.members in
-            if missing != [] then Err [Diagnostics.error "MISSING MEMBERS" sigName.span "This module does not define everything {code sigName.text} says it exports:"
-              [Diagnostics.Text "These are missing:", Diagnostics.Block (String.join "\n" (List.map (m::Ast.Member -> m.memberName.text) missing))] Nothing]
-            else
-            let results = List.map (m::Ast.Member -> exportOf program sigName m) s.members in
-            match Util.concatMap (r -> match r [ Err ds -> ds; Ok _ -> [] ]) results [
-              [] -> Ok ({ exportName = "forg:" ++ Wit.kebab program.moduleName.text ++ "/" ++ Wit.kebab sigName.text,
-                          exported = Util.concatMap (r -> match r [ Ok x -> [x]; Err _ -> [] ]) results } :: Exports);
-              ds -> Err ds
+      [found, ..._] ->
+        match found.first [
+          Nothing ->
+            Err [
+              Diagnostics.error
+                "EXPORT WITHOUT SIGNATURE"
+                found.second
+                "An exported module needs a signature that says what it exports:"
+                []
+                (Just
+                  "Write the signature after the module, like `{program.moduleName.text} = export module where [ ... ] :: {program.moduleName.text}Api`.")
+            ];
+          Just sigName ->
+            match List.filter (s::Ast.SigDecl -> s.sigName.text == sigName.text) (sigsOf program) [
+              [] ->
+                Err [
+                  Diagnostics.error
+                    "UNKNOWN SIGNATURE"
+                    sigName.span
+                    "I cannot find the signature {code sigName.text}:"
+                    []
+                    Nothing
+                ];
+              [s, ..._] ->
+                let missing =
+                  List.filter (m::Ast.Member -> paramNamesDefined program m.memberName.text == False) s.members in
+                if missing != [] then
+                  Err [
+                    Diagnostics.error
+                      "MISSING MEMBERS"
+                      sigName.span
+                      "This module does not define everything {code sigName.text} says it exports:"
+                      [
+                        Diagnostics.Text "These are missing:",
+                        Diagnostics.Block (String.join "\n" (List.map (m::Ast.Member -> m.memberName.text) missing))
+                      ]
+                      Nothing
+                  ]
+                else let results = List.map (m::Ast.Member -> exportOf program sigName m) s.members in
+                match Util.concatMap (r -> match r [ Err ds -> ds; Ok _ -> [] ]) results [
+                  [] ->
+                    Ok
+                      ({
+                        exportName = "forg:" ++ Wit.kebab program.moduleName.text ++ "/" ++ Wit.kebab sigName.text,
+                        exported = Util.concatMap (r -> match r [ Ok x -> [x]; Err _ -> [] ]) results
+                      } :: Exports);
+                  ds -> Err ds
+                ]
             ]
         ]
-      ]
     ];
 
   private sigsOf program::Ast.Module = Util.concatMap (d -> match d [ Ast.DSigDecl s -> [s]; _ -> [] ]) program.decls;
@@ -170,35 +303,60 @@ WitImports = module where [
     let split = arrows m.memberType in
     let ps = split.first in
     let reversed = List.reverse ps in
-    let shape = match reversed [
-      [w, Ast.TFun r rest _, ...earlier] -> if isWorld w && isWorld split.second && isEffectType rest then Just (Util.pair (List.reverse earlier) (Util.pair (Just r) True)) else Nothing;
-      _ -> Nothing
-    ] in
-    let shaped = match shape [
-      Just s -> s;
-      Nothing -> match reversed [
-        [w, ...earlier] -> if isWorld w && isWorld split.second then Util.pair (List.reverse earlier) (Util.pair Nothing True) else Util.pair ps (Util.pair (Just split.second) False);
-        [] -> Util.pair ps (Util.pair (Just split.second) False)
-      ]
-    ] in
+    let shape =
+      match reversed [
+        [w, Ast.TFun r rest _, ...earlier] ->
+          if isWorld w && isWorld split.second && isEffectType rest then
+            Just (Util.pair (List.reverse earlier) (Util.pair (Just r) True))
+          else Nothing;
+        _ -> Nothing
+      ] in
+    let shaped =
+      match shape [
+        Just s -> s;
+        Nothing ->
+          match reversed [
+            [w, ...earlier] ->
+              if isWorld w && isWorld split.second then Util.pair (List.reverse earlier) (Util.pair Nothing True)
+              else Util.pair ps (Util.pair (Just split.second) False);
+            [] -> Util.pair ps (Util.pair (Just split.second) False)
+          ]
+      ] in
     let names = paramNamesOf program m.memberName.text in
     let paramName = i::Int -> match List.head (Util.drop i names) [ Just n -> Wit.kebab n; Nothing -> "arg{i + 1}" ] in
-    let params = List.map (ip::Util.Pair<Int, Ast.TypeExpr> -> mapOk (w -> Util.pair (paramName ip.first) w) (toWit program [] ip.second)) (Util.indexed shaped.first) in
+    let params =
+      List.map
+        (ip::Util.Pair<Int, Ast.TypeExpr> -> mapOk (w -> Util.pair (paramName ip.first) w) (toWit program [] ip.second))
+        (Util.indexed shaped.first) in
     let result = match shaped.second.first [ Just r -> mapOk Just (toWit program [] r); Nothing -> Ok Nothing ] in
-    match firstError (List.map (r -> mapOk (_ -> True) r) params ++ [mapOk (_ -> True) result]) [
-      Just why -> Err [Diagnostics.error "UNEXPORTABLE TYPE" sigName.span "I cannot export {code m.memberName.text}, because its type cannot cross the boundary:"
-        [Diagnostics.Block (printType m.memberType), Diagnostics.Text "The problem is {why}."]
-        (Just "Exported members can use Int, Float, String, Bool, List, Maybe, Result, and records and sum types made of those. A member can also be an effect, ending in `World -> World`, or give its result to a continuation.")];
-      Nothing -> Ok ({
-        exportedName = m.memberName.text,
-        exportedFunc = { funcName = Wit.kebab m.memberName.text, funcParams = Util.concatMap okList params, funcResult = Util.withDefault Nothing (List.head (okList result)) },
-        isEffect = shaped.second.second
-      } :: Wit.Exported)
+    match firstError (List.map (r -> mapOk (_ -> True) r) params ++ ([mapOk (_ -> True) result])) [
+      Just why ->
+        Err [
+          Diagnostics.error
+            "UNEXPORTABLE TYPE"
+            sigName.span
+            "I cannot export {code m.memberName.text}, because its type cannot cross the boundary:"
+            [Diagnostics.Block (printType m.memberType), Diagnostics.Text "The problem is {why}."]
+            (Just
+              "Exported members can use Int, Float, String, Bool, List, Maybe, Result, and records and sum types made of those. A member can also be an effect, ending in `World -> World`, or give its result to a continuation.")
+        ];
+      Nothing ->
+        Ok
+          ({
+            exportedName = m.memberName.text,
+            exportedFunc = {
+              funcName = Wit.kebab m.memberName.text,
+              funcParams = Util.concatMap okList params,
+              funcResult = Util.withDefault Nothing (List.head (okList result))
+            },
+            isEffect = shaped.second.second
+          } :: Wit.Exported)
     ];
 
   private okList r = match r [ Ok x -> [x]; Err _ -> [] ];
 
-  private firstError rs = Util.withDefault Nothing (List.head (Util.concatMap (r -> match r [ Err e -> [Just e]; Ok _ -> [] ]) rs));
+  private firstError rs =
+    Util.withDefault Nothing (List.head (Util.concatMap (r -> match r [ Err e -> [Just e]; Ok _ -> [] ]) rs));
 
   private mapOk f r = match r [ Ok x -> Ok (f x); Err e -> Err e ];
 
@@ -210,64 +368,105 @@ WitImports = module where [
       Ast.TName n [] _ -> n.text;
       Ast.TName n args _ -> n.text ++ "<" ++ String.join ", " (List.map printType args) ++ ">";
       Ast.TVar n -> n.text;
-      Ast.TFun a b _ -> (match a [ Ast.TFun _ _ _ -> "(" ++ printType a ++ ")"; _ -> printType a ]) ++ " -> " ++ printType b
+      Ast.TFun a b _ ->
+        (match a [ Ast.TFun _ _ _ -> "(" ++ printType a ++ ")"; _ -> printType a ]) ++ " -> " ++ printType b
     ];
 
   private paramNamesOf program::Ast.Module n::String =
-    Util.withDefault [] (List.head (Util.concatMap (d -> match d [
-      Ast.DValue v -> if v.valueName.text == n then [List.map (p::Ast.Param -> p.paramName.text) v.params] else [];
-      _ -> []
-    ]) program.decls));
+    Util.withDefault
+      []
+      (List.head
+        (Util.concatMap
+          (d ->
+            match d [
+              Ast.DValue v ->
+                if v.valueName.text == n then [List.map (p::Ast.Param -> p.paramName.text) v.params] else [];
+              _ -> []
+            ])
+          program.decls));
 
   private generic program::Ast.Module t::Ast.TypeExpr =
     match t [
-      Ast.TName n _ _ -> match typeDeclOf program n.text [
-        Just _ -> Err "{code (printType t)}: it has type parameters, and WIT types cannot be generic";
-        Nothing -> Err "{code (printType t)}: WIT has no type like it"
-      ];
+      Ast.TName n _ _ ->
+        match typeDeclOf program n.text [
+          Just _ -> Err "{code (printType t)}: it has type parameters, and WIT types cannot be generic";
+          Nothing -> Err "{code (printType t)}: WIT has no type like it"
+        ];
       _ -> Err "{code (printType t)}: WIT has no type like it"
     ];
 
   private typeDeclOf program::Ast.Module n::String =
-    List.head (Util.concatMap (d -> match d [ Ast.DType t -> if t.typeName.text == n then [t] else []; _ -> [] ]) program.decls);
+    List.head
+      (Util.concatMap
+        (d -> match d [ Ast.DType t -> if t.typeName.text == n then [t] else []; _ -> [] ])
+        program.decls);
 
-  private allOk rs = List.foldl (r acc -> match acc [ Err e -> Err e; Ok done -> match r [ Ok x -> Ok (done ++ [x]); Err e -> Err e ] ]) (Ok []) rs;
+  private allOk rs =
+    List.foldl
+      (r acc -> match acc [ Err e -> Err e; Ok done -> match r [ Ok x -> Ok (done ++ [x]); Err e -> Err e ] ])
+      (Ok [])
+      rs;
 
   toWit program::Ast.Module visiting::List<String> t::Ast.TypeExpr =
     match t [
-      Ast.TName n [] _ -> match n.text [
-        "Int" -> Ok Wit.WS64;
-        "Float" -> Ok Wit.WF64;
-        "String" -> Ok Wit.WString;
-        "Bool" -> Ok Wit.WBool;
-        "World" -> Err "`World`: only a whole effect (`World -> World`) can be exported, not a `World` on its own";
-        other ->
-          if Util.contains other visiting then Err "{code other}: it is recursive, and WIT types cannot refer to themselves"
-          else match typeDeclOf program other [
-            Nothing -> Err "{code other}: WIT has no type like it";
-            Just decl -> if decl.typeParams != [] then Err "{code other}: it has type parameters, and WIT types cannot be generic" else match decl.typeBody [
-              Ast.Record fs -> mapOk (ws -> Wit.WRecord (Wit.kebab other) ws)
-                (allOk (List.map (f::Ast.RecordField -> mapOk (w -> Util.pair (Wit.kebab f.recordFieldName.text) w) (toWit program (List.cons other visiting) f.recordFieldType)) fs));
-              Ast.Sum cs ->
-                if Util.any (c::Ast.Ctor -> String.endsWith "$" c.ctorName.text) cs then Err "{code other}: it is a WIT resource, and exporting resources is not supported yet"
-                else if Util.all (c::Ast.Ctor -> c.ctorFields == []) cs then Ok (Wit.WEnum (Wit.kebab other) (List.map (c::Ast.Ctor -> Wit.kebab c.ctorName.text) cs))
-                else match List.filter (c::Ast.Ctor -> List.length c.ctorFields > 1) cs [
-                  [c, ..._] -> Err "{code other}: its constructor `{c.ctorName.text}` has {List.length c.ctorFields} fields, but a WIT variant case has at most one (use a record for the fields)";
-                  [] -> mapOk (ws -> Wit.WVariant (Wit.kebab other) ws) (allOk (List.map (c::Ast.Ctor -> match c.ctorFields [
-                    [] -> Ok (Util.pair (Wit.kebab c.ctorName.text) Nothing);
-                    [f, ..._] -> mapOk (w -> Util.pair (Wit.kebab c.ctorName.text) (Just w)) (toWit program (List.cons other visiting) f.ctorFieldType)
-                  ]) cs))
-                ];
-              Ast.Alias x -> toWit program visiting x
+      Ast.TName n [] _ ->
+        match n.text [
+          "Int" -> Ok Wit.WS64;
+          "Float" -> Ok Wit.WF64;
+          "String" -> Ok Wit.WString;
+          "Bool" -> Ok Wit.WBool;
+          "World" -> Err "`World`: only a whole effect (`World -> World`) can be exported, not a `World` on its own";
+          other ->
+            if Util.contains other visiting then
+              Err "{code other}: it is recursive, and WIT types cannot refer to themselves"
+            else match typeDeclOf program other [
+              Nothing -> Err "{code other}: WIT has no type like it";
+              Just decl ->
+                if decl.typeParams != [] then
+                  Err "{code other}: it has type parameters, and WIT types cannot be generic"
+                else match decl.typeBody [
+                  Ast.Record fs ->
+                    mapOk
+                      (ws -> Wit.WRecord (Wit.kebab other) ws)
+                      (allOk
+                        (List.map (f::Ast.RecordField ->
+                          mapOk
+                            (w -> Util.pair (Wit.kebab f.recordFieldName.text) w)
+                            (toWit program (List.cons other visiting) f.recordFieldType)) fs));
+                  Ast.Sum cs ->
+                    if Util.any (c::Ast.Ctor -> String.endsWith "$" c.ctorName.text) cs then
+                      Err "{code other}: it is a WIT resource, and exporting resources is not supported yet"
+                    else if Util.all (c::Ast.Ctor -> c.ctorFields == []) cs then
+                      Ok (Wit.WEnum (Wit.kebab other) (List.map (c::Ast.Ctor -> Wit.kebab c.ctorName.text) cs))
+                    else match List.filter (c::Ast.Ctor -> List.length c.ctorFields > 1) cs [
+                      [c, ..._] ->
+                        Err
+                          "{code other}: its constructor `{c.ctorName.text}` has {List.length c.ctorFields} fields, but a WIT variant case has at most one (use a record for the fields)";
+                      [] ->
+                        mapOk
+                          (ws -> Wit.WVariant (Wit.kebab other) ws)
+                          (allOk
+                            (List.map (c::Ast.Ctor ->
+                              match c.ctorFields [
+                                [] -> Ok (Util.pair (Wit.kebab c.ctorName.text) Nothing);
+                                [f, ..._] ->
+                                  mapOk
+                                    (w -> Util.pair (Wit.kebab c.ctorName.text) (Just w))
+                                    (toWit program (List.cons other visiting) f.ctorFieldType)
+                              ]) cs))
+                    ];
+                  Ast.Alias x -> toWit program visiting x
+                ]
             ]
-          ]
-      ];
-      Ast.TName n [a] _ -> match n.text [
-        "List" -> mapOk Wit.WList (toWit program visiting a);
-        "Maybe" -> mapOk Wit.WOption (toWit program visiting a);
-        _ -> generic program t
-      ];
-      Ast.TName n [a, b] _ -> if n.text == "Result" then
+        ];
+      Ast.TName n [a] _ ->
+        match n.text [
+          "List" -> mapOk Wit.WList (toWit program visiting a);
+          "Maybe" -> mapOk Wit.WOption (toWit program visiting a);
+          _ -> generic program t
+        ];
+      Ast.TName n [a, b] _ ->
+        if n.text == "Result" then
           match toWit program visiting a [
             Err e -> Err e;
             Ok wa -> mapOk (wb -> Wit.WResult (Just wa) (Just wb)) (toWit program visiting b)

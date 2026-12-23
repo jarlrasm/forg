@@ -16,60 +16,75 @@ Crypto = module where [
   hashPassword password::String k world::World = hashPasswordWith passwordIterations password k world;
 
   hashPasswordWith iterations::Int password::String k world::World =
-    randomBytes 16 (r -> match r [
-      Ok salt -> pbkdf2 (Bytes.fromString password) salt iterations 32 (d -> match d [
-        Ok key -> k (Ok (phc iterations salt key));
+    randomBytes 16 (r ->
+      match r [
+        Ok salt ->
+          pbkdf2 (Bytes.fromString password) salt iterations 32 (d ->
+            match d [
+              Ok key -> k (Ok (phc iterations salt key));
+              Err e -> k (Err e)
+            ]);
         Err e -> k (Err e)
-      ]);
-      Err e -> k (Err e)
-    ]) world;
+      ]) world;
 
   checkPassword password::String stored::String k world::World =
     match parsePhc stored [
-      Just p -> pbkdf2 (Bytes.fromString password) p.salt p.rounds (Bytes.length p.hash) (d -> match d [
-        Ok key -> k (constantTimeEquals key p.hash);
-        Err _ -> k False
-      ]) world;
+      Just p ->
+        pbkdf2 (Bytes.fromString password) p.salt p.rounds (Bytes.length p.hash) (d ->
+          match d [
+            Ok key -> k (constantTimeEquals key p.hash);
+            Err _ -> k False
+          ]) world;
       Nothing -> k False world
     ];
 
   Phc = type rounds::Int, salt::Bytes, hash::Bytes;
 
-  phc iterations::Int salt::Bytes key::Bytes = "$pbkdf2-sha256$i={iterations}${unpadded (base64 salt)}${unpadded (base64 key)}";
+  phc iterations::Int salt::Bytes key::Bytes =
+    "$pbkdf2-sha256$i={iterations}${unpadded (base64 salt)}${unpadded (base64 key)}";
 
   parsePhc stored::String =
     match String.split "$" stored [
       ["", "pbkdf2-sha256", rounds, salt, key] ->
         match digitsAfter "i=" rounds [
-          Just n -> match fromBase64 salt [
-            Just s -> match fromBase64 key [
-              Just h -> if n > 0 && Bytes.length h > 0 then Just ({ rounds = n, salt = s, hash = h } :: Phc) else Nothing;
+          Just n ->
+            match fromBase64 salt [
+              Just s ->
+                match fromBase64 key [
+                  Just h ->
+                    if n > 0 && Bytes.length h > 0 then Just ({ rounds = n, salt = s, hash = h } :: Phc) else Nothing;
+                  Nothing -> Nothing
+                ];
               Nothing -> Nothing
             ];
-            Nothing -> Nothing
-          ];
           Nothing -> Nothing
         ];
       _ -> Nothing
     ];
 
   private digitsAfter prefix::String text::String =
-    if String.startsWith prefix text then String.toInt (String.slice (String.length prefix) (String.length text) text) else Nothing;
+    if String.startsWith prefix text then String.toInt (String.slice (String.length prefix) (String.length text) text)
+    else Nothing;
 
   private unpadded text::String = String.replace "=" "" text;
 
   constantTimeEquals a::Bytes b::Bytes =
     Bytes.length a == Bytes.length b
-      && List.foldl (p::BytePair acc -> if p.left == p.right then acc else acc + 1) 0 (pairs (Bytes.toList a) (Bytes.toList b) []) == 0;
+      && List.foldl
+        (p::BytePair acc -> if p.left == p.right then acc else acc + 1)
+        0
+        (pairs (Bytes.toList a) (Bytes.toList b) [])
+        == 0;
 
   BytePair = type left::Int, right::Int;
 
   private pairs xs::List<Int> ys::List<Int> acc::List<BytePair> =
     match xs [
-      [x, ...restX] -> match ys [
-        [y, ...restY] -> pairs restX restY (List.cons ({ left = x, right = y } :: BytePair) acc);
-        [] -> acc
-      ];
+      [x, ...restX] ->
+        match ys [
+          [y, ...restY] -> pairs restX restY (List.cons ({ left = x, right = y } :: BytePair) acc);
+          [] -> acc
+        ];
       [] -> acc
     ];
 
@@ -81,26 +96,30 @@ Crypto = module where [
 
   fromBase64Url text::String = decode64 True text;
 
-  hex data::Bytes = String.fromCodePoints (List.foldl (b acc -> List.cons (hexDigit (quot b 16)) (List.cons (hexDigit (rem b 16)) acc)) [] (List.reverse (Bytes.toList data)));
+  hex data::Bytes =
+    String.fromCodePoints
+      (List.foldl
+        (b acc -> List.cons (hexDigit (quot b 16)) (List.cons (hexDigit (rem b 16)) acc))
+        []
+        (List.reverse (Bytes.toList data)));
 
   fromHex text::String = hexBytes (String.codePoints (String.toLower text)) [];
 
   private hexBytes cs::List<Int> acc::List<Int> =
     match cs [
       [] -> Just (Bytes.fromList (List.reverse acc));
-      [a, b, ...rest] -> match ([hexValue a, hexValue b]) [
-        [Just x, Just y] -> hexBytes rest (List.cons (x * 16 + y) acc);
-        _ -> Nothing
-      ];
+      [a, b, ...rest] ->
+        match ([hexValue a, hexValue b]) [
+          [Just x, Just y] -> hexBytes rest (List.cons (x * 16 + y) acc);
+          _ -> Nothing
+        ];
       _ -> Nothing
     ];
 
   private hexDigit n::Int = if n < 10 then 48 + n else 87 + n;
 
   private hexValue c::Int =
-    if c >= 48 && c <= 57 then Just (c - 48)
-    else if c >= 97 && c <= 102 then Just (c - 87)
-    else Nothing;
+    if c >= 48 && c <= 57 then Just (c - 48) else if c >= 97 && c <= 102 then Just (c - 87) else Nothing;
 
   private quot a::Int b::Int = match a / b [ Ok q -> q; Err _ -> 0 ];
 
@@ -112,16 +131,24 @@ Crypto = module where [
     if i < 26 then 65 + i
     else if i < 52 then 71 + i
     else if i < 62 then i - 4
-    else if i == 62 then (if url then 45 else 43)
-    else (if url then 95 else 47);
+    else if i == 62 then if url then 45 else 43
+    else if url then 95
+    else 47;
 
   private encode64 url::Bool pad::Bool bs::List<Int> acc::List<Int> =
     let s = symbol url in
     match bs [
       [] -> List.reverse acc;
       [a] -> List.reverse (push ([s (quot a 4), s (rem a 4 * 16)] ++ (if pad then [61, 61] else [])) acc);
-      [a, b] -> List.reverse (push ([s (quot a 4), s (rem a 4 * 16 + quot b 16), s (rem b 16 * 4)] ++ (if pad then [61] else [])) acc);
-      [a, b, c, ...rest] -> encode64 url pad rest (push [s (quot a 4), s (rem a 4 * 16 + quot b 16), s (rem b 16 * 4 + quot c 64), s (rem c 64)] acc)
+      [a, b] ->
+        List.reverse
+          (push ([s (quot a 4), s (rem a 4 * 16 + quot b 16), s (rem b 16 * 4)] ++ (if pad then [61] else [])) acc);
+      [a, b, c, ...rest] ->
+        encode64
+          url
+          pad
+          rest
+          (push [s (quot a 4), s (rem a 4 * 16 + quot b 16), s (rem b 16 * 4 + quot c 64), s (rem c 64)] acc)
     ];
 
   private sextet url::Bool c::Int =
@@ -133,11 +160,12 @@ Crypto = module where [
     else Nothing;
 
   private decode64 url::Bool text::String =
-    match (sextets url (withoutPadding (String.codePoints text)) []) [
-      Just values -> match (groups values []) [
-        Just bytes -> Just (Bytes.fromList bytes);
-        Nothing -> Nothing
-      ];
+    match sextets url (withoutPadding (String.codePoints text)) ([]) [
+      Just values ->
+        match groups values ([]) [
+          Just bytes -> Just (Bytes.fromList bytes);
+          Nothing -> Nothing
+        ];
       Nothing -> Nothing
     ];
 
@@ -152,10 +180,11 @@ Crypto = module where [
   private sextets url::Bool cs::List<Int> acc::List<Int> =
     match cs [
       [] -> Just (List.reverse acc);
-      [c, ...rest] -> match sextet url c [
-        Just v -> sextets url rest (List.cons v acc);
-        Nothing -> Nothing
-      ]
+      [c, ...rest] ->
+        match sextet url c [
+          Just v -> sextets url rest (List.cons v acc);
+          Nothing -> Nothing
+        ]
     ];
 
   private groups vs::List<Int> acc::List<Int> =
@@ -171,16 +200,23 @@ Crypto = module where [
     List.map (t -> base64 (Bytes.fromString t)) ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
       == ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"];
 
-  test "base64url has no padding and uses - and _" = base64Url (Bytes.fromList [251, 255, 191]) == "-_-_" && base64Url (Bytes.fromString "fo") == "Zm8";
+  test "base64url has no padding and uses - and _" =
+    base64Url (Bytes.fromList [251, 255, 191]) == "-_-_" && base64Url (Bytes.fromString "fo") == "Zm8";
 
   test "base64 decodes with and without padding" =
-    List.map (t -> match fromBase64 t [ Just b -> Bytes.toStringLossy b; Nothing -> "invalid" ]) ["Zm9vYg==", "Zm9vYg", "Zm9vYmFy", "Zg", "Z", "Zm9v!", "Zg==="]
+    List.map (t -> match fromBase64 t [ Just b -> Bytes.toStringLossy b; Nothing -> "invalid" ]) [
+      "Zm9vYg==", "Zm9vYg", "Zm9vYmFy", "Zg", "Z", "Zm9v!", "Zg==="
+    ]
       == ["foob", "foob", "foobar", "f", "invalid", "invalid", "invalid"];
 
   test "base64url decodes the url alphabet only" =
-    (match fromBase64Url "-_-_" [ Just b -> Bytes.toList b == [251, 255, 191]; Nothing -> False ]) && fromBase64Url "+/+/" == Nothing;
+    (match fromBase64Url "-_-_" [ Just b -> Bytes.toList b == [251, 255, 191]; Nothing -> False ])
+      && fromBase64Url "+/+/" == Nothing;
 
-  test "hex" = hex (Bytes.fromList [0, 15, 171, 255]) == "000fabff" && fromHex "000FabFF" == Just (Bytes.fromList [0, 15, 171, 255]) && fromHex "abc" == Nothing;
+  test "hex" =
+    hex (Bytes.fromList [0, 15, 171, 255]) == "000fabff"
+      && fromHex "000FabFF" == Just (Bytes.fromList [0, 15, 171, 255])
+      && fromHex "abc" == Nothing;
 
   test "constant time comparison" =
     constantTimeEquals (Bytes.fromList [1, 2, 3]) (Bytes.fromList [1, 2, 3])
@@ -188,8 +224,10 @@ Crypto = module where [
       && constantTimeEquals (Bytes.fromList [1, 2]) (Bytes.fromList [1, 2, 3]) == False;
 
   test "a PHC string round trips" =
-    (match parsePhc (phc 1000 (Bytes.fromList [1, 2, 3]) (Bytes.fromList [4, 5, 6, 7])) [
+    (match parsePhc (phc 1000 (Bytes.fromList ([1, 2, 3])) (Bytes.fromList ([4, 5, 6, 7]))) [
       Just p -> p.rounds == 1000 && Bytes.toList p.salt == [1, 2, 3] && Bytes.toList p.hash == [4, 5, 6, 7];
       Nothing -> False
-    ]) && parsePhc "$argon2id$v=19$x" == Nothing && parsePhc "$pbkdf2-sha256$i=0$AQID$BAUG" == Nothing
+    ])
+      && parsePhc "$argon2id$v=19$x" == Nothing
+      && parsePhc "$pbkdf2-sha256$i=0$AQID$BAUG" == Nothing
 ]

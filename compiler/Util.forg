@@ -48,7 +48,8 @@ Util = module where [
   private distinctFrom seen xs =
     match xs [
       [] -> [];
-      [x, ...rest] -> if Set.member x seen then distinctFrom seen rest else List.cons x (distinctFrom (Set.insert x seen) rest)
+      [x, ...rest] ->
+        if Set.member x seen then distinctFrom seen rest else List.cons x (distinctFrom (Set.insert x seen) rest)
     ];
 
   last xs =
@@ -77,10 +78,11 @@ Util = module where [
   zip xs ys =
     match xs [
       [] -> [];
-      [x, ...xr] -> match ys [
-        [] -> [];
-        [y, ...yr] -> List.cons (pair x y) (zip xr yr)
-      ]
+      [x, ...xr] ->
+        match ys [
+          [] -> [];
+          [y, ...yr] -> List.cons (pair x y) (zip xr yr)
+        ]
     ];
 
   sortBy less xs =
@@ -98,19 +100,18 @@ Util = module where [
 
   private half n::Int = divide n 2;
 
-  floorDiv a::Int b::Int =
-    let q = divide a b in
-    if (a - q * b != 0) && ((a < 0) != (b < 0)) then q - 1 else q;
+  floorDiv a::Int b::Int = let q = divide a b in if a - q * b != 0 && a < 0 != (b < 0) then q - 1 else q;
 
   floorMod a::Int b::Int = a - b * floorDiv a b;
 
   private mergeSorted less xs ys =
     match xs [
       [] -> ys;
-      [x, ...xr] -> match ys [
-        [] -> xs;
-        [y, ...yr] -> if less y x then List.cons y (mergeSorted less xs yr) else List.cons x (mergeSorted less xr ys)
-      ]
+      [x, ...xr] ->
+        match ys [
+          [] -> xs;
+          [y, ...yr] -> if less y x then List.cons y (mergeSorted less xs yr) else List.cons x (mergeSorted less xr ys)
+        ]
     ];
 
   max a::Int b::Int = if a > b then a else b;

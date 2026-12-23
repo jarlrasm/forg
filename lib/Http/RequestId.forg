@@ -7,7 +7,8 @@ RequestId = module where [
 
   useWith newId next req::Http.Request respond world::World =
     match Http.header headerName req [
-      Just given -> if acceptable given then serve given next req respond world else newId (id -> serve id next req respond) world;
+      Just given ->
+        if acceptable given then serve given next req respond world else newId (id -> serve id next req respond) world;
       Nothing -> newId (id -> serve id next req respond) world
     ];
 
@@ -15,7 +16,8 @@ RequestId = module where [
     next id req (resp -> respond (Http.withHeader headerName id resp)) world;
 
   acceptable id::String =
-    String.length id > 0 && String.length id <= 128
+    String.length id > 0
+      && String.length id <= 128
       && List.length (List.filter (c -> c < 33 || c > 126) (String.codePoints id)) == 0;
 
   private fixed k = k "abc123";
@@ -31,7 +33,8 @@ RequestId = module where [
     let resp = run (Http.get "/") in resp.body == Http.Text "id abc123" && headerOf resp == "abc123";
 
   test "an incoming id is kept" =
-    let resp = run (Http.get "/" |> Http.withRequestHeader "X-Request-Id" "from-proxy-7") in resp.body == Http.Text "id from-proxy-7" && headerOf resp == "from-proxy-7";
+    let resp = run (Http.get "/" |> Http.withRequestHeader "X-Request-Id" "from-proxy-7") in
+    resp.body == Http.Text "id from-proxy-7" && headerOf resp == "from-proxy-7";
 
   test "an id with spaces or control characters is replaced" =
     (run (Http.get "/" |> Http.withRequestHeader "X-Request-Id" "a b")).body == Http.Text "id abc123"

@@ -17,14 +17,16 @@ WebSocket = module where [
       ]) world;
 
   simulate incoming::List<Http.Message> handler::Http.Handler req::Http.Request =
-    let run = simulateValue [] (done ->
-      handler req (resp ->
-        match resp.body [
-          Http.Upgrade session ->
-            Ref.new incoming (inbox -> Ref.new [] (outbox ->
-              session (fake inbox outbox) wait Ref.read outbox (sent -> done (List.reverse sent))));
-          _ -> done []
-        ])) in
+    let run =
+      simulateValue [] (done ->
+        handler req (resp ->
+          match resp.body [
+            Http.Upgrade session ->
+              Ref.new incoming (inbox ->
+                Ref.new [] (outbox ->
+                  session (fake inbox outbox) wait Ref.read outbox (sent -> done (List.reverse sent))));
+            _ -> done []
+          ])) in
     match run [
       Just sent -> sent;
       Nothing -> []
@@ -32,20 +34,23 @@ WebSocket = module where [
 
   private fake inbox outbox =
     ({
-      receive = k -> Ref.read inbox (xs -> match xs [
-        [m, ...rest] -> Ref.write inbox rest wait k (Just m);
-        [] -> k Nothing
-      ]),
+      receive = k ->
+        Ref.read inbox (xs ->
+          match xs [
+            [m, ...rest] -> Ref.write inbox rest wait k (Just m);
+            [] -> k Nothing
+          ]),
       send = m -> Ref.modify outbox (xs -> List.cons m xs) (_ -> w -> w),
       close = Ref.write inbox []
     } :: Http.Socket);
 
-  private echo = Http.webSocket (socket ->
-    each socket (m ->
-      match m [
-        Http.TextMessage t -> sendText socket "echo: {t}";
-        Http.BinaryMessage b -> send socket (Http.BinaryMessage (Bytes.fromList (List.reverse (Bytes.toList b))))
-      ]));
+  private echo =
+    Http.webSocket (socket ->
+      each socket (m ->
+        match m [
+          Http.TextMessage t -> sendText socket "echo: {t}";
+          Http.BinaryMessage b -> send socket (Http.BinaryMessage (Bytes.fromList (List.reverse (Bytes.toList b))))
+        ]));
 
   test "messages are answered in order until the socket closes" =
     simulate [Http.TextMessage "hi", Http.TextMessage "again"] echo (Http.get "/ws")
@@ -59,7 +64,7 @@ WebSocket = module where [
     ];
 
   test "a web socket handler answers with an upgrade" =
-    match (Http.simulate [] echo (Http.get "/ws")).body [
+    match (Http.simulate ([]) echo (Http.get "/ws")).body [
       Http.Upgrade _ -> True;
       _ -> False
     ]

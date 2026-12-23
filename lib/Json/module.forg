@@ -26,16 +26,17 @@ Json = module where [
       JNumber n -> renderNumber n;
       JString s -> quote s;
       JArray items -> "[" ++ String.join "," (List.map render items) ++ "]";
-      JObject fields -> "\{" ++ String.join "," (List.map (f::Field -> quote f.name ++ ":" ++ render f.value) fields) ++ "}"
+      JObject fields ->
+        "\{" ++ String.join "," (List.map (f::Field -> quote f.name ++ ":" ++ render f.value) fields) ++ "}"
     ];
 
-  encode {T::ToJson<a>} x::a = render (T.toJson x);
+  encode {T :: ToJson<a>} x::a = render (T.toJson x);
 
-  decode {F::FromJson<a>} text::String = andThen F.fromJson (parse text);
+  decode {F :: FromJson<a>} text::String = andThen F.fromJson (parse text);
 
-  toValue {T::ToJson<a>} x::a = T.toJson x;
+  toValue {T :: ToJson<a>} x::a = T.toJson x;
 
-  fromValue {F::FromJson<a>} v::Value = F.fromJson v;
+  fromValue {F :: FromJson<a>} v::Value = F.fromJson v;
 
   describe e::JsonError =
     match e [
@@ -46,10 +47,11 @@ Json = module where [
 
   field name::String v::Value =
     match v [
-      JObject fields -> match List.head (List.filter (f::Field -> f.name == name) fields) [
-        Just f -> Ok f.value;
-        Nothing -> Err (MissingField name)
-      ];
+      JObject fields ->
+        match List.head (List.filter (f::Field -> f.name == name) fields) [
+          Just f -> Ok f.value;
+          Nothing -> Err (MissingField name)
+        ];
       _ -> Err (Expected "an object" v)
     ];
 
@@ -74,10 +76,11 @@ Json = module where [
   private all item values::List<Value> done =
     match values [
       [] -> Ok (List.reverse done);
-      [v, ...rest] -> match item v [
-        Ok x -> all item rest (List.cons x done);
-        Err e -> Err e
-      ]
+      [v, ...rest] ->
+        match item v [
+          Ok x -> all item rest (List.cons x done);
+          Err e -> Err e
+        ]
     ];
 
   andThen f r =
@@ -92,19 +95,21 @@ Json = module where [
       Err e -> Err e
     ];
 
-  implicit ValueJson = module where [ toJson v::Value = v ] :: ToJson<Value>;
-  implicit StringJson = module where [ toJson s::String = JString s ] :: ToJson<String>;
-  implicit IntJson = module where [ toJson n::Int = JNumber (Int.toFloat n) ] :: ToJson<Int>;
-  implicit FloatJson = module where [ toJson n::Float = JNumber n ] :: ToJson<Float>;
-  implicit BoolJson = module where [ toJson b::Bool = JBool b ] :: ToJson<Bool>;
-  implicit ListJson {T::ToJson<a>} = module where [ toJson xs::List<a> = JArray (List.map T.toJson xs) ] :: ToJson<List<a>>;
+  implicit ValueJson = (module where [ toJson v::Value = v ] :: ToJson<Value>);
+  implicit StringJson = (module where [ toJson s::String = JString s ] :: ToJson<String>);
+  implicit IntJson = (module where [ toJson n::Int = JNumber (Int.toFloat n) ] :: ToJson<Int>);
+  implicit FloatJson = (module where [ toJson n::Float = JNumber n ] :: ToJson<Float>);
+  implicit BoolJson = (module where [ toJson b::Bool = JBool b ] :: ToJson<Bool>);
+  implicit ListJson {T :: ToJson<a>} =
+    (module where [ toJson xs::List<a> = JArray (List.map T.toJson xs) ] :: ToJson<List<a>>);
 
-  implicit ValueFromJson = module where [ fromJson v::Value = Ok v ] :: FromJson<Value>;
-  implicit StringFromJson = module where [ fromJson v::Value = string v ] :: FromJson<String>;
-  implicit IntFromJson = module where [ fromJson v::Value = int v ] :: FromJson<Int>;
-  implicit FloatFromJson = module where [ fromJson v::Value = float v ] :: FromJson<Float>;
-  implicit BoolFromJson = module where [ fromJson v::Value = bool v ] :: FromJson<Bool>;
-  implicit ListFromJson {F::FromJson<a>} = module where [ fromJson v::Value = list F.fromJson v ] :: FromJson<List<a>>;
+  implicit ValueFromJson = (module where [ fromJson v::Value = Ok v ] :: FromJson<Value>);
+  implicit StringFromJson = (module where [ fromJson v::Value = string v ] :: FromJson<String>);
+  implicit IntFromJson = (module where [ fromJson v::Value = int v ] :: FromJson<Int>);
+  implicit FloatFromJson = (module where [ fromJson v::Value = float v ] :: FromJson<Float>);
+  implicit BoolFromJson = (module where [ fromJson v::Value = bool v ] :: FromJson<Bool>);
+  implicit ListFromJson {F :: FromJson<a>} =
+    (module where [ fromJson v::Value = list F.fromJson v ] :: FromJson<List<a>>);
 
   private renderNumber n::Float =
     if n - n != 0.0 then "null"
@@ -131,46 +136,63 @@ Json = module where [
 
   private symbol s::String = token (Combinators.string s);
 
-  private value = token (Combinators.choice [
-    Combinators.map (_ -> JNull) (Combinators.string "null"),
-    Combinators.map (_ -> JBool True) (Combinators.string "true"),
-    Combinators.map (_ -> JBool False) (Combinators.string "false"),
-    Combinators.map JNumber Combinators.float,
-    Combinators.map JString text,
-    Combinators.map JArray (Combinators.between (symbol "[") (symbol "]") (Combinators.sepBy value (symbol ","))),
-    Combinators.map JObject (Combinators.between (symbol "\{") (symbol "}") (Combinators.sepBy member (symbol ",")))
-  ]) |> Combinators.label "a JSON value";
+  private value =
+    token
+      (Combinators.choice [
+        Combinators.map (_ -> JNull) (Combinators.string "null"),
+        Combinators.map (_ -> JBool True) (Combinators.string "true"),
+        Combinators.map (_ -> JBool False) (Combinators.string "false"),
+        Combinators.map JNumber Combinators.float,
+        Combinators.map JString text,
+        Combinators.map JArray (Combinators.between (symbol "[") (symbol "]") (Combinators.sepBy value (symbol ","))),
+        Combinators.map JObject (Combinators.between (symbol "\{") (symbol "}") (Combinators.sepBy member (symbol ",")))
+      ])
+      |> Combinators.label "a JSON value";
 
   private member = Combinators.map2 pair (token text |> Combinators.skip (symbol ":")) value;
 
-  private text = Combinators.between (Combinators.char "\"") (Combinators.char "\"") (Combinators.map (parts -> String.join "" parts) (Combinators.many character)) |> Combinators.label "a string";
+  private text =
+    Combinators.between
+      (Combinators.char "\"")
+      (Combinators.char "\"")
+      (Combinators.map (parts -> String.join "" parts) (Combinators.many character))
+      |> Combinators.label "a string";
 
-  private character = Combinators.choice [
-    Combinators.char "\\" |> Combinators.next escape,
-    Combinators.map (c -> String.fromCodePoints [c]) (Combinators.satisfy "a character" (c -> c != 34 && c != 92 && c >= 32))
-  ];
+  private character =
+    Combinators.choice [
+      Combinators.char "\\" |> Combinators.next escape,
+      Combinators.map
+        (c -> String.fromCodePoints [c])
+        (Combinators.satisfy "a character" (c -> c != 34 && c != 92 && c >= 32))
+    ];
 
-  private escape = Combinators.choice [
-    Combinators.map (_ -> "\"") (Combinators.char "\""),
-    Combinators.map (_ -> "\\") (Combinators.char "\\"),
-    Combinators.map (_ -> "/") (Combinators.char "/"),
-    Combinators.map (_ -> "\n") (Combinators.char "n"),
-    Combinators.map (_ -> "\r") (Combinators.char "r"),
-    Combinators.map (_ -> "\t") (Combinators.char "t"),
-    Combinators.map (_ -> String.fromCodePoints [8]) (Combinators.char "b"),
-    Combinators.map (_ -> String.fromCodePoints [12]) (Combinators.char "f"),
-    Combinators.char "u" |> Combinators.next unicode
-  ] |> Combinators.label "an escape like \\n";
+  private escape =
+    Combinators.choice [
+      Combinators.map (_ -> "\"") (Combinators.char "\""),
+      Combinators.map (_ -> "\\") (Combinators.char "\\"),
+      Combinators.map (_ -> "/") (Combinators.char "/"),
+      Combinators.map (_ -> "\n") (Combinators.char "n"),
+      Combinators.map (_ -> "\r") (Combinators.char "r"),
+      Combinators.map (_ -> "\t") (Combinators.char "t"),
+      Combinators.map (_ -> String.fromCodePoints [8]) (Combinators.char "b"),
+      Combinators.map (_ -> String.fromCodePoints [12]) (Combinators.char "f"),
+      Combinators.char "u" |> Combinators.next unicode
+    ]
+      |> Combinators.label "an escape like \\n";
 
-  private unicode = hex4 |> Combinators.andThen (c ->
-    if isHigh c then lowAfter c |> Combinators.attempt |> Combinators.orElse (Combinators.succeed replacement)
-    else if isLow c then Combinators.succeed replacement
-    else Combinators.succeed (String.fromCodePoints [c]));
+  private unicode =
+    hex4
+      |> Combinators.andThen (c ->
+        if isHigh c then lowAfter c |> Combinators.attempt |> Combinators.orElse (Combinators.succeed replacement)
+        else if isLow c then Combinators.succeed replacement
+        else Combinators.succeed (String.fromCodePoints [c]));
 
   private lowAfter high::Int =
-    Combinators.string "\\u" |> Combinators.next hex4 |> Combinators.andThen (low ->
-      if isLow low then Combinators.succeed (String.fromCodePoints [65536 + (high - 55296) * 1024 + (low - 56320)])
-      else Combinators.problem "a low surrogate");
+    Combinators.string "\\u"
+      |> Combinators.next hex4
+      |> Combinators.andThen (low ->
+        if isLow low then Combinators.succeed (String.fromCodePoints [65536 + (high - 55296) * 1024 + (low - 56320)])
+        else Combinators.problem "a low surrogate");
 
   private isHigh c::Int = c >= 55296 && c < 56320;
 
@@ -184,11 +206,15 @@ Json = module where [
 
   private hex = Combinators.satisfy "a hex digit" isHex |> Combinators.map hexValue;
 
-  private isHex c::Int = Char.isDigit c || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+  private isHex c::Int = Char.isDigit c || c >= 97 && c <= 102 || c >= 65 && c <= 70;
 
   private hexValue c::Int = if c <= 57 then c - 48 else if c >= 97 then c - 87 else c - 55;
 
-  private document = Combinators.succeed (v -> v) |> Combinators.skip Combinators.spaces |> Combinators.keep value |> Combinators.skip Combinators.eof;
+  private document =
+    Combinators.succeed (v -> v)
+      |> Combinators.skip Combinators.spaces
+      |> Combinators.keep value
+      |> Combinators.skip Combinators.eof;
 
   test "parse and render keep the order of fields" =
     map render (parse "\{ \"b\": 2, \"a\": [1, 2.5, true, null] }") == Ok "\{\"b\":2,\"a\":[1,2.5,true,null]}";
@@ -207,7 +233,8 @@ Json = module where [
 
   test "decode a list of strings" = decode "[\"a\", \"b\"]" == Ok ["a", "b"];
 
-  test "decode reports the wrong type" = (decode "[1]" :: Result<List<String>, JsonError>) == Err (Expected "a string" (JNumber 1.0));
+  test "decode reports the wrong type" =
+    (decode "[1]" :: Result<List<String>, JsonError>) == Err (Expected "a string" (JNumber 1.0));
 
   test "field" = andThen (field "x") (parse "\{\"x\": 1}") == Ok (JNumber 1.0)
 ]

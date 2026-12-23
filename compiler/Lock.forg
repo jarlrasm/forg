@@ -14,8 +14,13 @@ Lock = module where [
     ({ entryKind = kind, entryAddress = address, entryPinned = pinned, treeHash = tree, entryKey = key } :: Entry);
 
   render entries::List<Entry> =
-    String.join "" (List.map (e::Entry -> "{e.entryKind} {e.entryAddress} {e.entryPinned} sha256:{e.treeHash} key:{if e.entryKey == "" then "-" else e.entryKey}\n")
-      (Util.sortBy (a::Entry b::Entry -> a.entryAddress ++ " " ++ a.entryPinned < b.entryAddress ++ " " ++ b.entryPinned) entries));
+    String.join
+      ""
+      (List.map
+        (e::Entry ->
+          "{e.entryKind} {e.entryAddress} {e.entryPinned} sha256:{e.treeHash} key:{if e.entryKey == "" then "-" else e.entryKey}\n")
+        (Util.sortBy (a::Entry b::Entry ->
+          a.entryAddress ++ " " ++ a.entryPinned < b.entryAddress ++ " " ++ b.entryPinned) entries));
 
   parse text::String = Util.concatMap lineEntry (Util.lines text);
 
@@ -42,16 +47,27 @@ Lock = module where [
   hashOfTree folder::String k world::World =
     Host.allFiles folder (files ->
       let prefix = folder ++ "/" in
-      let relative = Util.sortBy (a b -> a < b) (List.filter (f -> f != signatureFile && f != lockFile && f != Releases.fileName && Util.any (part -> String.startsWith "." part) (String.split "/" f) == False && String.startsWith "out/" f == False)
-        (List.map (f -> if String.startsWith prefix f then String.slice (String.length prefix) 1000000 f else f) files)) in
+      let relative =
+        Util.sortBy
+          (a b -> a < b)
+          (List.filter
+            (f ->
+              f != signatureFile
+                && f != lockFile
+                && f != Releases.fileName
+                && Util.any (part -> String.startsWith "." part) (String.split "/" f) == False
+                && String.startsWith "out/" f == False)
+            (List.map (f ->
+              if String.startsWith prefix f then String.slice (String.length prefix) 1000000 f else f) files)) in
       contents folder relative [] (all -> k (Digest.hex (Digest.sha256 all)))) world;
 
   private contents folder::String files::List<String> done::List<Int> k world::World =
     match files [
       [] -> k done world;
-      [f, ...rest] -> File.readBytes (folder ++ "/" ++ f) (r ->
-        let bytes = match r [ Ok b -> Bytes.toList b; Err _ -> [] ] in
-        contents folder rest (done ++ utf8 f ++ [10] ++ utf8 "{List.length bytes}" ++ [10] ++ bytes) k) world
+      [f, ...rest] ->
+        File.readBytes (folder ++ "/" ++ f) (r ->
+          let bytes = match r [ Ok b -> Bytes.toList b; Err _ -> [] ] in
+          contents folder rest (done ++ utf8 f ++ [10] ++ utf8 "{List.length bytes}" ++ [10] ++ bytes) k) world
     ];
 
   private utf8 text::String = Util.concatMap utf8Of (String.codePoints text);
@@ -59,8 +75,14 @@ Lock = module where [
   private utf8Of c::Int =
     if c < 128 then [c]
     else if c < 2048 then [192 + Util.floorDiv c 64, 128 + Util.floorMod c 64]
-    else if c < 65536 then [224 + Util.floorDiv c 4096, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64]
-    else [240 + Util.floorDiv c 262144, 128 + Util.floorMod (Util.floorDiv c 4096) 64, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64];
+    else if c < 65536 then
+      [224 + Util.floorDiv c 4096, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64]
+    else [
+      240 + Util.floorDiv c 262144,
+      128 + Util.floorMod (Util.floorDiv c 4096) 64,
+      128 + Util.floorMod (Util.floorDiv c 64) 64,
+      128 + Util.floorMod c 64
+    ];
 
   test "a lock file is read back the same" =
     parse (render [entry "git" "https://x/y" "v1" "ab" "", entry "url" "https://z" "cd" "ef" "12"])

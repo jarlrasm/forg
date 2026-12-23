@@ -6,9 +6,9 @@ Repl = module where [
   import Diagnostics;
 
   Services = type
-    answer::(Maybe<String> -> List<String> -> String -> (Result<String, String> -> World -> World) -> World -> World),
-    typeOf::(Maybe<String> -> List<String> -> String -> (Result<String, String> -> World -> World) -> World -> World),
-    accept::(Maybe<String> -> List<String> -> (Result<String, String> -> World -> World) -> World -> World);
+    answer::Maybe<String> -> List<String> -> String -> (Result<String, String> -> World -> World) -> World -> World,
+    typeOf::Maybe<String> -> List<String> -> String -> (Result<String, String> -> World -> World) -> World -> World,
+    accept::Maybe<String> -> List<String> -> (Result<String, String> -> World -> World) -> World -> World;
 
   Definition = type definedNames::List<String>, definedText::String;
 
@@ -39,14 +39,13 @@ Repl = module where [
       Err message -> say message
     ];
 
-  private help = String.join "\n" [
-    "An expression prints its value and type; an effect runs in a simulated World and prints its events.",
-    "A definition, like `double x = x * 2`, is kept for the lines after it.",
-    ":type <expression>   print the type only",
-    ":load <file.forg>    read the definitions of a file",
-    ":reset               forget the definitions made here",
-    ":quit                stop"
-  ];
+  private help =
+    String.join "\n" [
+      "An expression prints its value and type; an effect runs in a simulated World and prints its events.",
+      "A definition, like `double x = x * 2`, is kept for the lines after it.",
+      ":type <expression>   print the type only", ":load <file.forg>    read the definitions of a file",
+      ":reset               forget the definitions made here", ":quit                stop"
+    ];
 
   private step services::Services session::Session line::String world::World =
     if line == "" then loop services session world
@@ -54,7 +53,8 @@ Repl = module where [
     else if line == ":help" then say help world wait loop services session
     else if line == ":reset" then say "Forgot the definitions." world wait loop services { session | definitions = [] }
     else if String.startsWith ":type " line then
-      services.typeOf session.loaded (texts session) (String.slice 6 1000000 line) (r -> shown r wait loop services session) world
+      services.typeOf session.loaded (texts session) (String.slice 6 1000000 line) (r ->
+        shown r wait loop services session) world
     else if String.startsWith ":load " line then
       let path = String.trim (String.slice 6 1000000 line) in
       services.accept (Just path) (texts session) (r ->
@@ -62,10 +62,12 @@ Repl = module where [
           Ok _ -> say "Loaded {path}." wait loop services { session | loaded = Just path };
           Err message -> say message wait loop services session
         ]) world
-    else if String.startsWith ":" line then say "I do not know the command {line}. Type :help for the commands." world wait loop services session
+    else if String.startsWith ":" line then
+      say "I do not know the command {line}. Type :help for the commands." world wait loop services session
     else match Parse.parseFragment Map.empty "repl" line [
       Ok (Parse.Definitions ds) -> define services session line (Util.concatMap namesOf ds) world;
-      Ok (Parse.Expression _) -> services.answer session.loaded (texts session) line (r -> shown r wait loop services session) world;
+      Ok (Parse.Expression _) ->
+        services.answer session.loaded (texts session) line (r -> shown r wait loop services session) world;
       Err d -> say (String.trim (Diagnostics.render False (_ -> [line]) [d])) world wait loop services session
     ];
 
@@ -77,7 +79,10 @@ Repl = module where [
     ];
 
   private define services::Services session::Session line::String names::List<String> world::World =
-    let kept = List.filter (d::Definition -> Util.any (n -> Util.contains n names) d.definedNames == False) session.definitions in
+    let kept =
+      List.filter
+        (d::Definition -> Util.any (n -> Util.contains n names) d.definedNames == False)
+        session.definitions in
     let added = kept ++ [({ definedNames = names, definedText = line } :: Definition)] in
     services.accept session.loaded (List.map (d::Definition -> d.definedText) added) (r ->
       match r [

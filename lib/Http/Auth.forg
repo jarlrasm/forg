@@ -8,29 +8,37 @@ Auth = module where [
   bearer verify next req::Http.Request respond world::World =
     match credentials "Bearer" req [
       Nothing -> respond (challenge "Bearer" Missing) world;
-      Just token -> verify token (r -> match r [
-        Ok user -> next user req respond;
-        Err e -> respond (challenge "Bearer" e)
-      ]) world
+      Just token ->
+        verify token (r ->
+          match r [
+            Ok user -> next user req respond;
+            Err e -> respond (challenge "Bearer" e)
+          ]) world
     ];
 
   basic verify next req::Http.Request respond world::World =
     match credentials "Basic" req [
       Nothing -> respond (challenge "Basic" Missing) world;
-      Just encoded -> match userAndPassword encoded [
-        Just pair -> verify pair.first pair.second (r -> match r [
-          Ok user -> next user req respond;
-          Err e -> respond (challenge "Basic" e)
-        ]) world;
-        Nothing -> respond (challenge "Basic" (Invalid "The Basic credentials are not valid base64 with a colon.")) world
-      ]
+      Just encoded ->
+        match userAndPassword encoded [
+          Just pair ->
+            verify pair.first pair.second (r ->
+              match r [
+                Ok user -> next user req respond;
+                Err e -> respond (challenge "Basic" e)
+              ]) world;
+          Nothing ->
+            respond (challenge "Basic" (Invalid "The Basic credentials are not valid base64 with a colon.")) world
+        ]
     ];
 
   jwt checks::Jwt.Checks keys::List<Jwt.Jwk> token::String k world::World =
-    Time.now (now -> Jwt.verify { checks | now = now } keys token (r -> match r [
-      Ok claims -> k (Ok claims);
-      Err e -> k (Err (Invalid (Jwt.describe e)))
-    ])) world;
+    Time.now (now ->
+      Jwt.verify { checks | now = now } keys token (r ->
+        match r [
+          Ok claims -> k (Ok claims);
+          Err e -> k (Err (Invalid (Jwt.describe e)))
+        ])) world;
 
   allow check next user req::Http.Request respond world::World =
     if check user then next user req respond world else respond (Http.text 403 "Forbidden") world;
@@ -39,23 +47,28 @@ Auth = module where [
 
   challenge scheme::String e::AuthError =
     Http.text 401 (match e [ Missing -> "Unauthorized"; Invalid m -> m ])
-      |> Http.withHeader "WWW-Authenticate" (if scheme == "Basic" then "Basic realm=\"forg\", charset=\"UTF-8\"" else "Bearer");
+      |> Http.withHeader
+        "WWW-Authenticate"
+        (if scheme == "Basic" then "Basic realm=\"forg\", charset=\"UTF-8\"" else "Bearer");
 
   credentials scheme::String req::Http.Request =
     match Http.header "Authorization" req [
       Just value ->
-        if String.toLower (String.slice 0 (String.length scheme + 1) value) == String.toLower scheme ++ " "
-        then Just (String.trim (String.slice (String.length scheme + 1) (String.length value) value))
+        if String.toLower (String.slice 0 (String.length scheme + 1) value) == String.toLower scheme ++ " " then
+          Just (String.trim (String.slice (String.length scheme + 1) (String.length value) value))
         else Nothing;
       Nothing -> Nothing
     ];
 
   userAndPassword encoded::String =
     match Crypto.fromBase64 encoded [
-      Just bytes -> let text = Bytes.toStringLossy bytes in match String.indexOf ":" text [
-        Just i -> Just ({ first = String.slice 0 i text, second = String.slice (i + 1) (String.length text) text } :: Pair);
-        Nothing -> Nothing
-      ];
+      Just bytes ->
+        let text = Bytes.toStringLossy bytes in
+        match String.indexOf ":" text [
+          Just i ->
+            Just ({ first = String.slice 0 i text, second = String.slice (i + 1) (String.length text) text } :: Pair);
+          Nothing -> Nothing
+        ];
       Nothing -> Nothing
     ];
 
@@ -64,17 +77,30 @@ Auth = module where [
   private whoAmI user::String = Http.pureHandler (r::Http.Request -> Http.text 200 "hello {user}");
 
   test "a good bearer token reaches the handler" =
-    (Http.simulate [] (bearer checkToken whoAmI) (Http.get "/" |> Http.withRequestHeader "Authorization" "Bearer secret")).body == Http.Text "hello ada";
+    (Http.simulate
+      []
+      (bearer checkToken whoAmI)
+      (Http.get "/" |> Http.withRequestHeader "Authorization" "Bearer secret")).body
+      == Http.Text "hello ada";
 
   test "no token gives 401" = (Http.simulate [] (bearer checkToken whoAmI) (Http.get "/")).status == 401;
 
   test "a bad token gives 401 with the reason" =
-    (Http.simulate [] (bearer checkToken whoAmI) (Http.get "/" |> Http.withRequestHeader "Authorization" "Bearer nope")).body == Http.Text "Unknown token.";
+    (Http.simulate
+      []
+      (bearer checkToken whoAmI)
+      (Http.get "/" |> Http.withRequestHeader "Authorization" "Bearer nope")).body
+      == Http.Text "Unknown token.";
 
-  test "Basic credentials are decoded" = userAndPassword "QWxhZGRpbjpvcGVuIHNlc2FtZQ==" == Just ({ first = "Aladdin", second = "open sesame" } :: Pair);
+  test "Basic credentials are decoded" =
+    userAndPassword "QWxhZGRpbjpvcGVuIHNlc2FtZQ==" == Just ({ first = "Aladdin", second = "open sesame" } :: Pair);
 
   test "Basic credentials in UTF-8" = userAndPassword "w6ZiYzpw" == Just ({ first = "\u{e6}bc", second = "p" } :: Pair);
 
   test "allow gives 403 when the check fails" =
-    (Http.simulate [] (bearer checkToken (allow (u -> u == "bob") whoAmI)) (Http.get "/" |> Http.withRequestHeader "Authorization" "Bearer secret")).status == 403
+    (Http.simulate
+      []
+      (bearer checkToken (allow (u -> u == "bob") whoAmI))
+      (Http.get "/" |> Http.withRequestHeader "Authorization" "Bearer secret")).status
+      == 403
 ]

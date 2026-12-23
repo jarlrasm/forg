@@ -13,7 +13,8 @@ WasmLib = module where [
   importDecl v::String m::String n::String ps::List<ValType> rs::List<ValType> = ImportDecl v m n ps rs;
   pageDecl v::String m::String n::String ps::List<ValType> rs::List<ValType> = PageDecl v m n ps rs;
 
-  declVar d::Decl = match d [ FnDecl v _ _ _ -> v; TypedDecl v _ _ -> v; ImportDecl v _ _ _ _ -> v; PageDecl v _ _ _ _ -> v ];
+  declVar d::Decl =
+    match d [ FnDecl v _ _ _ -> v; TypedDecl v _ _ -> v; ImportDecl v _ _ _ _ -> v; PageDecl v _ _ _ _ -> v ];
 
   externref = Wasm.Ref True Wasm.Extern;
 
@@ -21,10 +22,35 @@ WasmLib = module where [
 
   def i::Int locals::List<ValType> body::List<Instr> = ({ defIndex = i, defLocals = locals, defBody = body } :: Def);
 
-  tEnv = 0; tStr = 1; tCode = 2; tThunkCode = 3; tClosure = 4; tThunk = 5; tInt = 6; tFloat = 7;
-  tData = 8; tWorld = 9; tRef = 10; tImpl = 11; tPartial = 12; tLimbs = 13; tBig = 14; tNode = 15; tNodeList = 16; tCallInfo = 17; tCleanups = 18; tEdge = 19; tTag = 20;
+  tEnv = 0;
+  tStr = 1;
+  tCode = 2;
+  tThunkCode = 3;
+  tClosure = 4;
+  tThunk = 5;
+  tInt = 6;
+  tFloat = 7;
+  tData = 8;
+  tWorld = 9;
+  tRef = 10;
+  tImpl = 11;
+  tPartial = 12;
+  tLimbs = 13;
+  tBig = 14;
+  tNode = 15;
+  tNodeList = 16;
+  tCallInfo = 17;
+  tCleanups = 18;
+  tEdge = 19;
+  tTag = 20;
 
-  outBuf = 1024; inBuf = 131072; fileBuf = 196608; bufSize = 65536; errnoAgain = 6; errnoExists = 20; memoryPages = 5;
+  outBuf = 1024;
+  inBuf = 131072;
+  fileBuf = 196608;
+  bufSize = 65536;
+  errnoAgain = 6;
+  errnoExists = 20;
+  memoryPages = 5;
 
   a = Wasm.anyref;
   str = Wasm.refNull tStr;
@@ -32,7 +58,7 @@ WasmLib = module where [
 
   posInf = 1.0e308 * 10.0;
   negInf = 0.0 - posInf;
-  negZero = 0.0 * (-1.0);
+  negZero = 0.0 * -1.0;
 
   int64 x::Int = x;
 
@@ -44,12 +70,14 @@ WasmLib = module where [
 
   nameI s::String = [Name s];
 
-  whileLoop cond::List<Instr> body::List<Instr> = Block NoResult [Loop NoResult (cond ++ [I32Eqz, BrIf 1] ++ body ++ [Br 0])];
+  whileLoop cond::List<Instr> body::List<Instr> =
+    Block NoResult [Loop NoResult (cond ++ [I32Eqz, BrIf 1] ++ body ++ [Br 0])];
 
   andThenI x::List<Instr> y::List<Instr> = x ++ [If (Result I32) y [I32Const 0]];
 
   forRange local::Int from::List<Instr> until::List<Instr> body::List<Instr> =
-    Seq (from ++ [S local, whileLoop ([L local] ++ until ++ [I32LtS]) (body ++ [L local, I32Const 1, I32Add, S local])]);
+    Seq
+      (from ++ [S local, whileLoop ([L local] ++ until ++ [I32LtS]) (body ++ [L local, I32Const 1, I32Add, S local])]);
 
   limbU = [ArrayGet tLimbs, I64ExtendI32U];
 
@@ -66,19 +94,49 @@ WasmLib = module where [
     FuncT [Wasm.refNull tEnv, a] [a],
     FuncT [Wasm.refNull tEnv] [a],
     StructT [Wasm.field (Wasm.refOf tCode), Wasm.field (Wasm.refNull tEnv)],
-    StructT [Wasm.mutField I32, Wasm.mutField (Wasm.refNull tThunkCode), Wasm.mutField (Wasm.refNull tEnv), Wasm.mutField a],
+    StructT [
+      Wasm.mutField I32,
+      Wasm.mutField (Wasm.refNull tThunkCode),
+      Wasm.mutField (Wasm.refNull tEnv),
+      Wasm.mutField a
+    ],
     StructT [Wasm.field I64],
     StructT [Wasm.field F64],
-    StructT [Wasm.field I32, Wasm.field (Wasm.refOf tStr), Wasm.field (Wasm.refNull tEnv), Wasm.field (Wasm.refNull tEnv)],
+    StructT [
+      Wasm.field I32,
+      Wasm.field (Wasm.refOf tStr),
+      Wasm.field (Wasm.refNull tEnv),
+      Wasm.field (Wasm.refNull tEnv)
+    ],
     StructT [Wasm.field (Wasm.refNull tNode), Wasm.field (Wasm.refNull tNodeList), Wasm.field (Wasm.refNull tCallInfo)],
     StructT [Wasm.mutField a],
     FuncT [Wasm.refOf tEnv] [a],
     StructT [Wasm.field (Wasm.refOf tImpl), Wasm.field I32, Wasm.field (Wasm.refOf tEnv)],
     ArrayT (Wasm.mutField I32),
     StructT [Wasm.field I32, Wasm.field (Wasm.refOf tLimbs)],
-    StructT [Wasm.mutField I32, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tNodeList), Wasm.field I32, Wasm.field (Wasm.refNull tEnv), Wasm.mutField a, Wasm.mutField I32, Wasm.mutField I64, Wasm.mutField (Wasm.refNull tCallInfo), Wasm.field I32, Wasm.field I32, Wasm.mutField I64, Wasm.mutField I64],
+    StructT [
+      Wasm.mutField I32,
+      Wasm.mutField I32,
+      Wasm.mutField (Wasm.refNull tNodeList),
+      Wasm.field I32,
+      Wasm.field (Wasm.refNull tEnv),
+      Wasm.mutField a,
+      Wasm.mutField I32,
+      Wasm.mutField I64,
+      Wasm.mutField (Wasm.refNull tCallInfo),
+      Wasm.field I32,
+      Wasm.field I32,
+      Wasm.mutField I64,
+      Wasm.mutField I64
+    ],
     StructT [Wasm.field (Wasm.refNull tNode), Wasm.mutField (Wasm.refNull tNodeList)],
-    StructT [Wasm.field I32, Wasm.mutField a, Wasm.mutField I32, Wasm.mutField (Wasm.refNull tCleanups), Wasm.mutField (Wasm.refNull tNode)],
+    StructT [
+      Wasm.field I32,
+      Wasm.mutField a,
+      Wasm.mutField I32,
+      Wasm.mutField (Wasm.refNull tCleanups),
+      Wasm.mutField (Wasm.refNull tNode)
+    ],
     StructT [Wasm.field a, Wasm.field (Wasm.refNull tCleanups)],
     StructT [Wasm.field I32, Wasm.field I32, Wasm.field (Wasm.refNull tEdge)],
     FuncT [a] []

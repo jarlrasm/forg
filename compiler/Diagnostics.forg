@@ -9,7 +9,13 @@ Diagnostics = module where [
 
   Severity = type | Error | Warning;
 
-  Diagnostic = type severity::Severity, title::String, span::Span, intro::String, details::List<Para>, hint::Maybe<String>;
+  Diagnostic = type
+    severity::Severity,
+    title::String,
+    span::Span,
+    intro::String,
+    details::List<Para>,
+    hint::Maybe<String>;
 
   pos line::Int col::Int = ({ line = line, col = col } :: Pos);
 
@@ -19,7 +25,7 @@ Diagnostics = module where [
 
   noSpan = span "<builtin>" (pos 0 0) (pos 0 0);
 
-  private precedes a::Pos b::Pos = a.line < b.line || (a.line == b.line && a.col <= b.col);
+  private precedes a::Pos b::Pos = a.line < b.line || a.line == b.line && a.col <= b.col;
 
   union a::Span b::Span =
     span a.file (if precedes a.start b.start then a.start else b.start) (if precedes b.end a.end then a.end else b.end);
@@ -35,8 +41,7 @@ Diagnostics = module where [
   private width = 80;
 
   wrap indent::String text::String =
-    let words = List.filter (w -> w != "") (String.split " " text) in
-    wrapWords indent words indent "";
+    let words = List.filter (w -> w != "") (String.split " " text) in wrapWords indent words indent "";
 
   private wrapWords indent::String words::List<String> line::String done::String =
     match words [
@@ -48,23 +53,22 @@ Diagnostics = module where [
         else wrapWords indent rest (line ++ " " ++ w) done
     ];
 
-  Colors = type title::(String -> String), mark::(String -> String), hintMark::(String -> String);
+  Colors = type title::String -> String, mark::String -> String, hintMark::String -> String;
 
   private plain = ({ title = s -> s, mark = s -> s, hintMark = s -> s } :: Colors);
 
-  private ansi = ({
-    title = s -> "\u{1b}[36m" ++ s ++ "\u{1b}[0m",
-    mark = s -> "\u{1b}[31m" ++ s ++ "\u{1b}[0m",
-    hintMark = s -> "\u{1b}[4m" ++ s ++ "\u{1b}[0m"
-  } :: Colors);
+  private ansi =
+    ({
+      title = s -> "\u{1b}[36m" ++ s ++ "\u{1b}[0m",
+      mark = s -> "\u{1b}[31m" ++ s ++ "\u{1b}[0m",
+      hintMark = s -> "\u{1b}[4m" ++ s ++ "\u{1b}[0m"
+    } :: Colors);
 
   private nth lines::List<String> n::Int = Util.withDefault "" (List.head (Util.drop (n - 1) lines));
 
   private excerpt colors::Colors lines::List<String> s::Span =
     let count = List.length lines in
-    if s.start.line >= 1 && s.start.line <= count then
-      Util.trimEnd (excerptLines colors lines s count)
-    else "";
+    if s.start.line >= 1 && s.start.line <= count then Util.trimEnd (excerptLines colors lines s count) else "";
 
   private excerptLines colors::Colors lines::List<String> s::Span count::Int =
     let first = s.start.line in
@@ -77,20 +81,29 @@ Diagnostics = module where [
       let startCol = s.start.col in
       let endCol0 = if s.end.line == first then Util.max (startCol + 1) s.end.col else String.length text + 1 in
       let endCol = Util.min endCol0 (Util.max (startCol + 1) (String.length text + 1)) in
-      Util.padLeft gutter (show first) ++ "│ " ++ text ++ "\n"
-        ++ Util.spaces (gutter + 2 + startCol - 1) ++ colors.mark (String.repeat (endCol - startCol) "^")
-    else
-      String.join "" (List.map (l -> Util.padLeft gutter (show l) ++ "│" ++ colors.mark ">" ++ " " ++ Util.trimEnd (nth lines l) ++ "\n") (List.range first shown))
-        ++ (if shown < last then Util.spaces gutter ++ "│  ..." else "");
+      Util.padLeft gutter (show first)
+        ++ "│ "
+        ++ text
+        ++ "\n"
+        ++ Util.spaces (gutter + 2 + startCol - 1)
+        ++ colors.mark (String.repeat (endCol - startCol) "^")
+    else String.join
+      ""
+      (List.map
+        (l -> Util.padLeft gutter (show l) ++ "│" ++ colors.mark ">" ++ " " ++ Util.trimEnd (nth lines l) ++ "\n")
+        (List.range first shown))
+      ++ (if shown < last then Util.spaces gutter ++ "│  ..." else "");
 
   private renderOne colors::Colors getLines d::Diagnostic =
     let title = match d.severity [ Warning -> d.title ++ " (warning)"; Error -> d.title ] in
     let file = d.span.file in
     let dashes = Util.max 3 (width - 4 - String.length title - String.length file) in
     let ex = excerpt colors (getLines file) d.span in
-    colors.title ("-- " ++ title ++ " " ++ String.repeat dashes "-" ++ " " ++ file) ++ "\n"
+    colors.title ("-- " ++ title ++ " " ++ String.repeat dashes "-" ++ " " ++ file)
       ++ "\n"
-      ++ wrap "" d.intro ++ "\n"
+      ++ "\n"
+      ++ wrap "" d.intro
+      ++ "\n"
       ++ "\n"
       ++ (if ex != "" then ex ++ "\n\n" else "")
       ++ String.join "" (List.map paragraph d.details)
@@ -107,7 +120,8 @@ Diagnostics = module where [
 
   private earlier a::Diagnostic b::Diagnostic =
     if a.span.file != b.span.file then compare a.span.file b.span.file < 0
-    else a.span.start.line < b.span.start.line || (a.span.start.line == b.span.start.line && a.span.start.col < b.span.start.col);
+    else a.span.start.line < b.span.start.line
+      || a.span.start.line == b.span.start.line && a.span.start.col < b.span.start.col;
 
   render useColor::Bool getLines ds::List<Diagnostic> =
     String.join "" (List.map (renderOne (if useColor then ansi else plain) getLines) (Util.sortBy earlier ds));
@@ -126,12 +140,13 @@ Diagnostics = module where [
   private rowFrom x::Int ys::List<Int> diagonal::Int above::List<Int> acc::List<Int> left::Int =
     match ys [
       [] -> acc;
-      [y, ...yrest] -> match above [
-        [] -> acc;
-        [up, ...uprest] ->
-          let cell = Util.min (Util.min (up + 1) (left + 1)) (diagonal + (if x == y then 0 else 1)) in
-          rowFrom x yrest up uprest (List.cons cell acc) cell
-      ]
+      [y, ...yrest] ->
+        match above [
+          [] -> acc;
+          [up, ...uprest] ->
+            let cell = Util.min (Util.min (up + 1) (left + 1)) (diagonal + (if x == y then 0 else 1)) in
+            rowFrom x yrest up uprest (List.cons cell acc) cell
+        ]
     ];
 
   private qualifier name::String =
@@ -140,18 +155,20 @@ Diagnostics = module where [
 
   suggestions name::String candidates::List<String> =
     let limit = Util.max 1 (Util.divide (String.length name) 3) in
-    let distance = c ->
-      match qualifier name [
-        Just n -> match qualifier c [
-          Just q ->
-            if n.first == q.first then
-              let d = editDistance n.second q.second in
-              if d <= Util.max 1 (Util.divide (String.length n.second) 3) then d else limit + 1
-            else editDistance name c;
+    let distance =
+      c ->
+        match qualifier name [
+          Just n ->
+            match qualifier c [
+              Just q ->
+                if n.first == q.first then
+                  let d = editDistance n.second q.second in
+                  if d <= Util.max 1 (Util.divide (String.length n.second) 3) then d else limit + 1
+                else editDistance name c;
+              Nothing -> editDistance name c
+            ];
           Nothing -> editDistance name c
-        ];
-        Nothing -> editDistance name c
-      ] in
+        ] in
     let scored = List.map (c -> Util.pair c (distance c)) (Util.distinct candidates) in
     let close = List.filter (p -> p.second <= limit || String.endsWith ("." ++ name) p.first) scored in
     List.map (p -> p.first) (List.take 4 (Util.sortBy (a b -> a.second < b.second) close));

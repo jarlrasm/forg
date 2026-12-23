@@ -18,7 +18,12 @@ Extend = module where [
   import Util;
   import Walk;
 
-  Ready = type templates::Map<Int, Ast.Expr>, syntax::Value, state::St, order::List<String>, place::(Int -> Int -> Maybe<Span>);
+  Ready = type
+    templates::Map<Int, Ast.Expr>,
+    syntax::Value,
+    state::St,
+    order::List<String>,
+    place::Int -> Int -> Maybe<Span>;
 
   Grammar = type words::List<List<String>>, value::Value, isLanguage::Bool;
 
@@ -31,23 +36,36 @@ Extend = module where [
         let name = Util.withDefault "" (Util.last grammars) in
         let lowered = Core.lower checked in
         let reader = String.slice 0 (String.length name - String.length "grammar") name ++ Modules.readerName in
-        let assembly = if Map.isEmpty checked.imports then Just (CilCodegen.compileCounted (Strictness.annotate lowered)) else Nothing in
-        evaluated grammars (grammarSpan name checked.program) (templatesIn checked.program) (PartialEval.startState lowered) (readLanguage reader assembly)
+        let assembly =
+          if Map.isEmpty checked.imports then Just (CilCodegen.compileCounted (Strictness.annotate lowered))
+          else Nothing in
+        evaluated
+          grammars
+          (grammarSpan name checked.program)
+          (templatesIn checked.program)
+          (PartialEval.startState lowered)
+          (readLanguage reader assembly)
     ];
 
   private grammarSpan name::String program::Ast.Module =
-    match Util.concatMap (d -> match d [ Ast.DValue v -> if v.valueName.text == name then [v.valueName.span] else []; _ -> [] ]) program.decls [
+    match Util.concatMap
+      (d -> match d [ Ast.DValue v -> if v.valueName.text == name then [v.valueName.span] else []; _ -> [] ])
+      program.decls [
       [s, ..._] -> s;
       [] -> Diagnostics.noSpan
     ];
 
   private templatesIn program::Ast.Module =
-    match Walk.decls (Walk.everywhere (e found::Map<Int, Ast.Expr> ->
-        Walk.Walked e (match e [ Ast.EQuote body s -> Map.insert s.node body found; _ -> found ]))) program.decls Map.empty [
+    match Walk.decls
+      (Walk.everywhere (e found::Map<Int, Ast.Expr> ->
+        Walk.Walked e (match e [ Ast.EQuote body s -> Map.insert s.node body found; _ -> found ])))
+      program.decls
+      Map.empty [
       Walk.Walked _ found -> found
     ];
 
-  private global name::String = Eval.get |> Eval.map (s::St -> Util.withDefault (Eval.VBool False) (Map.get name s.globals));
+  private global name::String =
+    Eval.get |> Eval.map (s::St -> Util.withDefault (Eval.VBool False) (Map.get name s.globals));
 
   private call name::String args::List<Value> = global name |> Eval.andThen (f -> applied f args);
 
@@ -58,30 +76,48 @@ Extend = module where [
     ];
 
   private readGrammar grammars::List<String> =
-    List.foldl (name syntax -> syntax |> Eval.andThen (s -> call name [s])) (global "Syntax.standard") grammars |> Eval.andThen readSyntax;
+    List.foldl (name syntax -> syntax |> Eval.andThen (s -> call name [s])) (global "Syntax.standard") grammars
+      |> Eval.andThen readSyntax;
 
   private readSyntax syntax::Value =
-    call "Syntax.shapes" [syntax] |> Eval.andThen Eval.toList |> Eval.andThen (Eval.mapE Eval.strings)
-      |> Eval.andThen (shapes -> call "Syntax.isLanguage" [syntax]
-        |> Eval.map (answer -> ({ words = shapes, value = syntax, isLanguage = answer == Eval.VBool True } :: Grammar)));
+    call "Syntax.shapes" [syntax]
+      |> Eval.andThen Eval.toList
+      |> Eval.andThen (Eval.mapE Eval.strings)
+      |> Eval.andThen (shapes ->
+        call "Syntax.isLanguage" [syntax]
+          |> Eval.map (answer ->
+            ({ words = shapes, value = syntax, isLanguage = answer == Eval.VBool True } :: Grammar)));
 
   expandName = "Syntax.expand";
 
   compileTime checked::Check.Checked =
     let templates = templatesIn checked.program in
     let show = shownIn checked.program in
-    Map.insert expandName (Eval.VFn (Eval.Native (notation -> Eval.ret (Eval.VFn (Eval.Native (source ->
-      Eval.str source |> Eval.andThen (expandSource templates show notation) |> Eval.map answered)))))) Map.empty;
+    Map.insert
+      expandName
+      (Eval.VFn
+        (Eval.Native (notation ->
+          Eval.ret
+            (Eval.VFn
+              (Eval.Native (source ->
+                Eval.str source |> Eval.andThen (expandSource templates show notation) |> Eval.map answered))))))
+      Map.empty;
 
   leftToRun p::Core.Program =
     let reached = Core.reachable "main" p in
     if Set.member expandName reached == False then []
-    else Util.concatMap (g::Core.Global ->
-        if Set.member g.globalName reached && Set.member expandName (Core.globalsIn g.globalExpr) then [expandLater (Util.withDefault Diagnostics.noSpan (Map.get g.globalName p.spans))]
-        else []) p.globals;
+    else Util.concatMap
+      (g::Core.Global ->
+        if Set.member g.globalName reached && Set.member expandName (Core.globalsIn g.globalExpr) then
+          [expandLater (Util.withDefault Diagnostics.noSpan (Map.get g.globalName p.spans))]
+        else [])
+      p.globals;
 
   private expandLater at::Span =
-    Diagnostics.error "ONLY WHILE COMPILING" at "This needs {code expandName} when the program runs:"
+    Diagnostics.error
+      "ONLY WHILE COMPILING"
+      at
+      "This needs {code expandName} when the program runs:"
       [Diagnostics.Text "Only the compiler can expand syntax, and I could not compute the result while compiling."]
       (Just "Use it in a `test`, or in a value that does not depend on anything from the World.");
 
@@ -99,35 +135,49 @@ Extend = module where [
     ];
 
   private expandSource templates::Map<Int, Ast.Expr> show notation::Value source::String =
-    global "Syntax.standard" |> Eval.andThen (standard -> applied notation [standard]) |> Eval.andThen readSyntax |> Eval.andThen (read ->
-      match grammarProblems Diagnostics.noSpan read [
-        [] -> Eval.get |> Eval.andThen (s ->
-          let ready = readyWith templates read s in
-          (if read.isLanguage then call "Syntax.readWith" [read.value, Eval.VStr source] |> Eval.andThen (languageResult ready (fragmentBody source)) |> Eval.map (r ->
-              match r [ Ok ds -> Ok (Parse.Definitions ds); Err problems -> Err problems ])
-            else Eval.ret (expandFragment ready (Parse.parseFragment (wordsOf read.words) fragmentFile source)))
-          |> Eval.map (r -> match r [ Ok fragment -> Ok (show fragment); Err problems -> Err (messageOf problems) ]));
-        problems -> Eval.ret (Err (messageOf problems))
-      ]);
+    global "Syntax.standard"
+      |> Eval.andThen (standard -> applied notation [standard])
+      |> Eval.andThen readSyntax
+      |> Eval.andThen (read ->
+        match grammarProblems Diagnostics.noSpan read [
+          [] ->
+            Eval.get
+              |> Eval.andThen (s ->
+                let ready = readyWith templates read s in
+                (if read.isLanguage then
+                  call "Syntax.readWith" [read.value, Eval.VStr source]
+                    |> Eval.andThen (languageResult ready (fragmentBody source))
+                    |> Eval.map (r -> match r [ Ok ds -> Ok (Parse.Definitions ds); Err problems -> Err problems ])
+                else Eval.ret (expandFragment ready (Parse.parseFragment (wordsOf read.words) fragmentFile source)))
+                  |> Eval.map (r ->
+                    match r [ Ok fragment -> Ok (show fragment); Err problems -> Err (messageOf problems) ]));
+          problems -> Eval.ret (Err (messageOf problems))
+        ]);
 
   private fragmentFile = "<expand>";
 
-  private fragmentBody source::String = ({ bodyFile = fragmentFile, bodyText = source, bodyLine = 1, bodyColumn = 1 } :: Modules.Body);
+  private fragmentBody source::String =
+    ({ bodyFile = fragmentFile, bodyText = source, bodyLine = 1, bodyColumn = 1 } :: Modules.Body);
 
   private messageOf problems::List<Diagnostic> =
-    String.join "\n" (Util.concatMap (d::Diagnostic -> List.map (p -> match p [ Diagnostics.Text t -> t; Diagnostics.Block t -> t ]) d.details) problems);
+    String.join
+      "\n"
+      (Util.concatMap (d::Diagnostic ->
+        List.map (p -> match p [ Diagnostics.Text t -> t; Diagnostics.Block t -> t ]) d.details) problems);
 
   private expandFragment ready::Ready parsed::Result<Parse.Fragment, Diagnostic> =
     match parsed [
       Err d -> Err [d];
-      Ok (Parse.Expression e) -> match Walk.everywhere (expandForm ready) e ([]) [
-        Walk.Walked x [] -> Ok (Parse.Expression x);
-        Walk.Walked _ found -> Err (List.reverse found)
-      ];
-      Ok (Parse.Definitions ds) -> match expandDecls ready ds [
-        Ok expandedDecls -> Ok (Parse.Definitions expandedDecls);
-        Err problems -> Err problems
-      ]
+      Ok (Parse.Expression e) ->
+        match Walk.everywhere (expandForm ready) e ([]) [
+          Walk.Walked x [] -> Ok (Parse.Expression x);
+          Walk.Walked _ found -> Err (List.reverse found)
+        ];
+      Ok (Parse.Definitions ds) ->
+        match expandDecls ready ds [
+          Ok expandedDecls -> Ok (Parse.Definitions expandedDecls);
+          Err problems -> Err problems
+        ]
     ];
 
   private evaluated grammars::List<String> at::Span templates::Map<Int, Ast.Expr> start::St readBody =
@@ -137,48 +187,83 @@ Extend = module where [
         match grammarProblems at read [
           [] ->
             let ready = readyWith templates read result.second in
-            Ok ({
-              words = wordsOf read.words, expand = expandModule ready,
-              language = if read.isLanguage then Just (Modules.Language (readBody ready)) else Nothing
-            } :: Modules.Extension);
+            Ok
+              ({
+                words = wordsOf read.words,
+                expand = expandModule ready,
+                language = if read.isLanguage then Just (Modules.Language (readBody ready)) else Nothing
+              } :: Modules.Extension);
           ds -> Err ds
         ];
-      PartialEval.GaveUp reason -> Err [Diagnostics.error "GRAMMAR DID NOT FINISH" at "I could not compute this grammar:"
-        [Diagnostics.Text "I gave up {PartialEval.gaveUpText reason}."] Nothing];
-      PartialEval.Crashed message -> Err [Diagnostics.error "GRAMMAR CRASHED" at "Computing this grammar fails:" [Diagnostics.Text message] Nothing]
+      PartialEval.GaveUp reason ->
+        Err [
+          Diagnostics.error
+            "GRAMMAR DID NOT FINISH"
+            at
+            "I could not compute this grammar:"
+            [Diagnostics.Text "I gave up {PartialEval.gaveUpText reason}."]
+            Nothing
+        ];
+      PartialEval.Crashed message ->
+        Err [Diagnostics.error "GRAMMAR CRASHED" at "Computing this grammar fails:" [Diagnostics.Text message] Nothing]
     ];
 
   private readyWith templates::Map<Int, Ast.Expr> read::Grammar state::St =
-    ({ templates = templates, syntax = read.value, state = state, order = List.map firstWord read.words, place = _ _ -> Nothing } :: Ready);
+    ({
+      templates = templates,
+      syntax = read.value,
+      state = state,
+      order = List.map firstWord read.words,
+      place = _ _ -> Nothing
+    } :: Ready);
 
   private grammarProblems at::Span read::Grammar =
     problems at read.words ++ (if read.isLanguage && List.length read.words > 0 then [formsInLanguage at] else []);
 
   private formsInLanguage at::Span =
-    Diagnostics.error "SYNTAX COLLISION" at "This grammar adds forms to a language that reads its own text:"
-      [Diagnostics.Text "The language decides everything in the module, so the forms could never be used."] Nothing;
+    Diagnostics.error
+      "SYNTAX COLLISION"
+      at
+      "This grammar adds forms to a language that reads its own text:"
+      [Diagnostics.Text "The language decides everything in the module, so the forms could never be used."]
+      Nothing;
 
   private readLanguage reader::String assembly::Maybe<List<Int>> ready::Ready body::Modules.Body k world::World =
-    let inEvaluator = PartialEval.attempt PartialEval.testBudget (call reader [Eval.VStr body.bodyText] |> Eval.andThen (languageResult ready body)) ready.state in
+    let inEvaluator =
+      PartialEval.attempt
+        PartialEval.testBudget
+        (call reader [Eval.VStr body.bodyText] |> Eval.andThen (languageResult ready body))
+        ready.state in
     match assembly [
       Nothing -> k (languageOutcome body inEvaluator.first) world;
-      Just bytes -> Loader.run bytes reader body.bodyText languageLimit (answer ->
-        match answer [
-          Nothing -> k (languageOutcome body inEvaluator.first);
-          Just (Err message) -> k (Err [languageCrash body message]);
-          Just (Ok text) ->
-            let decoded = PartialEval.attempt PartialEval.testBudget (languageResult ready body (Encoded.value text)) ready.state in
-            k (languageOutcome body decoded.first)
-        ]) world
+      Just bytes ->
+        Loader.run bytes reader body.bodyText languageLimit (answer ->
+          match answer [
+            Nothing -> k (languageOutcome body inEvaluator.first);
+            Just (Err message) -> k (Err [languageCrash body message]);
+            Just (Ok text) ->
+              let decoded =
+                PartialEval.attempt
+                  PartialEval.testBudget
+                  (languageResult ready body (Encoded.value text))
+                  ready.state in
+              k (languageOutcome body decoded.first)
+          ]) world
     ];
 
   private wholeBody body::Modules.Body =
-    let start = Diagnostics.pos body.bodyLine body.bodyColumn in
-    Diagnostics.point body.bodyFile start;
+    let start = Diagnostics.pos body.bodyLine body.bodyColumn in Diagnostics.point body.bodyFile start;
 
   private languageCrash body::Modules.Body message::String =
-    Diagnostics.error "LANGUAGE CRASHED" (wholeBody body) "The language of this module could not read it:"
-      [Diagnostics.Text (if String.startsWith "gave up: " message then "It gave up {String.slice 9 1000000 message}." else message)] (Just "This is a problem in the language, not in the code that uses it.");
+    Diagnostics.error
+      "LANGUAGE CRASHED"
+      (wholeBody body)
+      "The language of this module could not read it:"
+      [
+        Diagnostics.Text
+          (if String.startsWith "gave up: " message then "It gave up {String.slice 9 1000000 message}." else message)
+      ]
+      (Just "This is a problem in the language, not in the code that uses it.");
 
   private languageOutcome body::Modules.Body outcome =
     match outcome [
@@ -190,13 +275,32 @@ Extend = module where [
   private languageResult ready::Ready body::Modules.Body result::Value =
     let place = placeIn body (lineStarts (String.codePoints body.bodyText) 0 [0]) in
     match result [
-      Eval.VData 0 _ [xs] _ -> definitions { ready | place = from to -> Just (Diagnostics.span body.bodyFile (place from) (place to)) } [] (wholeBody body) xs |> Eval.map Ok;
-      Eval.VData _ _ [p] _ -> Eval.whnf p |> Eval.andThen (w ->
-        match w [
-          Eval.VData _ _ [offset, message] _ -> Eval.int offset |> Eval.andThen (n -> Eval.str message |> Eval.map (text ->
-            Err [Diagnostics.error "LANGUAGE PROBLEM" (Diagnostics.point body.bodyFile (place n)) "The language of this module cannot read this:" [Diagnostics.Text text] Nothing]));
-          _ -> Eval.crash "The language did not give a problem."
-        ]);
+      Eval.VData 0 _ [xs] _ ->
+        definitions
+          { ready | place = from to -> Just (Diagnostics.span body.bodyFile (place from) (place to)) }
+          []
+          (wholeBody body)
+          xs
+          |> Eval.map Ok;
+      Eval.VData _ _ [p] _ ->
+        Eval.whnf p
+          |> Eval.andThen (w ->
+            match w [
+              Eval.VData _ _ [offset, message] _ ->
+                Eval.int offset
+                  |> Eval.andThen (n ->
+                    Eval.str message
+                      |> Eval.map (text ->
+                        Err [
+                          Diagnostics.error
+                            "LANGUAGE PROBLEM"
+                            (Diagnostics.point body.bodyFile (place n))
+                            "The language of this module cannot read this:"
+                            [Diagnostics.Text text]
+                            Nothing
+                        ]));
+              _ -> Eval.crash "The language did not give a problem."
+            ]);
       _ -> Eval.crash "The language did not give a Result."
     ];
 
@@ -211,14 +315,14 @@ Extend = module where [
     match starts [
       [start, ...earlier] ->
         if start > offset && List.length earlier > 0 then placeIn body earlier offset
-        else
-          let line = List.length earlier in
-          Diagnostics.pos (body.bodyLine + line) (offset - start + (if line == 0 then body.bodyColumn else 1));
+        else let line = List.length earlier in
+        Diagnostics.pos (body.bodyLine + line) (offset - start + (if line == 0 then body.bodyColumn else 1));
       [] -> Diagnostics.pos body.bodyLine body.bodyColumn
     ];
 
   private wordsOf shapes::List<List<String>> =
-    let names = List.filter Parse.isName (Util.concatMap (tokens -> Shape.words (Shape.readForm tokens).shapes) shapes) in
+    let names =
+      List.filter Parse.isName (Util.concatMap (tokens -> Shape.words (Shape.readForm tokens).shapes) shapes) in
     let reserved = List.foldl (w acc -> Map.insert w [] acc) Map.empty names in
     List.foldl (tokens acc -> Map.insert (firstWord tokens) tokens acc) reserved shapes;
 
@@ -236,41 +340,63 @@ Extend = module where [
   private formProblems at::Span form::Shape.Form =
     let known = isBuiltIn form in
     (if isValidStart form == False then [invalidWord at form.word]
-     else if form.replaces && known == False then [nothingToReplace at form.word]
-     else if form.replaces == False && known then [keywordForm at form.word]
-     else [])
+    else if form.replaces && known == False then [nothingToReplace at form.word]
+    else if form.replaces == False && known then [keywordForm at form.word]
+    else [])
       ++ (match form.kind [
         Shape.Operator _ strength -> if strength < 0 || strength > 9 then [invalidStrength at form.word] else [];
         _ -> []
       ])
       ++ (match Shape.problem form.shapes [
         Nothing -> [];
-        Just message -> [Diagnostics.error "UNCLEAR SYNTAX" at "I cannot use the form {code form.word} in this grammar:" [Diagnostics.Text message] Nothing]
+        Just message ->
+          [
+            Diagnostics.error
+              "UNCLEAR SYNTAX"
+              at
+              "I cannot use the form {code form.word} in this grammar:"
+              [Diagnostics.Text message]
+              Nothing
+          ]
       ]);
 
   private isValidStart form::Shape.Form =
     match form.kind [
       Shape.Operator _ _ ->
-        Shape.isSymbol form.word && Util.contains form.word ["|", "=", "->", "::", ":"] == False
-          && Util.any (c -> String.startsWith c form.word) ["!", "?", "."] == False || Util.contains form.word Parse.builtinOperators;
+        Shape.isSymbol form.word
+          && Util.contains form.word ["|", "=", "->", "::", ":"] == False
+          && Util.any (c -> String.startsWith c form.word) ["!", "?", "."] == False
+          || Util.contains form.word Parse.builtinOperators;
       _ -> Parse.isName form.word
     ];
 
   private isBuiltIn form::Shape.Form =
     match form.kind [
       Shape.Operator _ _ -> Util.contains form.word Parse.builtinOperators;
-      Shape.Expression -> if form.replaces then Util.contains form.word ["if", "match", "let", "try"] else Set.member form.word Parse.keywords;
+      Shape.Expression ->
+        if form.replaces then Util.contains form.word ["if", "match", "let", "try"]
+        else Set.member form.word Parse.keywords;
       _ -> Set.member form.word Parse.keywords && form.replaces == False
     ];
 
   private nothingToReplace at::Span w::String =
-    Diagnostics.error "NOTHING TO REPLACE" at "This grammar replaces {code w}, but there is no such syntax to replace:"
-      [Diagnostics.Text "I can replace forms that the grammar already has, the expressions `if`, `match`, `let` and `try`, and the operators in forg except `also` and `wait`."]
+    Diagnostics.error
+      "NOTHING TO REPLACE"
+      at
+      "This grammar replaces {code w}, but there is no such syntax to replace:"
+      [
+        Diagnostics.Text
+          "I can replace forms that the grammar already has, the expressions `if`, `match`, `let` and `try`, and the operators in forg except `also` and `wait`."
+      ]
       (Just "Leave out `Syntax.replace` to add it as new syntax.");
 
   private invalidStrength at::Span w::String =
-    Diagnostics.error "INVALID OPERATOR" at "The operator {code w} needs a precedence from 0 to 9:"
-      [Diagnostics.Text "For example, `*` has 9, `+` has 8, `==` has 6 and `|>` has 2."] Nothing;
+    Diagnostics.error
+      "INVALID OPERATOR"
+      at
+      "The operator {code w} needs a precedence from 0 to 9:"
+      [Diagnostics.Text "For example, `*` has 9, `+` has 8, `==` has 6 and `|>` has 2."]
+      Nothing;
 
   private repeated xs::List<String> =
     Util.distinct (List.filter (x -> List.length (List.filter (y -> y == x) xs) > 1) xs);
@@ -278,22 +404,38 @@ Extend = module where [
   private code t::String = "`" ++ t ++ "`";
 
   private invalidWord at::Span w::String =
-    Diagnostics.error "INVALID SYNTAX WORD" at "This grammar has a form with the word {code w}:"
-      [Diagnostics.Text "The first word of a form has to look like a name that starts with a small letter. The words inside it can also be symbols, like `<-`.",
-        Diagnostics.Text "An operator is made of symbols and cannot start with `!`, `?` or `.`."] Nothing;
+    Diagnostics.error
+      "INVALID SYNTAX WORD"
+      at
+      "This grammar has a form with the word {code w}:"
+      [
+        Diagnostics.Text
+          "The first word of a form has to look like a name that starts with a small letter. The words inside it can also be symbols, like `<-`.",
+        Diagnostics.Text "An operator is made of symbols and cannot start with `!`, `?` or `.`."
+      ]
+      Nothing;
 
   private keywordForm at::Span w::String =
-    Diagnostics.error "SYNTAX COLLISION" at "This grammar has a form that starts with {code w}:"
+    Diagnostics.error
+      "SYNTAX COLLISION"
+      at
+      "This grammar has a form that starts with {code w}:"
       [Diagnostics.Text "{code w} already has a meaning in forg, so I could not tell the two apart."]
       (Just "Choose another word, or use `Syntax.replace` if you want to change what it means.");
 
   private twice at::Span w::String =
-    Diagnostics.error "SYNTAX COLLISION" at "This grammar has more than one form that starts with {code w}:"
+    Diagnostics.error
+      "SYNTAX COLLISION"
+      at
+      "This grammar has more than one form that starts with {code w}:"
       [Diagnostics.Text "I choose the form from its first word, so each form needs its own."]
       (Just "Leave one of the forms out of the grammar, or give it another first word.");
 
   private alsoInside at::Span w::String =
-    Diagnostics.error "SYNTAX COLLISION" at "This grammar uses {code w} both to start a form and inside one:"
+    Diagnostics.error
+      "SYNTAX COLLISION"
+      at
+      "This grammar uses {code w} both to start a form and inside one:"
       [Diagnostics.Text "Inside a form I could not tell if {code w} continues it or starts a new one."]
       (Just "Use another word in one of the forms.");
 
@@ -315,23 +457,27 @@ Extend = module where [
 
   private expandForm ready::Ready e::Ast.Expr found::List<Diagnostic> =
     match e [
-      Ast.EForm word parts s -> match expanded ready word parts s readExpression [
-        Ok x -> Walk.Walked x found;
-        Err d -> Walk.Walked e (List.cons d found)
-      ];
+      Ast.EForm word parts s ->
+        match expanded ready word parts s readExpression [
+          Ok x -> Walk.Walked x found;
+          Err d -> Walk.Walked e (List.cons d found)
+        ];
       _ -> Walk.Walked e found
     ];
 
   private expandDecl ready::Ready d::Ast.Decl =
     match d [
       Ast.DForm word parts s -> expanded ready word parts s readDeclarations;
-      Ast.DValue v -> match nestedDecls ready v.locals [
-        Ok locals -> match nestedBody ready v.body [
-          Ok body -> Ok [Ast.DValue { v | locals = locals, body = body }];
+      Ast.DValue v ->
+        match nestedDecls ready v.locals [
+          Ok locals ->
+            match nestedBody ready v.body [
+              Ok body -> Ok [Ast.DValue { v | locals = locals, body = body }];
+              Err ds ->
+                Err (Util.withDefault (Diagnostics.error "SYNTAX PROBLEM" v.valueSpan "" [] Nothing) (List.head ds))
+            ];
           Err ds -> Err (Util.withDefault (Diagnostics.error "SYNTAX PROBLEM" v.valueSpan "" [] Nothing) (List.head ds))
         ];
-        Err ds -> Err (Util.withDefault (Diagnostics.error "SYNTAX PROBLEM" v.valueSpan "" [] Nothing) (List.head ds))
-      ];
       _ -> Ok [d]
     ];
 
@@ -343,13 +489,18 @@ Extend = module where [
     ];
 
   private nestedBody ready::Ready body::Ast.Expr =
-    match Walk.everywhere (e found::List<Diagnostic> -> match e [
-        Ast.EModule ds s -> match nestedDecls ready ds [
-          Ok expandedDecls -> Walk.Walked (Ast.EModule expandedDecls s) found;
-          Err more -> Walk.Walked e (found ++ more)
-        ];
-        _ -> Walk.Walked e found
-      ]) body ([]) [
+    match Walk.everywhere
+      (e found::List<Diagnostic> ->
+        match e [
+          Ast.EModule ds s ->
+            match nestedDecls ready ds [
+              Ok expandedDecls -> Walk.Walked (Ast.EModule expandedDecls s) found;
+              Err more -> Walk.Walked e (found ++ more)
+            ];
+          _ -> Walk.Walked e found
+        ])
+      body
+      ([]) [
       Walk.Walked x [] -> Ok x;
       Walk.Walked _ found -> Err found
     ];
@@ -361,23 +512,29 @@ Extend = module where [
     ];
 
   private leaves parts::List<Ast.FormPart> =
-    Util.concatMap (p -> match p [
-      Ast.FExpr e -> [Template.Code e];
-      Ast.FPattern q -> [Template.Pat q];
-      Ast.FType t -> [Template.Typ t];
-      Ast.FItems items -> Util.concatMap (i::Ast.FormItem -> leaves i.itemParts) items;
-      Ast.FWord _ -> []
-    ]) parts;
+    Util.concatMap (p ->
+      match p [
+        Ast.FExpr e -> [Template.Code e];
+        Ast.FPattern q -> [Template.Pat q];
+        Ast.FType t -> [Template.Typ t];
+        Ast.FItems items -> Util.concatMap (i::Ast.FormItem -> leaves i.itemParts) items;
+        Ast.FWord _ -> []
+      ]) parts;
 
   Built<a> = type | Built a Int;
 
   private partValues parts::List<Ast.FormPart> next::Int done::List<Value> =
     match parts [
       [] -> Built (Eval.fromList (List.reverse done)) next;
-      [Ast.FItems items, ...rest] -> match itemValues items next ([]) [
-        Built group after -> partValues rest after (List.cons (Eval.VData 2 "Group" [group] Nothing) done)
-      ];
-      [p, ...rest] -> partValues rest (next + 1) (List.cons (Eval.VData 0 "Part" [Eval.VInt next, Eval.VStr (partText p)] Nothing) done)
+      [Ast.FItems items, ...rest] ->
+        match itemValues items next ([]) [
+          Built group after -> partValues rest after (List.cons (Eval.VData 2 "Group" [group] Nothing) done)
+        ];
+      [p, ...rest] ->
+        partValues
+          rest
+          (next + 1)
+          (List.cons (Eval.VData 0 "Part" [Eval.VInt next, Eval.VStr (partText p)] Nothing) done)
     ];
 
   private partText p::Ast.FormPart =
@@ -390,25 +547,51 @@ Extend = module where [
   private itemValues items::List<Ast.FormItem> next::Int done::List<Value> =
     match items [
       [] -> Built (Eval.fromList (List.reverse done)) next;
-      [i, ...rest] -> match partValues i.itemParts next ([]) [
-        Built parts after -> itemValues rest after (List.cons (Eval.VData 0 "Item" [Eval.VStr i.itemOption, parts] (Just ["option", "parts"])) done)
-      ]
+      [i, ...rest] ->
+        match partValues i.itemParts next ([]) [
+          Built parts after ->
+            itemValues
+              rest
+              after
+              (List.cons (Eval.VData 0 "Item" [Eval.VStr i.itemOption, parts] (Just ["option", "parts"])) done)
+        ]
     ];
 
   private expanded ready::Ready word::Ast.Name formParts::List<Ast.FormPart> at::Span readOutput =
     let parts = leaves formParts in
     let values = match partValues formParts 0 ([]) [ Built built _ -> built ] in
-    let run = call "Syntax.expandAt" [ready.syntax, Eval.VInt (indexOf word.text ready.order 0), values]
-      |> Eval.andThen (readResult (readOutput ready parts at)) in
+    let run =
+      call "Syntax.expandAt" [ready.syntax, Eval.VInt (indexOf word.text ready.order 0), values]
+        |> Eval.andThen (readResult (readOutput ready parts at)) in
     match (PartialEval.attempt PartialEval.globalBudget run ready.state).first [
-      PartialEval.Done r -> match r [
-        Ok x -> Ok x;
-        Err message -> Err (Diagnostics.error "SYNTAX PROBLEM" at "The syntax {code word.text} cannot be used like this:" [Diagnostics.Text message] Nothing)
-      ];
-      PartialEval.GaveUp reason -> Err (Diagnostics.error "SYNTAX DID NOT FINISH" at "I could not expand this use of {code word.text}:"
-        [Diagnostics.Text "I gave up {PartialEval.gaveUpText reason}."] (Just "This is a problem in the syntax, not in the code that uses it."));
-      PartialEval.Crashed message -> Err (Diagnostics.error "SYNTAX CRASHED" at "Expanding this use of {code word.text} fails:"
-        [Diagnostics.Text message] (Just "This is a problem in the syntax, not in the code that uses it."))
+      PartialEval.Done r ->
+        match r [
+          Ok x -> Ok x;
+          Err message ->
+            Err
+              (Diagnostics.error
+                "SYNTAX PROBLEM"
+                at
+                "The syntax {code word.text} cannot be used like this:"
+                [Diagnostics.Text message]
+                Nothing)
+        ];
+      PartialEval.GaveUp reason ->
+        Err
+          (Diagnostics.error
+            "SYNTAX DID NOT FINISH"
+            at
+            "I could not expand this use of {code word.text}:"
+            [Diagnostics.Text "I gave up {PartialEval.gaveUpText reason}."]
+            (Just "This is a problem in the syntax, not in the code that uses it."));
+      PartialEval.Crashed message ->
+        Err
+          (Diagnostics.error
+            "SYNTAX CRASHED"
+            at
+            "Expanding this use of {code word.text} fails:"
+            [Diagnostics.Text message]
+            (Just "This is a problem in the syntax, not in the code that uses it."))
     ];
 
   private readResult readOutput result::Value =
@@ -436,33 +619,85 @@ Extend = module where [
   private readDeclaration ready::Ready parts::List<Template.Hole> at::Span v::Value =
     match v [
       Eval.VData 0 _ [n, body] _ ->
-        readName ready parts at n |> Eval.andThen (name -> readExpr ready parts at body |> Eval.map (x -> definition name x False at));
+        readName ready parts at n
+          |> Eval.andThen (name -> readExpr ready parts at body |> Eval.map (x -> definition name x False at));
       Eval.VData 1 _ [n, entries] _ ->
-        readName ready parts at n |> Eval.andThen (name -> readEntries (readName ready parts at) (readType ready parts at) entries |> Eval.map (fields ->
-          typeDecl name (Ast.Record (List.map (f::Util.Pair<Ast.Name, Ast.TypeExpr> -> ({ recordFieldName = f.first, recordFieldType = f.second } :: Ast.RecordField)) fields)) at));
+        readName ready parts at n
+          |> Eval.andThen (name ->
+            readEntries (readName ready parts at) (readType ready parts at) entries
+              |> Eval.map (fields ->
+                typeDecl
+                  name
+                  (Ast.Record
+                    (List.map (f::Util.Pair<Ast.Name, Ast.TypeExpr> ->
+                      ({ recordFieldName = f.first, recordFieldType = f.second } :: Ast.RecordField)) fields))
+                  at));
       Eval.VData 2 _ [n, constructors] _ ->
-        readName ready parts at n |> Eval.andThen (name -> Eval.toList constructors |> Eval.andThen (Eval.mapE (readConstructor ready parts at)) |> Eval.map (cs ->
-          typeDecl name (Ast.Sum cs) at));
+        readName ready parts at n
+          |> Eval.andThen (name ->
+            Eval.toList constructors
+              |> Eval.andThen (Eval.mapE (readConstructor ready parts at))
+              |> Eval.map (cs -> typeDecl name (Ast.Sum cs) at));
       Eval.VData 4 _ [m, exposed] _ ->
-        Eval.str m |> Eval.andThen (path -> Eval.toList exposed |> Eval.andThen (Eval.mapE Eval.str) |> Eval.map (names ->
-          Ast.DModuleImport ({ path = List.map (p -> Ast.name p at) (String.split "." path), exposed = List.map (x -> Ast.name x at) names, moduleImportSpan = at } :: Ast.ModuleImport)));
+        Eval.str m
+          |> Eval.andThen (path ->
+            Eval.toList exposed
+              |> Eval.andThen (Eval.mapE Eval.str)
+              |> Eval.map (names ->
+                Ast.DModuleImport
+                  ({
+                    path = List.map (p -> Ast.name p at) (String.split "." path),
+                    exposed = List.map (x -> Ast.name x at) names,
+                    moduleImportSpan = at
+                  } :: Ast.ModuleImport)));
       Eval.VData 5 _ [n, params, entries] _ ->
-        readName ready parts at n |> Eval.andThen (name -> typeParams ready parts at params |> Eval.andThen (ps ->
-          readEntries (readName ready parts at) (readType ready parts at) entries |> Eval.map (fields ->
-            genericType name ps (Ast.Record (List.map (f::Util.Pair<Ast.Name, Ast.TypeExpr> -> ({ recordFieldName = f.first, recordFieldType = f.second } :: Ast.RecordField)) fields)) at)));
+        readName ready parts at n
+          |> Eval.andThen (name ->
+            typeParams ready parts at params
+              |> Eval.andThen (ps ->
+                readEntries (readName ready parts at) (readType ready parts at) entries
+                  |> Eval.map (fields ->
+                    genericType
+                      name
+                      ps
+                      (Ast.Record
+                        (List.map (f::Util.Pair<Ast.Name, Ast.TypeExpr> ->
+                          ({ recordFieldName = f.first, recordFieldType = f.second } :: Ast.RecordField)) fields))
+                      at)));
       Eval.VData 6 _ [n, params, constructors] _ ->
-        readName ready parts at n |> Eval.andThen (name -> typeParams ready parts at params |> Eval.andThen (ps ->
-          Eval.toList constructors |> Eval.andThen (Eval.mapE (readConstructor ready parts at)) |> Eval.map (cs -> genericType name ps (Ast.Sum cs) at)));
+        readName ready parts at n
+          |> Eval.andThen (name ->
+            typeParams ready parts at params
+              |> Eval.andThen (ps ->
+                Eval.toList constructors
+                  |> Eval.andThen (Eval.mapE (readConstructor ready parts at))
+                  |> Eval.map (cs -> genericType name ps (Ast.Sum cs) at)));
       Eval.VData _ _ [n, signature, members] _ ->
-        readName ready parts at n |> Eval.andThen (name -> readType ready parts at signature |> Eval.andThen (t ->
-          readEntries (readName ready parts at) (readExpr ready parts at) members |> Eval.map (ms ->
-            let body = Ast.EModule (List.map (m::Util.Pair<Ast.Name, Ast.Expr> -> definition m.first m.second False at) ms) at in
-            definition name (Ast.EAnnot body t at) True at)));
+        readName ready parts at n
+          |> Eval.andThen (name ->
+            readType ready parts at signature
+              |> Eval.andThen (t ->
+                readEntries (readName ready parts at) (readExpr ready parts at) members
+                  |> Eval.map (ms ->
+                    let body =
+                      Ast.EModule
+                        (List.map (m::Util.Pair<Ast.Name, Ast.Expr> -> definition m.first m.second False at) ms)
+                        at in
+                    definition name (Ast.EAnnot body t at) True at)));
       _ -> Eval.crash "The syntax did not give a definition."
     ];
 
   private definition name::Ast.Name body::Ast.Expr isImplicit::Bool at::Span =
-    Ast.DValue ({ valueName = name, params = [], body = body, locals = [], isPrivate = False, isImplicitValue = isImplicit, valueSpan = at } :: Ast.Value);
+    Ast.DValue
+      ({
+        valueName = name,
+        params = [],
+        body = body,
+        locals = [],
+        isPrivate = False,
+        isImplicitValue = isImplicit,
+        valueSpan = at
+      } :: Ast.Value);
 
   private typeDecl name::Ast.Name body::Ast.TypeBody at::Span = genericType name [] body at;
 
@@ -470,43 +705,65 @@ Extend = module where [
     Ast.DType ({ typeName = name, typeParams = params, typeBody = body, typeSpan = at } :: Ast.TypeDecl);
 
   private typeParams ready::Ready parts::List<Template.Hole> at::Span params::Value =
-    Eval.toList params |> Eval.andThen (Eval.mapE (p -> readName ready parts at p |> Eval.andThen (n::Ast.Name ->
-      if Parse.isName n.text then Eval.ret n else Eval.crash "A type parameter has to start with a small letter, like `a`.")));
+    Eval.toList params
+      |> Eval.andThen
+        (Eval.mapE (p ->
+          readName ready parts at p
+            |> Eval.andThen (n::Ast.Name ->
+              if Parse.isName n.text then Eval.ret n
+              else Eval.crash "A type parameter has to start with a small letter, like `a`.")));
 
   private readConstructor ready::Ready parts::List<Template.Hole> at::Span v::Value =
-    Eval.whnf v |> Eval.andThen (w ->
-      match w [
-        Eval.VData _ _ [n, fields] _ -> readName ready parts at n |> Eval.andThen (name ->
-          Eval.toList fields |> Eval.andThen (Eval.mapE (readType ready parts at)) |> Eval.map (ts ->
-            ({ ctorName = name, ctorFields = List.map (t -> ({ label = Nothing, ctorFieldType = t } :: Ast.CtorField)) ts, isPrivateCtor = False } :: Ast.Ctor)));
-        _ -> Eval.crash "The syntax did not give a constructor."
-      ]);
+    Eval.whnf v
+      |> Eval.andThen (w ->
+        match w [
+          Eval.VData _ _ [n, fields] _ ->
+            readName ready parts at n
+              |> Eval.andThen (name ->
+                Eval.toList fields
+                  |> Eval.andThen (Eval.mapE (readType ready parts at))
+                  |> Eval.map (ts ->
+                    ({
+                      ctorName = name,
+                      ctorFields = List.map (t -> ({ label = Nothing, ctorFieldType = t } :: Ast.CtorField)) ts,
+                      isPrivateCtor = False
+                    } :: Ast.Ctor)));
+          _ -> Eval.crash "The syntax did not give a constructor."
+        ]);
 
   private readEntries readEntryName readValue entries::Value =
-    Eval.toList entries |> Eval.andThen (Eval.mapE (entry -> Eval.whnf entry |> Eval.andThen (w ->
-      match w [
-        Eval.VData _ _ [n, x] _ -> readEntryName n |> Eval.andThen (name -> readValue x |> Eval.map (y -> Util.pair name y));
-        _ -> Eval.crash "The syntax did not give an entry."
-      ])));
+    Eval.toList entries
+      |> Eval.andThen
+        (Eval.mapE (entry ->
+          Eval.whnf entry
+            |> Eval.andThen (w ->
+              match w [
+                Eval.VData _ _ [n, x] _ ->
+                  readEntryName n |> Eval.andThen (name -> readValue x |> Eval.map (y -> Util.pair name y));
+                _ -> Eval.crash "The syntax did not give an entry."
+              ])));
 
   private readName ready::Ready parts::List<Template.Hole> at::Span v::Value =
-    readExpr ready parts at v |> Eval.andThen (e ->
-      match e [
-        Ast.EVar n -> Eval.ret n;
-        Ast.ECon n -> Eval.ret n;
-        _ -> Eval.crash "The syntax used other code where a name is needed."
-      ]);
+    readExpr ready parts at v
+      |> Eval.andThen (e ->
+        match e [
+          Ast.EVar n -> Eval.ret n;
+          Ast.ECon n -> Eval.ret n;
+          _ -> Eval.crash "The syntax used other code where a name is needed."
+        ]);
 
-  private readExpr ready::Ready parts::List<Template.Hole> at::Span v::Value = readCode ready parts at v |> Eval.andThen asExpr;
+  private readExpr ready::Ready parts::List<Template.Hole> at::Span v::Value =
+    readCode ready parts at v |> Eval.andThen asExpr;
 
   private readType ready::Ready parts::List<Template.Hole> at::Span v::Value =
-    readCode ready parts at v |> Eval.andThen (hole ->
-      match hole [
-        Template.Typ t -> Eval.ret t;
-        Template.Code (Ast.ECon n) -> Eval.ret (Ast.TName n [] at);
-        Template.Code (Ast.EVar n) -> Eval.ret (Ast.TVar n);
-        _ -> Eval.crash "The syntax used other code where a type is needed."
-      ]);
+    readCode ready parts at v
+      |> Eval.andThen (hole ->
+        match hole [
+          Template.Typ t -> Eval.ret t;
+          Template.Code (Ast.ECon n) -> Eval.ret (Ast.TName n [] at);
+          Template.Code (Ast.EVar n) -> Eval.ret (Ast.TVar n);
+          _ -> Eval.crash "The syntax used other code where a type is needed."
+        ]);
 
   private asFresh e::Ast.Expr =
     match e [
@@ -534,41 +791,65 @@ Extend = module where [
     ];
 
   private readCode ready::Ready parts::List<Template.Hole> at::Span v::Value =
-    Eval.whnf v |> Eval.andThen (w ->
-      match w [
-        Eval.VData 0 _ [i, _] _ -> Eval.int i |> Eval.andThen (n -> partAt n parts);
-        Eval.VData 1 _ [id, filling] _ -> Eval.int id |> Eval.andThen (n ->
-          match Map.get n ready.templates [
-            Nothing -> Eval.crash "The syntax used a quote that does not exist.";
-            Just body -> Eval.toList filling |> Eval.andThen (Eval.mapE (readCode ready parts at)) |> Eval.andThen (filled at body)
-          ]);
-        Eval.VData 2 _ _ _ -> Eval.crash "The syntax used a group of items as code. `Syntax.items` gives the items.";
-        Eval.VData 3 _ [n] _ -> Eval.str n |> Eval.andThen (text -> namedCode text at) |> Eval.map Template.Code;
-        Eval.VData 4 _ [t] _ -> Eval.str t |> Eval.map (text -> Template.Code (Ast.EString (if text == "" then [] else [Ast.Lit text]) at));
-        Eval.VData 5 _ [x, n] _ -> readExpr ready parts at x |> Eval.andThen (e ->
-          readName ready parts at n |> Eval.map (name -> Template.Code (Ast.EField e name at)));
-        Eval.VData 6 _ [entries] _ -> readEntries (readName ready parts at) (readExpr ready parts at) entries |> Eval.map (fields ->
-          Template.Code (Ast.ERecord (List.map (f::Util.Pair<Ast.Name, Ast.Expr> -> Ast.field f.first f.second) fields) at));
-        Eval.VData 7 _ [x, t] _ -> readExpr ready parts at x |> Eval.andThen (e ->
-          readType ready parts at t |> Eval.map (ty -> Template.Code (Ast.EAnnot e ty at)));
-        Eval.VData 8 _ [n, args] _ -> Eval.str n |> Eval.andThen (text ->
-          Eval.toList args |> Eval.andThen (Eval.mapE (readType ready parts at)) |> Eval.map (ts ->
-            Template.Typ (Ast.TName (Ast.name ("." ++ text) at) ts at)));
-        Eval.VData 9 _ [n] _ -> Eval.str n |> Eval.andThen (text -> namedCode text at) |> Eval.andThen asFresh |> Eval.map Template.Code;
-        Eval.VData 11 _ [n] _ -> Eval.int n |> Eval.map (i -> Template.Code (if i < 0 then Ast.ENeg (Ast.EInt (0 - i) at) at else Ast.EInt i at));
-        Eval.VData 10 _ [from, to, inner] _ -> Eval.int from |> Eval.andThen (a -> Eval.int to |> Eval.andThen (b ->
-          readCode ready parts (Util.withDefault at (ready.place a b)) inner));
-        _ -> Eval.crash "The syntax did not give any code."
-      ]);
+    Eval.whnf v
+      |> Eval.andThen (w ->
+        match w [
+          Eval.VData 0 _ [i, _] _ -> Eval.int i |> Eval.andThen (n -> partAt n parts);
+          Eval.VData 1 _ [id, filling] _ ->
+            Eval.int id
+              |> Eval.andThen (n ->
+                match Map.get n ready.templates [
+                  Nothing -> Eval.crash "The syntax used a quote that does not exist.";
+                  Just body ->
+                    Eval.toList filling
+                      |> Eval.andThen (Eval.mapE (readCode ready parts at))
+                      |> Eval.andThen (filled at body)
+                ]);
+          Eval.VData 2 _ _ _ -> Eval.crash "The syntax used a group of items as code. `Syntax.items` gives the items.";
+          Eval.VData 3 _ [n] _ -> Eval.str n |> Eval.andThen (text -> namedCode text at) |> Eval.map Template.Code;
+          Eval.VData 4 _ [t] _ ->
+            Eval.str t |> Eval.map (text -> Template.Code (Ast.EString (if text == "" then [] else [Ast.Lit text]) at));
+          Eval.VData 5 _ [x, n] _ ->
+            readExpr ready parts at x
+              |> Eval.andThen (e ->
+                readName ready parts at n |> Eval.map (name -> Template.Code (Ast.EField e name at)));
+          Eval.VData 6 _ [entries] _ ->
+            readEntries (readName ready parts at) (readExpr ready parts at) entries
+              |> Eval.map (fields ->
+                Template.Code
+                  (Ast.ERecord (List.map (f::Util.Pair<Ast.Name, Ast.Expr> -> Ast.field f.first f.second) fields) at));
+          Eval.VData 7 _ [x, t] _ ->
+            readExpr ready parts at x
+              |> Eval.andThen (e -> readType ready parts at t |> Eval.map (ty -> Template.Code (Ast.EAnnot e ty at)));
+          Eval.VData 8 _ [n, args] _ ->
+            Eval.str n
+              |> Eval.andThen (text ->
+                Eval.toList args
+                  |> Eval.andThen (Eval.mapE (readType ready parts at))
+                  |> Eval.map (ts -> Template.Typ (Ast.TName (Ast.name ("." ++ text) at) ts at)));
+          Eval.VData 9 _ [n] _ ->
+            Eval.str n |> Eval.andThen (text -> namedCode text at) |> Eval.andThen asFresh |> Eval.map Template.Code;
+          Eval.VData 11 _ [n] _ ->
+            Eval.int n
+              |> Eval.map (i -> Template.Code (if i < 0 then Ast.ENeg (Ast.EInt (0 - i) at) at else Ast.EInt i at));
+          Eval.VData 10 _ [from, to, inner] _ ->
+            Eval.int from
+              |> Eval.andThen (a ->
+                Eval.int to |> Eval.andThen (b -> readCode ready parts (Util.withDefault at (ready.place a b)) inner));
+          _ -> Eval.crash "The syntax did not give any code."
+        ]);
 
   private filled at::Span body::Ast.Expr holes::List<Template.Hole> =
     let patterns = Template.patternHoles body in
-    Eval.mapE (p::Util.Pair<Ast.Expr, Template.Hole> ->
+    Eval.mapE
+      (p::Util.Pair<Ast.Expr, Template.Hole> ->
         let id = Ast.exprId p.first in
-        (if Set.member id patterns then asPattern p.second else asExpr p.second |> Eval.map Template.Code) |> Eval.map (h -> Util.pair id h))
+        (if Set.member id patterns then asPattern p.second else asExpr p.second |> Eval.map Template.Code)
+          |> Eval.map (h -> Util.pair id h))
       (Util.zip (Template.splices body) holes)
       |> Eval.map (entries ->
-        let known = List.foldl (p::Util.Pair<Int, Template.Hole> acc -> Map.insert p.first p.second acc) Map.empty entries in
+        let known =
+          List.foldl (p::Util.Pair<Int, Template.Hole> acc -> Map.insert p.first p.second acc) Map.empty entries in
         Template.Code (Template.fill known (Just at) body));
 
   private partAt n::Int parts::List<Template.Hole> =

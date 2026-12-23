@@ -10,10 +10,14 @@ Cookies = module where [
   private find name::String parts::List<String> =
     match parts [
       [] -> Nothing;
-      [p, ...rest] -> match String.indexOf "=" p [
-        Just i -> if String.trim (String.slice 0 i p) == name then Just (String.trim (String.slice (i + 1) (String.length p) p)) else find name rest;
-        Nothing -> find name rest
-      ]
+      [p, ...rest] ->
+        match String.indexOf "=" p [
+          Just i ->
+            if String.trim (String.slice 0 i p) == name then
+              Just (String.trim (String.slice (i + 1) (String.length p) p))
+            else find name rest;
+          Nothing -> find name rest
+        ]
     ];
 
   set name::String value::String resp::Http.Response = setWith name value ["Path=/", "HttpOnly", "SameSite=Lax"] resp;
@@ -28,5 +32,9 @@ Cookies = module where [
   test "a missing cookie is Nothing" = get "d" (Http.get "/" |> Http.withRequestHeader "Cookie" "a=1") == Nothing;
 
   test "a cookie is set with safe defaults" =
-    (set "id" "42" (Http.text 200 "")).headers == [Http.entry "Content-Type" "text/plain; charset=utf-8", Http.entry "Set-Cookie" "id=42; Path=/; HttpOnly; SameSite=Lax"]
+    (set "id" "42" (Http.text 200 "")).headers
+      == [
+        Http.entry "Content-Type" "text/plain; charset=utf-8",
+        Http.entry "Set-Cookie" "id=42; Path=/; HttpOnly; SameSite=Lax"
+      ]
 ]

@@ -33,7 +33,10 @@ Metadata = module where [
 
   typeDefOrRef = [typeDef, typeRef, typeSpec];
   private hasConstant = [field, param, property];
-  hasCustomAttribute = [methodDef, field, typeRef, typeDef, param, 9, memberRef, module_, 14, property, 20, 17, 26, typeSpec, assembly, assemblyRef, 38, exportedType, 40, 42, 44, 43];
+  hasCustomAttribute = [
+    methodDef, field, typeRef, typeDef, param, 9, memberRef, module_, 14, property, 20, 17, 26, typeSpec, assembly,
+    assemblyRef, 38, exportedType, 40, 42, 44, 43
+  ];
   private hasFieldMarshal = [field, param];
   private hasDeclSecurity = [typeDef, methodDef, assembly];
   memberRefParent = [typeDef, typeRef, 26, methodDef, typeSpec];
@@ -106,7 +109,9 @@ Metadata = module where [
 
   private sections b::Bytes at::Int count::Int =
     if count == 0 then []
-    else List.cons ({ virtualAddress = u32 b (at + 12), virtualSize = u32 b (at + 8), rawPointer = u32 b (at + 20) } :: Section) (sections b (at + 40) (count - 1));
+    else List.cons
+      ({ virtualAddress = u32 b (at + 12), virtualSize = u32 b (at + 8), rawPointer = u32 b (at + 20) } :: Section)
+      (sections b (at + 40) (count - 1));
 
   private offsetOf ss::List<Section> rva::Int =
     match Util.find (s::Section -> rva >= s.virtualAddress && rva < s.virtualAddress + Util.max s.virtualSize 1) ss [
@@ -143,27 +148,28 @@ Metadata = module where [
 
   private streams b::Bytes root::Int at::Int count::Int =
     if count == 0 then []
-    else
-      let name = cString b (at + 8) in
-      let next = at + 8 + Binary.align 4 (String.length name + 1) in
-      List.cons ({ streamName = name, streamOffset = root + u32 b at, streamSize = u32 b (at + 4) } :: Stream) (streams b root next (count - 1));
+    else let name = cString b (at + 8) in
+    let next = at + 8 + Binary.align 4 (String.length name + 1) in
+    List.cons
+      ({ streamName = name, streamOffset = root + u32 b at, streamSize = u32 b (at + 4) } :: Stream)
+      (streams b root next (count - 1));
 
-  private present valid::List<Int> = Util.concatMap (ib::Util.Pair<Int, Int> -> if ib.second == 1 then [ib.first] else []) (Util.indexed valid);
+  private present valid::List<Int> =
+    Util.concatMap (ib::Util.Pair<Int, Int> -> if ib.second == 1 then [ib.first] else []) (Util.indexed valid);
 
   private bits b::Bytes at::Int = Util.concatMap (i -> bitsOf (u8 b (at + i)) 8) (List.range 0 7);
 
-  private bitsOf v::Int n::Int = if n == 0 then [] else List.cons (Util.floorMod v 2) (bitsOf (Util.floorDiv v 2) (n - 1));
+  private bitsOf v::Int n::Int =
+    if n == 0 then [] else List.cons (Util.floorMod v 2) (bitsOf (Util.floorDiv v 2) (n - 1));
 
-  isManaged b::Bytes =
-    Bytes.length b > 64 && u8 b 0 == 77 && u8 b 1 == 90 && managedAt b (u32 b 60);
+  isManaged b::Bytes = Bytes.length b > 64 && u8 b 0 == 77 && u8 b 1 == 90 && managedAt b (u32 b 60);
 
   private managedAt b::Bytes pe::Int =
     if pe + 248 > Bytes.length b then False
     else if u8 b pe != 80 || u8 b (pe + 1) != 69 then False
-    else
-      let optional = pe + 24 in
-      let directories = if u16 b optional == 523 then optional + 112 else optional + 96 in
-      directories + 120 <= Bytes.length b && u32 b (directories + 14 * 8) != 0;
+    else let optional = pe + 24 in
+    let directories = if u16 b optional == 523 then optional + 112 else optional + 96 in
+    directories + 120 <= Bytes.length b && u32 b (directories + 14 * 8) != 0;
 
   read name::String framework::String b::Bytes =
     let pe = u32 b 60 in
@@ -176,24 +182,45 @@ Metadata = module where [
     let root = offsetOf ss (u32 b (cli + 8)) in
     let versionLength = u32 b (root + 12) in
     let streamList = streams b root (root + 20 + versionLength) (u16 b (root + 18 + versionLength)) in
-    let streamAt = n::String -> Util.withDefault 0 (Util.find (s::Stream -> s.streamName == n) streamList |> (m -> match m [ Just s -> Just s.streamOffset; Nothing -> Nothing ])) in
+    let streamAt =
+      n::String ->
+        Util.withDefault
+          0
+          (Util.find (s::Stream -> s.streamName == n) streamList
+            |> (m -> match m [ Just s -> Just s.streamOffset; Nothing -> Nothing ])) in
     let tablesAt = match streamAt "#~" [ 0 -> streamAt "#-"; o -> o ] in
     let heapSizes = u8 b (tablesAt + 6) in
     let ids = present (bits b (tablesAt + 8)) in
-    let counts = List.foldl (ii::Util.Pair<Int, Int> acc -> Map.insert ii.second (u32 b (tablesAt + 24 + 4 * ii.first)) acc) Map.empty (Util.indexed ids) in
-    let sizes = ({
-      rowCounts = counts,
-      wideStrings = Util.floorMod heapSizes 2 == 1,
-      wideGuids = Util.floorMod (Util.floorDiv heapSizes 2) 2 == 1,
-      wideBlobs = Util.floorMod (Util.floorDiv heapSizes 4) 2 == 1
-    } :: Pe.Sizes) in
+    let counts =
+      List.foldl
+        (ii::Util.Pair<Int, Int> acc -> Map.insert ii.second (u32 b (tablesAt + 24 + 4 * ii.first)) acc)
+        Map.empty
+        (Util.indexed ids) in
+    let sizes =
+      ({
+        rowCounts = counts,
+        wideStrings = Util.floorMod heapSizes 2 == 1,
+        wideGuids = Util.floorMod (Util.floorDiv heapSizes 2) 2 == 1,
+        wideBlobs = Util.floorMod (Util.floorDiv heapSizes 4) 2 == 1
+      } :: Pe.Sizes) in
     let first = tablesAt + 24 + 4 * List.length ids in
-    let infos = List.foldl (t acc::Util.Pair<Int, Map<Int, TableInfo>> ->
-        let columnSizes = List.map (c -> Pe.columnSize sizes c) (schema t) in
-        let rows = Util.withDefault 0 (Map.get t counts) in
-        let rowSize = List.sum columnSizes in
-        let info = ({ tableRows = rows, tableStart = acc.first, rowSize = rowSize, columnOffsets = offsetsOf columnSizes 0, columnSizes = columnSizes } :: TableInfo) in
-        Util.pair (acc.first + rows * rowSize) (Map.insert t info acc.second)) (Util.pair first Map.empty) ids in
+    let infos =
+      List.foldl
+        (t acc::Util.Pair<Int, Map<Int, TableInfo>> ->
+          let columnSizes = List.map (c -> Pe.columnSize sizes c) (schema t) in
+          let rows = Util.withDefault 0 (Map.get t counts) in
+          let rowSize = List.sum columnSizes in
+          let info =
+            ({
+              tableRows = rows,
+              tableStart = acc.first,
+              rowSize = rowSize,
+              columnOffsets = offsetsOf columnSizes 0,
+              columnSizes = columnSizes
+            } :: TableInfo) in
+          Util.pair (acc.first + rows * rowSize) (Map.insert t info acc.second))
+        (Util.pair first Map.empty)
+        ids in
     ({
       assemblyName = name,
       frameworkName = framework,
@@ -213,10 +240,15 @@ Metadata = module where [
 
   cell a::Assembly t::Int row::Int col::Int =
     match Map.get t a.tableInfo [
-      Just i -> match List.head (Util.drop col i.columnOffsets) [
-        Just offset -> little a.asmBytes (i.tableStart + (row - 1) * i.rowSize + offset) (Util.withDefault 2 (List.head (Util.drop col i.columnSizes)));
-        Nothing -> 0
-      ];
+      Just i ->
+        match List.head (Util.drop col i.columnOffsets) [
+          Just offset ->
+            little
+              a.asmBytes
+              (i.tableStart + (row - 1) * i.rowSize + offset)
+              (Util.withDefault 2 (List.head (Util.drop col i.columnSizes)));
+          Nothing -> 0
+        ];
       Nothing -> 0
     ];
 
@@ -234,8 +266,7 @@ Metadata = module where [
 
   blob a::Assembly offset::Int =
     let at = a.blobHeap + offset in
-    let n = compressed a.asmBytes at in
-    ({ blobStart = n.second, blobLength = n.first } :: Blob);
+    let n = compressed a.asmBytes at in ({ blobStart = n.second, blobLength = n.first } :: Blob);
 
   compressed b::Bytes at::Int =
     let c = u8 b at in
@@ -247,7 +278,10 @@ Metadata = module where [
 
   decode tables::List<Int> value::Int =
     let size = Pe.power2 (Pe.tagBits tables) in
-    ({ codedTable = Util.withDefault (-1) (List.head (Util.drop (Util.floorMod value size) tables)), codedRow = Util.floorDiv value size } :: Coded);
+    ({
+      codedTable = Util.withDefault (-1) (List.head (Util.drop (Util.floorMod value size) tables)),
+      codedRow = Util.floorDiv value size
+    } :: Coded);
 
   encode tables::List<Int> table::Int row::Int = Pe.coded tables table row;
 
@@ -255,14 +289,12 @@ Metadata = module where [
     if row >= rows a t then rows a target + 1 else cell a t (row + 1) col;
 
   findSorted a::Assembly t::Int col::Int key::Int =
-    let low = lowerBound a t col key 1 (rows a t + 1) in
-    collectEqual a t col key low [];
+    let low = lowerBound a t col key 1 (rows a t + 1) in collectEqual a t col key low [];
 
   private lowerBound a::Assembly t::Int col::Int key::Int lo::Int hi::Int =
     if lo >= hi then lo
-    else
-      let mid = Util.floorDiv (lo + hi) 2 in
-      if cell a t mid col < key then lowerBound a t col key (mid + 1) hi else lowerBound a t col key lo mid;
+    else let mid = Util.floorDiv (lo + hi) 2 in
+    if cell a t mid col < key then lowerBound a t col key (mid + 1) hi else lowerBound a t col key lo mid;
 
   private collectEqual a::Assembly t::Int col::Int key::Int row::Int acc::List<Int> =
     if row <= rows a t && cell a t row col == key then collectEqual a t col key (row + 1) (List.cons row acc)
@@ -272,7 +304,7 @@ Metadata = module where [
 
   private ownerSearch a::Assembly listColumn::Int row::Int lo::Int hi::Int =
     if lo >= hi then lo
-    else
-      let mid = Util.floorDiv (lo + hi + 1) 2 in
-      if cell a typeDef mid listColumn <= row then ownerSearch a listColumn row mid hi else ownerSearch a listColumn row lo (mid - 1)
+    else let mid = Util.floorDiv (lo + hi + 1) 2 in
+    if cell a typeDef mid listColumn <= row then ownerSearch a listColumn row mid hi
+    else ownerSearch a listColumn row lo (mid - 1)
 ]

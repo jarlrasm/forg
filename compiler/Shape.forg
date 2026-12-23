@@ -21,7 +21,12 @@ Shape = module where [
   readForm tokens::List<String> =
     match tokens [
       [word, kind, status, ...rest] ->
-        ({ word = after wordPrefix word, kind = kindOf (String.split ":" kind), replaces = status == "replaces", shapes = read rest } :: Form);
+        ({
+          word = after wordPrefix word,
+          kind = kindOf (String.split ":" kind),
+          replaces = status == "replaces",
+          shapes = read rest
+        } :: Form);
       _ -> ({ word = "", kind = UnknownKind, replaces = False, shapes = [] } :: Form)
     ];
 
@@ -52,9 +57,12 @@ Shape = module where [
       ["type", ...rest] -> shapesFrom rest (List.cons Type done);
       ["typename", ...rest] -> shapesFrom rest (List.cons TypeName done);
       ["pattern", ...rest] -> shapesFrom rest (List.cons Pattern done);
-      ["block", ...rest] -> match optionsFrom rest ([]) [ Reading options left -> shapesFrom left (List.cons (Block options) done) ];
-      ["commas", ...rest] -> match shapesFrom rest ([]) [ Reading inner left -> shapesFrom left (List.cons (Commas inner) done) ];
-      ["optional", ...rest] -> match shapesFrom rest ([]) [ Reading inner left -> shapesFrom left (List.cons (Optional inner) done) ];
+      ["block", ...rest] ->
+        match optionsFrom rest ([]) [ Reading options left -> shapesFrom left (List.cons (Block options) done) ];
+      ["commas", ...rest] ->
+        match shapesFrom rest ([]) [ Reading inner left -> shapesFrom left (List.cons (Commas inner) done) ];
+      ["optional", ...rest] ->
+        match shapesFrom rest ([]) [ Reading inner left -> shapesFrom left (List.cons (Optional inner) done) ];
       [token, ...rest] -> shapesFrom rest (List.cons (Word (after wordPrefix token)) done)
     ];
 
@@ -62,9 +70,13 @@ Shape = module where [
     match tokens [
       [] -> Reading (List.reverse done) [];
       ["end", ...rest] -> Reading (List.reverse done) rest;
-      [token, ...rest] -> match shapesFrom rest ([]) [
-        Reading inner left -> optionsFrom left (List.cons ({ optionName = after optionPrefix token, optionShapes = inner } :: Option) done)
-      ]
+      [token, ...rest] ->
+        match shapesFrom rest ([]) [
+          Reading inner left ->
+            optionsFrom
+              left
+              (List.cons ({ optionName = after optionPrefix token, optionShapes = inner } :: Option) done)
+        ]
     ];
 
   words shapes::List<Shape> =
@@ -77,22 +89,22 @@ Shape = module where [
         _ -> []
       ]) shapes;
 
-  isSymbol word::String =
-    let codes = String.codePoints word in
-    List.length codes > 0 && Util.all isSymbolCode codes;
+  isSymbol word::String = let codes = String.codePoints word in List.length codes > 0 && Util.all isSymbolCode codes;
 
   isSymbolCode code::Int = Util.contains code (String.codePoints "<>=-:~@|&!?*+/%^.");
 
   problem shapes::List<Shape> =
     match shapes [
       [] -> Nothing;
-      [shape, ...rest] -> match inside shape [
-        Just found -> Just found;
-        Nothing -> match rest [
-          [following, ..._] -> if clash shape following then Just (unclear shape following) else problem rest;
-          [] -> Nothing
+      [shape, ...rest] ->
+        match inside shape [
+          Just found -> Just found;
+          Nothing ->
+            match rest [
+              [following, ..._] -> if clash shape following then Just (unclear shape following) else problem rest;
+              [] -> Nothing
+            ]
         ]
-      ]
     ];
 
   private inside shape::Shape =
@@ -160,10 +172,14 @@ Shape = module where [
 
   test "shapes are read back from their tokens" =
     read ["word:do", "block", "option:bind", "pattern", "word:<-", "expr", "end", "option:run", "expr", "end", "end"]
-      == [Word "do", Block [
-        ({ optionName = "bind", optionShapes = [Pattern, Word "<-", Expr] } :: Option),
-        ({ optionName = "run", optionShapes = [Expr] } :: Option)
-      ]];
+      == [
+        Word "do",
+        Block [
+          ({ optionName = "bind", optionShapes = [Pattern, Word "<-", Expr] } :: Option),
+          ({ optionName = "run", optionShapes = [Expr] } :: Option)
+        ]
+      ];
 
-  test "two expressions after each other are unclear" = Util.isJust (problem [Expr, Expr]) && problem [Expr, Word "then", Expr] == Nothing
+  test "two expressions after each other are unclear" =
+    Util.isJust (problem [Expr, Expr]) && problem [Expr, Word "then", Expr] == Nothing
 ]

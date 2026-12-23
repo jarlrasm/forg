@@ -83,28 +83,51 @@ Http = module where [
     pure WebSocketMessage.Text :: WebSocketMessage -> String;
     pure WebSocketMessage.Data :: WebSocketMessage -> Bytes
   ];
-  import dotnet "System.Security.Cryptography" where [
-    RandomNumberGenerator.GetHexString :: Int -> Bool -> String
-  ];
-  import dotnet "System.Text" where [
-    pure Encoding.UTF8;
-    pure Encoding.GetByteCount :: Encoding -> String -> Int
-  ];
+  import dotnet "System.Security.Cryptography" where [ RandomNumberGenerator.GetHexString :: Int -> Bool -> String ];
+  import dotnet "System.Text" where [ pure Encoding.UTF8; pure Encoding.GetByteCount :: Encoding -> String -> Int ];
 
   serveWith cfg::Config handler::Handler world::World = serveHooked (b -> w -> w) (a -> w -> w) cfg handler world;
 
-  serveOnDotnet onBuilder onApp cfg::Config handler::Handler world::World = serveHooked onBuilder onApp cfg handler world;
+  serveOnDotnet onBuilder onApp cfg::Config handler::Handler world::World =
+    serveHooked onBuilder onApp cfg handler world;
 
   private serveHooked onBuilder onApp cfg::Config handler::Handler world::World =
-    WebApplication.CreateSlimBuilder (orFail (builder ->
-      CrashLog.Add (WebApplicationBuilder.Logging builder) (orFail (_ ->
-        HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout (WebApplicationBuilder.WebHost builder) (TimeSpan.FromMilliseconds (Int.toFloat cfg.shutdownTimeout)) (orFail (_ ->
-          withTls cfg builder (withCompression cfg builder (onBuilder builder wait WebApplicationBuilder.Build builder (orFail (app ->
-            useCompression cfg app (WebSocketMiddlewareExtensions.UseWebSockets app (orFail (pipeline -> onApp pipeline wait RunExtensions.Run app (ctx -> onRequest cfg handler ctx))))
-              wait WebApplication.RunAsync app "{scheme cfg}://{cfg.address}:{cfg.port}")))))))))) world;
+    WebApplication.CreateSlimBuilder
+      (orFail (builder ->
+        CrashLog.Add
+          (WebApplicationBuilder.Logging builder)
+          (orFail (_ ->
+            HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout
+              (WebApplicationBuilder.WebHost builder)
+              (TimeSpan.FromMilliseconds (Int.toFloat cfg.shutdownTimeout))
+              (orFail (_ ->
+                withTls
+                  cfg
+                  builder
+                  (withCompression
+                    cfg
+                    builder
+                    (onBuilder builder
+                      wait WebApplicationBuilder.Build
+                        builder
+                        (orFail (app ->
+                          useCompression
+                            cfg
+                            app
+                            (WebSocketMiddlewareExtensions.UseWebSockets
+                              app
+                              (orFail (pipeline ->
+                                onApp pipeline wait RunExtensions.Run app (ctx -> onRequest cfg handler ctx))))
+                            wait WebApplication.RunAsync app "{scheme cfg}://{cfg.address}:{cfg.port}"))))))))))
+      world;
 
   private withCompression cfg::Config builder next world::World =
-    if cfg.compression then ResponseCompressionSetup.Add (WebApplicationBuilder.Services builder) cfg.compressionOverTls (orFail (_ -> next)) world
+    if cfg.compression then
+      ResponseCompressionSetup.Add
+        (WebApplicationBuilder.Services builder)
+        cfg.compressionOverTls
+        (orFail (_ -> next))
+        world
     else next world;
 
   private useCompression cfg::Config app next world::World =
@@ -115,9 +138,18 @@ Http = module where [
     match cfg.tls [
       NoTls -> next world;
       CertFile cert key ->
-        ConfigurationManager.set_Item (WebApplicationBuilder.Configuration builder) "Kestrel:Certificates:Default:Path" cert world
-          wait ConfigurationManager.set_Item (WebApplicationBuilder.Configuration builder) "Kestrel:Certificates:Default:KeyPath" key
-          wait WebHostBuilderKestrelExtensions.UseKestrelHttpsConfiguration (WebApplicationBuilder.WebHost builder) (orFail (_ -> next))
+        ConfigurationManager.set_Item
+          (WebApplicationBuilder.Configuration builder)
+          "Kestrel:Certificates:Default:Path"
+          cert
+          world
+          wait ConfigurationManager.set_Item
+            (WebApplicationBuilder.Configuration builder)
+            "Kestrel:Certificates:Default:KeyPath"
+            key
+          wait WebHostBuilderKestrelExtensions.UseKestrelHttpsConfiguration
+            (WebApplicationBuilder.WebHost builder)
+            (orFail (_ -> next))
     ];
 
   randomToken k world::World = RandomNumberGenerator.GetHexString 32 True (orFail k) world;
@@ -125,7 +157,15 @@ Http = module where [
   fileStat path::String k world::World =
     FileInfo.new path (r ->
       match r [
-        Ok info -> if FileInfo.Exists info then k (Just ({ size = FileInfo.Length info, modified = unixMilliseconds (DateTime.Ticks (FileInfo.LastWriteTimeUtc info)) } :: FileStat)) else k Nothing;
+        Ok info ->
+          if FileInfo.Exists info then
+            k
+              (Just
+                ({
+                  size = FileInfo.Length info,
+                  modified = unixMilliseconds (DateTime.Ticks (FileInfo.LastWriteTimeUtc info))
+                } :: FileStat))
+          else k Nothing;
         Err _ -> k Nothing
       ]) world;
 
@@ -139,23 +179,33 @@ Http = module where [
 
   private onRequest cfg::Config handler::Handler ctx world::World =
     let req = (limited cfg (toRequest ctx))! in
-    Ref.new 0 (answers -> w ->
-      let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse cfg ctx resp else (x -> x)) in
-      w
-        |> Call.label (describe req.method req.path)
-        |> Call.onCancel (answer cancelledResponse)
-        |> (Call.timeout cfg.timeout
-             also Call.current (me -> CancellationToken.Register (HttpContext.RequestAborted ctx) (Call.cancel me) (_ -> x -> x))
-             also handler req answer
-             wait Ref.read answers (n -> if n == 0 then writeResponse cfg ctx (text 500 "The handler did not respond.") else (x -> x)))) world;
+    Ref.new 0 (answers ->
+      w ->
+        let answer =
+          resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse cfg ctx resp else x -> x) in
+        w
+          |> Call.label (describe req.method req.path)
+          |> Call.onCancel (answer cancelledResponse)
+          |> (Call.timeout cfg.timeout
+            also Call.current (me ->
+              CancellationToken.Register (HttpContext.RequestAborted ctx) (Call.cancel me) (_ -> x -> x))
+            also handler req answer
+            wait Ref.read answers (n ->
+              if n == 0 then writeResponse cfg ctx (text 500 "The handler did not respond.") else x -> x))) world;
 
   private toRequest ctx =
     let req = HttpContext.Request ctx in
     ({
       method = (HttpRequest.Method req)!,
       path = (settledTexts (splitPath (PathString.ToUriComponent (HttpRequest.Path req))))!,
-      query = (settledEntries (List.map (k -> entry k (StringValues.ToString (IQueryCollection.get_Item (HttpRequest.Query req) k))) (IQueryCollection.Keys (HttpRequest.Query req))))!,
-      headers = (settledEntries (List.map (k -> entry k (StringValues.ToString (IHeaderDictionary.get_Item (HttpRequest.Headers req) k))) (IHeaderDictionary.Keys (HttpRequest.Headers req))))!,
+      query = (settledEntries
+        (List.map
+          (k -> entry k (StringValues.ToString (IQueryCollection.get_Item (HttpRequest.Query req) k)))
+          (IQueryCollection.Keys (HttpRequest.Query req))))!,
+      headers = (settledEntries
+        (List.map
+          (k -> entry k (StringValues.ToString (IHeaderDictionary.get_Item (HttpRequest.Headers req) k)))
+          (IHeaderDictionary.Keys (HttpRequest.Headers req))))!,
       readBody = k -> readBody req k,
       readBodyBytes = k -> readBodyBytes req k
     } :: Request);
@@ -176,23 +226,25 @@ Http = module where [
     StreamReader.new (HttpRequest.Body req) (r ->
       match r [
         Err e -> k (Err (ReadError e));
-        Ok reader -> StreamReader.ReadToEndAsync reader (t ->
-          match t [
-            Ok s -> k (Ok s);
-            Err e -> k (Err (ReadError e))
-          ])
+        Ok reader ->
+          StreamReader.ReadToEndAsync reader (t ->
+            match t [
+              Ok s -> k (Ok s);
+              Err e -> k (Err (ReadError e))
+            ])
       ]) world;
 
   private readBodyBytes req k world::World =
     MemoryStream.new (r ->
       match r [
         Err e -> k (Err (ReadError e));
-        Ok buffer -> Stream.CopyToAsync (HttpRequest.Body req) buffer
-          wait MemoryStream.ToArray buffer (a ->
-            match a [
-              Ok data -> k (Ok data);
-              Err e -> k (Err (ReadError e))
-            ])
+        Ok buffer ->
+          Stream.CopyToAsync (HttpRequest.Body req) buffer
+            wait MemoryStream.ToArray buffer (a ->
+              match a [
+                Ok data -> k (Ok data);
+                Err e -> k (Err (ReadError e))
+              ])
       ]) world;
 
   private writeResponse cfg::Config ctx resp::Response world::World =
@@ -204,26 +256,34 @@ Http = module where [
     ];
 
   private accept cfg::Config ctx session world::World =
-    WebSocketManager.AcceptWebSocketAsync (HttpContext.WebSockets ctx) (orFail (socket ->
-      WebSocketReceiver.new socket cfg.maxBodyBytes (orFail (receiver ->
-        WebSocketSender.new socket (orFail (sender ->
-          let s = netSocket receiver sender in
-          session s wait s.close)))))) world;
+    WebSocketManager.AcceptWebSocketAsync
+      (HttpContext.WebSockets ctx)
+      (orFail (socket ->
+        WebSocketReceiver.new
+          socket
+          cfg.maxBodyBytes
+          (orFail (receiver ->
+            WebSocketSender.new
+              socket
+              (orFail (sender -> let s = netSocket receiver sender in session s wait s.close))))))
+      world;
 
   private netSocket receiver sender =
     ({
-      receive = k -> WebSocketReceiver.ReceiveAsync receiver (r ->
-        match r [
-          Ok m ->
-            if WebSocketMessage.IsClose m then k Nothing
-            else if WebSocketMessage.IsText m then k (Just (TextMessage (WebSocketMessage.Text m)))
-            else k (Just (BinaryMessage (WebSocketMessage.Data m)));
-          Err _ -> k Nothing
-        ]),
-      send = message -> match message [
-        TextMessage t -> WebSocketSender.SendTextAsync sender t;
-        BinaryMessage b -> WebSocketSender.SendBinaryAsync sender b
-      ],
+      receive = k ->
+        WebSocketReceiver.ReceiveAsync receiver (r ->
+          match r [
+            Ok m ->
+              if WebSocketMessage.IsClose m then k Nothing
+              else if WebSocketMessage.IsText m then k (Just (TextMessage (WebSocketMessage.Text m)))
+              else k (Just (BinaryMessage (WebSocketMessage.Data m)));
+            Err _ -> k Nothing
+          ]),
+      send = message ->
+        match message [
+          TextMessage t -> WebSocketSender.SendTextAsync sender t;
+          BinaryMessage b -> WebSocketSender.SendBinaryAsync sender b
+        ],
       close = WebSocketSender.CloseAsync sender
     } :: Socket);
 
@@ -231,12 +291,11 @@ Http = module where [
     let response = HttpContext.Response ctx in
     let length = bodyLength resp.body in
     if length < -1 then world
-    else
-      HttpResponse.set_StatusCode response resp.status world
-        wait writeHeaders (HttpResponse.Headers response) resp.headers
-        wait (if length >= 0 then HttpResponse.set_ContentLength response length else (w -> w))
-        wait writeBody response resp.body
-        wait HttpResponse.CompleteAsync response;
+    else HttpResponse.set_StatusCode response resp.status world
+      wait writeHeaders (HttpResponse.Headers response) resp.headers
+      wait (if length >= 0 then HttpResponse.set_ContentLength response length else w -> w)
+      wait writeBody response resp.body
+      wait HttpResponse.CompleteAsync response;
 
   private bodyLength body::Body =
     match body [
@@ -254,21 +313,28 @@ Http = module where [
       Empty -> world;
       Text s -> HttpResponseWritingExtensions.WriteAsync response s CancellationToken.None world;
       Bytes data -> Stream.WriteAsync (HttpResponse.Body response) data 0 (Bytes.length data) world;
-      FromFile path -> FileInfo.new path (r ->
-        match r [
-          Ok info -> if FileInfo.Exists info then SendFileResponseExtensions.SendFileAsync response path 0 (FileInfo.Length info) CancellationToken.None else (w -> w);
-          Err _ -> w -> w
-        ]) world;
-      FilePart path start length -> SendFileResponseExtensions.SendFileAsync response path start length CancellationToken.None world;
-      Stream produce -> produce (chunk ->
-        Stream.WriteAsync (HttpResponse.Body response) chunk 0 (Bytes.length chunk)
-          wait Stream.FlushAsync (HttpResponse.Body response)) world;
+      FromFile path ->
+        FileInfo.new path (r ->
+          match r [
+            Ok info ->
+              if FileInfo.Exists info then
+                SendFileResponseExtensions.SendFileAsync response path 0 (FileInfo.Length info) CancellationToken.None
+              else w -> w;
+            Err _ -> w -> w
+          ]) world;
+      FilePart path start length ->
+        SendFileResponseExtensions.SendFileAsync response path start length CancellationToken.None world;
+      Stream produce ->
+        produce (chunk ->
+          Stream.WriteAsync (HttpResponse.Body response) chunk 0 (Bytes.length chunk)
+            wait Stream.FlushAsync (HttpResponse.Body response)) world;
       Upgrade _ -> world
     ];
 
   private writeHeaders target hs::List<Header> world::World =
     match hs [
       [] -> world;
-      [h, ...rest] -> HeaderDictionaryExtensions.Append target h.name (StringValues.new h.value) world wait writeHeaders target rest
+      [h, ...rest] ->
+        HeaderDictionaryExtensions.Append target h.name (StringValues.new h.value) world wait writeHeaders target rest
     ]
 ]

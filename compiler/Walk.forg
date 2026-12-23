@@ -11,8 +11,7 @@ Walk = module where [
       [x, ...rest] -> match step x state [ Walked y after -> eachFrom step rest (List.cons y done) after ]
     ];
 
-  everywhere visit e::Ast.Expr state =
-    match children (everywhere visit) e state [ Walked x after -> visit x after ];
+  everywhere visit e::Ast.Expr state = match children (everywhere visit) e state [ Walked x after -> visit x after ];
 
   decls step ds::List<Ast.Decl> state = each (decl step) ds state;
 
@@ -26,7 +25,8 @@ Walk = module where [
       Ast.EApp f a s -> two step (x y -> Ast.EApp x y s) f a state;
       Ast.ELam ps body s -> one step (x -> Ast.ELam ps x s) body state;
       Ast.EIf c t f s -> match step c state [ Walked x after -> two step (y z -> Ast.EIf x y z s) t f after ];
-      Ast.EMatch subject arms s -> match step subject state [ Walked x after -> many (arm step) (ys -> Ast.EMatch x ys s) arms after ];
+      Ast.EMatch subject arms s ->
+        match step subject state [ Walked x after -> many (arm step) (ys -> Ast.EMatch x ys s) arms after ];
       Ast.ELet v body s -> match value step v state [ Walked x after -> one step (y -> Ast.ELet x y s) body after ];
       Ast.EBinOp op a b s -> two step (x y -> Ast.EBinOp op x y s) a b state;
       Ast.EBarrier a s -> one step (x -> Ast.EBarrier x s) a state;
@@ -34,7 +34,8 @@ Walk = module where [
       Ast.ENeg a s -> one step (x -> Ast.ENeg x s) a state;
       Ast.EField a f s -> one step (x -> Ast.EField x f s) a state;
       Ast.ERecord fs s -> many (field step) (xs -> Ast.ERecord xs s) fs state;
-      Ast.EUpdate a fs s -> match step a state [ Walked x after -> many (field step) (ys -> Ast.EUpdate x ys s) fs after ];
+      Ast.EUpdate a fs s ->
+        match step a state [ Walked x after -> many (field step) (ys -> Ast.EUpdate x ys s) fs after ];
       Ast.EList xs s -> many step (ys -> Ast.EList ys s) xs state;
       Ast.EAnnot a t s -> one step (x -> Ast.EAnnot x t s) a state;
       Ast.ETry a b s -> two step (x y -> Ast.ETry x y s) a b state;
@@ -46,14 +47,12 @@ Walk = module where [
       Ast.EForm word xs s -> many (formPart step) (ys -> Ast.EForm word ys s) xs state
     ];
 
-  private one step build a::Ast.Expr state =
-    match step a state [ Walked x after -> Walked (build x)! after ];
+  private one step build a::Ast.Expr state = match step a state [ Walked x after -> Walked (build x)! after ];
 
   private two step build a::Ast.Expr b::Ast.Expr state =
     match step a state [ Walked x after -> one step (build x) b after ];
 
-  private many step build xs state =
-    match each step xs state [ Walked ys after -> Walked (build ys)! after ];
+  private many step build xs state = match each step xs state [ Walked ys after -> Walked (build ys)! after ];
 
   private part step p::Ast.Part state =
     match p [
@@ -75,17 +74,20 @@ Walk = module where [
 
   private pattern step p::Ast.Pattern state =
     match p [
-      Ast.PSplice x s -> match step (Ast.ESplice x s) state [
-        Walked (Ast.ESplice y t) after -> Walked (Ast.PSplice y t) after;
-        Walked _ after -> Walked p after
-      ];
+      Ast.PSplice x s ->
+        match step (Ast.ESplice x s) state [
+          Walked (Ast.ESplice y t) after -> Walked (Ast.PSplice y t) after;
+          Walked _ after -> Walked p after
+        ];
       Ast.PCon n args s -> many (pattern step) (xs -> Ast.PCon n xs s) args state;
-      Ast.PList items rest s -> match each (pattern step) items state [
-        Walked xs after -> match rest [
-          Nothing -> Walked (Ast.PList xs Nothing s) after;
-          Just r -> match pattern step r after [ Walked y end -> Walked (Ast.PList xs (Just y) s) end ]
-        ]
-      ];
+      Ast.PList items rest s ->
+        match each (pattern step) items state [
+          Walked xs after ->
+            match rest [
+              Nothing -> Walked (Ast.PList xs Nothing s) after;
+              Just r -> match pattern step r after [ Walked y end -> Walked (Ast.PList xs (Just y) s) end ]
+            ]
+        ];
       _ -> Walked p state
     ];
 
@@ -99,15 +101,17 @@ Walk = module where [
 
   value step v::Ast.Value state =
     match step v.body state [
-      Walked body afterBody -> match decls step v.locals afterBody [
-        Walked locals after -> Walked { v | body = body, locals = locals } after
-      ]
+      Walked body afterBody ->
+        match decls step v.locals afterBody [
+          Walked locals after -> Walked { v | body = body, locals = locals } after
+        ]
     ];
 
   private decl step d::Ast.Decl state =
     match d [
       Ast.DValue v -> match value step v state [ Walked x after -> Walked (Ast.DValue x) after ];
-      Ast.DTest name nameSpan e s -> match step e state [ Walked x after -> Walked (Ast.DTest name nameSpan x s) after ];
+      Ast.DTest name nameSpan e s ->
+        match step e state [ Walked x after -> Walked (Ast.DTest name nameSpan x s) after ];
       Ast.DForm word parts s -> many (formPart step) (xs -> Ast.DForm word xs s) parts state;
       _ -> Walked d state
     ]

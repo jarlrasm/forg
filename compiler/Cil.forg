@@ -103,15 +103,16 @@ Cil = module where [
     match is [
       [] -> most;
       [Label l, ...rest] ->
-        let d = if reachable then depth else Util.withDefault 0 (Map.get l atLabel) in
-        deepest rest d most atLabel True;
+        let d = if reachable then depth else Util.withDefault 0 (Map.get l atLabel) in deepest rest d most atLabel True;
       [i, ...rest] ->
         match depth + delta i [
-          d -> match Util.max most (Util.max d depth) [
-            m -> match (match i [ Branch _ l _ -> Map.insert l d atLabel; _ -> atLabel ]) [
-              marked -> deepest rest d m marked (isUnconditional i == False)
+          d ->
+            match Util.max most (Util.max d depth) [
+              m ->
+                match (match i [ Branch _ l _ -> Map.insert l d atLabel; _ -> atLabel ]) [
+                  marked -> deepest rest d m marked (isUnconditional i == False)
+                ]
             ]
-          ]
         ]
     ];
 
@@ -144,7 +145,8 @@ Cil = module where [
   private encode is::List<Instr> labels::Map<Int, Int> at::Int parts::List<Builder> =
     match is [
       [] -> Binary.all (List.reverse parts);
-      [i, ...rest] -> match encodeOne labels at i [ b -> match at + size i [ next -> encode rest labels next (List.cons b parts) ] ]
+      [i, ...rest] ->
+        match encodeOne labels at i [ b -> match at + size i [ next -> encode rest labels next (List.cons b parts) ] ]
     ];
 
   methodBody is::List<Instr> localsToken::Int =
@@ -153,11 +155,12 @@ Cil = module where [
     let codeSize = List.length code in
     let stack = maxStack is in
     if codeSize < 64 && stack <= 8 && localsToken == 0 then List.cons (codeSize * 4 + 2) code
-    else Binary.toList (Binary.all [
-      Binary.u16 (if localsToken == 0 then 12291 else 12307),
-      Binary.u16 stack,
-      Binary.u32 codeSize,
-      Binary.u32 localsToken,
-      Binary.raw code
-    ])
+    else Binary.toList
+      (Binary.all [
+        Binary.u16 (if localsToken == 0 then 12291 else 12307),
+        Binary.u16 stack,
+        Binary.u32 codeSize,
+        Binary.u32 localsToken,
+        Binary.raw code
+      ])
 ]

@@ -35,22 +35,24 @@ Layout = module where [
   private namesFrom pending::List<Doc> found::List<String> =
     match pending [
       [] -> found;
-      [d, ...rest] -> match d [
-        Name n -> namesFrom rest (List.cons n found)!;
-        Nest inner -> namesFrom (List.cons inner rest) found;
-        Group inner -> namesFrom (List.cons inner rest) found;
-        Broken inner -> namesFrom (List.cons inner rest) found;
-        Loose inner -> namesFrom (List.cons inner rest) found;
-        OneLine inner -> namesFrom (List.cons inner rest) found;
-        Mark _ _ inner -> namesFrom (List.cons inner rest) found;
-        Join parts -> namesFrom (parts ++ rest) found;
-        _ -> namesFrom rest found
-      ]
+      [d, ...rest] ->
+        match d [
+          Name n -> namesFrom rest (List.cons n found)!;
+          Nest inner -> namesFrom (List.cons inner rest) found;
+          Group inner -> namesFrom (List.cons inner rest) found;
+          Broken inner -> namesFrom (List.cons inner rest) found;
+          Loose inner -> namesFrom (List.cons inner rest) found;
+          OneLine inner -> namesFrom (List.cons inner rest) found;
+          Mark _ _ inner -> namesFrom (List.cons inner rest) found;
+          Join parts -> namesFrom (parts ++ rest) found;
+          _ -> namesFrom rest found
+        ]
     ];
 
   Pending = type indent::Int, isFlat::Bool, isForced::Bool, doc::Doc;
 
-  private under p::Pending isFlat::Bool doc::Doc = ({ indent = p.indent, isFlat = isFlat, isForced = p.isForced, doc = doc } :: Pending);
+  private under p::Pending isFlat::Bool doc::Doc =
+    ({ indent = p.indent, isFlat = isFlat, isForced = p.isForced, doc = doc } :: Pending);
 
   private forced p::Pending doc::Doc = { under p True doc | isForced = True };
 
@@ -94,12 +96,13 @@ Layout = module where [
           Join parts -> go (inner parts ++ rest);
           OneLine d -> go (List.cons (forced p d) rest);
           Group d ->
-            let isFlat = p.isFlat || (held == [] && fits shown (width - column) (List.cons (under p True d) rest)) in
+            let isFlat = p.isFlat || held == [] && fits shown (width - column) (List.cons (under p True d) rest) in
             go (List.cons (under p isFlat d) rest)
         ]
     ];
 
-  private flushed held::List<String> done::List<String> = List.foldl (comment acc -> List.cons ("  " ++ comment) acc) done (List.reverse held);
+  private flushed held::List<String> done::List<String> =
+    List.foldl (comment acc -> List.cons ("  " ++ comment) acc) done (List.reverse held);
 
   private fits shown::(String -> String) room::Int work::List<Pending> =
     if room < 0 then False
@@ -135,7 +138,8 @@ Layout = module where [
   test "a group that does not fit is broken" = render 5 same sample == "[\n  a,\n  b\n]";
   test "one line ignores the width" = oneLine (String.repeat 3) sample == "[aaa, bbb]";
 
-  private commented = Group (Join [Text "[", Nest (Join [Edge, Name "a", Trailing "# x", Text ",", Line, Name "b"]), Edge, Text "]"]);
+  private commented =
+    Group (Join [Text "[", Nest (Join [Edge, Name "a", Trailing "# x", Text ",", Line, Name "b"]), Edge, Text "]"]);
 
   private kept = Broken (Join [Text "[", Nest (Join [Line, Name "a"]), Line, Text "]"]);
 
@@ -143,7 +147,13 @@ Layout = module where [
 
   test "a broken block is on one line when everything is" = oneLine same kept == "[ a ]";
 
-  private call = Group (Join [Name "f", Nest (Join [Line, Name "a", Line, Loose (Group (Join [Text "(x ->", Nest (Join [Line, Name "body"]), Text ")"]))])]);
+  private call =
+    Group
+      (Join [
+        Name "f",
+        Nest
+          (Join [Line, Name "a", Line, Loose (Group (Join [Text "(x ->", Nest (Join [Line, Name "body"]), Text ")"]))])
+      ]);
 
   test "a loose last part stays on the line and breaks inside" = render 12 same call == "f a (x ->\n  body)";
 

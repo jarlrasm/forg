@@ -1,7 +1,13 @@
 Combinators = module where [
   Pos = type offset::Int, line::Int, column::Int;
 
-  State = type input::List<Int>, pos::Pos, mark::Pos, name::String, words::Map<String, List<String>>, notes::List<Problem>;
+  State = type
+    input::List<Int>,
+    pos::Pos,
+    mark::Pos,
+    name::String,
+    words::Map<String, List<String>>,
+    notes::List<Problem>;
 
   Problem = type at::Pos, origin::Pos, expected::List<String>, messages::List<String>, context::List<String>;
 
@@ -29,16 +35,16 @@ Combinators = module where [
       Failed _ problem -> Err problem
     ];
 
-  describe problem::Problem =
-    "line {problem.origin.line}, column {problem.origin.column}: " ++ explain problem;
+  describe problem::Problem = "line {problem.origin.line}, column {problem.origin.column}: " ++ explain problem;
 
   private explain problem::Problem =
     match problem.messages [
       [message, ..._] -> message;
-      [] -> match unique problem.expected [
-        [] -> "unexpected input";
-        labels -> "expected " ++ orList labels
-      ]
+      [] ->
+        match unique problem.expected [
+          [] -> "unexpected input";
+          labels -> "expected " ++ orList labels
+        ]
     ];
 
   private unique xs::List<String> = Set.toList (Set.fromList xs);
@@ -53,9 +59,11 @@ Combinators = module where [
 
   private none pos::Pos = ({ at = pos, origin = pos, expected = [], messages = [], context = [] } :: Problem);
 
-  private expecting pos::Pos label::String = ({ at = pos, origin = pos, expected = [label], messages = [], context = [] } :: Problem);
+  private expecting pos::Pos label::String =
+    ({ at = pos, origin = pos, expected = [label], messages = [], context = [] } :: Problem);
 
-  private failing pos::Pos message::String = ({ at = pos, origin = pos, expected = [], messages = [message], context = [] } :: Problem);
+  private failing pos::Pos message::String =
+    ({ at = pos, origin = pos, expected = [], messages = [message], context = [] } :: Problem);
 
   private merge a::Problem b::Problem =
     if a.at.offset > b.at.offset then a
@@ -72,7 +80,10 @@ Combinators = module where [
     } :: Problem);
 
   private blank problem::Problem =
-    problem.origin.offset == problem.at.offset && List.length problem.expected == 0 && List.length problem.messages == 0 && List.length problem.context == 0;
+    problem.origin.offset == problem.at.offset
+      && List.length problem.expected == 0
+      && List.length problem.messages == 0
+      && List.length problem.context == 0;
 
   succeed x = Parser (s::State -> Done x s False (none s.pos));
 
@@ -84,10 +95,10 @@ Combinators = module where [
     Parser (s::State -> Done (match Map.get word s.words [ Just shape -> shape; Nothing -> [] ]) s False (none s.pos));
 
   unreserved message word::String =
-    Parser (s::State -> if Map.member word s.words then Failed False (failing s.pos (message word)) else Done word s False (none s.pos));
+    Parser (s::State ->
+      if Map.member word s.words then Failed False (failing s.pos (message word)) else Done word s False (none s.pos));
 
-  withWords p::Parser<a> =
-    Parser (s::State -> if Map.isEmpty s.words then Failed False (none s.pos) else run p s);
+  withWords p::Parser<a> = Parser (s::State -> if Map.isEmpty s.words then Failed False (none s.pos) else run p s);
 
   map f p::Parser<a> =
     Parser (s::State ->
@@ -194,7 +205,10 @@ Combinators = module where [
   private noted name::String before::State after::State =
     let added = List.length after.notes - List.length before.notes in
     if added == 0 then after
-    else { after | notes = List.map (e::Problem -> { e | context = List.cons name e.context }) (List.take added after.notes) ++ dropFirst added after.notes };
+    else {
+      after | notes = List.map (e::Problem -> { e | context = List.cons name e.context }) (List.take added after.notes)
+        ++ dropFirst added after.notes
+    };
 
   private dropFirst n::Int xs =
     if n <= 0 then xs
@@ -248,7 +262,8 @@ Combinators = module where [
   private manyFrom p::Parser<a> s::State acc::List<a> consumed::Bool problem::Problem =
     match run p s [
       Done x rest True e -> manyFrom p rest (List.cons x acc)! True e;
-      Done _ _ False _ -> Failed consumed (failing s.pos "`many` was given a parser that succeeds without reading anything");
+      Done _ _ False _ ->
+        Failed consumed (failing s.pos "`many` was given a parser that succeeds without reading anything");
       Failed True e -> Failed True e;
       Failed False e -> Done (List.reverse acc) s consumed (merge problem e)
     ];
@@ -261,11 +276,11 @@ Combinators = module where [
   sepBy p::Parser<a> sep::Parser<x> = sepBy1 p sep |> orElse (succeed []);
 
   sepEndBy p::Parser<a> sep::Parser<x> =
-    p |> andThen (x -> (sep |> next (sepEndBy p sep) |> map (rest -> List.cons x rest)) |> orElse (succeed [x]))
+    p
+      |> andThen (x -> sep |> next (sepEndBy p sep) |> map (rest -> List.cons x rest) |> orElse (succeed [x]))
       |> orElse (succeed []);
 
-  chainl1 p::Parser<a> op =
-    p |> andThen (x -> chainRest p op x);
+  chainl1 p::Parser<a> op = p |> andThen (x -> chainRest p op x);
 
   private chainRest p::Parser<a> op x =
     op |> andThen (f -> p |> andThen (y -> chainRest p op (f x y))) |> orElse (succeed x);
@@ -305,11 +320,12 @@ Combinators = module where [
 
   atEnd = Parser (s::State -> Done (s.input == []) s False (none s.pos));
 
-  eof = Parser (s::State ->
-    match s.input [
-      [] -> Done True s False (none s.pos);
-      _ -> Failed False (expecting s.pos "the end of the input")
-    ]);
+  eof =
+    Parser (s::State ->
+      match s.input [
+        [] -> Done True s False (none s.pos);
+        _ -> Failed False (expecting s.pos "the end of the input")
+      ]);
 
   private advance pos::Pos c::Int =
     if c == 10 then ({ offset = (pos.offset + 1)!, line = (pos.line + 1)!, column = 1 } :: Pos)
@@ -403,17 +419,34 @@ Combinators = module where [
   spaces1 = label "whitespace" (map List.length (many1 (satisfy "whitespace" Char.isSpace)));
 
   int =
-    label "a number" (quiet
-      (map2 (sign digits -> sign * (match String.toInt digits [ Just n -> n; Nothing -> 0 ]))
-         (map (_ -> -1) (char "-") |> orElse (succeed 1))
-         (many1Satisfy "a digit" Char.isDigit)));
+    label
+      "a number"
+      (quiet
+        (map2
+          (sign digits -> sign * (match String.toInt digits [ Just n -> n; Nothing -> 0 ]))
+          (map (_ -> -1) (char "-") |> orElse (succeed 1))
+          (many1Satisfy "a digit" Char.isDigit)));
 
   float =
-    label "a number" (quiet
-      (map2 (whole rest -> match String.toFloat (whole ++ rest) [ Just f -> f; Nothing -> 0.0 ])
-         (map2 (sign digits -> sign ++ digits) (map (_ -> "-") (char "-") |> orElse (succeed "")) (many1Satisfy "a digit" Char.isDigit))
-         (map2 (a b -> a ++ b)
-            (map2 (dot ds -> dot ++ ds) (string ".") (many1Satisfy "a digit" Char.isDigit) |> attempt |> orElse (succeed ""))
-            (map3 (e sign ds -> e ++ sign ++ ds) (map (_ -> "e") (char "e" |> orElse (char "E"))) (string "-" |> orElse (string "+") |> orElse (succeed "")) (many1Satisfy "a digit" Char.isDigit)
-               |> attempt |> orElse (succeed "")))))
+    label
+      "a number"
+      (quiet
+        (map2
+          (whole rest -> match String.toFloat (whole ++ rest) [ Just f -> f; Nothing -> 0.0 ])
+          (map2
+            (sign digits -> sign ++ digits)
+            (map (_ -> "-") (char "-") |> orElse (succeed ""))
+            (many1Satisfy "a digit" Char.isDigit))
+          (map2
+            (a b -> a ++ b)
+            (map2 (dot ds -> dot ++ ds) (string ".") (many1Satisfy "a digit" Char.isDigit)
+              |> attempt
+              |> orElse (succeed ""))
+            (map3
+              (e sign ds -> e ++ sign ++ ds)
+              (map (_ -> "e") (char "e" |> orElse (char "E")))
+              (string "-" |> orElse (string "+") |> orElse (succeed ""))
+              (many1Satisfy "a digit" Char.isDigit)
+              |> attempt
+              |> orElse (succeed "")))))
 ]

@@ -5,15 +5,27 @@ Effectful = module where [
   import Types;
   import Modules;
 
-  Report = type reportName::String, reportFolder::String, isEffectful::Bool, reasons::List<String>, usedBy::List<String>;
+  Report = type
+    reportName::String,
+    reportFolder::String,
+    isEffectful::Bool,
+    reasons::List<String>,
+    usedBy::List<String>;
 
   reports packages::List<Modules.Package> loaded::Modules.Loaded c::Check.Checked =
-    List.map (p::Modules.Package -> reportFor p loaded c) (List.filter (p::Modules.Package -> p.folder != Modules.rootFolder) packages);
+    List.map
+      (p::Modules.Package -> reportFor p loaded c)
+      (List.filter (p::Modules.Package -> p.folder != Modules.rootFolder) packages);
 
-  private ownerOf loaded::Modules.Loaded file::String = Util.withDefault Modules.rootFolder (Map.get file loaded.fileOwners);
+  private ownerOf loaded::Modules.Loaded file::String =
+    Util.withDefault Modules.rootFolder (Map.get file loaded.fileOwners);
 
   private modulesOf p::Modules.Package loaded::Modules.Loaded =
-    List.map (e::Map.Entry<String, String> -> e.key) (List.filter (e::Map.Entry<String, String> -> ownerOf loaded e.value == p.folder) (Map.toList loaded.moduleFiles));
+    List.map
+      (e::Map.Entry<String, String> -> e.key)
+      (List.filter
+        (e::Map.Entry<String, String> -> ownerOf loaded e.value == p.folder)
+        (Map.toList loaded.moduleFiles));
 
   private publicModules p::Modules.Package loaded::Modules.Loaded =
     let all = modulesOf p loaded in
@@ -24,57 +36,100 @@ Effectful = module where [
 
   private moduleOfName n::String = String.slice 0 (Util.lastIndexOf 46 n) n;
 
-  private tokens text::String = List.filter (t -> t != "") (String.split " " (String.fromCodePoints (List.map (ch -> if Char.isUpper ch || Char.isLower ch || Char.isDigit ch || ch == 46 then ch else 32) (String.codePoints text))));
+  private tokens text::String =
+    List.filter
+      (t -> t != "")
+      (String.split
+        " "
+        (String.fromCodePoints
+          (List.map
+            (ch -> if Char.isUpper ch || Char.isLower ch || Char.isDigit ch || ch == 46 then ch else 32)
+            (String.codePoints text))));
 
-  private effectfulType text::String = Util.any (t -> t == "World" || t == "Syntax.Syntax" || t == "Syntax.Code") (tokens text);
+  private effectfulType text::String =
+    Util.any (t -> t == "World" || t == "Syntax.Syntax" || t == "Syntax.Code") (tokens text);
 
   reportOf p::Modules.Package loaded::Modules.Loaded c::Check.Checked = reportFor p loaded c;
 
   private reportFor p::Modules.Package loaded::Modules.Loaded c::Check.Checked =
     let modules = modulesOf p loaded in
     let public = publicModules p loaded in
-    let values = Util.concatMap (d -> match d [
-      Ast.DValue v -> if v.isPrivate == False && Util.contains (moduleOfName v.valueName.text) public then [v.valueName.text] else [];
-      _ -> []
-    ]) loaded.program.decls in
-    let typed = Util.concatMap (n -> match Map.get n c.globals [
-      Just scheme -> let shown = Types.showIn c.unifier scheme.schemeType in if effectfulType shown then ["`{n}` has the type `{shown}`"] else [];
-      Nothing -> []
-    ]) values in
-    let grammars = (match p.packageGrammar [ Just _ -> ["it has a grammar for its projects"]; Nothing -> [] ])
-      ++ List.map (m -> "`{shownName m}` has a grammar") (List.filter (m -> Util.any (d -> match d [ Ast.DValue v -> v.valueName.text == m ++ ".grammar"; _ -> False ]) loaded.program.decls) modules) in
-    let hosts = Util.distinct (Util.concatMap (d -> match d [
-      Ast.DImport i -> if ownerOf loaded i.importSpan.file == p.folder then ["it uses `import {i.kind}`"] else [];
-      _ -> []
-    ]) loaded.program.decls) in
+    let values =
+      Util.concatMap
+        (d ->
+          match d [
+            Ast.DValue v ->
+              if v.isPrivate == False && Util.contains (moduleOfName v.valueName.text) public then [v.valueName.text]
+              else [];
+            _ -> []
+          ])
+        loaded.program.decls in
+    let typed =
+      Util.concatMap (n ->
+        match Map.get n c.globals [
+          Just scheme ->
+            let shown = Types.showIn c.unifier scheme.schemeType in
+            if effectfulType shown then ["`{n}` has the type `{shown}`"] else [];
+          Nothing -> []
+        ]) values in
+    let grammars =
+      (match p.packageGrammar [ Just _ -> ["it has a grammar for its projects"]; Nothing -> [] ])
+        ++ List.map
+          (m -> "`{shownName m}` has a grammar")
+          (List.filter (m ->
+            Util.any
+              (d -> match d [ Ast.DValue v -> v.valueName.text == m ++ ".grammar"; _ -> False ])
+              loaded.program.decls) modules) in
+    let hosts =
+      Util.distinct
+        (Util.concatMap
+          (d ->
+            match d [
+              Ast.DImport i ->
+                if ownerOf loaded i.importSpan.file == p.folder then ["it uses `import {i.kind}`"] else [];
+              _ -> []
+            ])
+          loaded.program.decls) in
     let reasons = grammars ++ hosts ++ typed in
-    ({ reportName = p.packageName, reportFolder = p.folder, isEffectful = reasons != [], reasons = reasons, usedBy = usersOf p loaded modules } :: Report);
+    ({
+      reportName = p.packageName,
+      reportFolder = p.folder,
+      isEffectful = reasons != [],
+      reasons = reasons,
+      usedBy = usersOf p loaded modules
+    } :: Report);
 
   private shownName m::String = String.slice 0 (if Util.indexOf 94 m < 0 then String.length m else Util.indexOf 94 m) m;
 
   private usersOf p::Modules.Package loaded::Modules.Loaded modules::List<String> =
-    Util.distinct (Util.concatMap (e::Map.Entry<String, String> ->
-      if ownerOf loaded e.value == p.folder then []
-      else if usesAny loaded e.key modules then [e.key] else []) (Map.toList loaded.moduleFiles));
+    Util.distinct
+      (Util.concatMap
+        (e::Map.Entry<String, String> ->
+          if ownerOf loaded e.value == p.folder then [] else if usesAny loaded e.key modules then [e.key] else [])
+        (Map.toList loaded.moduleFiles));
 
   private usesAny loaded::Modules.Loaded user::String modules::List<String> =
     match Map.get user loaded.moduleFiles [
-      Just file -> match Map.get file loaded.sources [
-        Just text -> Util.any (m -> String.contains ("import " ++ m) text) modules;
-        Nothing -> False
-      ];
+      Just file ->
+        match Map.get file loaded.sources [
+          Just text -> Util.any (m -> String.contains ("import " ++ m) text) modules;
+          Nothing -> False
+        ];
       Nothing -> False
     ];
 
   describe r::Report =
-    String.join "\n" ([
-      "{r.reportName} ({r.reportFolder}) is {if r.isEffectful then "effectful" else "pure"}{if r.isEffectful then ", so it has to be signed when it is downloaded:" else "."}"
-    ] ++ List.map (x -> "  - " ++ x) (List.take 5 r.reasons)
-      ++ (if List.length r.reasons > 5 then ["  - and {List.length r.reasons - 5} more"] else [])
-      ++ (match r.usedBy [
-      [] -> [];
-      users -> ["It is imported by " ++ String.join ", " users ++ "."]
-    ]));
+    String.join
+      "\n"
+      ([
+        "{r.reportName} ({r.reportFolder}) is {if r.isEffectful then "effectful" else "pure"}{if r.isEffectful then ", so it has to be signed when it is downloaded:" else "."}"
+      ]
+        ++ List.map (x -> "  - " ++ x) (List.take 5 r.reasons)
+        ++ (if List.length r.reasons > 5 then ["  - and {List.length r.reasons - 5} more"] else [])
+        ++ (match r.usedBy [
+          [] -> [];
+          users -> ["It is imported by " ++ String.join ", " users ++ "."]
+        ]));
 
   test "World in a type makes a package effectful" = effectfulType "String -> World -> World";
 

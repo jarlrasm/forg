@@ -3,14 +3,20 @@ JsonRecord = module where [
   import Syntax exposing [ Syntax; Code; Entry ];
 
   notation syntax::Syntax =
-    syntax |> Syntax.declaration "json" [
-      Syntax.Word "record", Syntax.TypeName,
-      Syntax.Block [Syntax.option "field" [Syntax.Name, Syntax.Word "::", Syntax.Type]]
-    ] (parts ->
-      match parts [
-        [name, block] -> Ok (definitions name (fieldsOf (List.map (item::Syntax.Item -> item.parts) (Syntax.items block))));
-        _ -> Err "I need a name and a block of fields."
-      ]);
+    syntax
+      |> Syntax.declaration
+        "json"
+        [
+          Syntax.Word "record",
+          Syntax.TypeName,
+          Syntax.Block [Syntax.option "field" [Syntax.Name, Syntax.Word "::", Syntax.Type]]
+        ]
+        (parts ->
+          match parts [
+            [name, block] ->
+              Ok (definitions name (fieldsOf (List.map (item::Syntax.Item -> item.parts) (Syntax.items block))));
+            _ -> Err "I need a name and a block of fields."
+          ]);
 
   private fieldsOf items::List<List<Code>> =
     match items [
@@ -21,10 +27,12 @@ JsonRecord = module where [
 
   private definitions name::Code fields::List<Entry> = [
     Syntax.RecordType name fields,
-    Syntax.Implicit (Syntax.Named (Syntax.text name ++ "ToJson")) (Syntax.TypeNamed "Json.ToJson" [name])
-      [Syntax.entry (Syntax.Named "toJson") (toJson name fields)],
-    Syntax.Implicit (Syntax.Named (Syntax.text name ++ "FromJson")) (Syntax.TypeNamed "Json.FromJson" [name])
-      [Syntax.entry (Syntax.Named "fromJson") (fromJson name fields)]
+    Syntax.Implicit (Syntax.Named (Syntax.text name ++ "ToJson")) (Syntax.TypeNamed "Json.ToJson" [name]) [
+      Syntax.entry (Syntax.Named "toJson") (toJson name fields)
+    ],
+    Syntax.Implicit (Syntax.Named (Syntax.text name ++ "FromJson")) (Syntax.TypeNamed "Json.FromJson" [name]) [
+      Syntax.entry (Syntax.Named "fromJson") (fromJson name fields)
+    ]
   ];
 
   private value = Syntax.Fresh "value";
@@ -36,21 +44,28 @@ JsonRecord = module where [
     match fields [
       [] -> quote [ [] ];
       [f, ...rest] ->
-        quote [ List.cons (Json.pair $(jsonName f) (Json.toValue $(Syntax.Field (Syntax.Typed value name) f.entryName))) $(members name rest) ]
+        quote [
+          List.cons
+            (Json.pair $(jsonName f) (Json.toValue $(Syntax.Field (Syntax.Typed value name) f.entryName)))
+            $(members name rest)
+        ]
     ];
 
-  private fromJson name::Code fields::List<Entry> =
-    quote [ x -> match x [ $value -> $(reading name fields fields) ] ];
+  private fromJson name::Code fields::List<Entry> = quote [ x -> match x [ $value -> $(reading name fields fields) ] ];
 
   private reading name::Code fields::List<Entry> all::List<Entry> =
     match fields [
-      [] -> quote [ Ok $(Syntax.Typed (Syntax.Record (List.map (f::Entry -> Syntax.entry f.entryName (read f)) all)) name) ];
-      [f, ...rest] -> quote [
-        match Json.andThen Json.fromValue (Json.field $(jsonName f) $value) [
-          Ok $(read f) -> $(reading name rest all);
-          Err problem -> Err problem
+      [] ->
+        quote [
+          Ok $(Syntax.Typed (Syntax.Record (List.map (f::Entry -> Syntax.entry f.entryName (read f)) all)) name)
+        ];
+      [f, ...rest] ->
+        quote [
+          match Json.andThen Json.fromValue (Json.field $(jsonName f) $value) [
+            Ok $(read f) -> $(reading name rest all);
+            Err problem -> Err problem
+          ]
         ]
-      ]
     ];
 
   private jsonName f::Entry = Syntax.Text (Syntax.text f.entryName);

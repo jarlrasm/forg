@@ -7,18 +7,29 @@ Oidc = module where [
   import Jwt;
   import Json;
 
-  OidcConfig = type issuerUrl::String, clientId::String, clientSecret::String, redirectUri::String, scopes::List<String>, afterLogout::String;
+  OidcConfig = type
+    issuerUrl::String,
+    clientId::String,
+    clientSecret::String,
+    redirectUri::String,
+    scopes::List<String>,
+    afterLogout::String;
 
-  Provider = type providerIssuer::String, authorizationEndpoint::String, tokenEndpoint::String, jwksUri::String, endSessionEndpoint::Maybe<String>;
+  Provider = type
+    providerIssuer::String,
+    authorizationEndpoint::String,
+    tokenEndpoint::String,
+    jwksUri::String,
+    endSessionEndpoint::Maybe<String>;
 
   PendingLogin = type expectedState::String, expectedNonce::String, codeVerifier::String, returnPath::String;
 
   OidcState = type | Pending PendingLogin | SignedIn Jwt.Claims;
 
   Deps = type
-    randomText::((String -> World -> World) -> World -> World),
-    challengeOf::(String -> (String -> World -> World) -> World -> World),
-    checkToken::(Jwt.Checks -> List<Jwt.Jwk> -> String -> (Result<Jwt.Claims, Jwt.JwtError> -> World -> World) -> World -> World);
+    randomText::(String -> World -> World) -> World -> World,
+    challengeOf::String -> (String -> World -> World) -> World -> World,
+    checkToken::Jwt.Checks -> List<Jwt.Jwk> -> String -> (Result<Jwt.Claims, Jwt.JwtError> -> World -> World) -> World -> World;
 
   OidcClient = type
     settings::OidcConfig,
@@ -32,113 +43,190 @@ Oidc = module where [
   cookieName = "oidc";
 
   config issuer::String clientId::String clientSecret::String redirectUri::String =
-    ({ issuerUrl = issuer, clientId = clientId, clientSecret = clientSecret, redirectUri = redirectUri, scopes = ["openid", "email", "profile"], afterLogout = "/" } :: OidcConfig);
+    ({
+      issuerUrl = issuer,
+      clientId = clientId,
+      clientSecret = clientSecret,
+      redirectUri = redirectUri,
+      scopes = ["openid", "email", "profile"],
+      afterLogout = "/"
+    } :: OidcConfig);
 
-  hostDeps = ({
-    randomText = k -> Crypto.randomBytes 32 (r -> k (match r [ Ok b -> Crypto.base64Url b; Err _ -> "" ])),
-    challengeOf = verifier -> k -> Crypto.sha256 (Bytes.fromString verifier) (r -> k (match r [ Ok d -> Crypto.base64Url d; Err _ -> "" ])),
-    checkToken = Jwt.verify
-  } :: Deps);
+  hostDeps =
+    ({
+      randomText = k -> Crypto.randomBytes 32 (r -> k (match r [ Ok b -> Crypto.base64Url b; Err _ -> "" ])),
+      challengeOf = verifier ->
+        k -> Crypto.sha256 (Bytes.fromString verifier) (r -> k (match r [ Ok d -> Crypto.base64Url d; Err _ -> "" ])),
+      checkToken = Jwt.verify
+    } :: Deps);
 
   start client::Client.HttpClient settings::OidcConfig k world::World = startWith hostDeps client settings k world;
 
   startWith deps::Deps client::Client.HttpClient settings::OidcConfig k world::World =
-    Client.send client (Client.get "{withoutSlash settings.issuerUrl}/.well-known/openid-configuration") (r -> match r [
-      Err e -> k (Err "Oidc: discovery failed: {e}");
-      Ok resp -> match providerOf settings (Client.readText resp) [
-        Err e -> k (Err e);
-        Ok provider -> fetchKeys client provider (keys -> match keys [
-          Err e -> k (Err e);
-          Ok ks -> Time.now (now -> Ref.new ks (signingKeys -> Ref.new now (keysFetched -> Ref.new Map.empty (logins ->
-            k (Ok ({ settings = settings, provider = provider, httpClient = client, logins = logins, signingKeys = signingKeys, keysFetched = keysFetched, deps = deps } :: OidcClient))))))
-        ])
-      ]
-    ]) world;
+    Client.send client (Client.get "{withoutSlash settings.issuerUrl}/.well-known/openid-configuration") (r ->
+      match r [
+        Err e -> k (Err "Oidc: discovery failed: {e}");
+        Ok resp ->
+          match providerOf settings (Client.readText resp) [
+            Err e -> k (Err e);
+            Ok provider ->
+              fetchKeys client provider (keys ->
+                match keys [
+                  Err e -> k (Err e);
+                  Ok ks ->
+                    Time.now (now ->
+                      Ref.new ks (signingKeys ->
+                        Ref.new now (keysFetched ->
+                          Ref.new Map.empty (logins ->
+                            k
+                              (Ok
+                                ({
+                                  settings = settings,
+                                  provider = provider,
+                                  httpClient = client,
+                                  logins = logins,
+                                  signingKeys = signingKeys,
+                                  keysFetched = keysFetched,
+                                  deps = deps
+                                } :: OidcClient))))))
+                ])
+          ]
+      ]) world;
 
   providerOf settings::OidcConfig text::String =
     match Json.parse text [
       Err e -> Err "Oidc: the discovery document is not JSON: {Json.describe e}";
-      Ok doc -> match ([Jwt.stringField "issuer" doc, Jwt.stringField "authorization_endpoint" doc, Jwt.stringField "token_endpoint" doc, Jwt.stringField "jwks_uri" doc]) [
-        [Just issuer, Just authorize, Just token, Just jwks] ->
-          if withoutSlash issuer != withoutSlash settings.issuerUrl then Err "Oidc: the provider says its issuer is {issuer}, not {settings.issuerUrl}."
-          else Ok ({ providerIssuer = issuer, authorizationEndpoint = authorize, tokenEndpoint = token, jwksUri = jwks, endSessionEndpoint = Jwt.stringField "end_session_endpoint" doc } :: Provider);
-        _ -> Err "Oidc: the discovery document lacks issuer, authorization_endpoint, token_endpoint or jwks_uri."
-      ]
+      Ok doc ->
+        match ([
+          Jwt.stringField "issuer" doc,
+          Jwt.stringField "authorization_endpoint" doc,
+          Jwt.stringField "token_endpoint" doc,
+          Jwt.stringField "jwks_uri" doc
+        ]) [
+          [Just issuer, Just authorize, Just token, Just jwks] ->
+            if withoutSlash issuer != withoutSlash settings.issuerUrl then
+              Err "Oidc: the provider says its issuer is {issuer}, not {settings.issuerUrl}."
+            else Ok
+              ({
+                providerIssuer = issuer,
+                authorizationEndpoint = authorize,
+                tokenEndpoint = token,
+                jwksUri = jwks,
+                endSessionEndpoint = Jwt.stringField "end_session_endpoint" doc
+              } :: Provider);
+          _ -> Err "Oidc: the discovery document lacks issuer, authorization_endpoint, token_endpoint or jwks_uri."
+        ]
     ];
 
   private fetchKeys client::Client.HttpClient provider::Provider k world::World =
-    Client.send client (Client.get provider.jwksUri) (r -> match r [
-      Err e -> k (Err "Oidc: the keys could not be fetched: {e}");
-      Ok resp -> match Jwt.parseJwks (Client.readText resp) [
-        Ok keys -> k (Ok keys);
-        Err e -> k (Err "Oidc: {Jwt.describe e}")
-      ]
-    ]) world;
+    Client.send client (Client.get provider.jwksUri) (r ->
+      match r [
+        Err e -> k (Err "Oidc: the keys could not be fetched: {e}");
+        Ok resp ->
+          match Jwt.parseJwks (Client.readText resp) [
+            Ok keys -> k (Ok keys);
+            Err e -> k (Err "Oidc: {Jwt.describe e}")
+          ]
+      ]) world;
 
-  private withoutSlash url::String = if String.endsWith "/" url then String.slice 0 (String.length url - 1) url else url;
+  private withoutSlash url::String =
+    if String.endsWith "/" url then String.slice 0 (String.length url - 1) url else url;
 
   login oidc::OidcClient req::Http.Request respond world::World = loginTo oidc (pathOf req) req respond world;
 
   loginTo oidc::OidcClient returnTo::String req::Http.Request respond world::World =
     let deps = oidc.deps in
-    deps.randomText (fresh -> deps.randomText (state -> deps.randomText (nonce -> deps.randomText (verifier -> deps.challengeOf verifier (challenge ->
-      let id = match Cookies.get cookieName req [ Just existing -> existing; Nothing -> fresh ] in
-      Ref.modify oidc.logins (m -> Map.insert id (Pending ({ expectedState = state, expectedNonce = nonce, codeVerifier = verifier, returnPath = returnTo } :: PendingLogin)) m) (_ ->
-        respond (redirect (authorizeUrl oidc state nonce challenge) |> Cookies.set cookieName id))))))) world;
+    deps.randomText (fresh ->
+      deps.randomText (state ->
+        deps.randomText (nonce ->
+          deps.randomText (verifier ->
+            deps.challengeOf verifier (challenge ->
+              let id = match Cookies.get cookieName req [ Just existing -> existing; Nothing -> fresh ] in
+              Ref.modify
+                oidc.logins
+                (m ->
+                  Map.insert
+                    id
+                    (Pending
+                      ({
+                        expectedState = state,
+                        expectedNonce = nonce,
+                        codeVerifier = verifier,
+                        returnPath = returnTo
+                      } :: PendingLogin))
+                    m)
+                (_ ->
+                  respond (redirect (authorizeUrl oidc state nonce challenge) |> Cookies.set cookieName id))))))) world;
 
   authorizeUrl oidc::OidcClient state::String nonce::String challenge::String =
     let endpoint = oidc.provider.authorizationEndpoint in
     let separator = if String.contains "?" endpoint then "&" else "?" in
-    endpoint ++ separator ++ Form.encode [
-      Http.entry "response_type" "code",
-      Http.entry "client_id" oidc.settings.clientId,
-      Http.entry "redirect_uri" oidc.settings.redirectUri,
-      Http.entry "scope" (String.join " " oidc.settings.scopes),
-      Http.entry "state" state,
-      Http.entry "nonce" nonce,
-      Http.entry "code_challenge" challenge,
-      Http.entry "code_challenge_method" "S256"
-    ];
+    endpoint
+      ++ separator
+      ++ Form.encode [
+        Http.entry "response_type" "code",
+        Http.entry "client_id" oidc.settings.clientId,
+        Http.entry "redirect_uri" oidc.settings.redirectUri,
+        Http.entry "scope" (String.join " " oidc.settings.scopes),
+        Http.entry "state" state,
+        Http.entry "nonce" nonce,
+        Http.entry "code_challenge" challenge,
+        Http.entry "code_challenge_method" "S256"
+      ];
 
   callback oidc::OidcClient req::Http.Request respond world::World =
     match Cookies.get cookieName req [
       Nothing -> respond (Http.text 400 "No login is in progress.") world;
-      Just id -> Ref.read oidc.logins (m -> match Map.get id m [
-        Just (Pending p) ->
-          if queryValue "state" req != Just p.expectedState then respond (Http.text 400 "The state does not match.")
-          else match queryValue "code" req [
-            Nothing -> respond (Http.text 400 "The provider sent no code: {orElse "" (queryValue "error" req)}");
-            Just code -> exchangeCode oidc code p.codeVerifier (r -> match r [
-              Err e -> respond e;
-              Ok claims ->
-                if Jwt.stringField "nonce" claims.raw != Just p.expectedNonce then respond (Http.text 401 "The nonce does not match.")
-                else Ref.modify oidc.logins (m2 -> Map.insert id (SignedIn claims) m2) (_ -> respond (redirect p.returnPath))
-            ])
-          ];
-        _ -> respond (Http.text 400 "No login is in progress.")
-      ]) world
+      Just id ->
+        Ref.read oidc.logins (m ->
+          match Map.get id m [
+            Just (Pending p) ->
+              if queryValue "state" req != Just p.expectedState then respond (Http.text 400 "The state does not match.")
+              else match queryValue "code" req [
+                Nothing -> respond (Http.text 400 "The provider sent no code: {orElse "" (queryValue "error" req)}");
+                Just code ->
+                  exchangeCode oidc code p.codeVerifier (r ->
+                    match r [
+                      Err e -> respond e;
+                      Ok claims ->
+                        if Jwt.stringField "nonce" claims.raw != Just p.expectedNonce then
+                          respond (Http.text 401 "The nonce does not match.")
+                        else Ref.modify oidc.logins (m2 -> Map.insert id (SignedIn claims) m2) (_ ->
+                          respond (redirect p.returnPath))
+                    ])
+              ];
+            _ -> respond (Http.text 400 "No login is in progress.")
+          ]) world
     ];
 
   private exchangeCode oidc::OidcClient code::String verifier::String k world::World =
-    Client.send oidc.httpClient (Client.postForm oidc.provider.tokenEndpoint [
-      Http.entry "grant_type" "authorization_code",
-      Http.entry "code" code,
-      Http.entry "redirect_uri" oidc.settings.redirectUri,
-      Http.entry "client_id" oidc.settings.clientId,
-      Http.entry "client_secret" oidc.settings.clientSecret,
-      Http.entry "code_verifier" verifier
-    ] |> Client.withHeader "Accept" "application/json") (r -> match r [
-      Err e -> k (Err (Http.text 502 "The token endpoint could not be reached: {e}"));
-      Ok resp ->
-        if resp.status != 200 then k (Err (Http.text 401 "The provider did not accept the code."))
-        else match idTokenOf (Client.readText resp) [
-          Nothing -> k (Err (Http.text 502 "The token response has no id_token."));
-          Just token -> checkWithKeys oidc token (c -> match c [
-            Ok claims -> k (Ok claims);
-            Err e -> k (Err (Http.text 401 (Jwt.describe e)))
-          ])
-        ]
-    ]) world;
+    Client.send
+      oidc.httpClient
+      (Client.postForm oidc.provider.tokenEndpoint [
+        Http.entry "grant_type" "authorization_code",
+        Http.entry "code" code,
+        Http.entry "redirect_uri" oidc.settings.redirectUri,
+        Http.entry "client_id" oidc.settings.clientId,
+        Http.entry "client_secret" oidc.settings.clientSecret,
+        Http.entry "code_verifier" verifier
+      ]
+        |> Client.withHeader "Accept" "application/json")
+      (r ->
+        match r [
+          Err e -> k (Err (Http.text 502 "The token endpoint could not be reached: {e}"));
+          Ok resp ->
+            if resp.status != 200 then k (Err (Http.text 401 "The provider did not accept the code."))
+            else match idTokenOf (Client.readText resp) [
+              Nothing -> k (Err (Http.text 502 "The token response has no id_token."));
+              Just token ->
+                checkWithKeys oidc token (c ->
+                  match c [
+                    Ok claims -> k (Ok claims);
+                    Err e -> k (Err (Http.text 401 (Jwt.describe e)))
+                  ])
+            ]
+        ])
+      world;
 
   private idTokenOf text::String =
     match Json.parse text [
@@ -146,36 +234,57 @@ Oidc = module where [
       Err _ -> Nothing
     ];
 
-  checksFor oidc::OidcClient now::Int = { Jwt.checks | now = now, expectIssuer = Just oidc.provider.providerIssuer, expectAudience = Just oidc.settings.clientId };
+  checksFor oidc::OidcClient now::Int = {
+    Jwt.checks | now = now,
+    expectIssuer = Just oidc.provider.providerIssuer,
+    expectAudience = Just oidc.settings.clientId
+  };
 
   private checkWithKeys oidc::OidcClient token::String k world::World =
     let deps = oidc.deps in
-    Time.now (now -> Ref.read oidc.signingKeys (keys -> deps.checkToken (checksFor oidc now) keys token (r -> match r [
-      Err Jwt.UnknownKey -> Ref.read oidc.keysFetched (fetched ->
-        if now - fetched < 60000 then k r
-        else Ref.write oidc.keysFetched now wait fetchKeys oidc.httpClient oidc.provider (fresh -> match fresh [
-          Ok ks -> Ref.write oidc.signingKeys ks wait deps.checkToken (checksFor oidc now) ks token k;
-          Err _ -> k r
-        ]));
-      _ -> k r
-    ]))) world;
+    Time.now (now ->
+      Ref.read oidc.signingKeys (keys ->
+        deps.checkToken (checksFor oidc now) keys token (r ->
+          match r [
+            Err Jwt.UnknownKey ->
+              Ref.read oidc.keysFetched (fetched ->
+                if now - fetched < 60000 then k r
+                else Ref.write oidc.keysFetched now
+                  wait fetchKeys oidc.httpClient oidc.provider (fresh ->
+                    match fresh [
+                      Ok ks -> Ref.write oidc.signingKeys ks wait deps.checkToken (checksFor oidc now) ks token k;
+                      Err _ -> k r
+                    ]));
+            _ -> k r
+          ]))) world;
 
   require oidc::OidcClient next req::Http.Request respond world::World =
     match Cookies.get cookieName req [
       Nothing -> loginTo oidc (pathOf req) req respond world;
-      Just id -> Ref.read oidc.logins (m -> match Map.get id m [
-        Just (SignedIn claims) -> next claims req respond;
-        _ -> loginTo oidc (pathOf req) req respond
-      ]) world
+      Just id ->
+        Ref.read oidc.logins (m ->
+          match Map.get id m [
+            Just (SignedIn claims) -> next claims req respond;
+            _ -> loginTo oidc (pathOf req) req respond
+          ]) world
     ];
 
   logout oidc::OidcClient req::Http.Request respond world::World =
-    let target = match oidc.provider.endSessionEndpoint [
-      Just endpoint -> endpoint ++ (if String.contains "?" endpoint then "&" else "?") ++ Form.encode [Http.entry "client_id" oidc.settings.clientId, Http.entry "post_logout_redirect_uri" oidc.settings.afterLogout];
-      Nothing -> oidc.settings.afterLogout
-    ] in
+    let target =
+      match oidc.provider.endSessionEndpoint [
+        Just endpoint ->
+          endpoint
+            ++ (if String.contains "?" endpoint then "&" else "?")
+            ++ Form.encode [
+              Http.entry "client_id" oidc.settings.clientId,
+              Http.entry "post_logout_redirect_uri" oidc.settings.afterLogout
+            ];
+        Nothing -> oidc.settings.afterLogout
+      ] in
     match Cookies.get cookieName req [
-      Just id -> Ref.modify oidc.logins (m -> Map.remove id m) (_ -> respond (redirect target |> Cookies.clear cookieName)) world;
+      Just id ->
+        Ref.modify oidc.logins (m -> Map.remove id m) (_ ->
+          respond (redirect target |> Cookies.clear cookieName)) world;
       Nothing -> respond (redirect target) world
     ];
 
@@ -186,7 +295,8 @@ Oidc = module where [
   redirect location::String = Http.withHeader "Location" location { Http.text 302 "" | body = Http.Empty };
 
   pathOf req::Http.Request =
-    "/" ++ String.join "/" (List.map Http.encodeComponent req.path)
+    "/"
+      ++ String.join "/" (List.map Http.encodeComponent req.path)
       ++ (match req.query [ [] -> ""; qs -> "?" ++ Form.encode qs ]);
 
   queryValue key::String req::Http.Request =
@@ -199,26 +309,35 @@ Oidc = module where [
 
   private part json::String = Crypto.base64Url (Bytes.fromString json);
 
-  private idToken nonce::String = "{part "\{\"alg\":\"RS256\"}"}.{part "\{\"iss\":\"https://id.test\",\"aud\":\"app\",\"sub\":\"ada\",\"exp\":4102444800,\"nonce\":\"{nonce}\",\"email\":\"ada@example.com\"}"}.c2ln";
+  private idToken nonce::String =
+    "{part "\{\"alg\":\"RS256\"}"}.{part "\{\"iss\":\"https://id.test\",\"aud\":\"app\",\"sub\":\"ada\",\"exp\":4102444800,\"nonce\":\"{nonce}\",\"email\":\"ada@example.com\"}"}.c2ln";
 
   private provider tokenNonce::String req::Http.Request respond =
     match req.path [
-      [".well-known", "openid-configuration"] -> respond (Http.text 200 "\{\"issuer\":\"https://id.test\",\"authorization_endpoint\":\"https://id.test/authorize\",\"token_endpoint\":\"https://id.test/token\",\"jwks_uri\":\"https://id.test/jwks\",\"end_session_endpoint\":\"https://id.test/logout\"}");
+      [".well-known", "openid-configuration"] ->
+        respond
+          (Http.text
+            200
+            "\{\"issuer\":\"https://id.test\",\"authorization_endpoint\":\"https://id.test/authorize\",\"token_endpoint\":\"https://id.test/token\",\"jwks_uri\":\"https://id.test/jwks\",\"end_session_endpoint\":\"https://id.test/logout\"}");
       ["jwks"] -> respond (Http.text 200 "\{\"keys\":[]}");
-      ["token"] -> Form.read req (r -> match r [
-        Ok fields -> if Form.field "code" fields == Just "abc" && Form.field "code_verifier" fields == Just "r"
-          then respond (Http.text 200 "\{\"id_token\":\"{idToken tokenNonce}\"}")
-          else respond (Http.text 400 "\{\"error\":\"invalid_grant\"}");
-        Err _ -> respond (Http.text 400 "")
-      ]);
+      ["token"] ->
+        Form.read req (r ->
+          match r [
+            Ok fields ->
+              if Form.field "code" fields == Just "abc" && Form.field "code_verifier" fields == Just "r" then
+                respond (Http.text 200 "\{\"id_token\":\"{idToken tokenNonce}\"}")
+              else respond (Http.text 400 "\{\"error\":\"invalid_grant\"}");
+            Err _ -> respond (Http.text 400 "")
+          ]);
       _ -> respond Http.notFound
     ];
 
-  private fakeDeps = ({
-    randomText = k -> k "r",
-    challengeOf = verifier -> k -> k "c-{verifier}",
-    checkToken = checks -> keys -> token -> k -> Jwt.verifyWith (t -> k2 -> k2 (Ok True)) checks token k
-  } :: Deps);
+  private fakeDeps =
+    ({
+      randomText = k -> k "r",
+      challengeOf = verifier -> k -> k "c-{verifier}",
+      checkToken = checks -> keys -> token -> k -> Jwt.verifyWith (t -> k2 -> k2 (Ok True)) checks token k
+    } :: Deps);
 
   private settingsForTest = config "https://id.test/" "app" "secret" "https://app.test/callback";
 
@@ -226,34 +345,55 @@ Oidc = module where [
     match List.filter (h::Http.Header -> h.name == key) resp.headers [ [h, ..._] -> h.value; [] -> "-" ];
 
   private flow tokenNonce::String callbackTarget::String =
-    simulateValue [] (k -> startWith fakeDeps (Client.fromHandler (provider tokenNonce)) settingsForTest (r -> match r [
-      Err e -> k [e];
-      Ok oidc ->
-        require oidc (c::Jwt.Claims -> Http.pureHandler (q::Http.Request -> Http.text 200 "hello {c.subject}")) (Http.get "/me?x=1") (first ->
-          callback oidc (Http.get callbackTarget |> Http.withRequestHeader "Cookie" "oidc=r") (second ->
-            require oidc (c::Jwt.Claims -> Http.pureHandler (q::Http.Request -> Http.text 200 "hello {c.subject} {orElse "-" (email c)}")) (Http.get "/me" |> Http.withRequestHeader "Cookie" "oidc=r") (third ->
-              logout oidc (Http.get "/logout" |> Http.withRequestHeader "Cookie" "oidc=r") (fourth ->
-                k ["{first.status} {header "Location" first} {header "Set-Cookie" first}", "{second.status} {header "Location" second} {Client.readText second}", "{third.status} {Client.readText third}", "{fourth.status} {header "Location" fourth} {header "Set-Cookie" fourth}"]))))
-    ]));
+    simulateValue [] (k ->
+      startWith fakeDeps (Client.fromHandler (provider tokenNonce)) settingsForTest (r ->
+        match r [
+          Err e -> k [e];
+          Ok oidc ->
+            require
+              oidc
+              (c::Jwt.Claims -> Http.pureHandler (q::Http.Request -> Http.text 200 "hello {c.subject}"))
+              (Http.get "/me?x=1")
+              (first ->
+                callback oidc (Http.get callbackTarget |> Http.withRequestHeader "Cookie" "oidc=r") (second ->
+                  require
+                    oidc
+                    (c::Jwt.Claims ->
+                      Http.pureHandler (q::Http.Request -> Http.text 200 "hello {c.subject} {orElse "-" (email c)}"))
+                    (Http.get "/me" |> Http.withRequestHeader "Cookie" "oidc=r")
+                    (third ->
+                      logout oidc (Http.get "/logout" |> Http.withRequestHeader "Cookie" "oidc=r") (fourth ->
+                        k [
+                          "{first.status} {header "Location" first} {header "Set-Cookie" first}",
+                          "{second.status} {header "Location" second} {Client.readText second}",
+                          "{third.status} {Client.readText third}",
+                          "{fourth.status} {header "Location" fourth} {header "Set-Cookie" fourth}"
+                        ]))))
+        ]));
 
   test "a login goes to the provider, comes back and reaches the handler" =
-    flow "r" "/callback?code=abc&state=r" == Just [
-      "302 https://id.test/authorize?response_type=code&client_id=app&redirect_uri=https%3A%2F%2Fapp.test%2Fcallback&scope=openid+email+profile&state=r&nonce=r&code_challenge=c-r&code_challenge_method=S256 oidc=r; Path=/; HttpOnly; SameSite=Lax",
-      "302 /me?x=1 ",
-      "200 hello ada ada@example.com",
-      "302 https://id.test/logout?client_id=app&post_logout_redirect_uri=%2F oidc=; Path=/; Max-Age=0"
-    ];
+    flow "r" "/callback?code=abc&state=r"
+      == Just [
+        "302 https://id.test/authorize?response_type=code&client_id=app&redirect_uri=https%3A%2F%2Fapp.test%2Fcallback&scope=openid+email+profile&state=r&nonce=r&code_challenge=c-r&code_challenge_method=S256 oidc=r; Path=/; HttpOnly; SameSite=Lax",
+        "302 /me?x=1 ", "200 hello ada ada@example.com",
+        "302 https://id.test/logout?client_id=app&post_logout_redirect_uri=%2F oidc=; Path=/; Max-Age=0"
+      ];
 
   test "a wrong state is refused" =
-    (match flow "r" "/callback?code=abc&state=other" [ Just [_, second, ..._] -> second; _ -> "" ]) == "400 - The state does not match.";
+    (match flow "r" "/callback?code=abc&state=other" [ Just [_, second, ..._] -> second; _ -> "" ])
+      == "400 - The state does not match.";
 
   test "a wrong nonce is refused" =
-    (match flow "other" "/callback?code=abc&state=r" [ Just [_, second, ..._] -> second; _ -> "" ]) == "401 - The nonce does not match.";
+    (match flow "other" "/callback?code=abc&state=r" [ Just [_, second, ..._] -> second; _ -> "" ])
+      == "401 - The nonce does not match.";
 
   test "a code the provider does not accept is refused" =
-    (match flow "r" "/callback?code=nope&state=r" [ Just [_, second, ..._] -> second; _ -> "" ]) == "401 - The provider did not accept the code.";
+    (match flow "r" "/callback?code=nope&state=r" [ Just [_, second, ..._] -> second; _ -> "" ])
+      == "401 - The provider did not accept the code.";
 
   test "a discovery document from another issuer is refused" =
-    providerOf (config "https://other.test" "app" "s" "u") "\{\"issuer\":\"https://id.test\",\"authorization_endpoint\":\"a\",\"token_endpoint\":\"t\",\"jwks_uri\":\"j\"}"
+    providerOf
+      (config "https://other.test" "app" "s" "u")
+      "\{\"issuer\":\"https://id.test\",\"authorization_endpoint\":\"a\",\"token_endpoint\":\"t\",\"jwks_uri\":\"j\"}"
       == Err "Oidc: the provider says its issuer is https://id.test, not https://other.test."
 ]

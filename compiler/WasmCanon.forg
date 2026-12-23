@@ -21,7 +21,13 @@ WasmCanon = module where [
     ];
 
   private isVariant t::WType =
-    match t [ Wit.WOption _ -> True; Wit.WResult _ _ -> True; Wit.WVariant _ _ -> True; Wit.WEnum _ _ -> True; _ -> False ];
+    match t [
+      Wit.WOption _ -> True;
+      Wit.WResult _ _ -> True;
+      Wit.WVariant _ _ -> True;
+      Wit.WEnum _ _ -> True;
+      _ -> False
+    ];
 
   private discSize n::Int = if n <= 256 then 1 else if n <= 65536 then 2 else 4;
 
@@ -29,59 +35,94 @@ WasmCanon = module where [
 
   private maxOf xs::List<Int> start::Int = List.foldl (x m -> Util.max x m) start xs;
 
-  private payloads cs::List<Util.Pair<String, Maybe<WType>>> = Util.concatMap (c::Util.Pair<String, Maybe<WType>> -> Util.maybeToList c.second) cs;
+  private payloads cs::List<Util.Pair<String, Maybe<WType>>> =
+    Util.concatMap (c::Util.Pair<String, Maybe<WType>> -> Util.maybeToList c.second) cs;
 
   alignment t::WType =
     match t [
-      Wit.WBool -> 1; Wit.WS8 -> 1; Wit.WU8 -> 1;
-      Wit.WS16 -> 2; Wit.WU16 -> 2;
-      Wit.WS64 -> 8; Wit.WU64 -> 8; Wit.WF64 -> 8;
+      Wit.WBool -> 1;
+      Wit.WS8 -> 1;
+      Wit.WU8 -> 1;
+      Wit.WS16 -> 2;
+      Wit.WU16 -> 2;
+      Wit.WS64 -> 8;
+      Wit.WU64 -> 8;
+      Wit.WF64 -> 8;
       Wit.WRecord _ fs -> maxOf (List.map (f::Util.Pair<String, WType> -> alignment f.second) fs) 1;
       Wit.WTuple ts -> maxOf (List.map alignment ts) 1;
       Wit.WFlags _ fs -> if List.length fs <= 8 then 1 else if List.length fs <= 16 then 2 else 4;
-      _ -> if isVariant t then Util.max (discSize (List.length (cases t))) (maxOf (List.map alignment (payloads (cases t))) 1) else 4
+      _ ->
+        if isVariant t then
+          Util.max (discSize (List.length (cases t))) (maxOf (List.map alignment (payloads (cases t))) 1)
+        else 4
     ];
 
   size t::WType =
     match t [
-      Wit.WBool -> 1; Wit.WS8 -> 1; Wit.WU8 -> 1;
-      Wit.WS16 -> 2; Wit.WU16 -> 2;
-      Wit.WS64 -> 8; Wit.WU64 -> 8; Wit.WF64 -> 8; Wit.WString -> 8; Wit.WList _ -> 8;
-      Wit.WRecord _ fs -> alignTo (endOf (fieldOffsets (List.map (f::Util.Pair<String, WType> -> f.second) fs))) (alignment t);
+      Wit.WBool -> 1;
+      Wit.WS8 -> 1;
+      Wit.WU8 -> 1;
+      Wit.WS16 -> 2;
+      Wit.WU16 -> 2;
+      Wit.WS64 -> 8;
+      Wit.WU64 -> 8;
+      Wit.WF64 -> 8;
+      Wit.WString -> 8;
+      Wit.WList _ -> 8;
+      Wit.WRecord _ fs ->
+        alignTo (endOf (fieldOffsets (List.map (f::Util.Pair<String, WType> -> f.second) fs))) (alignment t);
       Wit.WTuple ts -> alignTo (endOf (fieldOffsets ts)) (alignment t);
       Wit.WFlags _ fs -> if List.length fs <= 8 then 1 else if List.length fs <= 16 then 2 else 4;
-      _ -> if isVariant t then alignTo (payloadOffset t + maxOf (List.map size (payloads (cases t))) 0) (alignment t) else 4
+      _ ->
+        if isVariant t then alignTo (payloadOffset t + maxOf (List.map size (payloads (cases t))) 0) (alignment t)
+        else 4
     ];
 
-  private endOf offsets::List<Util.Pair<Int, WType>> = match Util.last offsets [ Just p -> p.first + size p.second; Nothing -> 0 ];
+  private endOf offsets::List<Util.Pair<Int, WType>> =
+    match Util.last offsets [ Just p -> p.first + size p.second; Nothing -> 0 ];
 
   fieldOffsets ts::List<WType> =
-    List.reverse (List.foldl (t acc::Util.Pair<Int, List<Util.Pair<Int, WType>>> ->
-      let at = alignTo acc.first (alignment t) in
-      Util.pair (at + size t) (List.cons (Util.pair at t) acc.second)) (Util.pair 0 []) ts).second;
+    List.reverse
+      (List.foldl
+        (t acc::Util.Pair<Int, List<Util.Pair<Int, WType>>> ->
+          let at = alignTo acc.first (alignment t) in Util.pair (at + size t) (List.cons (Util.pair at t) acc.second))
+        (Util.pair 0 [])
+        ts).second;
 
   private offsetsOnly ts::List<WType> = List.map (p::Util.Pair<Int, WType> -> p.first) (fieldOffsets ts);
 
-  payloadOffset t::WType = alignTo (discSize (List.length (cases t))) (maxOf (List.map alignment (payloads (cases t))) 1);
+  payloadOffset t::WType =
+    alignTo (discSize (List.length (cases t))) (maxOf (List.map alignment (payloads (cases t))) 1);
 
-  private joinType x::ValType y::ValType = if x == y then x else if (x == I32 && y == F32) || (x == F32 && y == I32) then I32 else I64;
+  private joinType x::ValType y::ValType =
+    if x == y then x else if x == I32 && y == F32 || x == F32 && y == I32 then I32 else I64;
 
   flat t::WType =
     match t [
-      Wit.WS64 -> [I64]; Wit.WU64 -> [I64]; Wit.WF32 -> [F32]; Wit.WF64 -> [F64];
-      Wit.WString -> [I32, I32]; Wit.WList _ -> [I32, I32];
+      Wit.WS64 -> [I64];
+      Wit.WU64 -> [I64];
+      Wit.WF32 -> [F32];
+      Wit.WF64 -> [F64];
+      Wit.WString -> [I32, I32];
+      Wit.WList _ -> [I32, I32];
       Wit.WRecord _ fs -> Util.concatMap (f::Util.Pair<String, WType> -> flat f.second) fs;
       Wit.WTuple ts -> Util.concatMap flat ts;
       _ -> if isVariant t then List.cons I32 (joined (cases t)) else [I32]
     ];
 
   joined cs::List<Util.Pair<String, Maybe<WType>>> =
-    List.foldl (pt::WType acc::List<ValType> ->
-      let f = flat pt in
-      List.map (i -> match List.head (Util.drop i acc) [
-        Just x -> match List.head (Util.drop i f) [ Just y -> joinType x y; Nothing -> x ];
-        Nothing -> Util.withDefault I32 (List.head (Util.drop i f))
-      ]) (List.range 0 (Util.max (List.length acc) (List.length f) - 1))) [] (payloads cs);
+    List.foldl
+      (pt::WType acc::List<ValType> ->
+        let f = flat pt in
+        List.map
+          (i ->
+            match List.head (Util.drop i acc) [
+              Just x -> match List.head (Util.drop i f) [ Just y -> joinType x y; Nothing -> x ];
+              Nothing -> Util.withDefault I32 (List.head (Util.drop i f))
+            ])
+          (List.range 0 (Util.max (List.length acc) (List.length f) - 1)))
+      []
+      (payloads cs);
 
   maxFlatParams = 16;
   maxFlatResults = 1;
@@ -137,49 +178,153 @@ WasmCanon = module where [
   fieldsOf = [RefCast (Idx tData), StructGet tData 2];
   tagOf = [RefCast (Idx tData), StructGet tData 0];
 
-  alloc align::Int sizeCode::List<Instr> = [I32Const allocCall, I32Const align] ++ sizeCode ++ [I32Const slot, Call WasmRuntime.fdWrite, Drop, I32Const slot, I32Load 0];
+  alloc align::Int sizeCode::List<Instr> =
+    [I32Const allocCall, I32Const align]
+      ++ sizeCode
+      ++ [I32Const slot, Call WasmRuntime.fdWrite, Drop, I32Const slot, I32Load 0];
 
-  mark = [I32Const markCall, I32Const 0, I32Const 0, I32Const slot, Call WasmRuntime.fdWrite, Drop, I32Const slot, I32Load 0];
+  mark = [
+    I32Const markCall,
+    I32Const 0,
+    I32Const 0,
+    I32Const slot,
+    Call WasmRuntime.fdWrite,
+    Drop,
+    I32Const slot,
+    I32Load 0
+  ];
 
-  release markLocal::Int = [I32Const releaseCall, L markLocal, I32Const 0, I32Const slot, Call WasmRuntime.fdWrite, Drop];
+  release markLocal::Int = [
+    I32Const releaseCall,
+    L markLocal,
+    I32Const 0,
+    I32Const slot,
+    Call WasmRuntime.fdWrite,
+    Drop
+  ];
 
   private forced v::Int = local a |> map (d -> Util.pair [L v, Call WasmRuntime.force, S d] d);
 
   private rangeCheck t::WType i::Int =
-    contextOf |> map (context ->
-      let range = lo::Int hi::Int -> [L i, I64Const lo, I64LtS, L i, I64Const hi, I64GtS, I32Or,
-        If NoResult (panic "A number given to {context} does not fit in the WIT type {Wit.printType t}.") []] in
-      match t [
-        Wit.WU8 -> range 0 255;
-        Wit.WS8 -> range (-128) 127;
-        Wit.WU16 -> range 0 65535;
-        Wit.WS16 -> range (-32768) 32767;
-        Wit.WU32 -> range 0 4294967295;
-        Wit.WS32 -> range (-2147483648) 2147483647;
-        Wit.WU64 -> [L i, I64Const 0, I64LtS, If NoResult (panic "A negative number was given to {context}, where WIT needs a u64.") []];
-        _ -> []
-      ]);
+    contextOf
+      |> map (context ->
+        let range =
+          lo::Int hi::Int ->
+            [
+              L i,
+              I64Const lo,
+              I64LtS,
+              L i,
+              I64Const hi,
+              I64GtS,
+              I32Or,
+              If NoResult (panic "A number given to {context} does not fit in the WIT type {Wit.printType t}.") []
+            ] in
+        match t [
+          Wit.WU8 -> range 0 255;
+          Wit.WS8 -> range (-128) 127;
+          Wit.WU16 -> range 0 65535;
+          Wit.WS16 -> range (-32768) 32767;
+          Wit.WU32 -> range 0 4294967295;
+          Wit.WS32 -> range (-2147483648) 2147483647;
+          Wit.WU64 ->
+            [
+              L i,
+              I64Const 0,
+              I64LtS,
+              If NoResult (panic "A negative number was given to {context}, where WIT needs a u64.") []
+            ];
+          _ -> []
+        ]);
 
   Lowered = type lowerCode::List<Instr>, lowerLocals::List<Int>;
 
   private lowered code::List<Instr> ls::List<Int> = ({ lowerCode = code, lowerLocals = ls } :: Lowered);
 
   lowerString v::Int =
-    local str |> andThen (s -> local I32 |> andThen (n -> local I32 |> andThen (ptr -> local I32 |> map (i ->
-      lowered ([L v, Call WasmRuntime.strOf, S s, L s, ArrayLen, S n] ++ alloc 1 [L n] ++ [S ptr, I32Const 0, S i,
-        whileLoop [L i, L n, I32LtS] [L ptr, L i, I32Add, L s, L i, ArrayGetU tStr, I32Store8 0, L i, I32Const 1, I32Add, S i]]) [ptr, n]))));
+    local str
+      |> andThen (s ->
+        local I32
+          |> andThen (n ->
+            local I32
+              |> andThen (ptr ->
+                local I32
+                  |> map (i ->
+                    lowered
+                      ([L v, Call WasmRuntime.strOf, S s, L s, ArrayLen, S n]
+                        ++ alloc 1 [L n]
+                        ++ [
+                          S ptr,
+                          I32Const 0,
+                          S i,
+                          whileLoop [L i, L n, I32LtS] [
+                            L ptr,
+                            L i,
+                            I32Add,
+                            L s,
+                            L i,
+                            ArrayGetU tStr,
+                            I32Store8 0,
+                            L i,
+                            I32Const 1,
+                            I32Add,
+                            S i
+                          ]
+                        ])
+                      [ptr, n]))));
 
   lowerList e::WType v::Int =
-    local a |> andThen (cur -> local I32 |> andThen (n -> local I32 |> andThen (ptr -> local I32 |> andThen (i -> local I32 |> andThen (addr -> local a |> andThen (elem ->
-      let isCons = [L cur, Call WasmRuntime.force, S cur, L cur] ++ tagOf in
-      let next = [L cur] ++ fieldsOf ++ [I32Const 1, ArrayGet tEnv, S cur] in
-      store e elem addr 0 |> map (storeElem ->
-        lowered ([L v, S cur, I32Const 0, S n,
-          whileLoop isCons ([L n, I32Const 1, I32Add, S n] ++ next)]
-          ++ alloc (alignment e) [L n, I32Const (size e), I32Mul] ++ [S ptr,
-          L v, S cur, I32Const 0, S i,
-          whileLoop isCons ([L cur] ++ fieldsOf ++ [I32Const 0, ArrayGet tEnv, S elem, L ptr, L i, I32Const (size e), I32Mul, I32Add, S addr]
-            ++ storeElem ++ next ++ [L i, I32Const 1, I32Add, S i])]) [ptr, n])))))));
+    local a
+      |> andThen (cur ->
+        local I32
+          |> andThen (n ->
+            local I32
+              |> andThen (ptr ->
+                local I32
+                  |> andThen (i ->
+                    local I32
+                      |> andThen (addr ->
+                        local a
+                          |> andThen (elem ->
+                            let isCons = [L cur, Call WasmRuntime.force, S cur, L cur] ++ tagOf in
+                            let next = [L cur] ++ fieldsOf ++ [I32Const 1, ArrayGet tEnv, S cur] in
+                            store e elem addr 0
+                              |> map (storeElem ->
+                                lowered
+                                  ([
+                                    L v,
+                                    S cur,
+                                    I32Const 0,
+                                    S n,
+                                    whileLoop isCons ([L n, I32Const 1, I32Add, S n] ++ next)
+                                  ]
+                                    ++ alloc (alignment e) [L n, I32Const (size e), I32Mul]
+                                    ++ [
+                                      S ptr,
+                                      L v,
+                                      S cur,
+                                      I32Const 0,
+                                      S i,
+                                      whileLoop
+                                        isCons
+                                        ([L cur]
+                                          ++ fieldsOf
+                                          ++ [
+                                            I32Const 0,
+                                            ArrayGet tEnv,
+                                            S elem,
+                                            L ptr,
+                                            L i,
+                                            I32Const (size e),
+                                            I32Mul,
+                                            I32Add,
+                                            S addr
+                                          ]
+                                          ++ storeElem
+                                          ++ next
+                                          ++ [L i, I32Const 1, I32Add, S i])
+                                    ])
+                                  [ptr, n])))))));
 
   private discOf t::WType d::Int disc::Int =
     match t [
@@ -187,7 +332,8 @@ WasmCanon = module where [
       _ -> [L d] ++ tagOf ++ [S disc]
     ];
 
-  private zero t::ValType = match t [ I64 -> I64Const 0; F32 -> Seq [I32Const 0, F32ReinterpretI32]; F64 -> F64Const 0.0; _ -> I32Const 0 ];
+  private zero t::ValType =
+    match t [ I64 -> I64Const 0; F32 -> Seq [I32Const 0, F32ReinterpretI32]; F64 -> F64Const 0.0; _ -> I32Const 0 ];
 
   private widen have::ValType want::ValType =
     if have == want then []
@@ -208,46 +354,107 @@ WasmCanon = module where [
   lowerFlat t::WType v::Int =
     match t [
       Wit.WBool -> local I32 |> map (x -> lowered [L v, Call WasmRuntime.isTrue, S x] [x]);
-      Wit.WS64 -> local I64 |> andThen (i -> rangeCheck t i |> map (check -> lowered ([L v, Call WasmRuntime.intOf, S i] ++ check) [i]));
-      Wit.WU64 -> local I64 |> andThen (i -> rangeCheck t i |> map (check -> lowered ([L v, Call WasmRuntime.intOf, S i] ++ check) [i]));
+      Wit.WS64 ->
+        local I64
+          |> andThen (i -> rangeCheck t i |> map (check -> lowered ([L v, Call WasmRuntime.intOf, S i] ++ check) [i]));
+      Wit.WU64 ->
+        local I64
+          |> andThen (i -> rangeCheck t i |> map (check -> lowered ([L v, Call WasmRuntime.intOf, S i] ++ check) [i]));
       Wit.WF32 -> local F32 |> map (x -> lowered [L v, Call WasmRuntime.floatOf, F32DemoteF64, S x] [x]);
       Wit.WF64 -> local F64 |> map (x -> lowered [L v, Call WasmRuntime.floatOf, S x] [x]);
       Wit.WString -> lowerString v;
       Wit.WList e -> lowerList e v;
-      Wit.WRecord _ fs -> forced v |> andThen (fd ->
-        each (ip::Util.Pair<Int, Util.Pair<String, WType>> -> local a |> andThen (f -> lowerFlat ip.second.second f |> map (inner ->
-          lowered (field fd.second ip.first f ++ inner.lowerCode) inner.lowerLocals))) (Util.indexed fs)
-          |> map (parts -> lowered (fd.first ++ Util.concatMap (p::Lowered -> p.lowerCode) parts) (Util.concatMap (p::Lowered -> p.lowerLocals) parts)));
+      Wit.WRecord _ fs ->
+        forced v
+          |> andThen (fd ->
+            each
+              (ip::Util.Pair<Int, Util.Pair<String, WType>> ->
+                local a
+                  |> andThen (f ->
+                    lowerFlat ip.second.second f
+                      |> map (inner -> lowered (field fd.second ip.first f ++ inner.lowerCode) inner.lowerLocals)))
+              (Util.indexed fs)
+              |> map (parts ->
+                lowered
+                  (fd.first ++ Util.concatMap (p::Lowered -> p.lowerCode) parts)
+                  (Util.concatMap (p::Lowered -> p.lowerLocals) parts)));
       Wit.WOwn _ -> lowerHandle v;
       Wit.WBorrow _ -> lowerHandle v;
       _ -> if isVariant t then lowerVariant t v else smallInt t v
     ];
 
   private smallInt t::WType v::Int =
-    local I64 |> andThen (i -> local I32 |> andThen (x -> rangeCheck t i |> map (check ->
-      lowered ([L v, Call WasmRuntime.intOf, S i] ++ check ++ [L i, I32WrapI64, S x]) [x])));
+    local I64
+      |> andThen (i ->
+        local I32
+          |> andThen (x ->
+            rangeCheck t i
+              |> map (check -> lowered ([L v, Call WasmRuntime.intOf, S i] ++ check ++ [L i, I32WrapI64, S x]) [x])));
 
   private lowerHandle v::Int =
-    forced v |> andThen (fd -> local I32 |> map (x ->
-      lowered (fd.first ++ [L fd.second] ++ fieldsOf ++ [I32Const 0, ArrayGet tEnv, Call WasmRuntime.intOf, I32WrapI64, S x]) [x]));
+    forced v
+      |> andThen (fd ->
+        local I32
+          |> map (x ->
+            lowered
+              (fd.first
+                ++ [L fd.second]
+                ++ fieldsOf
+                ++ [I32Const 0, ArrayGet tEnv, Call WasmRuntime.intOf, I32WrapI64, S x])
+              [x]));
 
   private lowerVariant t::WType v::Int =
     let cs = cases t in
     let slotTypes = joined cs in
-    forced v |> andThen (fd -> local I32 |> andThen (disc -> each local slotTypes |> andThen (slots ->
-      let init = Util.concatMap (p::Util.Pair<ValType, Int> -> [zero p.first, S p.second]) (Util.zip slotTypes slots) in
-      each (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> -> match kc.second.second [
-        Nothing -> ret [];
-        Just pt -> local a |> andThen (p -> lowerFlat pt p |> map (inner ->
-          let have = flat pt in
-          let pairs = Util.zip (Util.zip inner.lowerLocals have) (List.take (List.length inner.lowerLocals) (Util.zip slotTypes slots)) in
-          let stores = Util.concatMap (x::Util.Pair<Util.Pair<Int, ValType>, Util.Pair<ValType, Int>> -> [L x.first.first] ++ widen x.first.second x.second.first ++ [S x.second.second]) pairs in
-          [L disc, I32Const kc.first, I32Eq, If NoResult (field fd.second 0 p ++ inner.lowerCode ++ stores) []]))
-      ]) (Util.indexed cs) |> map (perCase ->
-        lowered (fd.first ++ discOf t fd.second disc ++ init ++ Util.concatMap (x -> x) perCase) (List.cons disc slots)))));
+    forced v
+      |> andThen (fd ->
+        local I32
+          |> andThen (disc ->
+            each local slotTypes
+              |> andThen (slots ->
+                let init =
+                  Util.concatMap
+                    (p::Util.Pair<ValType, Int> -> [zero p.first, S p.second])
+                    (Util.zip slotTypes slots) in
+                each
+                  (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> ->
+                    match kc.second.second [
+                      Nothing -> ret [];
+                      Just pt ->
+                        local a
+                          |> andThen (p ->
+                            lowerFlat pt p
+                              |> map (inner ->
+                                let have = flat pt in
+                                let pairs =
+                                  Util.zip
+                                    (Util.zip inner.lowerLocals have)
+                                    (List.take (List.length inner.lowerLocals) (Util.zip slotTypes slots)) in
+                                let stores =
+                                  Util.concatMap (x::Util.Pair<Util.Pair<Int, ValType>, Util.Pair<ValType, Int>> ->
+                                    [L x.first.first]
+                                      ++ widen x.first.second x.second.first
+                                      ++ [S x.second.second]) pairs in
+                                [
+                                  L disc,
+                                  I32Const kc.first,
+                                  I32Eq,
+                                  If NoResult (field fd.second 0 p ++ inner.lowerCode ++ stores) []
+                                ]))
+                    ])
+                  (Util.indexed cs)
+                  |> map (perCase ->
+                    lowered
+                      (fd.first ++ discOf t fd.second disc ++ init ++ Util.concatMap (x -> x) perCase)
+                      (List.cons disc slots)))));
 
   store t::WType v::Int addr::Int offset::Int =
-    let small = st::Instr -> local I64 |> andThen (i -> rangeCheck t i |> map (check -> [L v, Call WasmRuntime.intOf, S i] ++ check ++ [L addr, L i, I32WrapI64, st])) in
+    let small =
+      st::Instr ->
+        local I64
+          |> andThen (i ->
+            rangeCheck t i
+              |> map (check -> [L v, Call WasmRuntime.intOf, S i] ++ check ++ [L addr, L i, I32WrapI64, st])) in
     match t [
       Wit.WBool -> ret [L addr, L v, Call WasmRuntime.isTrue, I32Store8 offset];
       Wit.WS8 -> small (I32Store8 offset);
@@ -256,17 +463,31 @@ WasmCanon = module where [
       Wit.WU16 -> small (I32Store16 offset);
       Wit.WS32 -> small (I32Store offset);
       Wit.WU32 -> small (I32Store offset);
-      Wit.WS64 -> local I64 |> andThen (i -> rangeCheck t i |> map (check -> [L v, Call WasmRuntime.intOf, S i] ++ check ++ [L addr, L i, I64Store offset]));
-      Wit.WU64 -> local I64 |> andThen (i -> rangeCheck t i |> map (check -> [L v, Call WasmRuntime.intOf, S i] ++ check ++ [L addr, L i, I64Store offset]));
+      Wit.WS64 ->
+        local I64
+          |> andThen (i ->
+            rangeCheck t i
+              |> map (check -> [L v, Call WasmRuntime.intOf, S i] ++ check ++ [L addr, L i, I64Store offset]));
+      Wit.WU64 ->
+        local I64
+          |> andThen (i ->
+            rangeCheck t i
+              |> map (check -> [L v, Call WasmRuntime.intOf, S i] ++ check ++ [L addr, L i, I64Store offset]));
       Wit.WF32 -> ret [L addr, L v, Call WasmRuntime.floatOf, F32DemoteF64, F32Store offset];
       Wit.WF64 -> ret [L addr, L v, Call WasmRuntime.floatOf, F64Store offset];
       Wit.WString -> lowerString v |> map (l::Lowered -> l.lowerCode ++ pointerAndLength addr offset l);
       Wit.WList e -> lowerList e v |> map (l::Lowered -> l.lowerCode ++ pointerAndLength addr offset l);
-      Wit.WRecord _ fs -> forced v |> andThen (fd ->
-        each (x::Util.Pair<Util.Pair<Int, Util.Pair<String, WType>>, Int> -> local a |> andThen (f ->
-          store x.first.second.second f addr (offset + x.second) |> map (inner -> field fd.second x.first.first f ++ inner)))
-          (Util.zip (Util.indexed fs) (offsetsOnly (List.map (f::Util.Pair<String, WType> -> f.second) fs)))
-          |> map (parts -> fd.first ++ Util.concatMap (p -> p) parts));
+      Wit.WRecord _ fs ->
+        forced v
+          |> andThen (fd ->
+            each
+              (x::Util.Pair<Util.Pair<Int, Util.Pair<String, WType>>, Int> ->
+                local a
+                  |> andThen (f ->
+                    store x.first.second.second f addr (offset + x.second)
+                      |> map (inner -> field fd.second x.first.first f ++ inner)))
+              (Util.zip (Util.indexed fs) (offsetsOnly (List.map (f::Util.Pair<String, WType> -> f.second) fs)))
+              |> map (parts -> fd.first ++ Util.concatMap (p -> p) parts));
       Wit.WOwn _ -> storeHandle v addr offset;
       Wit.WBorrow _ -> storeHandle v addr offset;
       _ -> storeVariant t v addr offset
@@ -279,48 +500,133 @@ WasmCanon = module where [
     ];
 
   private storeHandle v::Int addr::Int offset::Int =
-    forced v |> map (fd -> fd.first ++ [L addr, L fd.second] ++ fieldsOf ++ [I32Const 0, ArrayGet tEnv, Call WasmRuntime.intOf, I32WrapI64, I32Store offset]);
+    forced v
+      |> map (fd ->
+        fd.first
+          ++ [L addr, L fd.second]
+          ++ fieldsOf
+          ++ [I32Const 0, ArrayGet tEnv, Call WasmRuntime.intOf, I32WrapI64, I32Store offset]);
 
   private storeVariant t::WType v::Int addr::Int offset::Int =
     let cs = cases t in
-    let storeDisc = match discSize (List.length cs) [ 1 -> I32Store8 offset; 2 -> I32Store16 offset; _ -> I32Store offset ] in
-    forced v |> andThen (fd -> local I32 |> andThen (disc ->
-      each (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> -> match kc.second.second [
-        Nothing -> ret [];
-        Just pt -> local a |> andThen (p -> store pt p addr (offset + payloadOffset t) |> map (inner ->
-          [L disc, I32Const kc.first, I32Eq, If NoResult (field fd.second 0 p ++ inner) []]))
-      ]) (Util.indexed cs) |> map (perCase ->
-        fd.first ++ discOf t fd.second disc ++ [L addr, L disc, storeDisc] ++ Util.concatMap (x -> x) perCase)));
+    let storeDisc =
+      match discSize (List.length cs) [ 1 -> I32Store8 offset; 2 -> I32Store16 offset; _ -> I32Store offset ] in
+    forced v
+      |> andThen (fd ->
+        local I32
+          |> andThen (disc ->
+            each
+              (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> ->
+                match kc.second.second [
+                  Nothing -> ret [];
+                  Just pt ->
+                    local a
+                      |> andThen (p ->
+                        store pt p addr (offset + payloadOffset t)
+                          |> map (inner ->
+                            [L disc, I32Const kc.first, I32Eq, If NoResult (field fd.second 0 p ++ inner) []]))
+                ])
+              (Util.indexed cs)
+              |> map (perCase ->
+                fd.first
+                  ++ discOf t fd.second disc
+                  ++ [L addr, L disc, storeDisc]
+                  ++ Util.concatMap (x -> x) perCase)));
 
   liftString ptr::List<Instr> n::List<Instr> =
-    local I32 |> andThen (p -> local I32 |> andThen (len -> local str |> andThen (arr -> local I32 |> map (i ->
-      ptr ++ [S p] ++ n ++ [S len, L len, ArrayNewDefault tStr, S arr, I32Const 0, S i,
-        whileLoop [L i, L len, I32LtS] [L arr, L i, L p, L i, I32Add, I32Load8U 0, ArraySet tStr, L i, I32Const 1, I32Add, S i],
-        L arr]))));
+    local I32
+      |> andThen (p ->
+        local I32
+          |> andThen (len ->
+            local str
+              |> andThen (arr ->
+                local I32
+                  |> map (i ->
+                    ptr
+                      ++ [S p]
+                      ++ n
+                      ++ [
+                        S len,
+                        L len,
+                        ArrayNewDefault tStr,
+                        S arr,
+                        I32Const 0,
+                        S i,
+                        whileLoop [L i, L len, I32LtS] [
+                          L arr,
+                          L i,
+                          L p,
+                          L i,
+                          I32Add,
+                          I32Load8U 0,
+                          ArraySet tStr,
+                          L i,
+                          I32Const 1,
+                          I32Add,
+                          S i
+                        ],
+                        L arr
+                      ]))));
 
   liftList e::WType ptr::List<Instr> n::List<Instr> =
-    local I32 |> andThen (p -> local I32 |> andThen (i -> local a |> andThen (acc -> local I32 |> andThen (addr ->
-      load e addr 0 |> map (loadElem ->
-        ptr ++ [S p] ++ n ++ [S i, Call WasmRuntime.nil, S acc,
-          whileLoop [L i, I32Const 0, I32GtS] ([L i, I32Const 1, I32Sub, S i, L p, L i, I32Const (size e), I32Mul, I32Add, S addr]
-            ++ loadElem ++ [L acc, Call WasmRuntime.cons, S acc]),
-          L acc])))));
+    local I32
+      |> andThen (p ->
+        local I32
+          |> andThen (i ->
+            local a
+              |> andThen (acc ->
+                local I32
+                  |> andThen (addr ->
+                    load e addr 0
+                      |> map (loadElem ->
+                        ptr
+                          ++ [S p]
+                          ++ n
+                          ++ [
+                            S i,
+                            Call WasmRuntime.nil,
+                            S acc,
+                            whileLoop
+                              [L i, I32Const 0, I32GtS]
+                              ([L i, I32Const 1, I32Sub, S i, L p, L i, I32Const (size e), I32Mul, I32Add, S addr]
+                                ++ loadElem
+                                ++ [L acc, Call WasmRuntime.cons, S acc]),
+                            L acc
+                          ])))));
 
   private ctorName t::WType index::Int =
     match t [
       Wit.WOption _ -> if index == 0 then "Nothing" else "Just";
       Wit.WResult _ _ -> if index == 0 then "Ok" else "Err";
-      _ -> Wit.pascal (Util.withDefault "" (List.head (List.map (c::Util.Pair<String, Maybe<WType>> -> c.first) (Util.drop index (cases t)))))
+      _ ->
+        Wit.pascal
+          (Util.withDefault
+            ""
+            (List.head (List.map (c::Util.Pair<String, Maybe<WType>> -> c.first) (Util.drop index (cases t)))))
     ];
 
   private forgTag t::WType index::Int = match t [ Wit.WOption _ -> 1 - index; _ -> index ];
 
   private dataOf t::WType index::Int fields::List<List<Instr>> =
     match t [
-      Wit.WRecord n fs -> [I32Const 0, Name (Wit.pascal n)] ++ Util.concatMap (f -> f) fields ++ [ArrayNewFixed tEnv (List.length fields), Names (List.map (f::Util.Pair<String, WType> -> Wit.camel f.first) fs), StructNew tData];
-      Wit.WOption _ -> if index == 0 then [Call WasmRuntime.nothing] else Util.withDefault [] (List.head fields) ++ [Call WasmRuntime.just];
-      Wit.WResult _ _ -> (match fields [ [] -> [I32Const 0, RefI31]; [f, ..._] -> f ]) ++ [Call (if index == 0 then WasmRuntime.ok else WasmRuntime.err)];
-      _ -> [I32Const (forgTag t index), Name (ctorName t index)] ++ (match fields [ [] -> [GlobalGet WasmRuntime.emptyEnv]; [f, ..._] -> f ++ [Call WasmRuntime.env1] ]) ++ [Call WasmRuntime.mkData]
+      Wit.WRecord n fs ->
+        [I32Const 0, Name (Wit.pascal n)]
+          ++ Util.concatMap (f -> f) fields
+          ++ [
+            ArrayNewFixed tEnv (List.length fields),
+            Names (List.map (f::Util.Pair<String, WType> -> Wit.camel f.first) fs),
+            StructNew tData
+          ];
+      Wit.WOption _ ->
+        if index == 0 then [Call WasmRuntime.nothing]
+        else Util.withDefault [] (List.head fields) ++ [Call WasmRuntime.just];
+      Wit.WResult _ _ ->
+        (match fields [ [] -> [I32Const 0, RefI31]; [f, ..._] -> f ])
+          ++ [Call (if index == 0 then WasmRuntime.ok else WasmRuntime.err)];
+      _ ->
+        [I32Const (forgTag t index), Name (ctorName t index)]
+          ++ (match fields [ [] -> [GlobalGet WasmRuntime.emptyEnv]; [f, ..._] -> f ++ [Call WasmRuntime.env1] ])
+          ++ [Call WasmRuntime.mkData]
     ];
 
   private byCase t::WType disc::Int perCase::List<List<Instr>> k::Int =
@@ -333,12 +639,21 @@ WasmCanon = module where [
 
   private lifted code::List<Instr> rest::List<Int> = ({ liftCode = code, remaining = rest } :: Lifted);
 
-  private handleData r::String code::List<Instr> = [I32Const 0, Name (Wit.pascal r ++ "$")] ++ code ++ [I64ExtendI32U, Call WasmRuntime.mkInt, Call WasmRuntime.env1, Call WasmRuntime.mkData];
+  private handleData r::String code::List<Instr> =
+    [I32Const 0, Name (Wit.pascal r ++ "$")]
+      ++ code
+      ++ [I64ExtendI32U, Call WasmRuntime.mkInt, Call WasmRuntime.env1, Call WasmRuntime.mkData];
 
   liftFlat t::WType flats::List<Int> =
-    let one = conv::List<Instr> -> match flats [ [x, ...rest] -> ret (lifted ([L x] ++ conv ++ [Call WasmRuntime.mkInt]) rest); [] -> ret (lifted [] []) ] in
+    let one =
+      conv::List<Instr> ->
+        match flats [
+          [x, ...rest] -> ret (lifted ([L x] ++ conv ++ [Call WasmRuntime.mkInt]) rest);
+          [] -> ret (lifted [] [])
+        ] in
     match t [
-      Wit.WBool -> match flats [ [x, ...rest] -> ret (lifted [L x, I32Const 0, I32Ne, RefI31] rest); [] -> ret (lifted [] []) ];
+      Wit.WBool ->
+        match flats [ [x, ...rest] -> ret (lifted [L x, I32Const 0, I32Ne, RefI31] rest); [] -> ret (lifted [] []) ];
       Wit.WU8 -> one [I32Const 255, I32And, I64ExtendI32U];
       Wit.WS8 -> one [I32Extend8S, I64ExtendI32S];
       Wit.WU16 -> one [I32Const 65535, I32And, I64ExtendI32U];
@@ -346,12 +661,43 @@ WasmCanon = module where [
       Wit.WU32 -> one [I64ExtendI32U];
       Wit.WS32 -> one [I64ExtendI32S];
       Wit.WS64 -> one [];
-      Wit.WU64 -> match flats [ [x, ...rest] -> ret (lifted [L x, I64Const 0, I64LtS, If NoResult [Str "A u64 from WIT is too large for Int on wasm.", Call WasmRuntime.panic, Unreachable] [], L x, Call WasmRuntime.mkInt] rest); [] -> ret (lifted [] []) ];
-      Wit.WF32 -> match flats [ [x, ...rest] -> ret (lifted [L x, F64PromoteF32, Call WasmRuntime.mkFloat] rest); [] -> ret (lifted [] []) ];
-      Wit.WF64 -> match flats [ [x, ...rest] -> ret (lifted [L x, Call WasmRuntime.mkFloat] rest); [] -> ret (lifted [] []) ];
-      Wit.WString -> match flats [ [p, n, ...rest] -> liftString [L p] [L n] |> map (code -> lifted code rest); _ -> ret (lifted [] []) ];
-      Wit.WList e -> match flats [ [p, n, ...rest] -> liftList e [L p] [L n] |> map (code -> lifted code rest); _ -> ret (lifted [] []) ];
-      Wit.WRecord _ fs -> liftFields (List.map (f::Util.Pair<String, WType> -> f.second) fs) flats [] |> map (r::Util.Pair<List<List<Instr>>, List<Int>> -> lifted (dataOf t 0 r.first) r.second);
+      Wit.WU64 ->
+        match flats [
+          [x, ...rest] ->
+            ret
+              (lifted [
+                L x,
+                I64Const 0,
+                I64LtS,
+                If
+                  NoResult
+                  [Str "A u64 from WIT is too large for Int on wasm.", Call WasmRuntime.panic, Unreachable]
+                  [],
+                L x,
+                Call WasmRuntime.mkInt
+              ] rest);
+          [] -> ret (lifted [] [])
+        ];
+      Wit.WF32 ->
+        match flats [
+          [x, ...rest] -> ret (lifted [L x, F64PromoteF32, Call WasmRuntime.mkFloat] rest);
+          [] -> ret (lifted [] [])
+        ];
+      Wit.WF64 ->
+        match flats [ [x, ...rest] -> ret (lifted [L x, Call WasmRuntime.mkFloat] rest); [] -> ret (lifted [] []) ];
+      Wit.WString ->
+        match flats [
+          [p, n, ...rest] -> liftString [L p] [L n] |> map (code -> lifted code rest);
+          _ -> ret (lifted [] [])
+        ];
+      Wit.WList e ->
+        match flats [
+          [p, n, ...rest] -> liftList e [L p] [L n] |> map (code -> lifted code rest);
+          _ -> ret (lifted [] [])
+        ];
+      Wit.WRecord _ fs ->
+        liftFields (List.map (f::Util.Pair<String, WType> -> f.second) fs) flats []
+          |> map (r::Util.Pair<List<List<Instr>>, List<Int>> -> lifted (dataOf t 0 r.first) r.second);
       Wit.WOwn r -> match flats [ [x, ...rest] -> ret (lifted (handleData r [L x]) rest); [] -> ret (lifted [] []) ];
       Wit.WBorrow r -> match flats [ [x, ...rest] -> ret (lifted (handleData r [L x]) rest); [] -> ret (lifted [] []) ];
       _ -> if isVariant t then liftVariant t flats else ret (lifted [] flats)
@@ -371,15 +717,23 @@ WasmCanon = module where [
       [disc, ...afterDisc] ->
         let slots = List.take (List.length slotTypes) afterDisc in
         let rest = Util.drop (List.length slotTypes) afterDisc in
-        each (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> -> match kc.second.second [
-          Nothing -> ret (dataOf t kc.first []);
-          Just pt ->
-            let have = flat pt in
-            each local have |> andThen (temps ->
-              let unpack = Util.concatMap (x::Util.Pair<Util.Pair<Int, ValType>, Util.Pair<ValType, Int>> -> [L x.second.second] ++ narrow x.second.first x.first.second ++ [S x.first.first])
-                (Util.zip (Util.zip temps have) (List.take (List.length have) (Util.zip slotTypes slots))) in
-              liftFlat pt temps |> map (inner::Lifted -> unpack ++ dataOf t kc.first [inner.liftCode]))
-        ]) (Util.indexed cs) |> map (perCase -> lifted (byCase t disc perCase 0) rest)
+        each
+          (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> ->
+            match kc.second.second [
+              Nothing -> ret (dataOf t kc.first []);
+              Just pt ->
+                let have = flat pt in
+                each local have
+                  |> andThen (temps ->
+                    let unpack =
+                      Util.concatMap
+                        (x::Util.Pair<Util.Pair<Int, ValType>, Util.Pair<ValType, Int>> ->
+                          [L x.second.second] ++ narrow x.second.first x.first.second ++ [S x.first.first])
+                        (Util.zip (Util.zip temps have) (List.take (List.length have) (Util.zip slotTypes slots))) in
+                    liftFlat pt temps |> map (inner::Lifted -> unpack ++ dataOf t kc.first [inner.liftCode]))
+            ])
+          (Util.indexed cs)
+          |> map (perCase -> lifted (byCase t disc perCase 0) rest)
     ];
 
   load t::WType addr::Int offset::Int =
@@ -393,13 +747,26 @@ WasmCanon = module where [
       Wit.WU32 -> small (I32Load offset) [I64ExtendI32U];
       Wit.WS32 -> small (I32Load offset) [I64ExtendI32S];
       Wit.WS64 -> ret [L addr, I64Load offset, Call WasmRuntime.mkInt];
-      Wit.WU64 -> ret [L addr, I64Load offset, I64Const 0, I64LtS, If NoResult [Str "A u64 from WIT is too large for Int on wasm.", Call WasmRuntime.panic, Unreachable] [], L addr, I64Load offset, Call WasmRuntime.mkInt];
+      Wit.WU64 ->
+        ret [
+          L addr,
+          I64Load offset,
+          I64Const 0,
+          I64LtS,
+          If NoResult [Str "A u64 from WIT is too large for Int on wasm.", Call WasmRuntime.panic, Unreachable] [],
+          L addr,
+          I64Load offset,
+          Call WasmRuntime.mkInt
+        ];
       Wit.WF32 -> ret [L addr, F32Load offset, F64PromoteF32, Call WasmRuntime.mkFloat];
       Wit.WF64 -> ret [L addr, F64Load offset, Call WasmRuntime.mkFloat];
       Wit.WString -> liftString [L addr, I32Load offset] [L addr, I32Load (offset + 4)];
       Wit.WList e -> liftList e [L addr, I32Load offset] [L addr, I32Load (offset + 4)];
-      Wit.WRecord _ fs -> each (p::Util.Pair<Int, WType> -> load p.second addr (offset + p.first)) (fieldOffsets (List.map (f::Util.Pair<String, WType> -> f.second) fs))
-        |> map (fields -> dataOf t 0 fields);
+      Wit.WRecord _ fs ->
+        each
+          (p::Util.Pair<Int, WType> -> load p.second addr (offset + p.first))
+          (fieldOffsets (List.map (f::Util.Pair<String, WType> -> f.second) fs))
+          |> map (fields -> dataOf t 0 fields);
       Wit.WOwn r -> ret (handleData r [L addr, I32Load offset]);
       Wit.WBorrow r -> ret (handleData r [L addr, I32Load offset]);
       _ -> loadVariant t addr offset
@@ -407,18 +774,26 @@ WasmCanon = module where [
 
   private loadVariant t::WType addr::Int offset::Int =
     let cs = cases t in
-    let loadDisc = match discSize (List.length cs) [ 1 -> I32Load8U offset; 2 -> I32Load16U offset; _ -> I32Load offset ] in
-    local I32 |> andThen (disc ->
-      each (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> -> match kc.second.second [
-        Nothing -> ret (dataOf t kc.first []);
-        Just pt -> load pt addr (offset + payloadOffset t) |> map (inner -> dataOf t kc.first [inner])
-      ]) (Util.indexed cs) |> map (perCase -> [L addr, loadDisc, S disc] ++ byCase t disc perCase 0));
+    let loadDisc =
+      match discSize (List.length cs) [ 1 -> I32Load8U offset; 2 -> I32Load16U offset; _ -> I32Load offset ] in
+    local I32
+      |> andThen (disc ->
+        each
+          (kc::Util.Pair<Int, Util.Pair<String, Maybe<WType>>> ->
+            match kc.second.second [
+              Nothing -> ret (dataOf t kc.first []);
+              Just pt -> load pt addr (offset + payloadOffset t) |> map (inner -> dataOf t kc.first [inner])
+            ])
+          (Util.indexed cs)
+          |> map (perCase -> [L addr, loadDisc, S disc] ++ byCase t disc perCase 0));
 
-  test "records are laid out with alignment" = size (Wit.WRecord "p" [Util.pair "a" Wit.WU8, Util.pair "b" Wit.WS64]) == 16;
+  test "records are laid out with alignment" =
+    size (Wit.WRecord "p" [Util.pair "a" Wit.WU8, Util.pair "b" Wit.WS64]) == 16;
 
   test "a variant puts its payload after the discriminant" = payloadOffset (Wit.WOption Wit.WS64) == 8;
 
   test "flattening joins the payloads of a variant" = flat (Wit.WResult (Just Wit.WS32) (Just Wit.WF32)) == [I32, I32];
 
-  test "a function with a large result returns through memory" = loweredType ({ funcName = "f", funcParams = [], funcResult = Just Wit.WString } :: WFunc) == Util.pair [I32] []
+  test "a function with a large result returns through memory" =
+    loweredType ({ funcName = "f", funcParams = [], funcResult = Just Wit.WString } :: WFunc) == Util.pair [I32] []
 ]

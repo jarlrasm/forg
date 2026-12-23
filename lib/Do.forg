@@ -2,18 +2,24 @@ Do = module where [
   import Syntax exposing [ Syntax; Code; Item ];
 
   notation syntax::Syntax =
-    syntax |> Syntax.form "do" [Syntax.Expr, Syntax.Block [
-      Syntax.option "bind" [Syntax.Pattern, Syntax.Word "<-", Syntax.Expr],
-      Syntax.option "give" [Syntax.Word "give", Syntax.Expr],
-      Syntax.option "let" [Syntax.Name, Syntax.Word "=", Syntax.Expr],
-      Syntax.option "run" [Syntax.Expr]
-    ]] (parts ->
-      match parts [
-        [bind, block] ->
-          if Syntax.text bind == "Eff" then effects (Syntax.items block)
-          else steps bind (Syntax.items block);
-        _ -> Err "I need a function and a block."
-      ]);
+    syntax
+      |> Syntax.form
+        "do"
+        [
+          Syntax.Expr,
+          Syntax.Block [
+            Syntax.option "bind" [Syntax.Pattern, Syntax.Word "<-", Syntax.Expr],
+            Syntax.option "give" [Syntax.Word "give", Syntax.Expr],
+            Syntax.option "let" [Syntax.Name, Syntax.Word "=", Syntax.Expr],
+            Syntax.option "run" [Syntax.Expr]
+          ]
+        ]
+        (parts ->
+          match parts [
+            [bind, block] ->
+              if Syntax.text bind == "Eff" then effects (Syntax.items block) else steps bind (Syntax.items block);
+            _ -> Err "I need a function and a block."
+          ]);
 
   giving value k = k value;
 
@@ -24,10 +30,12 @@ Do = module where [
   private steps bind::Code items::List<Item> =
     match items [
       [] -> Err "A `do` block needs at least one step.";
-      [last] -> if last.option == "give" then Err giveOutsideEff else match last.parts [
-        [value] -> Ok value;
-        _ -> Err "The last step of a `do` block has to be an expression, because it is the result of the block."
-      ];
+      [last] ->
+        if last.option == "give" then Err giveOutsideEff
+        else match last.parts [
+          [value] -> Ok value;
+          _ -> Err "The last step of a `do` block has to be an expression, because it is the result of the block."
+        ];
       [item, ...rest] ->
         if item.option == "give" then Err giveOutsideEff
         else match steps bind rest [
@@ -59,10 +67,11 @@ Do = module where [
   private effectSteps gives::Bool items::List<Item> =
     match items [
       [] -> Err "A `do` block needs at least one step.";
-      [last] -> match last.parts [
-        [value] -> Ok (if last.option == "give" then quote [ giving $value ] else value);
-        _ -> Err "The last step of a `do Eff` block is `give value` or an effect, because it ends the block."
-      ];
+      [last] ->
+        match last.parts [
+          [value] -> Ok (if last.option == "give" then quote [ giving $value ] else value);
+          _ -> Err "The last step of a `do Eff` block is `give value` or an effect, because it ends the block."
+        ];
       [item, ...rest] ->
         if item.option == "give" then Err "`give` ends a `do Eff` block, so it has to be the last step."
         else match effectSteps gives rest [

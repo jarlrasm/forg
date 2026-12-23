@@ -21,7 +21,8 @@ Binary = module where [
 
   private power256 n::Int = if n == 0 then 1 else 256 * power256 (n - 1);
 
-  private littleFrom n::Int v::Int = if n == 0 then none else join (byte (Util.floorMod v 256)) (littleFrom (n - 1) (Util.floorDiv v 256));
+  private littleFrom n::Int v::Int =
+    if n == 0 then none else join (byte (Util.floorMod v 256)) (littleFrom (n - 1) (Util.floorDiv v 256));
 
   littleEndian n::Int v::Int = littleFrom n (Util.floorMod v (power256 n));
 
@@ -48,11 +49,10 @@ Binary = module where [
       [b, ...rest] ->
         if b < 128 then decodeFrom rest (List.cons b acc)
         else if b < 194 || b > 244 then decodeFrom rest (List.cons (-1) acc)
-        else
-          let n = if b < 224 then 2 else if b < 240 then 3 else 4 in
-          let lo = if b == 224 then 160 else if b == 240 then 144 else 128 in
-          let hi = if b == 237 then 159 else if b == 244 then 143 else 191 in
-          continueFrom rest (n - 1) lo hi (leadBits b n) acc
+        else let n = if b < 224 then 2 else if b < 240 then 3 else 4 in
+        let lo = if b == 224 then 160 else if b == 240 then 144 else 128 in
+        let hi = if b == 237 then 159 else if b == 244 then 143 else 191 in
+        continueFrom rest (n - 1) lo hi (leadBits b n) acc
     ];
 
   private leadBits b::Int n::Int = if n == 2 then b - 192 else if n == 3 then b - 224 else b - 240;
@@ -69,8 +69,5 @@ Binary = module where [
   utf16 s::String = Util.concatMap utf16Of (String.codePoints s);
 
   private utf16Of c::Int =
-    if c < 65536 then [c]
-    else
-      let v = c - 65536 in
-      [55296 + Util.floorDiv v 1024, 56320 + Util.floorMod v 1024]
+    if c < 65536 then [c] else let v = c - 65536 in [55296 + Util.floorDiv v 1024, 56320 + Util.floorMod v 1024]
 ]

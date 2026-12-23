@@ -4,15 +4,44 @@ Jwt = module where [
 
   Jwk = type jwkId::Maybe<String>, publicKey::Crypto.Key;
 
-  JwtError = type | Malformed String | UnsupportedAlgorithm String | UnknownKey | BadSignature | Expired | NotYetValid | WrongIssuer | WrongAudience | MissingClaim String;
+  JwtError = type
+    | Malformed String
+    | UnsupportedAlgorithm String
+    | UnknownKey
+    | BadSignature
+    | Expired
+    | NotYetValid
+    | WrongIssuer
+    | WrongAudience
+    | MissingClaim String;
 
-  Claims = type subject::String, issuer::String, audience::List<String>, expires::Int, notBefore::Maybe<Int>, raw::Json.Value;
+  Claims = type
+    subject::String,
+    issuer::String,
+    audience::List<String>,
+    expires::Int,
+    notBefore::Maybe<Int>,
+    raw::Json.Value;
 
-  Checks = type allowed::List<String>, expectIssuer::Maybe<String>, expectAudience::Maybe<String>, now::Int, skew::Int, secret::Maybe<Bytes>;
+  Checks = type
+    allowed::List<String>,
+    expectIssuer::Maybe<String>,
+    expectAudience::Maybe<String>,
+    now::Int,
+    skew::Int,
+    secret::Maybe<Bytes>;
 
   Token = type alg::String, kid::Maybe<String>, claimsJson::Json.Value, signingInput::Bytes, signature::Bytes;
 
-  checks = ({ allowed = ["RS256", "ES256"], expectIssuer = Nothing, expectAudience = Nothing, now = 0, skew = 60000, secret = Nothing } :: Checks);
+  checks =
+    ({
+      allowed = ["RS256", "ES256"],
+      expectIssuer = Nothing,
+      expectAudience = Nothing,
+      now = 0,
+      skew = 60000,
+      secret = Nothing
+    } :: Checks);
 
   verify c::Checks keys::List<Jwk> text::String k world::World = verifyWith (signatureOk c keys) c text k world;
 
@@ -20,32 +49,38 @@ Jwt = module where [
     match decode text [
       Err e -> k (Err e) world;
       Ok token ->
-        if token.alg == "none" || contains token.alg c.allowed == False then k (Err (UnsupportedAlgorithm token.alg)) world
-        else check token (r -> match r [
-          Ok True -> k (checkClaims c token.claimsJson);
-          Ok False -> k (Err BadSignature);
-          Err e -> k (Err e)
-        ]) world
+        if token.alg == "none" || contains token.alg c.allowed == False then
+          k (Err (UnsupportedAlgorithm token.alg)) world
+        else check token (r ->
+          match r [
+            Ok True -> k (checkClaims c token.claimsJson);
+            Ok False -> k (Err BadSignature);
+            Err e -> k (Err e)
+          ]) world
     ];
 
   private signatureOk c::Checks keys::List<Jwk> token::Token k world::World =
     if token.alg == "HS256" then
       match c.secret [
-        Just secret -> Crypto.hmacSha256 secret token.signingInput (r -> match r [
-          Ok mac -> k (Ok (Crypto.constantTimeEquals mac token.signature));
-          Err e -> k (Err (Malformed e))
-        ]) world;
+        Just secret ->
+          Crypto.hmacSha256 secret token.signingInput (r ->
+            match r [
+              Ok mac -> k (Ok (Crypto.constantTimeEquals mac token.signature));
+              Err e -> k (Err (Malformed e))
+            ]) world;
         Nothing -> k (Err (UnsupportedAlgorithm "HS256")) world
       ]
     else match algorithmOf token.alg [
       Nothing -> k (Err (UnsupportedAlgorithm token.alg)) world;
-      Just algorithm -> match keyFor algorithm token.kid keys [
-        Nothing -> k (Err UnknownKey) world;
-        Just key -> Crypto.verify algorithm key token.signingInput token.signature (ok -> k (Ok ok)) world
-      ]
+      Just algorithm ->
+        match keyFor algorithm token.kid keys [
+          Nothing -> k (Err UnknownKey) world;
+          Just key -> Crypto.verify algorithm key token.signingInput token.signature (ok -> k (Ok ok)) world
+        ]
     ];
 
-  algorithmOf name::String = if name == "RS256" then Just Crypto.RS256 else if name == "ES256" then Just Crypto.ES256 else Nothing;
+  algorithmOf name::String =
+    if name == "RS256" then Just Crypto.RS256 else if name == "ES256" then Just Crypto.ES256 else Nothing;
 
   keyFor algorithm::Crypto.Algorithm keyId::Maybe<String> keys::List<Jwk> =
     let fitting = List.filter (j::Jwk -> fits algorithm j.publicKey && (keyId == Nothing || j.jwkId == keyId)) keys in
@@ -62,28 +97,41 @@ Jwt = module where [
 
   decode text::String =
     match String.split "." text [
-      [h, p, s] -> match jsonPart h [
-        Nothing -> Err (Malformed "The header is not base64url JSON.");
-        Just header -> match jsonPart p [
-          Nothing -> Err (Malformed "The payload is not base64url JSON.");
-          Just payload -> match Crypto.fromBase64Url s [
-            Nothing -> Err (Malformed "The signature is not base64url.");
-            Just signature -> match stringField "alg" header [
-              Nothing -> Err (Malformed "The header has no alg.");
-              Just alg -> Ok ({ alg = alg, kid = stringField "kid" header, claimsJson = payload, signingInput = Bytes.fromString "{h}.{p}", signature = signature } :: Token)
+      [h, p, s] ->
+        match jsonPart h [
+          Nothing -> Err (Malformed "The header is not base64url JSON.");
+          Just header ->
+            match jsonPart p [
+              Nothing -> Err (Malformed "The payload is not base64url JSON.");
+              Just payload ->
+                match Crypto.fromBase64Url s [
+                  Nothing -> Err (Malformed "The signature is not base64url.");
+                  Just signature ->
+                    match stringField "alg" header [
+                      Nothing -> Err (Malformed "The header has no alg.");
+                      Just alg ->
+                        Ok
+                          ({
+                            alg = alg,
+                            kid = stringField "kid" header,
+                            claimsJson = payload,
+                            signingInput = Bytes.fromString "{h}.{p}",
+                            signature = signature
+                          } :: Token)
+                    ]
+                ]
             ]
-          ]
-        ]
-      ];
+        ];
       _ -> Err (Malformed "A JWT has three parts separated by dots.")
     ];
 
   private jsonPart part::String =
     match Crypto.fromBase64Url part [
-      Just bytes -> match Bytes.toString bytes [
-        Just text -> match Json.parse text [ Ok v -> Just v; Err _ -> Nothing ];
-        Nothing -> Nothing
-      ];
+      Just bytes ->
+        match Bytes.toString bytes [
+          Just text -> match Json.parse text [ Ok v -> Just v; Err _ -> Nothing ];
+          Nothing -> Nothing
+        ];
       Nothing -> Nothing
     ];
 
@@ -114,33 +162,50 @@ Jwt = module where [
         let issuer = orElse "" (stringField "iss" payload) in
         let audience = audiences payload in
         if c.now > expires * 1000 + c.skew then Err Expired
-        else if (match notBefore [ Just n -> c.now + c.skew < n * 1000; Nothing -> False ]) then Err NotYetValid
-        else if (match c.expectIssuer [ Just i -> i != issuer; Nothing -> False ]) then Err WrongIssuer
-        else if (match c.expectAudience [ Just a -> contains a audience == False; Nothing -> False ]) then Err WrongAudience
-        else Ok ({ subject = orElse "" (stringField "sub" payload), issuer = issuer, audience = audience, expires = expires, notBefore = notBefore, raw = payload } :: Claims)
+        else if match notBefore [ Just n -> c.now + c.skew < n * 1000; Nothing -> False ] then Err NotYetValid
+        else if match c.expectIssuer [ Just i -> i != issuer; Nothing -> False ] then Err WrongIssuer
+        else if match c.expectAudience [ Just a -> contains a audience == False; Nothing -> False ] then
+          Err WrongAudience
+        else Ok
+          ({
+            subject = orElse "" (stringField "sub" payload),
+            issuer = issuer,
+            audience = audience,
+            expires = expires,
+            notBefore = notBefore,
+            raw = payload
+          } :: Claims)
     ];
 
   parseJwks text::String =
     match Json.parse text [
       Err e -> Err (Malformed (Json.describe e));
-      Ok v -> match Json.field "keys" v [
-        Ok (Json.JArray items) -> Ok (flatMap jwkOf items);
-        _ -> Err (Malformed "A JWKS is an object with a keys array.")
-      ]
+      Ok v ->
+        match Json.field "keys" v [
+          Ok (Json.JArray items) -> Ok (flatMap jwkOf items);
+          _ -> Err (Malformed "A JWKS is an object with a keys array.")
+        ]
     ];
 
   private jwkOf v::Json.Value =
     let field = name -> match stringField name v [ Just s -> Crypto.fromBase64Url s; Nothing -> Nothing ] in
     let keyId = stringField "kid" v in
     match stringField "kty" v [
-      Just "RSA" -> match field "n" [
-        Just n -> match field "e" [ Just e -> [({ jwkId = keyId, publicKey = Crypto.RsaKey n e } :: Jwk)]; Nothing -> [] ];
-        Nothing -> []
-      ];
-      Just "EC" -> match field "x" [
-        Just x -> match field "y" [ Just y -> [({ jwkId = keyId, publicKey = Crypto.EcKey (orElse "" (stringField "crv" v)) x y } :: Jwk)]; Nothing -> [] ];
-        Nothing -> []
-      ];
+      Just "RSA" ->
+        match field "n" [
+          Just n ->
+            match field "e" [ Just e -> [({ jwkId = keyId, publicKey = Crypto.RsaKey n e } :: Jwk)]; Nothing -> [] ];
+          Nothing -> []
+        ];
+      Just "EC" ->
+        match field "x" [
+          Just x ->
+            match field "y" [
+              Just y -> [({ jwkId = keyId, publicKey = Crypto.EcKey (orElse "" (stringField "crv" v)) x y } :: Jwk)];
+              Nothing -> []
+            ];
+          Nothing -> []
+        ];
       _ -> []
     ];
 
@@ -174,37 +239,61 @@ Jwt = module where [
   private result r = simulateValue [] (k -> verifyWith (trusting True) (at 1000000) r k);
 
   test "a good token gives its claims" =
-    match result (unsigned "\{\"alg\":\"RS256\"}" "\{\"iss\":\"iss\",\"aud\":[\"x\",\"app\"],\"sub\":\"ada\",\"exp\":2000}") [
+    match result
+      (unsigned "\{\"alg\":\"RS256\"}" "\{\"iss\":\"iss\",\"aud\":[\"x\",\"app\"],\"sub\":\"ada\",\"exp\":2000}") [
       Just (Ok c) -> c.subject == "ada" && c.audience == ["x", "app"] && c.expires == 2000;
       _ -> False
     ];
 
   test "claims are checked" =
     List.map (payload -> result (unsigned "\{\"alg\":\"RS256\"}" payload)) [
-      "\{\"iss\":\"iss\",\"aud\":\"app\",\"exp\":900}",
-      "\{\"iss\":\"iss\",\"aud\":\"app\",\"exp\":2000,\"nbf\":1200}",
-      "\{\"iss\":\"other\",\"aud\":\"app\",\"exp\":2000}",
-      "\{\"iss\":\"iss\",\"aud\":\"x\",\"exp\":2000}",
+      "\{\"iss\":\"iss\",\"aud\":\"app\",\"exp\":900}", "\{\"iss\":\"iss\",\"aud\":\"app\",\"exp\":2000,\"nbf\":1200}",
+      "\{\"iss\":\"other\",\"aud\":\"app\",\"exp\":2000}", "\{\"iss\":\"iss\",\"aud\":\"x\",\"exp\":2000}",
       "\{\"iss\":\"iss\",\"aud\":\"app\"}"
-    ] == [Just (Err Expired), Just (Err NotYetValid), Just (Err WrongIssuer), Just (Err WrongAudience), Just (Err (MissingClaim "exp"))];
+    ]
+      == [
+        Just (Err Expired),
+        Just (Err NotYetValid),
+        Just (Err WrongIssuer),
+        Just (Err WrongAudience),
+        Just (Err (MissingClaim "exp"))
+      ];
 
-  test "the clock skew is allowed" = (match result (unsigned "\{\"alg\":\"RS256\"}" "\{\"iss\":\"iss\",\"aud\":\"app\",\"exp\":950}") [ Just (Ok _) -> True; _ -> False ]);
+  test "the clock skew is allowed" =
+    match result (unsigned "\{\"alg\":\"RS256\"}" "\{\"iss\":\"iss\",\"aud\":\"app\",\"exp\":950}") [
+      Just (Ok _) -> True;
+      _ -> False
+    ];
 
   test "alg none and algorithms that are not allowed are refused" =
-    [result (unsigned "\{\"alg\":\"none\"}" "\{\"exp\":2000}"), result (unsigned "\{\"alg\":\"HS256\"}" "\{\"exp\":2000}")]
+    [
+      result (unsigned "\{\"alg\":\"none\"}" "\{\"exp\":2000}"),
+      result (unsigned "\{\"alg\":\"HS256\"}" "\{\"exp\":2000}")
+    ]
       == [Just (Err (UnsupportedAlgorithm "none")), Just (Err (UnsupportedAlgorithm "HS256"))];
 
   test "a bad signature is refused" =
-    simulateValue [] (k -> verifyWith (trusting False) (at 1000000) (unsigned "\{\"alg\":\"RS256\"}" "\{\"exp\":2000}") k) == Just (Err BadSignature);
+    simulateValue [] (k ->
+      verifyWith (trusting False) (at 1000000) (unsigned "\{\"alg\":\"RS256\"}" "\{\"exp\":2000}") k)
+      == Just (Err BadSignature);
 
   test "malformed tokens" =
-    List.map decodeError ["a.b", "!!.e30.c2ln", "e30.e30.c2ln"] == ["malformed token: A JWT has three parts separated by dots.", "malformed token: The header is not base64url JSON.", "malformed token: The header has no alg."];
+    List.map decodeError ["a.b", "!!.e30.c2ln", "e30.e30.c2ln"]
+      == [
+        "malformed token: A JWT has three parts separated by dots.",
+        "malformed token: The header is not base64url JSON.", "malformed token: The header has no alg."
+      ];
 
   private decodeError text::String = match decode text [ Err e -> describe e; Ok _ -> "ok" ];
 
   test "a JWKS gives its RSA and EC keys and skips others" =
-    match parseJwks "\{\"keys\":[\{\"kty\":\"RSA\",\"kid\":\"r\",\"n\":\"AQ\",\"e\":\"AQAB\"},\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"Ag\",\"y\":\"Aw\"},\{\"kty\":\"oct\",\"k\":\"AA\"}]}" [
-      Ok keys -> List.length keys == 2 && keyFor Crypto.RS256 (Just "r") keys == Just (Crypto.RsaKey (Bytes.fromList [1]) (Bytes.fromList [1, 0, 1])) && keyFor Crypto.RS256 (Just "s") keys == Nothing && keyFor Crypto.ES256 Nothing keys == Just (Crypto.EcKey "P-256" (Bytes.fromList [2]) (Bytes.fromList [3]));
+    match parseJwks
+      "\{\"keys\":[\{\"kty\":\"RSA\",\"kid\":\"r\",\"n\":\"AQ\",\"e\":\"AQAB\"},\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"Ag\",\"y\":\"Aw\"},\{\"kty\":\"oct\",\"k\":\"AA\"}]}" [
+      Ok keys ->
+        List.length keys == 2
+          && keyFor Crypto.RS256 (Just "r") keys == Just (Crypto.RsaKey (Bytes.fromList [1]) (Bytes.fromList [1, 0, 1]))
+          && keyFor Crypto.RS256 (Just "s") keys == Nothing
+          && keyFor Crypto.ES256 Nothing keys == Just (Crypto.EcKey "P-256" (Bytes.fromList [2]) (Bytes.fromList [3]));
       Err _ -> False
     ]
 ]

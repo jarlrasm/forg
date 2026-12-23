@@ -23,13 +23,15 @@ Crypto = module where [
   verify algorithm::Algorithm key::Key data::Bytes signature::Bytes k world::World =
     let answer = r -> match r [ Ok ok -> k ok; Err _ -> k False ] in
     match algorithm [
-      RS256 -> match key [
-        RsaKey n e -> Signatures.VerifyRs256 n e data signature answer world;
-        _ -> k False world
-      ];
-      ES256 -> match key [
-        EcKey curve x y -> Signatures.VerifyEs256 curve x y data signature answer world;
-        _ -> k False world
-      ]
+      RS256 ->
+        match key [
+          RsaKey n e -> Signatures.VerifyRs256 n e data signature answer world;
+          _ -> k False world
+        ];
+      ES256 ->
+        match key [
+          EcKey curve x y -> Signatures.VerifyEs256 curve x y data signature answer world;
+          _ -> k False world
+        ]
     ]
 ]

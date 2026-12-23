@@ -4,7 +4,14 @@ Sexp = module where [
   import Diagnostics exposing [ Span ];
 
   quote s::String =
-    "\"" ++ (s |> String.replace "\\" "\\\\" |> String.replace "\"" "\\\"" |> String.replace "\n" "\\n" |> String.replace "\t" "\\t" |> String.replace "\r" "\\r") ++ "\"";
+    "\""
+      ++ (s
+        |> String.replace "\\" "\\\\"
+        |> String.replace "\"" "\\\""
+        |> String.replace "\n" "\\n"
+        |> String.replace "\t" "\\t"
+        |> String.replace "\r" "\\r")
+      ++ "\"";
 
   private node head::String items::List<String> =
     match items [
@@ -34,7 +41,8 @@ Sexp = module where [
       Ast.PInt i s -> spanned "pint" s [show i];
       Ast.PString v s -> spanned "pstring" s [quote v];
       Ast.PCon n args s -> spanned "pcon" s (List.cons n.text (List.map pattern args));
-      Ast.PList items rest s -> spanned "plist" s (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (Util.maybeToList rest));
+      Ast.PList items rest s ->
+        spanned "plist" s (List.map pattern items ++ List.map (r -> node "rest" [pattern r]) (Util.maybeToList rest));
       Ast.PSplice x s -> spanned "psplice" s [expr x]
     ];
 
@@ -57,7 +65,11 @@ Sexp = module where [
       Ast.EApp f a _ -> spanned "app" s [expr f, expr a];
       Ast.ELam ps body _ -> spanned "lam" s [node "params" (List.map param ps), expr body];
       Ast.EIf c t f _ -> spanned "if" s [expr c, expr t, expr f];
-      Ast.EMatch x arms _ -> spanned "match" s (List.cons (expr x) (List.map (a::Ast.Arm -> node "arm" [pattern a.armPattern, expr a.armBody]) arms));
+      Ast.EMatch x arms _ ->
+        spanned
+          "match"
+          s
+          (List.cons (expr x) (List.map (a::Ast.Arm -> node "arm" [pattern a.armPattern, expr a.armBody]) arms));
       Ast.ELet d body _ -> spanned "let" s [value d, expr body];
       Ast.EBinOp op l r _ -> spanned "op" s [named op, expr l, expr r];
       Ast.EBarrier x _ -> spanned "barrier" s [expr x];
@@ -82,18 +94,26 @@ Sexp = module where [
       Ast.FExpr x -> expr x;
       Ast.FPattern q -> pattern q;
       Ast.FType t -> typeExpr t;
-      Ast.FItems items -> node "items" (List.map (i::Ast.FormItem -> node "item" (List.cons (quote i.itemOption) (List.map formPart i.itemParts))) items);
+      Ast.FItems items ->
+        node
+          "items"
+          (List.map (i::Ast.FormItem ->
+            node "item" (List.cons (quote i.itemOption) (List.map formPart i.itemParts))) items);
       Ast.FWord w -> quote w
     ];
 
   private param p::Ast.Param =
     match p.paramType [
-      Just t -> if p.isImplicit then node "implicit" [named p.paramName, typeExpr t] else node ":" [named p.paramName, typeExpr t];
+      Just t ->
+        if p.isImplicit then node "implicit" [named p.paramName, typeExpr t]
+        else node ":" [named p.paramName, typeExpr t];
       Nothing -> named p.paramName
     ];
 
   private value d::Ast.Value =
-    spanned "value" d.valueSpan
+    spanned
+      "value"
+      d.valueSpan
       ([named d.valueName]
         ++ flag "private" d.isPrivate
         ++ flag "implicit" d.isImplicitValue
@@ -108,7 +128,8 @@ Sexp = module where [
 
   private typeBody b::Ast.TypeBody =
     match b [
-      Ast.Record fs -> node "record" (List.map (f::Ast.RecordField -> node f.recordFieldName.text [typeExpr f.recordFieldType]) fs);
+      Ast.Record fs ->
+        node "record" (List.map (f::Ast.RecordField -> node f.recordFieldName.text [typeExpr f.recordFieldType]) fs);
       Ast.Sum cs -> node "sum" (List.map (c::Ast.Ctor -> node c.ctorName.text (List.map ctorField c.ctorFields)) cs);
       Ast.Alias t -> node "alias" [typeExpr t]
     ];
@@ -116,27 +137,44 @@ Sexp = module where [
   private texts ns::List<Ast.Name> = List.map (n::Ast.Name -> n.text) ns;
 
   private entry e::Ast.Entry =
-    spanned "entry" e.entrySpan (flag "pure" e.isPure ++ [named e.entryName] ++ List.map typeExpr (Util.maybeToList e.entryType));
+    spanned
+      "entry"
+      e.entrySpan
+      (flag "pure" e.isPure ++ [named e.entryName] ++ List.map typeExpr (Util.maybeToList e.entryType));
 
   decl d::Ast.Decl =
     match d [
       Ast.DValue v -> value v;
       Ast.DSig n t s -> spanned "sig" s [named n, typeExpr t];
-      Ast.DType t -> spanned "type" t.typeSpan [t.typeName.text, node "tparams" (texts t.typeParams), typeBody t.typeBody];
+      Ast.DType t ->
+        spanned "type" t.typeSpan [t.typeName.text, node "tparams" (texts t.typeParams), typeBody t.typeBody];
       Ast.DSigDecl s ->
-        spanned "signature" s.sigSpan
+        spanned
+          "signature"
+          s.sigSpan
           ([s.sigName.text, node "tparams" (texts s.sigParams), node "abstract" (texts s.abstractTypes)]
             ++ List.map (m::Ast.Member -> node "member" [m.memberName.text, typeExpr m.memberType]) s.members);
-      Ast.DImport i -> spanned ("import-" ++ i.kind) i.importSpan (List.cons (quote i.namespace) (List.map named (Util.maybeToList i.alias) ++ List.map (f -> "from " ++ quote f) (Util.maybeToList i.from) ++ List.map entry i.entries));
+      Ast.DImport i ->
+        spanned
+          ("import-" ++ i.kind)
+          i.importSpan
+          (List.cons
+            (quote i.namespace)
+            (List.map named (Util.maybeToList i.alias)
+              ++ List.map (f -> "from " ++ quote f) (Util.maybeToList i.from)
+              ++ List.map entry i.entries));
       Ast.DForm word parts s -> spanned "form" s (List.cons word.text (List.map formPart parts));
-      Ast.DModuleImport i -> spanned "import" i.moduleImportSpan [node "path" (List.map named i.path), node "exposing" (List.map named i.exposed)];
+      Ast.DModuleImport i ->
+        spanned "import" i.moduleImportSpan [
+          node "path" (List.map named i.path),
+          node "exposing" (List.map named i.exposed)
+        ];
       Ast.DTest name nameSpan body s -> spanned "test" s [quote name ++ at nameSpan, expr body];
       Ast.DExport signature s -> spanned "export" s (List.map named (Util.maybeToList signature))
     ];
 
   moduleText file::String m::Ast.Module =
-    let decls = String.join "" (List.map declLine m.decls) in
-    "(file {quote file} {named m.moduleName}\n{decls})\n";
+    let decls = String.join "" (List.map declLine m.decls) in "(file {quote file} {named m.moduleName}\n{decls})\n";
 
   private declLine d::Ast.Decl = "  {decl d}\n";
 
@@ -145,7 +183,8 @@ Sexp = module where [
   private dropSpans codes::List<Int> kept::List<Int> =
     match codes [
       [] -> List.reverse kept;
-      [64, d, ...rest] -> if Char.isDigit d then dropSpans (skipSpan rest) kept else dropSpans (List.cons d rest) (List.cons 64 kept);
+      [64, d, ...rest] ->
+        if Char.isDigit d then dropSpans (skipSpan rest) kept else dropSpans (List.cons d rest) (List.cons 64 kept);
       [c, ...rest] -> dropSpans rest (List.cons c kept)
     ];
 
@@ -153,5 +192,5 @@ Sexp = module where [
     match codes [
       [c, ...rest] -> if Char.isDigit c || c == 58 || c == 45 then skipSpan rest else codes;
       [] -> []
-    ];
+    ]
 ]

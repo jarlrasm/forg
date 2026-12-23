@@ -26,42 +26,68 @@ Crypto = module where [
   randomBytes n::Int k world::World = CryptoNode.randomBytes n k world;
 
   sha256 data::Bytes k world::World =
-    CryptoNode.createHash "sha256" (passing k (h -> CryptoHash.update h data (passing k (u -> CryptoHash.digest u k)))) world;
+    CryptoNode.createHash
+      "sha256"
+      (passing k (h -> CryptoHash.update h data (passing k (u -> CryptoHash.digest u k))))
+      world;
 
   hmacSha256 key::Bytes data::Bytes k world::World =
-    CryptoNode.createHmac "sha256" key (passing k (h -> CryptoHmac.update h data (passing k (u -> CryptoHmac.digest u k)))) world;
+    CryptoNode.createHmac
+      "sha256"
+      key
+      (passing k (h -> CryptoHmac.update h data (passing k (u -> CryptoHmac.digest u k))))
+      world;
 
   private passing k next r = match r [ Ok x -> next x; Err e -> k (Err e) ];
 
   pbkdf2 password::Bytes salt::Bytes iterations::Int length::Int k world::World =
     let subtle = CryptoNode.get_subtle in
-    CryptoSubtle.importKey subtle "raw" password "PBKDF2" False ["deriveBits"] (r -> match r [
-      Err e -> k (Err e);
-      Ok key -> CryptoParamsJson.parse CryptoParamsGlobal.get_JSON "\{\"name\": \"PBKDF2\", \"hash\": \"SHA-256\", \"iterations\": {iterations}}" (p -> match p [
+    CryptoSubtle.importKey subtle "raw" password "PBKDF2" False ["deriveBits"] (r ->
+      match r [
         Err e -> k (Err e);
-        Ok params -> CryptoReflect.set CryptoGlobal.get_Reflect params "salt" salt (_ ->
-          CryptoSubtle.deriveBits subtle params key (length * 8) k)
-      ])
-    ]) world;
+        Ok key ->
+          CryptoParamsJson.parse
+            CryptoParamsGlobal.get_JSON
+            "\{\"name\": \"PBKDF2\", \"hash\": \"SHA-256\", \"iterations\": {iterations}}"
+            (p ->
+              match p [
+                Err e -> k (Err e);
+                Ok params ->
+                  CryptoReflect.set CryptoGlobal.get_Reflect params "salt" salt (_ ->
+                    CryptoSubtle.deriveBits subtle params key (length * 8) k)
+              ])
+      ]) world;
 
   verify algorithm::Algorithm key::Key data::Bytes signature::Bytes k world::World =
     match jwkOf algorithm key [
       Nothing -> k False world;
-      Just jwk -> CryptoJson.parse CryptoGlobal.get_JSON "\{\"key\": {jwk}, \"format\": \"jwk\", \"dsaEncoding\": \"ieee-p1363\"}" (o -> match o [
-        Err _ -> k False;
-        Ok options -> CryptoNode.verify "sha256" data options signature (r -> match r [ Ok ok -> k ok; Err _ -> k False ])
-      ]) world
+      Just jwk ->
+        CryptoJson.parse
+          CryptoGlobal.get_JSON
+          "\{\"key\": {jwk}, \"format\": \"jwk\", \"dsaEncoding\": \"ieee-p1363\"}"
+          (o ->
+            match o [
+              Err _ -> k False;
+              Ok options ->
+                CryptoNode.verify "sha256" data options signature (r -> match r [ Ok ok -> k ok; Err _ -> k False ])
+            ])
+          world
     ];
 
   private jwkOf algorithm::Algorithm key::Key =
     match algorithm [
-      RS256 -> match key [
-        RsaKey n e -> Just "\{\"kty\": \"RSA\", \"n\": \"{base64Url n}\", \"e\": \"{base64Url e}\"}";
-        _ -> Nothing
-      ];
-      ES256 -> match key [
-        EcKey curve x y -> if curve == "P-256" then Just "\{\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"{base64Url x}\", \"y\": \"{base64Url y}\"}" else Nothing;
-        _ -> Nothing
-      ]
+      RS256 ->
+        match key [
+          RsaKey n e -> Just "\{\"kty\": \"RSA\", \"n\": \"{base64Url n}\", \"e\": \"{base64Url e}\"}";
+          _ -> Nothing
+        ];
+      ES256 ->
+        match key [
+          EcKey curve x y ->
+            if curve == "P-256" then
+              Just "\{\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"{base64Url x}\", \"y\": \"{base64Url y}\"}"
+            else Nothing;
+          _ -> Nothing
+        ]
     ]
 ]

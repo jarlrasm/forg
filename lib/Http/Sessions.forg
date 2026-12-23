@@ -6,7 +6,7 @@ Sessions = module where [
 
   Store<a> = type
     slots::Ref<Map<String, Slot<a>>>,
-    newId::((String -> World -> World) -> World -> World),
+    newId::(String -> World -> World) -> World -> World,
     cookie::String,
     empty::a;
 
@@ -15,41 +15,57 @@ Sessions = module where [
   start newId empty maxAge::Int k world::World =
     Ref.new Map.empty (slots ->
       k ({ slots = slots, newId = newId, cookie = "session", empty = empty } :: Store<a>)
-        also (if maxAge > 0 then sweepEvery maxAge slots else (w -> w))) world;
+        also (if maxAge > 0 then sweepEvery maxAge slots else w -> w)) world;
 
   private sweepEvery maxAge::Int slots =
     Time.sleep maxAge
-      wait Ref.modify slots (m -> Map.map (s::Slot<a> -> { s | seen = False }) (Map.filter (id s::Slot<a> -> s.seen) m)) (_ -> w -> w)
+      wait Ref.modify
+        slots
+        (m -> Map.map (s::Slot<a> -> { s | seen = False }) (Map.filter (id s::Slot<a> -> s.seen) m))
+        (_ -> w -> w)
       wait sweepEvery maxAge slots;
 
   use store::Store<a> next req::Http.Request respond world::World =
     match Cookies.get store.cookie req [
-      Just id -> Ref.modify store.slots (m -> Map.update id (found -> match found [ Just s -> Just { s | seen = True }; Nothing -> Nothing ]) m) (m ->
-        match Map.get id m [
-          Just slot -> serveWith store ({ id = id, value = (slot::Slot<a>).value, isNew = False } :: Session<a>) next req respond;
-          Nothing -> fresh store next req respond
-        ]) world;
+      Just id ->
+        Ref.modify
+          store.slots
+          (m -> Map.update id (found -> match found [ Just s -> Just { s | seen = True }; Nothing -> Nothing ]) m)
+          (m ->
+            match Map.get id m [
+              Just slot ->
+                serveWith
+                  store
+                  ({ id = id, value = (slot :: Slot<a>).value, isNew = False } :: Session<a>)
+                  next
+                  req
+                  respond;
+              Nothing -> fresh store next req respond
+            ])
+          world;
       Nothing -> fresh store next req respond world
     ];
 
   private fresh store::Store<a> next req::Http.Request respond world::World =
-    store.newId (id -> serveWith store ({ id = id, value = store.empty, isNew = True } :: Session<a>) next req respond) world;
+    store.newId (id ->
+      serveWith store ({ id = id, value = store.empty, isNew = True } :: Session<a>) next req respond) world;
 
   private serveWith store::Store<a> session::Session<a> next req::Http.Request respond world::World =
-    next session req (resp -> Ref.read store.slots (m ->
-      match Map.get session.id m [
-        Just _ -> if session.isNew then respond (Cookies.set store.cookie session.id resp) else respond resp;
-        Nothing -> if session.isNew then respond resp else respond (Cookies.clear store.cookie resp)
-      ])) world;
+    next session req (resp ->
+      Ref.read store.slots (m ->
+        match Map.get session.id m [
+          Just _ -> if session.isNew then respond (Cookies.set store.cookie session.id resp) else respond resp;
+          Nothing -> if session.isNew then respond resp else respond (Cookies.clear store.cookie resp)
+        ])) world;
 
   save store::Store<a> session::Session<a> value world::World =
-    Ref.modify store.slots (m -> Map.insert session.id ({ value = value, seen = True } :: Slot<a>) m) (_ -> w -> w) world;
+    Ref.modify store.slots (m -> Map.insert session.id ({ value = value, seen = True } :: Slot<a>) m) (_ ->
+      w -> w) world;
 
   end store::Store<a> session::Session<a> world::World =
     Ref.modify store.slots (m -> Map.remove session.id m) (_ -> w -> w) world;
 
-  private counting k world::World =
-    Ref.new 0 (n -> k (done -> Ref.modify n (x -> x + 1) (x -> done "id{x}"))) world;
+  private counting k world::World = Ref.new 0 (n -> k (done -> Ref.modify n (x -> x + 1) (x -> done "id{x}"))) world;
 
   private visits store::Store<Int> =
     use store (session::Session<Int> req::Http.Request respond ->
@@ -61,16 +77,20 @@ Sessions = module where [
       [] -> Nothing
     ];
 
-  private twoVisits = simulateValue [] (done ->
-    counting (newId -> Ref.new Map.empty (slots ->
-      let store = ({ slots = slots, newId = newId, cookie = "session", empty = 0 } :: Store<Int>) in
-      visits store (Http.get "/") (first ->
-        visits store (Http.get "/" |> Http.withRequestHeader "Cookie" "session=id1") (second ->
-          done [first, second])))));
+  private twoVisits =
+    simulateValue [] (done ->
+      counting (newId ->
+        Ref.new Map.empty (slots ->
+          let store = ({ slots = slots, newId = newId, cookie = "session", empty = 0 } :: Store<Int>) in
+          visits store (Http.get "/") (first ->
+            visits store (Http.get "/" |> Http.withRequestHeader "Cookie" "session=id1") (second ->
+              done [first, second])))));
 
   test "a new session sets the cookie" =
     match twoVisits [
-      Just [first, _] -> first.body == Http.Text "visit 1" && headerOf "Set-Cookie" first == Just "session=id1; Path=/; HttpOnly; SameSite=Lax";
+      Just [first, _] ->
+        first.body == Http.Text "visit 1"
+          && headerOf "Set-Cookie" first == Just "session=id1; Path=/; HttpOnly; SameSite=Lax";
       _ -> False
     ];
 
@@ -80,10 +100,16 @@ Sessions = module where [
       _ -> False
     ];
 
-  private unsaved = simulateValue [] (done ->
-    counting (newId -> Ref.new Map.empty (slots ->
-      let store = ({ slots = slots, newId = newId, cookie = "session", empty = 0 } :: Store<Int>) in
-      use store (session::Session<Int> -> Http.pureHandler (r::Http.Request -> Http.text 200 "hi")) (Http.get "/" |> Http.withRequestHeader "Cookie" "session=unknown") done)));
+  private unsaved =
+    simulateValue [] (done ->
+      counting (newId ->
+        Ref.new Map.empty (slots ->
+          let store = ({ slots = slots, newId = newId, cookie = "session", empty = 0 } :: Store<Int>) in
+          use
+            store
+            (session::Session<Int> -> Http.pureHandler (r::Http.Request -> Http.text 200 "hi"))
+            (Http.get "/" |> Http.withRequestHeader "Cookie" "session=unknown")
+            done)));
 
   test "an unknown cookie gives a new session, which is not stored unless it is saved" =
     match unsaved [
@@ -91,11 +117,16 @@ Sessions = module where [
       Nothing -> False
     ];
 
-  private ended = simulateValue [] (done ->
-    counting (newId -> Ref.new (Map.singleton "old" ({ value = 3, seen = True } :: Slot<Int>)) (slots ->
-      let store = ({ slots = slots, newId = newId, cookie = "session", empty = 0 } :: Store<Int>) in
-      use store (session::Session<Int> req::Http.Request respond -> end store session wait respond (Http.text 200 "bye"))
-        (Http.get "/" |> Http.withRequestHeader "Cookie" "session=old") done)));
+  private ended =
+    simulateValue [] (done ->
+      counting (newId ->
+        Ref.new (Map.singleton "old" ({ value = 3, seen = True } :: Slot<Int>)) (slots ->
+          let store = ({ slots = slots, newId = newId, cookie = "session", empty = 0 } :: Store<Int>) in
+          use
+            store
+            (session::Session<Int> req::Http.Request respond -> end store session wait respond (Http.text 200 "bye"))
+            (Http.get "/" |> Http.withRequestHeader "Cookie" "session=old")
+            done)));
 
   test "an ended session clears the cookie" =
     match ended [

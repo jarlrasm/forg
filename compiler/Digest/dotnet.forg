@@ -11,5 +11,6 @@ Digest = module where [
 
   sha512 bytes::List<Int> = SHA512.HashData bytes;
 
-  randomBytes count::Int k world::World = RandomNumberGenerator.GetBytes count (r -> match r [ Ok bytes -> k bytes; Err _ -> k [] ]) world
+  randomBytes count::Int k world::World =
+    RandomNumberGenerator.GetBytes count (r -> match r [ Ok bytes -> k bytes; Err _ -> k [] ]) world
 ]

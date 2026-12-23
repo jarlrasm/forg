@@ -11,11 +11,14 @@ Encoded = module where [
       [105, ...rest] -> match numberFrom rest 0 [ Read n after -> Read (Eval.VInt n) after ];
       [115, ...rest] -> match numberFrom rest 0 [ Read count after -> taken count after [] ];
       [116, ...rest] -> Read (Eval.VBool True) rest;
-      [100, ...rest] -> match numberFrom rest 0 [
-        Read tag afterTag -> match numberFrom afterTag 0 [
-          Read count after -> match valuesFrom count after ([]) [ Read fields end -> Read (Eval.VData tag "" fields Nothing) end ]
-        ]
-      ];
+      [100, ...rest] ->
+        match numberFrom rest 0 [
+          Read tag afterTag ->
+            match numberFrom afterTag 0 [
+              Read count after ->
+                match valuesFrom count after ([]) [ Read fields end -> Read (Eval.VData tag "" fields Nothing) end ]
+            ]
+        ];
       [_, ...rest] -> Read (Eval.VBool False) rest;
       [] -> Read (Eval.VBool False) []
     ];

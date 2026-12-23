@@ -81,7 +81,8 @@ CilCodegen = module where [
 
   private emit i::Instr = C (s::Cg -> match s.code [ code -> Out True { s | code = List.cons i code } ]);
 
-  private emitAll is::List<Instr> = C (s::Cg -> match s.code [ code -> Out True { s | code = List.foldl (i acc -> List.cons i acc) code is } ]);
+  private emitAll is::List<Instr> =
+    C (s::Cg -> match s.code [ code -> Out True { s | code = List.foldl (i acc -> List.cons i acc) code is } ]);
 
   private newLabel = C (s::Cg -> match s.labelCount [ n -> Out n { s | labelCount = n + 1 } ]);
 
@@ -169,9 +170,11 @@ CilCodegen = module where [
 
   MemberRow = type | MemberRow String Parent String List<Int>;
 
-  private staticSig result::List<Int> ps::List<List<Int>> = List.cons 0 (List.cons (List.length ps) (result ++ Util.concatMap (p -> p) ps));
+  private staticSig result::List<Int> ps::List<List<Int>> =
+    List.cons 0 (List.cons (List.length ps) (result ++ Util.concatMap (p -> p) ps));
 
-  private instanceSig result::List<Int> ps::List<List<Int>> = List.cons 32 (List.cons (List.length ps) (result ++ Util.concatMap (p -> p) ps));
+  private instanceSig result::List<Int> ps::List<List<Int>> =
+    List.cons 32 (List.cons (List.length ps) (result ++ Util.concatMap (p -> p) ps));
 
   private fieldSig t::List<Int> = List.cons 6 t;
 
@@ -207,8 +210,16 @@ CilCodegen = module where [
     MemberRow "Data1.new" (OnType "Data1") ".ctor" (instanceSig [1] [shapeType, [object]]),
     MemberRow "Data2.new" (OnType "Data2") ".ctor" (instanceSig [1] [shapeType, [object], [object]]),
     MemberRow "Data3.new" (OnType "Data3") ".ctor" (instanceSig [1] [shapeType, [object], [object], [object]]),
-    MemberRow "Data4.new" (OnType "Data4") ".ctor" (instanceSig [1] [shapeType, [object], [object], [object], [object]]),
-    MemberRow "Data5.new" (OnType "Data5") ".ctor" (instanceSig [1] [shapeType, [object], [object], [object], [object], [object]]),
+    MemberRow
+      "Data4.new"
+      (OnType "Data4")
+      ".ctor"
+      (instanceSig [1] [shapeType, [object], [object], [object], [object]]),
+    MemberRow
+      "Data5.new"
+      (OnType "Data5")
+      ".ctor"
+      (instanceSig [1] [shapeType, [object], [object], [object], [object], [object]]),
     MemberRow "DataN.new" (OnType "DataN") ".ctor" (instanceSig [1] [shapeType, objects]),
     MemberRow "Data1.F0" (OnType "Data1") "F0" (fieldSig [object]),
     MemberRow "Data2.F0" (OnType "Data2") "F0" (fieldSig [object]),
@@ -232,12 +243,30 @@ CilCodegen = module where [
     MemberRow "BigInteger.new" (OnType "BigInteger") ".ctor" (instanceSig [1] [[10]]),
     MemberRow "ParseInt" (OnType "Builtins") "ParseInt" (staticSig [object] [[stringType]]),
     MemberRow "Get" (OnType "Builtins") "Get" (staticSig [object] [[stringType]]),
-    binaryPrim "Add", binaryPrim "Sub", binaryPrim "Mul", binaryPrim "Div", binaryPrim "Mod",
-    binaryPrim "Eq", binaryPrim "Neq", binaryPrim "Lt", binaryPrim "Le", binaryPrim "Gt", binaryPrim "Ge", binaryPrim "Append",
-    binaryPrim "AddIfReady", binaryPrim "SubIfReady", binaryPrim "MulIfReady", binaryPrim "EqIfReady", binaryPrim "NeqIfReady",
-    binaryPrim "LtIfReady", binaryPrim "LeIfReady", binaryPrim "GtIfReady", binaryPrim "GeIfReady",
+    binaryPrim "Add",
+    binaryPrim "Sub",
+    binaryPrim "Mul",
+    binaryPrim "Div",
+    binaryPrim "Mod",
+    binaryPrim "Eq",
+    binaryPrim "Neq",
+    binaryPrim "Lt",
+    binaryPrim "Le",
+    binaryPrim "Gt",
+    binaryPrim "Ge",
+    binaryPrim "Append",
+    binaryPrim "AddIfReady",
+    binaryPrim "SubIfReady",
+    binaryPrim "MulIfReady",
+    binaryPrim "EqIfReady",
+    binaryPrim "NeqIfReady",
+    binaryPrim "LtIfReady",
+    binaryPrim "LeIfReady",
+    binaryPrim "GtIfReady",
+    binaryPrim "GeIfReady",
     MemberRow "FieldIfReady" (OnType "Prims") "FieldIfReady" (staticSig [object] [[object], [int32]]),
-    binaryEffect "Merge", binaryEffect "Then",
+    binaryEffect "Merge",
+    binaryEffect "Then",
     MemberRow "Barrier" (OnType "Effects") "Barrier" (staticSig [object] [[object]]),
     MemberRow "RunMain" (OnType "Effects") "RunMain" (staticSig [int32] [[object], strings]),
     MemberRow "Equal" (OnType "Prims") "Equal" (staticSig [boolean] [[object], [object]]),
@@ -284,40 +313,68 @@ CilCodegen = module where [
           let bytes = Util.concatMap (u -> Binary.toList (Binary.u16 u)) units in
           let entry = Pe.compressed (List.length bytes + 1) ++ bytes ++ [if Util.any special units then 1 else 0] in
           match List.length entry [
-            size -> match s.usSize [
-              offset -> match Map.insert text offset s.userStrings [
-                strings -> match List.cons entry s.usChunks [
-                  chunks -> Out (1879048192 + offset) { s | userStrings = strings, usChunks = chunks, usSize = offset + size }
-                ]
+            size ->
+              match s.usSize [
+                offset ->
+                  match Map.insert text offset s.userStrings [
+                    strings ->
+                      match List.cons entry s.usChunks [
+                        chunks ->
+                          Out
+                            (1879048192 + offset)
+                            { s | userStrings = strings, usChunks = chunks, usSize = offset + size }
+                      ]
+                  ]
               ]
-            ]
           ]
       ]);
 
-  private special u::Int = u > 127 || (u >= 1 && u <= 8) || (u >= 14 && u <= 31) || u == 39 || u == 45;
+  private special u::Int = u > 127 || u >= 1 && u <= 8 || u >= 14 && u <= 31 || u == 39 || u == 45;
 
   private ldstr text::String = userString text |> andThen (t -> emit (Cil.ldstr t));
 
   private addField name::String = addTypedField name [object];
 
   private addTypedField name::String t::List<Int> =
-    C (s::Cg -> match s.fieldCount [ n -> match List.cons ({ fieldName = name, fieldType = t } :: FieldDef) s.fieldDefs [ defs -> Out (n + 1) { s | fieldCount = n + 1, fieldDefs = defs } ] ]);
+    C (s::Cg ->
+      match s.fieldCount [
+        n ->
+          match List.cons ({ fieldName = name, fieldType = t } :: FieldDef) s.fieldDefs [
+            defs -> Out (n + 1) { s | fieldCount = n + 1, fieldDefs = defs }
+          ]
+      ]);
 
   private builtinField n::String =
-    get |> andThen (s::Cg ->
-      match Map.get n s.builtinFields [
-        Just row -> ret row;
-        Nothing -> addField ("B_" ++ String.replace "." "_" n) |> andThen (row ->
-          C (x::Cg -> match Map.insert n row x.builtinFields [ fields -> match List.cons n x.builtinOrder [ order -> Out row { x | builtinFields = fields, builtinOrder = order } ] ]))
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match Map.get n s.builtinFields [
+          Just row -> ret row;
+          Nothing ->
+            addField ("B_" ++ String.replace "." "_" n)
+              |> andThen (row ->
+                C (x::Cg ->
+                  match Map.insert n row x.builtinFields [
+                    fields ->
+                      match List.cons n x.builtinOrder [
+                        order -> Out row { x | builtinFields = fields, builtinOrder = order }
+                      ]
+                  ]))
+        ]);
 
   private intField i::Int =
-    get |> andThen (s::Cg ->
-      match Map.get i s.intFields [
-        Just row -> ret row;
-        Nothing -> addField ("I_" ++ show i) |> andThen (row ->
-          C (x::Cg -> match Map.insert i row x.intFields [ fields -> match List.cons i x.intOrder [ order -> Out row { x | intFields = fields, intOrder = order } ] ]))
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match Map.get i s.intFields [
+          Just row -> ret row;
+          Nothing ->
+            addField ("I_" ++ show i)
+              |> andThen (row ->
+                C (x::Cg ->
+                  match Map.insert i row x.intFields [
+                    fields ->
+                      match List.cons i x.intOrder [ order -> Out row { x | intFields = fields, intOrder = order } ]
+                  ]))
+        ]);
 
   private shapeKey tag::Int n::String names::Maybe<List<String>> =
     match names [
@@ -327,50 +384,70 @@ CilCodegen = module where [
 
   private shapeField tag::Int n::String names::Maybe<List<String>> =
     let key = shapeKey tag n names in
-    get |> andThen (s::Cg ->
-      match Map.get key s.shapeFields [
-        Just found -> ret found.shapeField;
-        Nothing -> addTypedField ("S_" ++ show (Map.size s.shapeFields)) shapeType |> andThen (row ->
-          C (x::Cg -> match Map.insert key ({ shapeTag = tag, shapeName = n, shapeFieldNames = names, shapeField = row } :: ShapeInfo) x.shapeFields [
-            fields -> Out row { x | shapeFields = fields }
-          ]))
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match Map.get key s.shapeFields [
+          Just found -> ret found.shapeField;
+          Nothing ->
+            addTypedField ("S_" ++ show (Map.size s.shapeFields)) shapeType
+              |> andThen (row ->
+                C (x::Cg ->
+                  match Map.insert
+                    key
+                    ({ shapeTag = tag, shapeName = n, shapeFieldNames = names, shapeField = row } :: ShapeInfo)
+                    x.shapeFields [
+                    fields -> Out row { x | shapeFields = fields }
+                  ]))
+        ]);
 
   private nullaryField tag::Int n::String names::Maybe<List<String>> =
     let key = shapeKey tag n names in
-    get |> andThen (s::Cg ->
-      match Map.get key s.nullaryFields [
-        Just found -> ret found.nullaryField;
-        Nothing -> shapeField tag n names |> andThen (shape -> addField ("C_" ++ show (Map.size s.nullaryFields)) |> andThen (row ->
-          C (x::Cg -> match Map.insert key ({ nullaryShape = shape, nullaryField = row } :: Nullary) x.nullaryFields [
-            fields -> Out row { x | nullaryFields = fields }
-          ])))
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match Map.get key s.nullaryFields [
+          Just found -> ret found.nullaryField;
+          Nothing ->
+            shapeField tag n names
+              |> andThen (shape ->
+                addField ("C_" ++ show (Map.size s.nullaryFields))
+                  |> andThen (row ->
+                    C (x::Cg ->
+                      match Map.insert key ({ nullaryShape = shape, nullaryField = row } :: Nullary) x.nullaryFields [
+                        fields -> Out row { x | nullaryFields = fields }
+                      ])))
+        ]);
 
   private newMethod = C (s::Cg -> match s.methodCount [ n -> Out (n + 1) { s | methodCount = n + 1 } ]);
 
   private enqueue job::Job = C (s::Cg -> match s.back [ back -> Out True { s | back = List.cons job back } ]);
 
-  private lambdaMethod free::List<Int> param::Int body::CExpr = newMethod |> andThen (row -> C (s::Cg -> run (enqueue (LambdaJob s.owner row free param body)) s) |> next (ret row));
+  private lambdaMethod free::List<Int> param::Int body::CExpr =
+    newMethod
+      |> andThen (row -> C (s::Cg -> run (enqueue (LambdaJob s.owner row free param body)) s) |> next (ret row));
 
-  private thunkMethod free::List<Int> body::CExpr = newMethod |> andThen (row -> C (s::Cg -> run (enqueue (ThunkJob s.owner row free body)) s) |> next (ret row));
+  private thunkMethod free::List<Int> body::CExpr =
+    newMethod |> andThen (row -> C (s::Cg -> run (enqueue (ThunkJob s.owner row free body)) s) |> next (ret row));
 
   private ownedBy name::String = C (s::Cg -> match name [ n -> Out True { s | owner = n } ]);
 
   private loadVar v::Int =
-    get |> andThen (s::Cg -> match Map.get v s.vars [
-      Just Arg -> emit Cil.ldarg1;
-      Just (Param i) -> emit (Cil.Ldarg i);
-      Just (EnvSlot i) -> emitAll [Cil.ldarg0, Cil.LdcI4 i, Cil.ldelemRef];
-      Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg0 (loadSlot "Thunk" size i));
-      Just (Local l) -> emit (Cil.Ldloc l);
-      Nothing -> emit Cil.ldnull
-    ]);
+    get
+      |> andThen (s::Cg ->
+        match Map.get v s.vars [
+          Just Arg -> emit Cil.ldarg1;
+          Just (Param i) -> emit (Cil.Ldarg i);
+          Just (EnvSlot i) -> emitAll [Cil.ldarg0, Cil.LdcI4 i, Cil.ldelemRef];
+          Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg0 (loadSlot "Thunk" size i));
+          Just (Local l) -> emit (Cil.Ldloc l);
+          Nothing -> emit Cil.ldnull
+        ]);
 
   private newArray n::Int elementType::String = emitAll [Cil.LdcI4 n, Cil.newarr (typeToken elementType)];
 
   private storeEach f xs =
-    each (p -> emitAll [Cil.dup, Cil.LdcI4 p.first] |> next (f p.second) |> next (emit Cil.stelemRef)) (Util.indexed xs);
+    each
+      (p -> emitAll [Cil.dup, Cil.LdcI4 p.first] |> next (f p.second) |> next (emit Cil.stelemRef))
+      (Util.indexed xs);
 
   private emitEnv vars::List<Int> =
     match vars [
@@ -381,11 +458,14 @@ CilCodegen = module where [
   private inlineSlots prefix::String = if prefix == "Thunk" then 3 else 5;
 
   private sized prefix::String size::Int =
-    if size > inlineSlots prefix then "{prefix}N" else if size == 0 && prefix == "Thunk" then "Thunk" else "{prefix}{size}";
+    if size > inlineSlots prefix then "{prefix}N"
+    else if size == 0 && prefix == "Thunk" then "Thunk"
+    else "{prefix}{size}";
 
   private slotName prefix::String size::Int i::Int =
-    if size > inlineSlots prefix then (if prefix == "Thunk" then "ThunkN.Env" else "DataN.Fields")
-    else if prefix == "Thunk" then "Thunk{size}.E{i}" else "Data{size}.F{i}";
+    if size > inlineSlots prefix then if prefix == "Thunk" then "ThunkN.Env" else "DataN.Fields"
+    else if prefix == "Thunk" then "Thunk{size}.E{i}"
+    else "Data{size}.F{i}";
 
   private loadSlot prefix::String size::Int i::Int =
     [Cil.castclass (typeToken (sized prefix size)), Cil.ldfld (member (slotName prefix size i))]
@@ -393,61 +473,102 @@ CilCodegen = module where [
 
   private ctorArgs prefix::String size::Int = if size > inlineSlots prefix then 1 else size;
 
-  private thunkArgs vars::List<Int> = if List.length vars > inlineSlots "Thunk" then emitEnv vars else each loadVar vars;
+  private thunkArgs vars::List<Int> =
+    if List.length vars > inlineSlots "Thunk" then emitEnv vars else each loadVar vars;
 
   private newThunk vars::List<Int> =
-    thunkArgs vars |> next (emit (newobj (sized "Thunk" (List.length vars) ++ ".new") (0 - ctorArgs "Thunk" (List.length vars))));
+    thunkArgs vars
+      |> next (emit (newobj (sized "Thunk" (List.length vars) ++ ".new") (0 - ctorArgs "Thunk" (List.length vars))));
 
   private newEmptyThunk size::Int =
-    emitAll (List.repeat (ctorArgs "Thunk" size) Cil.ldnull) |> next (emit (newobj (sized "Thunk" size ++ ".new") (0 - ctorArgs "Thunk" size)));
+    emitAll (List.repeat (ctorArgs "Thunk" size) Cil.ldnull)
+      |> next (emit (newobj (sized "Thunk" size ++ ".new") (0 - ctorArgs "Thunk" size)));
 
   private fillThunk l::Int vars::List<Int> =
     let size = List.length vars in
     let cls = typeToken (sized "Thunk" size) in
     if size > inlineSlots "Thunk" then
       emitAll [Cil.Ldloc l, Cil.castclass cls] |> next (emitEnv vars) |> next (emit (Cil.stfld (member "ThunkN.Env")))
-    else
-      each (p::Util.Pair<Int, Int> ->
-          emitAll [Cil.Ldloc l, Cil.castclass cls] |> next (loadVar p.second) |> next (emit (Cil.stfld (member (slotName "Thunk" size p.first)))))
-        (Util.indexed vars);
+    else each
+      (p::Util.Pair<Int, Int> ->
+        emitAll [Cil.Ldloc l, Cil.castclass cls]
+          |> next (loadVar p.second)
+          |> next (emit (Cil.stfld (member (slotName "Thunk" size p.first)))))
+      (Util.indexed vars);
 
   private thunkVars vars::List<Int> =
-    List.foldl (p::Util.Pair<Int, Int> acc -> Map.insert p.second (ThunkSlot (List.length vars) p.first) acc) Map.empty (Util.indexed vars);
+    List.foldl
+      (p::Util.Pair<Int, Int> acc -> Map.insert p.second (ThunkSlot (List.length vars) p.first) acc)
+      Map.empty
+      (Util.indexed vars);
 
-  private envVars vars::List<Int> = List.foldl (p::Util.Pair<Int, Int> acc -> Map.insert p.second (EnvSlot p.first) acc) Map.empty (Util.indexed vars);
+  private envVars vars::List<Int> =
+    List.foldl (p::Util.Pair<Int, Int> acc -> Map.insert p.second (EnvSlot p.first) acc) Map.empty (Util.indexed vars);
 
   private minI64 = -9223372036854775808;
   private maxI64 = 9223372036854775807;
 
   private primName op =
     match op [
-      Core.Add -> "Add"; Core.Sub -> "Sub"; Core.Mul -> "Mul"; Core.Div -> "Div"; Core.Mod -> "Mod";
-      Core.Eq -> "Eq"; Core.Neq -> "Neq"; Core.Lt -> "Lt"; Core.Le -> "Le"; Core.Gt -> "Gt"; Core.Ge -> "Ge";
-      Core.Append -> "Append"; Core.Merge -> "Merge"; Core.Then -> "Then"; Core.Fence -> "Barrier"
+      Core.Add -> "Add";
+      Core.Sub -> "Sub";
+      Core.Mul -> "Mul";
+      Core.Div -> "Div";
+      Core.Mod -> "Mod";
+      Core.Eq -> "Eq";
+      Core.Neq -> "Neq";
+      Core.Lt -> "Lt";
+      Core.Le -> "Le";
+      Core.Gt -> "Gt";
+      Core.Ge -> "Ge";
+      Core.Append -> "Append";
+      Core.Merge -> "Merge";
+      Core.Then -> "Then";
+      Core.Fence -> "Barrier"
     ];
 
   private delegate row::Int ctor::String =
-    delegateField row ctor |> andThen (field -> newLabel |> andThen (ready ->
-      emitAll [
-        Cil.ldsfld (fieldToken field), Cil.dup, Cil.brtrue ready, Cil.pop,
-        Cil.ldnull, Cil.Ldftn (methodToken row), Cil.newobj (member ctor) (-1),
-        Cil.dup, Cil.stsfld (fieldToken field), Cil.Label ready
-      ]));
+    delegateField row ctor
+      |> andThen (field ->
+        newLabel
+          |> andThen (ready ->
+            emitAll [
+              Cil.ldsfld (fieldToken field),
+              Cil.dup,
+              Cil.brtrue ready,
+              Cil.pop,
+              Cil.ldnull,
+              Cil.Ldftn (methodToken row),
+              Cil.newobj (member ctor) (-1),
+              Cil.dup,
+              Cil.stsfld (fieldToken field),
+              Cil.Label ready
+            ]));
 
   private delegateField row::Int ctor::String =
-    get |> andThen (s::Cg ->
-      match Map.get row s.delegateFields [
-        Just field -> ret field;
-        Nothing -> addTypedField ("D_" ++ show row) (if ctor == "Func2.new" then func2 else func3) |> andThen (field ->
-          C (x::Cg -> match Map.insert row field x.delegateFields [ fields -> Out field { x | delegateFields = fields } ]))
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match Map.get row s.delegateFields [
+          Just field -> ret field;
+          Nothing ->
+            addTypedField ("D_" ++ show row) (if ctor == "Func2.new" then func2 else func3)
+              |> andThen (field ->
+                C (x::Cg ->
+                  match Map.insert row field x.delegateFields [ fields -> Out field { x | delegateFields = fields } ]))
+        ]);
 
-  private noBranch = ldstr "Internal error: no branch of a match applied." |> next (emitAll [Cil.newobj (member "Error.new") 0, Cil.Throw]);
+  private noBranch =
+    ldstr "Internal error: no branch of a match applied."
+      |> next (emitAll [Cil.newobj (member "Error.new") 0, Cil.Throw]);
 
   private expr e::CExpr =
     match e [
       Core.CLocal v -> loadVar v;
-      Core.CGlobal n -> C (s::Cg -> match fieldToken (Util.withDefault 0 (Map.get n s.globalFields)) [ token -> run (emit (Cil.ldsfld token)) s ]);
+      Core.CGlobal n ->
+        C (s::Cg ->
+          match fieldToken (Util.withDefault 0 (Map.get n s.globalFields)) [
+            token -> run (emit (Cil.ldsfld token)) s
+          ]);
       Core.CBuiltin n -> builtinField n |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CInt i -> intField i |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CFloat x -> emitAll [Cil.LdcR8 x, Cil.box (typeToken "Double")];
@@ -456,38 +577,66 @@ CilCodegen = module where [
       Core.CApp f x -> application False e (expr f |> next (lazy x) |> next (emit (call "Fn.Call" (-1))));
       Core.CLam v body ->
         let free = Strictness.freeVars e in
-        lambdaMethod free v body |> andThen (row -> emitEnv free |> next (delegate row "Func3.new") |> next (emit (newobj "Closure.new" (-1))));
+        lambdaMethod free v body
+          |> andThen (row ->
+            emitEnv free |> next (delegate row "Func3.new") |> next (emit (newobj "Closure.new" (-1))));
       Core.CLet binds body -> letBinds binds |> next (expr body);
       Core.CCon tag n names [] -> nullaryField tag n names |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CCon tag n names args ->
-        matchedValue n args |> andThen (found -> match found [
-          Just value -> emit (Cil.Ldloc value);
-          Nothing -> construct tag n names args
-        ]);
-      Core.CPrim op args -> each (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second) (Util.indexed args) |> next (emit (call (primName op) (1 - List.length args)));
+        matchedValue n args
+          |> andThen (found ->
+            match found [
+              Just value -> emit (Cil.Ldloc value);
+              Nothing -> construct tag n names args
+            ]);
+      Core.CPrim op args ->
+        each
+          (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second)
+          (Util.indexed args)
+          |> next (emit (call (primName op) (1 - List.length args)));
       Core.CIf c t f ->
-        newLabel |> andThen (elseLabel -> newLabel |> andThen (endLabel ->
-          condition c elseLabel
-            |> next (expr t) |> next (emitAll [Cil.br endLabel, Cil.Label elseLabel])
-            |> next (expr f) |> next (emit (Cil.Label endLabel))));
+        newLabel
+          |> andThen (elseLabel ->
+            newLabel
+              |> andThen (endLabel ->
+                condition c elseLabel
+                  |> next (expr t)
+                  |> next (emitAll [Cil.br endLabel, Cil.Label elseLabel])
+                  |> next (expr f)
+                  |> next (emit (Cil.Label endLabel))));
       Core.CMatch s cases ->
-        newLabel |> andThen (endLabel -> scrutinee s |> andThen (value ->
-          each (c::Core.Case -> newLabel |> andThen (nextLabel ->
-              testPattern value c.casePattern nextLabel
-                |> next (if rebuildsScrutinee c.casePattern c.caseBody then emit (Cil.Ldloc value) else expr c.caseBody)
-                |> next (emitAll [Cil.br endLabel, Cil.Label nextLabel]))) cases
-            |> next noBranch
-            |> next (emit (Cil.Label endLabel))));
+        newLabel
+          |> andThen (endLabel ->
+            scrutinee s
+              |> andThen (value ->
+                each (c::Core.Case ->
+                  newLabel
+                    |> andThen (nextLabel ->
+                      testPattern value c.casePattern nextLabel
+                        |> next
+                          (if rebuildsScrutinee c.casePattern c.caseBody then emit (Cil.Ldloc value)
+                          else expr c.caseBody)
+                        |> next (emitAll [Cil.br endLabel, Cil.Label nextLabel]))) cases
+                  |> next noBranch
+                  |> next (emit (Cil.Label endLabel))));
       Core.CField r i -> expr r |> next (emitAll [Cil.LdcI4 i, call "Field" (-1)]);
       Core.CForce x -> expr x |> next (emit force);
       Core.CUpdate r sets ->
-        expr r |> next (emit (call "Copy" 0))
-          |> next (each (u::Core.FieldSet ->
+        expr r
+          |> next (emit (call "Copy" 0))
+          |> next
+            (each (u::Core.FieldSet ->
               emitAll [Cil.dup, Cil.castclass (typeToken "Data"), Cil.LdcI4 u.setIndex]
-                |> next (lazy u.setValue) |> next (emit (Cil.callvirt (member "Data.set_Item") (-3)))) sets);
+                |> next (lazy u.setValue)
+                |> next (emit (Cil.callvirt (member "Data.set_Item") (-3)))) sets);
       Core.CConcat parts ->
         newArray (List.length parts) "Object"
-          |> next (storeEach (p -> match p [ Core.PText s -> ldstr s; Core.PExpr x -> expr x |> next (emit (call "ShowInterpolated" 0)) ]) parts)
+          |> next
+            (storeEach (p ->
+              match p [
+                Core.PText s -> ldstr s;
+                Core.PExpr x -> expr x |> next (emit (call "ShowInterpolated" 0))
+              ]) parts)
           |> next (emit (call "Concat" 0))
     ];
 
@@ -495,35 +644,58 @@ CilCodegen = module where [
     match e [
       Core.CBool True -> ret True;
       Core.CBool False -> emit (Cil.br fail);
-      Core.CPrim op [a, b] -> match testName op [
-        Just name -> strict a |> next (strict b) |> next (emitAll [call name (-1), Cil.brfalse fail]);
-        Nothing -> expr e |> next (emitAll [call "IsTrue" 0, Cil.brfalse fail])
-      ];
+      Core.CPrim op [a, b] ->
+        match testName op [
+          Just name -> strict a |> next (strict b) |> next (emitAll [call name (-1), Cil.brfalse fail]);
+          Nothing -> expr e |> next (emitAll [call "IsTrue" 0, Cil.brfalse fail])
+        ];
       Core.CIf c t f ->
-        newLabel |> andThen (elseLabel -> newLabel |> andThen (endLabel ->
-          condition c elseLabel |> next (condition t fail) |> next (emitAll [Cil.br endLabel, Cil.Label elseLabel])
-            |> next (condition f fail) |> next (emit (Cil.Label endLabel))));
+        newLabel
+          |> andThen (elseLabel ->
+            newLabel
+              |> andThen (endLabel ->
+                condition c elseLabel
+                  |> next (condition t fail)
+                  |> next (emitAll [Cil.br endLabel, Cil.Label elseLabel])
+                  |> next (condition f fail)
+                  |> next (emit (Cil.Label endLabel))));
       _ -> expr e |> next (emitAll [call "IsTrue" 0, Cil.brfalse fail])
     ];
 
   private testName op =
     match op [
-      Core.Eq -> Just "Equal"; Core.Neq -> Just "NotEqual"; Core.Lt -> Just "Less"; Core.Le -> Just "LessOrEqual";
-      Core.Gt -> Just "Greater"; Core.Ge -> Just "GreaterOrEqual";
+      Core.Eq -> Just "Equal";
+      Core.Neq -> Just "NotEqual";
+      Core.Lt -> Just "Less";
+      Core.Le -> Just "LessOrEqual";
+      Core.Gt -> Just "Greater";
+      Core.Ge -> Just "GreaterOrEqual";
       _ -> Nothing
     ];
 
   private forcesArgument op i::Int =
     match op [
-      Core.Add -> True; Core.Sub -> True; Core.Mul -> True; Core.Div -> True; Core.Mod -> True;
-      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      Core.Add -> True;
+      Core.Sub -> True;
+      Core.Mul -> True;
+      Core.Div -> True;
+      Core.Mod -> True;
+      Core.Eq -> True;
+      Core.Neq -> True;
+      Core.Lt -> True;
+      Core.Le -> True;
+      Core.Gt -> True;
+      Core.Ge -> True;
       Core.Append -> i == 0;
       _ -> False
     ];
 
   private strict e::CExpr =
     match e [
-      Core.CInt _ -> expr e; Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e;
+      Core.CInt _ -> expr e;
+      Core.CFloat _ -> expr e;
+      Core.CString _ -> expr e;
+      Core.CBool _ -> expr e;
       _ -> expr e |> next (emit force)
     ];
 
@@ -542,11 +714,13 @@ CilCodegen = module where [
   private application inTail::Bool e::CExpr otherwise =
     let sp = spine e [] in
     match sp.first [
-      Core.CGlobal n -> get |> andThen (s::Cg ->
-        match Map.get n s.directs [
-          Just d -> if List.length sp.second >= d.directArity then directCall inTail d sp.second else otherwise;
-          Nothing -> otherwise
-        ]);
+      Core.CGlobal n ->
+        get
+          |> andThen (s::Cg ->
+            match Map.get n s.directs [
+              Just d -> if List.length sp.second >= d.directArity then directCall inTail d sp.second else otherwise;
+              Nothing -> otherwise
+            ]);
       Core.CLam _ _ -> applied inTail sp.first sp.second;
       Core.CBuiltin _ -> if List.length sp.second >= 2 then builtinCall inTail sp.first sp.second else otherwise;
       _ -> otherwise
@@ -564,7 +738,8 @@ CilCodegen = module where [
     let rest = Util.drop d.directArity args in
     let target = Cil.call (methodToken d.directRow) (1 - d.directArity) in
     each lazy (List.take d.directArity args)
-      |> next (if inTail && List.length rest == 0 then emitAll [Cil.TailPrefix, target, Cil.Ret]
+      |> next
+        (if inTail && List.length rest == 0 then emitAll [Cil.TailPrefix, target, Cil.Ret]
         else emit target
           |> next (each (a -> lazy a |> next (emit (call "Fn.Call" (-1)))) rest)
           |> next (if inTail then emit Cil.Ret else ret True));
@@ -587,7 +762,9 @@ CilCodegen = module where [
             let lam = lambdas sp.first in
             match lam.second [
               Core.CCon tag n _ fields ->
-                if List.length lam.first == List.length sp.second && sameLocals fields lam.first then Just (Constructed tag n sp.second) else Nothing;
+                if List.length lam.first == List.length sp.second && sameLocals fields lam.first then
+                  Just (Constructed tag n sp.second)
+                else Nothing;
               _ -> Nothing
             ];
           _ -> Nothing
@@ -599,18 +776,24 @@ CilCodegen = module where [
   private sameLocals fields::List<CExpr> params::List<Int> =
     match fields [
       [] -> params == [];
-      [f, ...rest] -> match params [
-        [] -> False;
-        [p, ...ps] -> match f [ Core.CLocal v -> v == p && sameLocals rest ps; _ -> False ]
-      ]
+      [f, ...rest] ->
+        match params [
+          [] -> False;
+          [p, ...ps] -> match f [ Core.CLocal v -> v == p && sameLocals rest ps; _ -> False ]
+        ]
     ];
 
   private rebuildsScrutinee p::CPat body::CExpr =
     match p [
-      Core.CPCon tag n subs -> match constructed body [
-        Just (Constructed tag2 n2 args) -> tag == tag2 && n == n2 && List.length subs == List.length args && Util.all rebuildsField (Util.zip subs args);
-        Nothing -> False
-      ];
+      Core.CPCon tag n subs ->
+        match constructed body [
+          Just (Constructed tag2 n2 args) ->
+            tag == tag2
+              && n == n2
+              && List.length subs == List.length args
+              && Util.all rebuildsField (Util.zip subs args);
+          Nothing -> False
+        ];
       _ -> False
     ];
 
@@ -622,21 +805,26 @@ CilCodegen = module where [
     ];
 
   private bindParam pa::Util.Pair<Int, CExpr> =
-    get |> andThen (s::Cg ->
-      match pa.second [
-        Core.CLocal v -> match Map.get v s.vars [
-          Just location -> setVar pa.first location;
-          Nothing -> bindLocal pa
-        ];
-        _ -> bindLocal pa
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match pa.second [
+          Core.CLocal v ->
+            match Map.get v s.vars [
+              Just location -> setVar pa.first location;
+              Nothing -> bindLocal pa
+            ];
+          _ -> bindLocal pa
+        ]);
 
-  private bindLocal pa::Util.Pair<Int, CExpr> = newLocal |> andThen (l -> lazy pa.second |> next (emit (Cil.Stloc l)) |> next (setVar pa.first (Local l)));
+  private bindLocal pa::Util.Pair<Int, CExpr> =
+    newLocal |> andThen (l -> lazy pa.second |> next (emit (Cil.Stloc l)) |> next (setVar pa.first (Local l)));
 
   private construct tag::Int n::String names::Maybe<List<String>> args::List<CExpr> =
     let arity = List.length args in
-    shapeField tag n names |> andThen (shape -> emit (Cil.ldsfld (fieldToken shape)))
-      |> next (if arity > inlineSlots "Data" then newArray arity "Object" |> next (storeEach lazy args) else each lazy args)
+    shapeField tag n names
+      |> andThen (shape -> emit (Cil.ldsfld (fieldToken shape)))
+      |> next
+        (if arity > inlineSlots "Data" then newArray arity "Object" |> next (storeEach lazy args) else each lazy args)
       |> next (emit (newobj (sized "Data" arity ++ ".new") (0 - ctorArgs "Data" arity)));
 
   private rebuildKey vars::Map<Int, Location> n::String args::List<CExpr> =
@@ -648,42 +836,50 @@ CilCodegen = module where [
   private keyParts vars::Map<Int, Location> args::List<CExpr> acc::List<String> =
     match args [
       [] -> Just (String.join " " (List.reverse acc));
-      [a, ...rest] -> match a [
-        Core.CLocal v -> match Map.get v vars [
-          Just (Local l) -> keyParts vars rest (List.cons "L{l}" acc);
+      [a, ...rest] ->
+        match a [
+          Core.CLocal v ->
+            match Map.get v vars [
+              Just (Local l) -> keyParts vars rest (List.cons "L{l}" acc);
+              _ -> Nothing
+            ];
+          Core.CBool b -> keyParts vars rest (List.cons (if b then "Btrue" else "Bfalse") acc);
           _ -> Nothing
-        ];
-        Core.CBool b -> keyParts vars rest (List.cons (if b then "Btrue" else "Bfalse") acc);
-        _ -> Nothing
-      ]
+        ]
     ];
 
   private rebuiltBy ps::List<CPat> acc::List<CExpr> =
     match ps [
       [] -> Just (List.reverse acc);
-      [p, ...rest] -> match p [
-        Core.CPBind v -> rebuiltBy rest (List.cons (Core.CLocal v) acc);
-        Core.CPBool b -> rebuiltBy rest (List.cons (Core.CBool b) acc);
-        _ -> Nothing
-      ]
+      [p, ...rest] ->
+        match p [
+          Core.CPBind v -> rebuiltBy rest (List.cons (Core.CLocal v) acc);
+          Core.CPBool b -> rebuiltBy rest (List.cons (Core.CBool b) acc);
+          _ -> Nothing
+        ]
     ];
 
   private rememberMatch n::String args::List<CPat> value::Int =
-    match (rebuiltBy args []) [
-      Just es -> modify (s::Cg -> match rebuildKey s.vars n es [
-        Just key -> { s | matched = Map.insert key value s.matched };
-        Nothing -> s
-      ]);
+    match rebuiltBy args ([]) [
+      Just es ->
+        modify (s::Cg ->
+          match rebuildKey s.vars n es [
+            Just key -> { s | matched = Map.insert key value s.matched };
+            Nothing -> s
+          ]);
       Nothing -> ret True
     ];
 
   private matchedValue n::String args::List<CExpr> =
-    get |> map (s::Cg -> match rebuildKey s.vars n args [
-      Just key -> Map.get key s.matched;
-      Nothing -> Nothing
-    ]);
+    get
+      |> map (s::Cg ->
+        match rebuildKey s.vars n args [
+          Just key -> Map.get key s.matched;
+          Nothing -> Nothing
+        ]);
 
-  private scrutinee s::CExpr = newLocal |> andThen (value -> expr s |> next (emitAll [force, Cil.Stloc value]) |> next (ret value));
+  private scrutinee s::CExpr =
+    newLocal |> andThen (value -> expr s |> next (emitAll [force, Cil.Stloc value]) |> next (ret value));
 
   BindSlot = type slotLocal::Int, slotFree::List<Int>;
 
@@ -691,57 +887,105 @@ CilCodegen = module where [
 
   private letBinds binds::List<Core.Bind> =
     lazyBinds (List.filter (b::Core.Bind -> isForced b.bindValue == False) binds)
-      |> next (each (b::Core.Bind -> newLocal |> andThen (l -> expr b.bindValue |> next (emit (Cil.Stloc l)) |> next (setVar b.bindVar (Local l))))
-        (List.filter (b::Core.Bind -> isForced b.bindValue) binds));
+      |> next
+        (each
+          (b::Core.Bind ->
+            newLocal
+              |> andThen (l -> expr b.bindValue |> next (emit (Cil.Stloc l)) |> next (setVar b.bindVar (Local l))))
+          (List.filter (b::Core.Bind -> isForced b.bindValue) binds));
 
   private lazyBinds binds::List<Core.Bind> =
     each (b::Core.Bind ->
-        let free = Strictness.freeVars b.bindValue in
-        thunkMethod free b.bindValue |> andThen (row -> newLocal |> andThen (l ->
-          delegate row "Func2.new" |> next (newEmptyThunk (List.length free)) |> next (emit (Cil.Stloc l)) |> next (setVar b.bindVar (Local l)))))
-      binds
-      |> next (get |> andThen (s::Cg ->
-        each (b::Core.Bind ->
-            let free = Strictness.freeVars b.bindValue in
-            match free [
-              [] -> ret True;
-              _ -> match Map.get b.bindVar s.vars [
-                Just (Local l) -> fillThunk l free;
-                _ -> ret True
-              ]
-            ]) binds));
+      let free = Strictness.freeVars b.bindValue in
+      thunkMethod free b.bindValue
+        |> andThen (row ->
+          newLocal
+            |> andThen (l ->
+              delegate row "Func2.new"
+                |> next (newEmptyThunk (List.length free))
+                |> next (emit (Cil.Stloc l))
+                |> next (setVar b.bindVar (Local l))))) binds
+      |> next
+        (get
+          |> andThen (s::Cg ->
+            each (b::Core.Bind ->
+              let free = Strictness.freeVars b.bindValue in
+              match free [
+                [] -> ret True;
+                _ ->
+                  match Map.get b.bindVar s.vars [
+                    Just (Local l) -> fillThunk l free;
+                    _ -> ret True
+                  ]
+              ]) binds));
 
   private tail e::CExpr =
     match e [
-      Core.CApp f x -> application True e (
-        newLabel |> andThen (native -> newLocal |> andThen (fn ->
-          let closure = typeToken "Closure" in
-          expr f
-            |> next (emitAll [force, Cil.Stloc fn, Cil.Ldloc fn, Cil.isinst closure, Cil.brfalse native,
-                Cil.Ldloc fn, Cil.castclass closure, Cil.ldfld (member "Closure.Code"),
-                Cil.Ldloc fn, Cil.castclass closure, Cil.ldfld (member "Closure.Env")])
-            |> next (lazy x)
-            |> next (emitAll [Cil.TailPrefix, Cil.callvirt (member "Func3.Invoke") (-2), Cil.Ret, Cil.Label native, Cil.Ldloc fn])
-            |> next (lazy x)
-            |> next (emitAll [call "Fn.Call" (-1), Cil.Ret]))));
+      Core.CApp f x ->
+        application
+          True
+          e
+          (newLabel
+            |> andThen (native ->
+              newLocal
+                |> andThen (fn ->
+                  let closure = typeToken "Closure" in
+                  expr f
+                    |> next
+                      (emitAll [
+                        force,
+                        Cil.Stloc fn,
+                        Cil.Ldloc fn,
+                        Cil.isinst closure,
+                        Cil.brfalse native,
+                        Cil.Ldloc fn,
+                        Cil.castclass closure,
+                        Cil.ldfld (member "Closure.Code"),
+                        Cil.Ldloc fn,
+                        Cil.castclass closure,
+                        Cil.ldfld (member "Closure.Env")
+                      ])
+                    |> next (lazy x)
+                    |> next
+                      (emitAll [
+                        Cil.TailPrefix,
+                        Cil.callvirt (member "Func3.Invoke") (-2),
+                        Cil.Ret,
+                        Cil.Label native,
+                        Cil.Ldloc fn
+                      ])
+                    |> next (lazy x)
+                    |> next (emitAll [call "Fn.Call" (-1), Cil.Ret]))));
       Core.CIf c t f ->
-        newLabel |> andThen (elseLabel ->
-          condition c elseLabel |> next (tail t) |> next (emit (Cil.Label elseLabel)) |> next (tail f));
+        newLabel
+          |> andThen (elseLabel ->
+            condition c elseLabel |> next (tail t) |> next (emit (Cil.Label elseLabel)) |> next (tail f));
       Core.CLet binds body -> letBinds binds |> next (tail body);
       Core.CMatch s cases ->
-        scrutinee s |> andThen (value ->
-          each (c::Core.Case -> newLabel |> andThen (nextLabel ->
-              testPattern value c.casePattern nextLabel
-                |> next (if rebuildsScrutinee c.casePattern c.caseBody then emitAll [Cil.Ldloc value, Cil.Ret] else tail c.caseBody)
-                |> next (emit (Cil.Label nextLabel)))) cases
-            |> next noBranch);
+        scrutinee s
+          |> andThen (value ->
+            each (c::Core.Case ->
+              newLabel
+                |> andThen (nextLabel ->
+                  testPattern value c.casePattern nextLabel
+                    |> next
+                      (if rebuildsScrutinee c.casePattern c.caseBody then emitAll [Cil.Ldloc value, Cil.Ret]
+                      else tail c.caseBody)
+                    |> next (emit (Cil.Label nextLabel)))) cases
+              |> next noBranch);
       _ -> expr e |> next (emit Cil.Ret)
     ];
 
   private lazy e::CExpr =
     match e [
-      Core.CLocal _ -> expr e; Core.CGlobal _ -> expr e; Core.CBuiltin _ -> expr e; Core.CInt _ -> expr e;
-      Core.CFloat _ -> expr e; Core.CString _ -> expr e; Core.CBool _ -> expr e; Core.CLam _ _ -> expr e;
+      Core.CLocal _ -> expr e;
+      Core.CGlobal _ -> expr e;
+      Core.CBuiltin _ -> expr e;
+      Core.CInt _ -> expr e;
+      Core.CFloat _ -> expr e;
+      Core.CString _ -> expr e;
+      Core.CBool _ -> expr e;
+      Core.CLam _ _ -> expr e;
       Core.CCon _ _ _ _ -> expr e;
       Core.CForce _ -> expr e;
       Core.CField (Core.CLocal _) i -> lazyField e i;
@@ -756,15 +1000,26 @@ CilCodegen = module where [
 
   private cheap op =
     match op [
-      Core.Add -> True; Core.Sub -> True; Core.Mul -> True;
-      Core.Eq -> True; Core.Neq -> True; Core.Lt -> True; Core.Le -> True; Core.Gt -> True; Core.Ge -> True;
+      Core.Add -> True;
+      Core.Sub -> True;
+      Core.Mul -> True;
+      Core.Eq -> True;
+      Core.Neq -> True;
+      Core.Lt -> True;
+      Core.Le -> True;
+      Core.Gt -> True;
+      Core.Ge -> True;
       _ -> False
     ];
 
   private peekable e::CExpr =
     match e [
-      Core.CLocal _ -> True; Core.CGlobal _ -> True; Core.CInt _ -> True; Core.CFloat _ -> True;
-      Core.CString _ -> True; Core.CBool _ -> True;
+      Core.CLocal _ -> True;
+      Core.CGlobal _ -> True;
+      Core.CInt _ -> True;
+      Core.CFloat _ -> True;
+      Core.CString _ -> True;
+      Core.CBool _ -> True;
       Core.CField (Core.CLocal _) _ -> True;
       Core.CField (Core.CGlobal _) _ -> True;
       _ -> False
@@ -777,11 +1032,13 @@ CilCodegen = module where [
     ];
 
   private early op x::CExpr y::CExpr e::CExpr =
-    newLabel |> andThen (ready ->
-      peek x |> next (peek y)
-        |> next (emitAll [call (primName op ++ "IfReady") (-1), Cil.dup, Cil.brtrue ready, Cil.pop])
-        |> next (thunked e)
-        |> next (emit (Cil.Label ready)));
+    newLabel
+      |> andThen (ready ->
+        peek x
+          |> next (peek y)
+          |> next (emitAll [call (primName op ++ "IfReady") (-1), Cil.dup, Cil.brtrue ready, Cil.pop])
+          |> next (thunked e)
+          |> next (emit (Cil.Label ready)));
 
   private lazyField e::CExpr i::Int =
     match e [
@@ -793,64 +1050,120 @@ CilCodegen = module where [
     match p [
       Core.CPAny -> ret True;
       Core.CPBind v -> setVar v (Local value);
-      Core.CPBool v -> emitAll [Cil.Ldloc value, Cil.unboxAny (typeToken "Boolean"), if v then Cil.brfalse fail else Cil.brtrue fail];
-      Core.CPInt i -> emit (Cil.Ldloc value) |> next (expr (Core.CInt i)) |> next (emitAll [call "IntEquals" (-1), Cil.brfalse fail]);
-      Core.CPString s -> emit (Cil.Ldloc value) |> next (ldstr s) |> next (emitAll [call "Equal" (-1), Cil.brfalse fail]);
+      Core.CPBool v ->
+        emitAll [Cil.Ldloc value, Cil.unboxAny (typeToken "Boolean"), if v then Cil.brfalse fail else Cil.brtrue fail];
+      Core.CPInt i ->
+        emit (Cil.Ldloc value) |> next (expr (Core.CInt i)) |> next (emitAll [call "IntEquals" (-1), Cil.brfalse fail]);
+      Core.CPString s ->
+        emit (Cil.Ldloc value) |> next (ldstr s) |> next (emitAll [call "Equal" (-1), Cil.brfalse fail]);
       Core.CPCon tag n args ->
         let data = typeToken "Data" in
         let loadField = i::Int -> List.cons (Cil.Ldloc value) (loadSlot "Data" (List.length args) i) in
-        emitAll [Cil.Ldloc value, Cil.castclass data, Cil.ldfld (member "Data.Shape"), Cil.ldfld (member "Shape.Tag"), Cil.LdcI4 tag, Cil.bneUn fail]
-          |> next (each (ip::Util.Pair<Int, CPat> ->
-              match ip.second [
-                Core.CPAny -> ret True;
-                Core.CPBind v -> newLocal |> andThen (l -> emitAll (loadField ip.first ++ [Cil.Stloc l]) |> next (setVar v (Local l)));
-                sub -> newLocal |> andThen (l -> emitAll (loadField ip.first ++ [force, Cil.Stloc l]) |> next (testPattern l sub fail))
-              ]) (Util.indexed args))
+        emitAll [
+          Cil.Ldloc value,
+          Cil.castclass data,
+          Cil.ldfld (member "Data.Shape"),
+          Cil.ldfld (member "Shape.Tag"),
+          Cil.LdcI4 tag,
+          Cil.bneUn fail
+        ]
+          |> next
+            (each
+              (ip::Util.Pair<Int, CPat> ->
+                match ip.second [
+                  Core.CPAny -> ret True;
+                  Core.CPBind v ->
+                    newLocal
+                      |> andThen (l -> emitAll (loadField ip.first ++ [Cil.Stloc l]) |> next (setVar v (Local l)));
+                  sub ->
+                    newLocal
+                      |> andThen (l ->
+                        emitAll (loadField ip.first ++ [force, Cil.Stloc l]) |> next (testPattern l sub fail))
+                ])
+              (Util.indexed args))
           |> next (rememberMatch n args value)
     ];
 
   private thunkSig = staticSig [object] [thunkType];
   private lambdaSig = staticSig [object] [objects, [object]];
 
-  private startMethod vars::Map<Int, Location> = modify (s::Cg -> { s | vars = vars, code = [], labelCount = 0, localCount = 0, matched = Map.empty });
+  private startMethod vars::Map<Int, Location> =
+    modify (s::Cg -> { s | vars = vars, code = [], labelCount = 0, localCount = 0, matched = Map.empty });
 
   private localsToken count::Int =
     if count == 0 then ret 0
-    else get |> andThen (s::Cg ->
-      match Map.get count s.localSigs [
-        Just row -> ret (Pe.token Pe.standAloneSig row);
-        Nothing ->
-          match List.length s.localSigOrder + 1 [
-            row -> C (x::Cg -> match Map.insert count row x.localSigs [ sigs -> match List.cons count x.localSigOrder [ order ->
-              Out (Pe.token Pe.standAloneSig row) { x | localSigs = sigs, localSigOrder = order } ] ])
-          ]
-      ]);
+    else get
+      |> andThen (s::Cg ->
+        match Map.get count s.localSigs [
+          Just row -> ret (Pe.token Pe.standAloneSig row);
+          Nothing ->
+            match List.length s.localSigOrder + 1 [
+              row ->
+                C (x::Cg ->
+                  match Map.insert count row x.localSigs [
+                    sigs ->
+                      match List.cons count x.localSigOrder [
+                        order -> Out (Pe.token Pe.standAloneSig row) { x | localSigs = sigs, localSigOrder = order }
+                      ]
+                  ])
+            ]
+        ]);
 
   private endMethod row::Int name::String flags::Int signature::List<Int> =
-    get |> andThen (s::Cg -> localsToken s.localCount |> andThen (token ->
-      C (x::Cg ->
-        match Cil.methodBody (List.reverse x.code) token [
-          body -> match List.length body [
-            _ -> match Map.insert row ({ methodName = name, methodFlags = flags, methodSig = signature, methodBody = body } :: MethodDef) x.methods [
-              methods -> Out True { x | methods = methods, code = [], vars = Map.empty }
-            ]
-          ]
-        ])));
+    get
+      |> andThen (s::Cg ->
+        localsToken s.localCount
+          |> andThen (token ->
+            C (x::Cg ->
+              match Cil.methodBody (List.reverse x.code) token [
+                body ->
+                  match List.length body [
+                    _ ->
+                      match Map.insert
+                        row
+                        ({
+                          methodName = name,
+                          methodFlags = flags,
+                          methodSig = signature,
+                          methodBody = body
+                        } :: MethodDef)
+                        x.methods [
+                        methods -> Out True { x | methods = methods, code = [], vars = Map.empty }
+                      ]
+                  ]
+              ])));
 
   private countStep = get |> andThen (s::Cg -> if s.countsSteps then emit (call "Budget.Step" 0) else ret True);
 
   private runJob job::Job =
     match job [
       LambdaJob owner row free param body ->
-        ownedBy owner |> next (startMethod (Map.insert param Arg (envVars free))) |> next countStep |> next (tail body) |> next (endMethod row "{owner}$l{row}" 147 lambdaSig);
+        ownedBy owner
+          |> next (startMethod (Map.insert param Arg (envVars free)))
+          |> next countStep
+          |> next (tail body)
+          |> next (endMethod row "{owner}$l{row}" 147 lambdaSig);
       ThunkJob owner row free body ->
-        ownedBy owner |> next (startMethod (thunkVars free)) |> next (expr body) |> next (emit Cil.Ret) |> next (endMethod row "{owner}$t{row}" 147 thunkSig);
+        ownedBy owner
+          |> next (startMethod (thunkVars free))
+          |> next (expr body)
+          |> next (emit Cil.Ret)
+          |> next (endMethod row "{owner}$t{row}" 147 thunkSig);
       DirectJob owner row params body ->
-        let vars = List.foldl (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc) Map.empty (Util.indexed params) in
-        ownedBy owner |> next (startMethod vars) |> next countStep |> next (tail body)
+        let vars =
+          List.foldl
+            (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc)
+            Map.empty
+            (Util.indexed params) in
+        ownedBy owner
+          |> next (startMethod vars)
+          |> next countStep
+          |> next (tail body)
           |> next (endMethod row "{owner}$d{row}" 147 (staticSig [object] (List.repeat (List.length params) [object])));
       CurriedJob owner first direct arity i ->
-        ownedBy owner |> next (startMethod Map.empty) |> next (curriedStep first direct arity i)
+        ownedBy owner
+          |> next (startMethod Map.empty)
+          |> next (curriedStep first direct arity i)
           |> next (endMethod (first + i - 1) "{owner}$c{first + i - 1}" 147 lambdaSig)
     ];
 
@@ -858,62 +1171,96 @@ CilCodegen = module where [
     if i == arity then
       each (j -> emitAll [Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef]) (List.range 0 (arity - 2))
         |> next (emitAll [Cil.ldarg1, Cil.TailPrefix, Cil.call (methodToken direct) (1 - arity), Cil.Ret])
-    else
-      newArray i "Object"
-        |> next (each (j -> emitAll [Cil.dup, Cil.LdcI4 j, Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef, Cil.stelemRef]) (List.range 0 (i - 2)))
-        |> next (emitAll [Cil.dup, Cil.LdcI4 (i - 1), Cil.ldarg1, Cil.stelemRef])
-        |> next (delegate (first + i) "Func3.new")
-        |> next (emitAll [newobj "Closure.new" (-1), Cil.Ret]);
+    else newArray i "Object"
+      |> next
+        (each
+          (j -> emitAll [Cil.dup, Cil.LdcI4 j, Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef, Cil.stelemRef])
+          (List.range 0 (i - 2)))
+      |> next (emitAll [Cil.dup, Cil.LdcI4 (i - 1), Cil.ldarg1, Cil.stelemRef])
+      |> next (delegate (first + i) "Func3.new")
+      |> next (emitAll [newobj "Closure.new" (-1), Cil.Ret]);
 
   private drain =
-    get |> andThen (s::Cg ->
-      match s.front [
-        [job, ...rest] -> modify (x::Cg -> { x | front = rest }) |> next (runJob job) |> next drain;
-        [] -> match s.back [
-          [] -> ret True;
-          back -> modify (x::Cg -> { x | front = List.reverse back, back = [] }) |> next drain
-        ]
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match s.front [
+          [job, ...rest] -> modify (x::Cg -> { x | front = rest }) |> next (runJob job) |> next drain;
+          [] ->
+            match s.back [
+              [] -> ret True;
+              back -> modify (x::Cg -> { x | front = List.reverse back, back = [] }) |> next drain
+            ]
+        ]);
 
   private mainRow = 1;
   private cctorRow = 2;
 
   private typeInitializer globals::List<GlobalInit> =
-    get |> andThen (s::Cg ->
-      let ints = List.map (i ->
-          (if i >= minI64 && i <= maxI64 then emitAll [Cil.LdcI8 i, call "IntOf" 0] else ldstr (String.fromInt i) |> next (emit (call "ParseInt" 0)))
-            |> next (emit (Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get i s.intFields)))))) (List.reverse s.intOrder) in
-      let builtins = List.map (n -> ldstr n |> next (emitAll [call "Get" 0, Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get n s.builtinFields)))])) (List.reverse s.builtinOrder) in
-      let shapes = List.map (sh::ShapeInfo ->
-          emit (Cil.LdcI4 sh.shapeTag) |> next (ldstr sh.shapeName)
-            |> next (match sh.shapeFieldNames [
-              Nothing -> emit Cil.ldnull;
-              Just ns -> newArray (List.length ns) "String" |> next (storeEach ldstr ns)
-            ])
-            |> next (emitAll [newobj "Shape.new" (-2), Cil.stsfld (fieldToken sh.shapeField)]))
-        (List.map (e::Map.Entry<String, ShapeInfo> -> e.value) (Map.toList s.shapeFields)) in
-      let nullaries = List.map (nl::Nullary -> emitAll [Cil.ldsfld (fieldToken nl.nullaryShape), newobj "Data0.new" 0, Cil.stsfld (fieldToken nl.nullaryField)])
-        (List.map (e::Map.Entry<String, Nullary> -> e.value) (Map.toList s.nullaryFields)) in
-      let inits = List.map (g::GlobalInit ->
-          match g [
-            ThunkInit n row -> delegate row "Func2.new" |> next (emitAll [newobj "Thunk.new" 0, Cil.stsfld (globalField s n)]);
-            ClosureInit n row -> emit Cil.ldnull |> next (delegate row "Func3.new") |> next (emitAll [newobj "Closure.new" (-1), Cil.stsfld (globalField s n)])
-          ]) globals in
-      initMethods (chunksOf 64 (ints ++ builtins ++ shapes ++ nullaries ++ inits)) [] |> andThen (rows ->
-        startMethod Map.empty
-          |> next (each (row -> emit (Cil.call (methodToken row) 0)) rows)
-          |> next (emit Cil.Ret)
-          |> next (endMethod cctorRow ".cctor" 6289 (staticSig [1] []))));
+    get
+      |> andThen (s::Cg ->
+        let ints =
+          List.map
+            (i ->
+              (if i >= minI64 && i <= maxI64 then emitAll [Cil.LdcI8 i, call "IntOf" 0]
+              else ldstr (String.fromInt i) |> next (emit (call "ParseInt" 0)))
+                |> next (emit (Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get i s.intFields))))))
+            (List.reverse s.intOrder) in
+        let builtins =
+          List.map
+            (n ->
+              ldstr n
+                |> next
+                  (emitAll [call "Get" 0, Cil.stsfld (fieldToken (Util.withDefault 0 (Map.get n s.builtinFields)))]))
+            (List.reverse s.builtinOrder) in
+        let shapes =
+          List.map
+            (sh::ShapeInfo ->
+              emit (Cil.LdcI4 sh.shapeTag)
+                |> next (ldstr sh.shapeName)
+                |> next
+                  (match sh.shapeFieldNames [
+                    Nothing -> emit Cil.ldnull;
+                    Just ns -> newArray (List.length ns) "String" |> next (storeEach ldstr ns)
+                  ])
+                |> next (emitAll [newobj "Shape.new" (-2), Cil.stsfld (fieldToken sh.shapeField)]))
+            (List.map (e::Map.Entry<String, ShapeInfo> -> e.value) (Map.toList s.shapeFields)) in
+        let nullaries =
+          List.map
+            (nl::Nullary ->
+              emitAll [
+                Cil.ldsfld (fieldToken nl.nullaryShape),
+                newobj "Data0.new" 0,
+                Cil.stsfld (fieldToken nl.nullaryField)
+              ])
+            (List.map (e::Map.Entry<String, Nullary> -> e.value) (Map.toList s.nullaryFields)) in
+        let inits =
+          List.map (g::GlobalInit ->
+            match g [
+              ThunkInit n row ->
+                delegate row "Func2.new" |> next (emitAll [newobj "Thunk.new" 0, Cil.stsfld (globalField s n)]);
+              ClosureInit n row ->
+                emit Cil.ldnull
+                  |> next (delegate row "Func3.new")
+                  |> next (emitAll [newobj "Closure.new" (-1), Cil.stsfld (globalField s n)])
+            ]) globals in
+        initMethods (chunksOf 64 (ints ++ builtins ++ shapes ++ nullaries ++ inits)) []
+          |> andThen (rows ->
+            startMethod Map.empty
+              |> next (each (row -> emit (Cil.call (methodToken row) 0)) rows)
+              |> next (emit Cil.Ret)
+              |> next (endMethod cctorRow ".cctor" 6289 (staticSig [1] []))));
 
   private initMethods chunks acc =
     match chunks [
       [] -> ret (List.reverse acc);
-      [chunk, ...rest] -> newMethod |> andThen (row ->
-        startMethod Map.empty
-          |> next (each (init -> init) chunk)
-          |> next (emit Cil.Ret)
-          |> next (endMethod row "init{row}" 147 (staticSig [1] []))
-          |> next (initMethods rest (List.cons row acc)))
+      [chunk, ...rest] ->
+        newMethod
+          |> andThen (row ->
+            startMethod Map.empty
+              |> next (each (init -> init) chunk)
+              |> next (emit Cil.Ret)
+              |> next (endMethod row "init{row}" 147 (staticSig [1] []))
+              |> next (initMethods rest (List.cons row acc)))
     ];
 
   private chunksOf n::Int xs =
@@ -925,13 +1272,24 @@ CilCodegen = module where [
   private globalField s::Cg n::String = fieldToken (Util.withDefault 0 (Map.get n s.globalFields));
 
   private mainMethod =
-    get |> andThen (s::Cg ->
-      startMethod Map.empty
-        |> next (emitAll [Cil.ldsfld (fieldToken (Util.withDefault 0 (Map.get "main" s.globalFields))), Cil.ldarg0, call "RunMain" (-1), Cil.Ret])
-        |> next (endMethod mainRow "Main" 150 (staticSig [int32] [strings])));
+    get
+      |> andThen (s::Cg ->
+        startMethod Map.empty
+          |> next
+            (emitAll [
+              Cil.ldsfld (fieldToken (Util.withDefault 0 (Map.get "main" s.globalFields))),
+              Cil.ldarg0,
+              call "RunMain" (-1),
+              Cil.Ret
+            ])
+          |> next (endMethod mainRow "Main" 150 (staticSig [int32] [strings])));
 
   private program p::Core.Program =
-    each (g::Core.Global -> addField ("G_" ++ g.globalName) |> andThen (row -> modify (s::Cg -> { s | globalFields = Map.insert g.globalName row s.globalFields }))) p.globals
+    each
+      (g::Core.Global ->
+        addField ("G_" ++ g.globalName)
+          |> andThen (row -> modify (s::Cg -> { s | globalFields = Map.insert g.globalName row s.globalFields })))
+      p.globals
       |> next (each registerDirect p.globals)
       |> next (mapGlobals p.globals [])
       |> andThen (globals -> drain |> next (typeInitializer globals) |> next mainMethod);
@@ -939,8 +1297,16 @@ CilCodegen = module where [
   private registerDirect g::Core.Global =
     match (lambdas g.globalExpr).first [
       [] -> ret True;
-      ps -> newMethod |> andThen (row ->
-        modify (s::Cg -> { s | directs = Map.insert g.globalName ({ directRow = row, directArity = List.length ps } :: Direct) s.directs }))
+      ps ->
+        newMethod
+          |> andThen (row ->
+            modify (s::Cg ->
+              {
+                s | directs = Map.insert
+                  g.globalName
+                  ({ directRow = row, directArity = List.length ps } :: Direct)
+                  s.directs
+              }))
     ];
 
   private mapGlobals gs::List<Core.Global> acc::List<GlobalInit> =
@@ -950,29 +1316,53 @@ CilCodegen = module where [
     ];
 
   private globalInit g::Core.Global =
-    get |> andThen (s::Cg ->
-      match Map.get g.globalName s.directs [
-        Just d ->
-          let lam = lambdas g.globalExpr in
-          enqueue (DirectJob g.globalName d.directRow lam.first lam.second) |> next (curried g.globalName d);
-        Nothing -> thunkMethod [] g.globalExpr |> andThen (row -> ret (ThunkInit g.globalName row))
-      ]);
+    get
+      |> andThen (s::Cg ->
+        match Map.get g.globalName s.directs [
+          Just d ->
+            let lam = lambdas g.globalExpr in
+            enqueue (DirectJob g.globalName d.directRow lam.first lam.second) |> next (curried g.globalName d);
+          Nothing -> thunkMethod [] g.globalExpr |> andThen (row -> ret (ThunkInit g.globalName row))
+        ]);
 
   private curried owner::String d::Direct =
-    newMethods d.directArity |> andThen (first ->
-      each (i -> enqueue (CurriedJob owner first d.directRow d.directArity i)) (List.range 1 d.directArity)
-        |> next (ret (ClosureInit owner first)));
+    newMethods d.directArity
+      |> andThen (first ->
+        each (i -> enqueue (CurriedJob owner first d.directRow d.directArity i)) (List.range 1 d.directArity)
+          |> next (ret (ClosureInit owner first)));
 
   private newMethods k::Int = C (s::Cg -> match s.methodCount [ n -> Out (n + 1) { s | methodCount = n + k } ]);
 
-  private start0 = ({
-    vars = Map.empty, code = [], labelCount = 0, localCount = 0,
-    methods = Map.empty, methodCount = 2,
-    globalFields = Map.empty, builtinFields = Map.empty, builtinOrder = [], intFields = Map.empty, intOrder = [], directs = Map.empty, nullaryFields = Map.empty, shapeFields = Map.empty, delegateFields = Map.empty, fieldDefs = [], fieldCount = 0,
-    userStrings = Map.empty, usChunks = [[0]], usSize = 1,
-    localSigs = Map.empty, localSigOrder = [], matched = Map.empty,
-    front = [], back = [], owner = "", countsSteps = False
-  } :: Cg);
+  private start0 =
+    ({
+      vars = Map.empty,
+      code = [],
+      labelCount = 0,
+      localCount = 0,
+      methods = Map.empty,
+      methodCount = 2,
+      globalFields = Map.empty,
+      builtinFields = Map.empty,
+      builtinOrder = [],
+      intFields = Map.empty,
+      intOrder = [],
+      directs = Map.empty,
+      nullaryFields = Map.empty,
+      shapeFields = Map.empty,
+      delegateFields = Map.empty,
+      fieldDefs = [],
+      fieldCount = 0,
+      userStrings = Map.empty,
+      usChunks = [[0]],
+      usSize = 1,
+      localSigs = Map.empty,
+      localSigOrder = [],
+      matched = Map.empty,
+      front = [],
+      back = [],
+      owner = "",
+      countsSteps = False
+    } :: Cg);
 
   compile p::Core.Program = compileFrom start0 p;
 
@@ -985,7 +1375,8 @@ CilCodegen = module where [
 
   private nums xs::List<Int> = List.map Pe.Num xs;
 
-  private table id::Int columns::List<Column> rows::List<List<Cell>> = ({ tableId = id, columns = columns, rows = rows } :: Pe.Table);
+  private table id::Int columns::List<Column> rows::List<List<Cell>> =
+    ({ tableId = id, columns = columns, rows = rows } :: Pe.Table);
 
   private perType = 50000;
 
@@ -994,31 +1385,98 @@ CilCodegen = module where [
   private mvid name::String = List.take 16 (Binary.utf8 name ++ List.repeat 16 0);
 
   private image name::String s::Cg =
-    let methods = List.map (row -> Util.withDefault ({ methodName = "", methodFlags = 0, methodSig = [], methodBody = [] } :: MethodDef) (Map.get row s.methods)) (List.range 1 s.methodCount) in
+    let methods =
+      List.map
+        (row ->
+          Util.withDefault
+            ({ methodName = "", methodFlags = 0, methodSig = [], methodBody = [] } :: MethodDef)
+            (Map.get row s.methods))
+        (List.range 1 s.methodCount) in
     let userStrings = Binary.toList (Binary.all (List.map Binary.raw (List.reverse s.usChunks))) in
     ({
       tables = [
-        table Pe.module_ [Pe.U16, Pe.StrIdx, Pe.GuidIdx, Pe.GuidIdx, Pe.GuidIdx] [[Pe.Num 0, Pe.Text (name ++ ".dll"), Pe.Guid (mvid name), Pe.Num 0, Pe.Num 0]],
-        table Pe.typeRef [Pe.CodedIdx Pe.resolutionScope, Pe.StrIdx, Pe.StrIdx]
-          (List.map (r -> match r [ TypeRefRow _ scope ns n -> [Pe.Num (Pe.coded Pe.resolutionScope Pe.assemblyRef scope), Pe.Text n, Pe.Text ns] ]) typeRefs),
-        table Pe.typeDef [Pe.U32, Pe.StrIdx, Pe.StrIdx, Pe.CodedIdx Pe.typeDefOrRef, Pe.TableIdx Pe.field, Pe.TableIdx Pe.methodDef] ([
-          [Pe.Num 0, Pe.Text "<Module>", Pe.Text "", Pe.Num 0, Pe.Num 1, Pe.Num 1],
-          [Pe.Num 385, Pe.Text "ForgProgram", Pe.Text "", Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")), Pe.Num 1, Pe.Num 1]
-        ] ++ List.map (i -> [Pe.Num 385, Pe.Text "ForgProgram{i}", Pe.Text "", Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")),
-            Pe.Num (Util.min (1 + perType * i) (s.fieldCount + 1)), Pe.Num (Util.min (1 + perType * i) (s.methodCount + 1))])
-          (List.range 1 (extraTypes s))),
-        table Pe.field [Pe.U16, Pe.StrIdx, Pe.BlobIdx] (List.map (d::FieldDef -> [Pe.Num 22, Pe.Text d.fieldName, Pe.Blob (fieldSig d.fieldType)]) (List.reverse s.fieldDefs)),
-        table Pe.methodDef [Pe.U32, Pe.U16, Pe.U16, Pe.StrIdx, Pe.BlobIdx, Pe.TableIdx Pe.param]
-          (List.map (ip::Util.Pair<Int, MethodDef> -> [Pe.BodyRva ip.first, Pe.Num 0, Pe.Num ip.second.methodFlags, Pe.Text ip.second.methodName, Pe.Blob ip.second.methodSig, Pe.Num 1]) (Util.indexed methods)),
+        table Pe.module_ [Pe.U16, Pe.StrIdx, Pe.GuidIdx, Pe.GuidIdx, Pe.GuidIdx] [
+          [Pe.Num 0, Pe.Text (name ++ ".dll"), Pe.Guid (mvid name), Pe.Num 0, Pe.Num 0]
+        ],
+        table
+          Pe.typeRef
+          [Pe.CodedIdx Pe.resolutionScope, Pe.StrIdx, Pe.StrIdx]
+          (List.map (r ->
+            match r [
+              TypeRefRow _ scope ns n ->
+                [Pe.Num (Pe.coded Pe.resolutionScope Pe.assemblyRef scope), Pe.Text n, Pe.Text ns]
+            ]) typeRefs),
+        table
+          Pe.typeDef
+          [Pe.U32, Pe.StrIdx, Pe.StrIdx, Pe.CodedIdx Pe.typeDefOrRef, Pe.TableIdx Pe.field, Pe.TableIdx Pe.methodDef]
+          ([
+            [Pe.Num 0, Pe.Text "<Module>", Pe.Text "", Pe.Num 0, Pe.Num 1, Pe.Num 1],
+            [
+              Pe.Num 385,
+              Pe.Text "ForgProgram",
+              Pe.Text "",
+              Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")),
+              Pe.Num 1,
+              Pe.Num 1
+            ]
+          ]
+            ++ List.map
+              (i ->
+                [
+                  Pe.Num 385,
+                  Pe.Text "ForgProgram{i}",
+                  Pe.Text "",
+                  Pe.Num (Pe.coded Pe.typeDefOrRef Pe.typeRef (typeRefRow "Object")),
+                  Pe.Num (Util.min (1 + perType * i) (s.fieldCount + 1)),
+                  Pe.Num (Util.min (1 + perType * i) (s.methodCount + 1))
+                ])
+              (List.range 1 (extraTypes s))),
+        table
+          Pe.field
+          [Pe.U16, Pe.StrIdx, Pe.BlobIdx]
+          (List.map
+            (d::FieldDef -> [Pe.Num 22, Pe.Text d.fieldName, Pe.Blob (fieldSig d.fieldType)])
+            (List.reverse s.fieldDefs)),
+        table
+          Pe.methodDef
+          [Pe.U32, Pe.U16, Pe.U16, Pe.StrIdx, Pe.BlobIdx, Pe.TableIdx Pe.param]
+          (List.map
+            (ip::Util.Pair<Int, MethodDef> ->
+              [
+                Pe.BodyRva ip.first,
+                Pe.Num 0,
+                Pe.Num ip.second.methodFlags,
+                Pe.Text ip.second.methodName,
+                Pe.Blob ip.second.methodSig,
+                Pe.Num 1
+              ])
+            (Util.indexed methods)),
         table Pe.param [] [],
-        table Pe.memberRef [Pe.CodedIdx Pe.memberRefParent, Pe.StrIdx, Pe.BlobIdx]
-          (List.map (r -> match r [ MemberRow _ parent n signature -> [Pe.Num (parentCode parent), Pe.Text n, Pe.Blob signature] ]) memberRefs),
-        table Pe.standAloneSig [Pe.BlobIdx] (List.map (n -> [Pe.Blob (List.cons 7 (Pe.compressed n ++ List.repeat n object))]) (List.reverse s.localSigOrder)),
+        table
+          Pe.memberRef
+          [Pe.CodedIdx Pe.memberRefParent, Pe.StrIdx, Pe.BlobIdx]
+          (List.map (r ->
+            match r [
+              MemberRow _ parent n signature -> [Pe.Num (parentCode parent), Pe.Text n, Pe.Blob signature]
+            ]) memberRefs),
+        table
+          Pe.standAloneSig
+          [Pe.BlobIdx]
+          (List.map
+            (n -> [Pe.Blob (List.cons 7 (Pe.compressed n ++ List.repeat n object))])
+            (List.reverse s.localSigOrder)),
         table Pe.typeSpec [Pe.BlobIdx] (List.map (t -> [Pe.Blob t]) typeSpecs),
-        table Pe.assembly [Pe.U32, Pe.U16, Pe.U16, Pe.U16, Pe.U16, Pe.U32, Pe.BlobIdx, Pe.StrIdx, Pe.StrIdx]
-          [nums [32772, 0, 0, 0, 0, 0] ++ [Pe.Blob [], Pe.Text name, Pe.Text ""]],
-        table Pe.assemblyRef [Pe.U16, Pe.U16, Pe.U16, Pe.U16, Pe.U32, Pe.BlobIdx, Pe.StrIdx, Pe.StrIdx, Pe.BlobIdx]
-          (List.map (r -> match r [ AssemblyRefRow n major token -> nums [major, 0, 0, 0, 0] ++ [Pe.Blob token, Pe.Text n, Pe.Text "", Pe.Blob []] ]) assemblyRefs)
+        table Pe.assembly [Pe.U32, Pe.U16, Pe.U16, Pe.U16, Pe.U16, Pe.U32, Pe.BlobIdx, Pe.StrIdx, Pe.StrIdx] [
+          nums [32772, 0, 0, 0, 0, 0] ++ [Pe.Blob [], Pe.Text name, Pe.Text ""]
+        ],
+        table
+          Pe.assemblyRef
+          [Pe.U16, Pe.U16, Pe.U16, Pe.U16, Pe.U32, Pe.BlobIdx, Pe.StrIdx, Pe.StrIdx, Pe.BlobIdx]
+          (List.map (r ->
+            match r [
+              AssemblyRefRow n major token ->
+                nums [major, 0, 0, 0, 0] ++ [Pe.Blob token, Pe.Text n, Pe.Text "", Pe.Blob []]
+            ]) assemblyRefs)
       ],
       userStrings = userStrings ++ List.repeat (Binary.padding (List.length userStrings) 4) 0,
       bodies = List.map (m::MethodDef -> m.methodBody) methods,
@@ -1032,6 +1490,7 @@ CilCodegen = module where [
     ];
 
   runtimeConfig frameworks::List<String> =
-    let entries = String.join ",\n" (List.map (f -> "      \{ \"name\": \"{f}\", \"version\": \"10.0.0\" }") frameworks) in
+    let entries =
+      String.join ",\n" (List.map (f -> "      \{ \"name\": \"{f}\", \"version\": \"10.0.0\" }") frameworks) in
     "\{\n  \"runtimeOptions\": \{\n    \"tfm\": \"net10.0\",\n    \"frameworks\": [\n{entries}\n    ],\n    \"configProperties\": \{ \"System.GC.Server\": true }\n  }\n}"
 ]

@@ -11,8 +11,7 @@ Source = module where [
 
   moduleText m::Ast.Module =
     let marked = { m | decls = Modules.markGlobalIn (hidden (Layout.names (moduleDoc m))) m.decls } in
-    let doc = moduleDoc marked in
-    Layout.render lineWidth (readable m.moduleName.text [] (Layout.names doc)) doc;
+    let doc = moduleDoc marked in Layout.render lineWidth (readable m.moduleName.text [] (Layout.names doc)) doc;
 
   exprText home::String own::List<String> e::Ast.Expr =
     shortText home own (expr (Modules.markGlobal (hidden (Layout.names (expr e))) e));
@@ -23,7 +22,9 @@ Source = module where [
 
   private hidden names::List<String> =
     let all = Set.fromList names in
-    List.filter (n -> Parse.isName n && Set.member n all) (List.map Template.withoutDot (List.filter Template.isBuiltin (Util.distinct names)));
+    List.filter
+      (n -> Parse.isName n && Set.member n all)
+      (List.map Template.withoutDot (List.filter Template.isBuiltin (Util.distinct names)));
 
   private shortText home::String own::List<String> doc::Doc = Layout.oneLine (readable home own (Layout.names doc)) doc;
 
@@ -31,10 +32,11 @@ Source = module where [
     let taken = Set.fromList names in
     let made = List.filter isMade (Util.distinct names) ++ hidden names in
     let chosen = (List.foldl choose (Util.pair Map.empty taken) made).first in
-    name -> match Map.get name chosen [
-      Just readableName -> readableName;
-      Nothing -> if Template.isGlobal name then globalName home own (Template.withoutDot name) else name
-    ];
+    name ->
+      match Map.get name chosen [
+        Just readableName -> readableName;
+        Nothing -> if Template.isGlobal name then globalName home own (Template.withoutDot name) else name
+      ];
 
   private globalName home::String own::List<String> name::String =
     if Util.contains name own then home ++ "." ++ name else name;
@@ -46,7 +48,8 @@ Source = module where [
     let free = if written == "_" then written else firstFree acc.second (written ++ "'") in
     Util.pair (Map.insert name free acc.first) (Set.insert free acc.second);
 
-  private firstFree taken::Set<String> name::String = if Set.member name taken then firstFree taken (name ++ "'") else name;
+  private firstFree taken::Set<String> name::String =
+    if Set.member name taken then firstFree taken (name ++ "'") else name;
 
   private text t::String = Layout.Text t;
 
@@ -65,7 +68,17 @@ Source = module where [
   private blockUntil broken::Bool lines::Util.Pair<Int, Int> items::List<Doc> =
     match items [
       [] -> text "[ ]";
-      _ -> keptBroken broken (join [text "[", Layout.Head lines.first, Layout.Nest (join [Layout.Line, Layout.separated (join [text ";", Layout.Line]) items, Layout.Tail lines.second]), Layout.Line, text "]"])
+      _ ->
+        keptBroken
+          broken
+          (join [
+            text "[",
+            Layout.Head lines.first,
+            Layout.Nest
+              (join [Layout.Line, Layout.separated (join [text ";", Layout.Line]) items, Layout.Tail lines.second]),
+            Layout.Line,
+            text "]"
+          ])
     ];
 
   private keptBroken broken::Bool doc::Doc = if broken then Layout.Broken doc else doc;
@@ -75,13 +88,35 @@ Source = module where [
   private enclosed open::String close::String broken::Bool s::Span items::List<Doc> =
     match items [
       [] -> text (open ++ close);
-      _ -> grouped broken (join [text open, Layout.Head s.start.line, Layout.Nest (join [Layout.Edge, Layout.commas items, Layout.Tail s.end.line]), Layout.Edge, text close])
+      _ ->
+        grouped
+          broken
+          (join [
+            text open,
+            Layout.Head s.start.line,
+            Layout.Nest (join [Layout.Edge, Layout.commas items, Layout.Tail s.end.line]),
+            Layout.Edge,
+            text close
+          ])
     ];
 
   private filled open::String separator::String close::String s::Span items::List<Doc> =
     match items [
       [] -> text (open ++ close);
-      _ -> Layout.Group (join [text open, Layout.Head s.start.line, Layout.Nest (join [Layout.Edge, Layout.separated (join [text separator, Layout.Group Layout.Line]) items, Layout.Tail s.end.line]), Layout.Edge, text close])
+      _ ->
+        Layout.Group
+          (join [
+            text open,
+            Layout.Head s.start.line,
+            Layout.Nest
+              (join [
+                Layout.Edge,
+                Layout.separated (join [text separator, Layout.Group Layout.Line]) items,
+                Layout.Tail s.end.line
+              ]),
+            Layout.Edge,
+            text close
+          ])
     ];
 
   private startsLater container::Span first::Span = first.start.line > container.start.line;
@@ -123,8 +158,13 @@ Source = module where [
   private hanging head::Doc body::Doc = Layout.Group (join [head, Layout.Nest (join [Layout.Line, body])]);
 
   private escaped t::String =
-    t |> String.replace "\\" "\\\\" |> String.replace "\"" "\\\"" |> String.replace "\n" "\\n" |> String.replace "\r" "\\r"
-      |> String.replace "\t" "\\t" |> String.replace "\{" "\\\{";
+    t
+      |> String.replace "\\" "\\\\"
+      |> String.replace "\"" "\\\""
+      |> String.replace "\n" "\\n"
+      |> String.replace "\r" "\\r"
+      |> String.replace "\t" "\\t"
+      |> String.replace "\{" "\\\{";
 
   private quoted t::String = text ("\"" ++ escaped t ++ "\"");
 
@@ -199,7 +239,9 @@ Source = module where [
       Ast.EApp _ _ _ -> only applicationStrength place (application place e []);
       Ast.ENeg x _ -> only operandStrength place (join [text "-", exprAt (at applicationStrength place) x]);
       Ast.EBinOp op a b _ -> operation place op a b;
-      Ast.EBarrier x _ -> let strength = Parse.precedence "wait" in only strength place (join [exprAt (at (strength + 1) place) x, text " wait"]);
+      Ast.EBarrier x _ ->
+        let strength = Parse.precedence "wait" in
+        only strength place (join [exprAt (at (strength + 1) place) x, text " wait"]);
       Ast.EForce x _ -> join [suffixed place x, text "!"];
       Ast.EQuestion x _ -> join [suffixed place x, text "?"];
       Ast.EField x f _ -> join [fieldOwner place x, text ".", label f];
@@ -211,17 +253,45 @@ Source = module where [
       Ast.EQuote x _ -> Layout.Group (join [text "quote ", block [expr x]]);
       Ast.ESplice x _ -> spliced x;
       Ast.ELam ps body _ -> openEnded place (hanging (join [params ps, text "->"]) (expr body));
-      Ast.EIf c t f _ -> openEnded place (Layout.Group (join (List.cons (hanging (join [text "if ", expr c, text " then"]) (expr t)) (elses f))));
-      Ast.EMatch x arms s -> openEnded place (Layout.Group (join [text "match ", exprAt subject x, text " ", blockUntil (brokenAt s (List.map (a::Ast.Arm -> Ast.patternSpan a.armPattern) arms)) (spanning (Ast.exprSpan x).end.line s.end.line) (List.map arm arms)]));
-      Ast.ELet v body _ -> openEnded place (Layout.Group (join [text "let ", value v, text " in", Layout.Line, expr body]));
-      Ast.ETry x handler _ -> openEnded place (Layout.Group (join [text "try ", expr x, Layout.Line, text "catch ", expr handler]));
-      Ast.EModule ds s -> openEnded place (Layout.Group (join [text "module where ", blockUntil (brokenAt s (List.map Ast.declSpan ds)) (spanning s.start.line s.end.line) (List.map markedDecl ds)]));
+      Ast.EIf c t f _ ->
+        openEnded
+          place
+          (Layout.Group (join (List.cons (hanging (join [text "if ", expr c, text " then"]) (expr t)) (elses f))));
+      Ast.EMatch x arms s ->
+        openEnded
+          place
+          (Layout.Group
+            (join [
+              text "match ",
+              exprAt subject x,
+              text " ",
+              blockUntil
+                (brokenAt s (List.map (a::Ast.Arm -> Ast.patternSpan a.armPattern) arms))
+                (spanning (Ast.exprSpan x).end.line s.end.line)
+                (List.map arm arms)
+            ]));
+      Ast.ELet v body _ ->
+        openEnded place (Layout.Group (join [text "let ", value v, text " in", Layout.Line, expr body]));
+      Ast.ETry x handler _ ->
+        openEnded place (Layout.Group (join [text "try ", expr x, Layout.Line, text "catch ", expr handler]));
+      Ast.EModule ds s ->
+        openEnded
+          place
+          (Layout.Group
+            (join [
+              text "module where ",
+              blockUntil
+                (brokenAt s (List.map Ast.declSpan ds))
+                (spanning s.start.line s.end.line)
+                (List.map markedDecl ds)
+            ]));
       Ast.EForm word parts _ -> openEnded place (form word parts)
     ];
 
   private elses f::Ast.Expr =
     match f [
-      Ast.EIf c t rest _ -> [Layout.Line, hanging (join [text "else if ", expr c, text " then"]) (expr t)] ++ elses rest;
+      Ast.EIf c t rest _ ->
+        [Layout.Line, hanging (join [text "else if ", expr c, text " then"]) (expr t)] ++ elses rest;
       _ -> [Layout.Line, text "else ", expr f]
     ];
 
@@ -232,9 +302,20 @@ Source = module where [
   private fieldsBroken s::Span fs::List<Ast.Field> = brokenAt s (List.map (f::Ast.Field -> f.fieldName.span) fs);
 
   private braces s::Span broken::Bool inside::Doc =
-    grouped broken (join [text "\{", Layout.Head s.start.line, Layout.Nest (join [Layout.Line, inside, Layout.Tail s.end.line]), Layout.Line, text "}"]);
+    grouped
+      broken
+      (join [
+        text "\{",
+        Layout.Head s.start.line,
+        Layout.Nest (join [Layout.Line, inside, Layout.Tail s.end.line]),
+        Layout.Line,
+        text "}"
+      ]);
 
-  private field f::Ast.Field = marked (reaching f.fieldName.span (Ast.exprSpan f.fieldValue)) (join [label f.fieldName, text " = ", expr f.fieldValue]);
+  private field f::Ast.Field =
+    marked
+      (reaching f.fieldName.span (Ast.exprSpan f.fieldValue))
+      (join [label f.fieldName, text " = ", expr f.fieldValue]);
 
   private stringPart p::Ast.Part =
     match p [
@@ -249,7 +330,11 @@ Source = module where [
         let docs = arguments place e args in
         let hugged = huggedIndex (List.reverse args) (List.length args - 1) in
         let placed = List.map (p::Util.Pair<Int, Doc> -> argument (p.first == hugged) p.second) (Util.indexed docs) in
-        Layout.Group (join [exprAt (at argumentStrength place) e, Layout.Nest (join (Util.concatMap (d -> [Layout.Line, d]) placed))])
+        Layout.Group
+          (join [
+            exprAt (at argumentStrength place) e,
+            Layout.Nest (join (Util.concatMap (d -> [Layout.Line, d]) placed))
+          ])
     ];
 
   private huggedIndex fromLast::List<Ast.Expr> index::Int =
@@ -279,7 +364,10 @@ Source = module where [
   private arguments place::Place f::Ast.Expr args::List<Ast.Expr> =
     let docs = List.map (exprAt (at argumentStrength place)) args in
     match args [
-      [Ast.EList _ _, ..._] -> if isQuoteWord f && place.lists then List.cons (parens (Util.withDefault Layout.empty (List.head docs))) (Util.drop 1 docs) else docs;
+      [Ast.EList _ _, ..._] ->
+        if isQuoteWord f && place.lists then
+          List.cons (parens (Util.withDefault Layout.empty (List.head docs))) (Util.drop 1 docs)
+        else docs;
       _ -> docs
     ];
 
@@ -304,25 +392,29 @@ Source = module where [
     if Parse.rightAssoc op.text then
       let more = chainFrom place strength b in
       Util.pair (exprAt (at (strength + 1) place) a) (List.cons (step more.first) more.second)
-    else
-      let earlier = chainFrom place strength a in
-      Util.pair earlier.first (earlier.second ++ [step (exprAt (at (strength + 1) place) b)]);
+    else let earlier = chainFrom place strength a in
+    Util.pair earlier.first (earlier.second ++ [step (exprAt (at (strength + 1) place) b)]);
 
   private chainFrom place::Place strength::Int e::Ast.Expr =
     match e [
       Ast.EBinOp op a b _ ->
-        if Parse.precedence op.text == strength then chain place strength op a b else Util.pair (exprAt (at strength place) e) [];
+        if Parse.precedence op.text == strength then chain place strength op a b
+        else Util.pair (exprAt (at strength place) e) [];
       _ -> Util.pair (exprAt (at strength place) e) []
     ];
 
-  private arm a::Ast.Arm = marked (reaching (Ast.patternSpan a.armPattern) (Ast.exprSpan a.armBody)) (hanging (join [pattern a.armPattern, text " ->"]) (expr a.armBody));
+  private arm a::Ast.Arm =
+    marked
+      (reaching (Ast.patternSpan a.armPattern) (Ast.exprSpan a.armBody))
+      (hanging (join [pattern a.armPattern, text " ->"]) (expr a.armBody));
 
   private params ps::List<Ast.Param> = join (Util.concatMap (p -> [param p, text " "]) ps);
 
   private param p::Ast.Param =
     match p.paramType [
       Nothing -> name p.paramName;
-      Just t -> if p.isImplicit then join [text "\{", name p.paramName, text " :: ", typeExpr t, text "}"]
+      Just t ->
+        if p.isImplicit then join [text "\{", name p.paramName, text " :: ", typeExpr t, text "}"]
         else join [name p.paramName, text "::", typeAtom t]
     ];
 
@@ -361,14 +453,34 @@ Source = module where [
     let defined = if opensOnHead v.body then join [head, text " ", expr v.body] else hanging head (expr v.body) in
     match v.locals [
       [] -> defined;
-      ds -> join [defined, text " where ", Layout.Group (blockUntil (brokenAt (Ast.exprSpan v.body) (List.map Ast.declSpan ds)) (spanning (Ast.exprSpan v.body).end.line v.valueSpan.end.line) (List.map markedDecl ds))]
+      ds ->
+        join [
+          defined,
+          text " where ",
+          Layout.Group
+            (blockUntil
+              (brokenAt (Ast.exprSpan v.body) (List.map Ast.declSpan ds))
+              (spanning (Ast.exprSpan v.body).end.line v.valueSpan.end.line)
+              (List.map markedDecl ds))
+        ]
     ];
 
   private exposedNames ns::List<Ast.Name> =
-    Layout.Group (join [text "[", Layout.Nest (join [Layout.Line, Layout.separated (join [text ";", Layout.Group Layout.Line]) (List.map name ns)]), Layout.Line, text "]"]);
+    Layout.Group
+      (join [
+        text "[",
+        Layout.Nest
+          (join [Layout.Line, Layout.separated (join [text ";", Layout.Group Layout.Line]) (List.map name ns)]),
+        Layout.Line,
+        text "]"
+      ]);
 
   private headed n::Ast.Name ps::List<Ast.Name> kind::String =
-    join [name n, match ps [ [] -> Layout.empty; _ -> join [text "<", Layout.separated (text ", ") (List.map name ps), text ">"] ], text (" = " ++ kind)];
+    join [
+      name n,
+      match ps [ [] -> Layout.empty; _ -> join [text "<", Layout.separated (text ", ") (List.map name ps), text ">"] ],
+      text (" = " ++ kind)
+    ];
 
   private typeBody b::Ast.TypeBody =
     match b [
@@ -385,11 +497,23 @@ Source = module where [
     ];
 
   private recordField f::Ast.RecordField =
-    marked (reaching f.recordFieldName.span (Ast.typeSpan f.recordFieldType)) (join [label f.recordFieldName, text "::", typeExpr f.recordFieldType]);
+    marked
+      (reaching f.recordFieldName.span (Ast.typeSpan f.recordFieldType))
+      (join [label f.recordFieldName, text "::", typeExpr f.recordFieldType]);
 
   private ctor c::Ast.Ctor =
-    let ending = Util.withDefault c.ctorName.span (Util.last (List.map (f::Ast.CtorField -> Ast.typeSpan f.ctorFieldType) c.ctorFields)) in
-    marked (reaching c.ctorName.span ending) (Layout.separated (text " ") ([text "|"] ++ (if c.isPrivateCtor then [text "private"] else []) ++ [name c.ctorName] ++ List.map ctorField c.ctorFields));
+    let ending =
+      Util.withDefault
+        c.ctorName.span
+        (Util.last (List.map (f::Ast.CtorField -> Ast.typeSpan f.ctorFieldType) c.ctorFields)) in
+    marked
+      (reaching c.ctorName.span ending)
+      (Layout.separated
+        (text " ")
+        ([text "|"]
+          ++ (if c.isPrivateCtor then [text "private"] else [])
+          ++ [name c.ctorName]
+          ++ List.map ctorField c.ctorFields));
 
   private ctorField f::Ast.CtorField =
     match f.label [
@@ -398,8 +522,11 @@ Source = module where [
     ];
 
   private entry e::Ast.Entry =
-    join [text (if e.isPure then "pure " else ""), name e.entryName,
-      match e.entryType [ Just t -> join [text " :: ", typeExpr t]; Nothing -> Layout.empty ]];
+    join [
+      text (if e.isPure then "pure " else ""),
+      name e.entryName,
+      match e.entryType [ Just t -> join [text " :: ", typeExpr t]; Nothing -> Layout.empty ]
+    ];
 
   private decl d::Ast.Decl =
     match d [
@@ -408,17 +535,31 @@ Source = module where [
       Ast.DType t ->
         let doc = join [headed t.typeName t.typeParams "type", Layout.Nest (join [Layout.Line, typeBody t.typeBody])] in
         grouped (brokenAt t.typeName.span (typeBodySpans t.typeBody)) doc;
-      Ast.DSigDecl s -> Layout.Group (join [headed s.sigName s.sigParams "sig where ", block (
-        List.map (n -> join [name n, text " :: type"]) s.abstractTypes
-          ++ List.map (m::Ast.Member -> join [name m.memberName, text " :: ", typeExpr m.memberType]) s.members)]);
-      Ast.DImport i -> Layout.Group (join [
-        text ("import " ++ i.kind ++ " "), quoted i.namespace,
-        match i.alias [ Just n -> join [text " as ", name n]; Nothing -> Layout.empty ],
-        match i.from [ Just f -> join [text " from ", quoted f]; Nothing -> Layout.empty ],
-        text " where ", block (List.map entry i.entries)]);
-      Ast.DModuleImport i -> Layout.Group (join [
-        text "import ", Layout.separated (text ".") (List.map name i.path),
-        match i.exposed [ [] -> Layout.empty; ns -> join [text " exposing ", exposedNames ns] ]]);
+      Ast.DSigDecl s ->
+        Layout.Group
+          (join [
+            headed s.sigName s.sigParams "sig where ",
+            block
+              (List.map (n -> join [name n, text " :: type"]) s.abstractTypes
+                ++ List.map (m::Ast.Member -> join [name m.memberName, text " :: ", typeExpr m.memberType]) s.members)
+          ]);
+      Ast.DImport i ->
+        Layout.Group
+          (join [
+            text ("import " ++ i.kind ++ " "),
+            quoted i.namespace,
+            match i.alias [ Just n -> join [text " as ", name n]; Nothing -> Layout.empty ],
+            match i.from [ Just f -> join [text " from ", quoted f]; Nothing -> Layout.empty ],
+            text " where ",
+            block (List.map entry i.entries)
+          ]);
+      Ast.DModuleImport i ->
+        Layout.Group
+          (join [
+            text "import ",
+            Layout.separated (text ".") (List.map name i.path),
+            match i.exposed [ [] -> Layout.empty; ns -> join [text " exposing ", exposedNames ns] ]
+          ]);
       Ast.DForm word parts _ -> form word parts;
       Ast.DTest title _ body _ -> hanging (join [text "test ", quoted title, text " ="]) (expr body);
       Ast.DExport _ _ -> Layout.empty
@@ -427,9 +568,15 @@ Source = module where [
   moduleDoc m::Ast.Module =
     let exported = Util.concatMap (d -> match d [ Ast.DExport signature _ -> [signature]; _ -> [] ]) m.decls in
     let decls = List.filter (d -> match d [ Ast.DExport _ _ -> False; _ -> True ]) m.decls in
-    join [name m.moduleName, text (if exported == [] then " = module where [" else " = export module where ["), Layout.Head m.moduleName.span.start.line,
-      Layout.Nest (join (List.cons Layout.Line (declLines decls) ++ [Layout.Tail everything])), Layout.Line, text "]",
-      match exported [ [Just n, ..._] -> join [text " :: ", name n]; _ -> Layout.empty ]];
+    join [
+      name m.moduleName,
+      text (if exported == [] then " = module where [" else " = export module where ["),
+      Layout.Head m.moduleName.span.start.line,
+      Layout.Nest (join (List.cons Layout.Line (declLines decls) ++ [Layout.Tail everything])),
+      Layout.Line,
+      text "]",
+      match exported [ [Just n, ..._] -> join [text " :: ", name n]; _ -> Layout.empty ]
+    ];
 
   private everything = 1000000000;
 
@@ -438,7 +585,9 @@ Source = module where [
       [] -> [];
       [d] -> [markedDecl d];
       [d, next, ...rest] ->
-        List.cons (join [markedDecl d, text ";", if isImport d && isImport next then Layout.Line else Layout.Blank]) (declLines (List.cons next rest))
+        List.cons
+          (join [markedDecl d, text ";", if isImport d && isImport next then Layout.Line else Layout.Blank])
+          (declLines (List.cons next rest))
     ];
 
   private isImport d::Ast.Decl = match d [ Ast.DModuleImport _ -> True; _ -> False ]

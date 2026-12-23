@@ -18,33 +18,149 @@ Wasm = module where [
     | Str String
     | Name String
     | Names List<String>
-    | Unreachable | Nop
+    | Unreachable
+    | Nop
     | Block BlockType List<Instr>
     | Loop BlockType List<Instr>
     | If BlockType List<Instr> List<Instr>
-    | Br Int | BrIf Int | Return
-    | Throw Int | TryTable BlockType List<Catch> List<Instr>
-    | Call Int | CallRef Int | ReturnCall Int | ReturnCallRef Int
-    | Drop | Select
-    | LocalGet Int | LocalSet Int | LocalTee Int | GlobalGet Int | GlobalSet Int
-    | I32Load8U Int | I32Load8S Int | I32Load16U Int | I32Load16S Int | I32Load Int | I64Load Int | F32Load Int | F64Load Int
-    | I32Store8 Int | I32Store16 Int | I32Store Int | I64Store Int | F32Store Int | F64Store Int
-    | F32DemoteF64 | F64PromoteF32 | I32ReinterpretF32 | F32ReinterpretI32 | I32Extend8S | I32Extend16S
-    | MemorySize | MemoryGrow
-    | I32Const Int | I64Const Int | F64Const Float
-    | I32Eqz | I32Clz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS | I32GeU
-    | I64Eqz | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS | I64LeU | I64GeS | I64GeU
-    | F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge
-    | I32Add | I32Sub | I32Mul | I32DivU | I32RemU | I32And | I32Or | I32Xor | I32Shl | I32ShrU
-    | I64Add | I64Sub | I64Mul | I64DivS | I64RemS | I64DivU | I64RemU | I64And | I64Or | I64Xor | I64Shl | I64ShrS | I64ShrU
-    | F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt | F64Add | F64Sub | F64Mul | F64Div
-    | I32WrapI64 | I64ExtendI32S | I64ExtendI32U | I64TruncF64S | F64ConvertI64S | F64ConvertI64U | I64ReinterpretF64 | F64ReinterpretI64
-    | RefNull HeapType | RefIsNull | RefFunc Int | RefEq | RefAsNonNull
-    | StructNew Int | StructGet Int Int | StructSet Int Int
-    | ArrayNew Int | ArrayNewDefault Int | ArrayNewFixed Int Int | ArrayNewData Int Int
-    | ArrayGet Int | ArrayGetU Int | ArraySet Int | ArrayLen | ArrayCopy Int Int
-    | RefTest HeapType | RefTestNull HeapType | RefCast HeapType | RefCastNull HeapType
-    | RefI31 | I31GetS | I31GetU | AnyConvertExtern | ExternConvertAny;
+    | Br Int
+    | BrIf Int
+    | Return
+    | Throw Int
+    | TryTable BlockType List<Catch> List<Instr>
+    | Call Int
+    | CallRef Int
+    | ReturnCall Int
+    | ReturnCallRef Int
+    | Drop
+    | Select
+    | LocalGet Int
+    | LocalSet Int
+    | LocalTee Int
+    | GlobalGet Int
+    | GlobalSet Int
+    | I32Load8U Int
+    | I32Load8S Int
+    | I32Load16U Int
+    | I32Load16S Int
+    | I32Load Int
+    | I64Load Int
+    | F32Load Int
+    | F64Load Int
+    | I32Store8 Int
+    | I32Store16 Int
+    | I32Store Int
+    | I64Store Int
+    | F32Store Int
+    | F64Store Int
+    | F32DemoteF64
+    | F64PromoteF32
+    | I32ReinterpretF32
+    | F32ReinterpretI32
+    | I32Extend8S
+    | I32Extend16S
+    | MemorySize
+    | MemoryGrow
+    | I32Const Int
+    | I64Const Int
+    | F64Const Float
+    | I32Eqz
+    | I32Clz
+    | I32Eq
+    | I32Ne
+    | I32LtS
+    | I32LtU
+    | I32GtS
+    | I32GtU
+    | I32LeS
+    | I32LeU
+    | I32GeS
+    | I32GeU
+    | I64Eqz
+    | I64Eq
+    | I64Ne
+    | I64LtS
+    | I64LtU
+    | I64GtS
+    | I64GtU
+    | I64LeS
+    | I64LeU
+    | I64GeS
+    | I64GeU
+    | F64Eq
+    | F64Ne
+    | F64Lt
+    | F64Gt
+    | F64Le
+    | F64Ge
+    | I32Add
+    | I32Sub
+    | I32Mul
+    | I32DivU
+    | I32RemU
+    | I32And
+    | I32Or
+    | I32Xor
+    | I32Shl
+    | I32ShrU
+    | I64Add
+    | I64Sub
+    | I64Mul
+    | I64DivS
+    | I64RemS
+    | I64DivU
+    | I64RemU
+    | I64And
+    | I64Or
+    | I64Xor
+    | I64Shl
+    | I64ShrS
+    | I64ShrU
+    | F64Abs
+    | F64Neg
+    | F64Ceil
+    | F64Floor
+    | F64Trunc
+    | F64Nearest
+    | F64Sqrt
+    | F64Add
+    | F64Sub
+    | F64Mul
+    | F64Div
+    | I32WrapI64
+    | I64ExtendI32S
+    | I64ExtendI32U
+    | I64TruncF64S
+    | F64ConvertI64S
+    | F64ConvertI64U
+    | I64ReinterpretF64
+    | F64ReinterpretI64
+    | RefNull HeapType
+    | RefIsNull
+    | RefFunc Int
+    | RefEq
+    | RefAsNonNull
+    | StructNew Int
+    | StructGet Int Int
+    | StructSet Int Int
+    | ArrayNew Int
+    | ArrayNewDefault Int
+    | ArrayNewFixed Int Int
+    | ArrayNewData Int Int
+    | ArrayGet Int
+    | ArrayGetU Int
+    | ArraySet Int
+    | ArrayLen
+    | ArrayCopy Int Int
+    | RefTest HeapType
+    | RefTestNull HeapType
+    | RefCast HeapType
+    | RefCastNull HeapType
+    | RefI31
+    | I31GetS
+    | I31GetU
+    | AnyConvertExtern
+    | ExternConvertAny;
 
   Catch = type | CatchTag Int Int;
 
@@ -94,7 +210,7 @@ Wasm = module where [
     let b = low7 v in
     let rest = shiftRight v in
     let signBit = b >= 64 in
-    if (rest == 0 && signBit == False) || (rest == -1 && signBit) then byte b else join (byte (b + 128)) (s64 rest);
+    if rest == 0 && signBit == False || rest == -1 && signBit then byte b else join (byte (b + 128)) (s64 rest);
 
   len n::Int = u32 n;
 
@@ -111,13 +227,23 @@ Wasm = module where [
 
   private heapType h::HeapType =
     match h [
-      Any -> byte 110; Eq -> byte 109; I31 -> byte 108; StructH -> byte 107; ArrayH -> byte 106;
-      Func -> byte 112; Extern -> byte 111; NoneH -> byte 113; Idx i -> s64 i
+      Any -> byte 110;
+      Eq -> byte 109;
+      I31 -> byte 108;
+      StructH -> byte 107;
+      ArrayH -> byte 106;
+      Func -> byte 112;
+      Extern -> byte 111;
+      NoneH -> byte 113;
+      Idx i -> s64 i
     ];
 
   valType t::ValType =
     match t [
-      I32 -> byte 127; I64 -> byte 126; F32 -> byte 125; F64 -> byte 124;
+      I32 -> byte 127;
+      I64 -> byte 126;
+      F32 -> byte 125;
+      F64 -> byte 124;
       Ref nullable h -> join (byte (if nullable then 99 else 100)) (heapType h)
     ];
 
@@ -140,20 +266,23 @@ Wasm = module where [
       Str _ -> none;
       Name _ -> none;
       Names _ -> none;
-      Unreachable -> op 0; Nop -> op 1;
+      Unreachable -> op 0;
+      Nop -> op 1;
       Block bt body -> all [op 2, blockType bt, instrs body, op 11];
       Loop bt body -> all [op 3, blockType bt, instrs body, op 11];
-      If bt t e -> all [op 4, blockType bt, instrs t, (match e [ [] -> none; _ -> join (op 5) (instrs e) ]), op 11];
+      If bt t e -> all [op 4, blockType bt, instrs t, match e [ [] -> none; _ -> join (op 5) (instrs e) ], op 11];
       Br d -> join (op 12) (u32 d);
       BrIf d -> join (op 13) (u32 d);
       Return -> op 15;
       Throw t -> join (op 8) (u32 t);
-      TryTable bt catches body -> all [op 31, blockType bt, len (List.length catches), all (List.map catchClause catches), instrs body, op 11];
+      TryTable bt catches body ->
+        all [op 31, blockType bt, len (List.length catches), all (List.map catchClause catches), instrs body, op 11];
       Call f -> join (op 16) (u32 f);
       CallRef t -> join (op 20) (u32 t);
       ReturnCall f -> join (op 18) (u32 f);
       ReturnCallRef t -> join (op 21) (u32 t);
-      Drop -> op 26; Select -> op 27;
+      Drop -> op 26;
+      Select -> op 27;
       LocalGet n -> join (op 32) (u32 n);
       LocalSet n -> join (op 33) (u32 n);
       LocalTee n -> join (op 34) (u32 n);
@@ -184,24 +313,82 @@ Wasm = module where [
       I32Const v -> join (op 65) (s64 v);
       I64Const v -> join (op 66) (s64 v);
       F64Const v -> join (op 68) (raw (Float.toBytes v));
-      I32Eqz -> op 69; I32Clz -> op 103; I32Eq -> op 70; I32Ne -> op 71; I32LtS -> op 72; I32LtU -> op 73;
-      I32GtS -> op 74; I32GtU -> op 75; I32LeS -> op 76; I32LeU -> op 77; I32GeS -> op 78; I32GeU -> op 79;
-      I64Eqz -> op 80; I64Eq -> op 81; I64Ne -> op 82; I64LtS -> op 83; I64LtU -> op 84; I64GtS -> op 85;
-      I64GtU -> op 86; I64LeS -> op 87; I64LeU -> op 88; I64GeS -> op 89; I64GeU -> op 90;
-      F64Eq -> op 97; F64Ne -> op 98; F64Lt -> op 99; F64Gt -> op 100; F64Le -> op 101; F64Ge -> op 102;
-      I32Add -> op 106; I32Sub -> op 107; I32Mul -> op 108; I32DivU -> op 110; I32RemU -> op 112;
-      I32And -> op 113; I32Or -> op 114; I32Xor -> op 115; I32Shl -> op 116; I32ShrU -> op 118;
-      I64Add -> op 124; I64Sub -> op 125; I64Mul -> op 126; I64DivS -> op 127; I64DivU -> op 128;
-      I64RemS -> op 129; I64RemU -> op 130; I64And -> op 131; I64Or -> op 132; I64Xor -> op 133;
-      I64Shl -> op 134; I64ShrS -> op 135; I64ShrU -> op 136;
-      F64Abs -> op 153; F64Neg -> op 154; F64Ceil -> op 155; F64Floor -> op 156; F64Trunc -> op 157;
-      F64Nearest -> op 158; F64Sqrt -> op 159; F64Add -> op 160; F64Sub -> op 161; F64Mul -> op 162; F64Div -> op 163;
-      I32WrapI64 -> op 167; I64ExtendI32S -> op 172; I64ExtendI32U -> op 173; I64TruncF64S -> op 176;
-      F64ConvertI64S -> op 185; F64ConvertI64U -> op 186; I64ReinterpretF64 -> op 189; F64ReinterpretI64 -> op 191;
+      I32Eqz -> op 69;
+      I32Clz -> op 103;
+      I32Eq -> op 70;
+      I32Ne -> op 71;
+      I32LtS -> op 72;
+      I32LtU -> op 73;
+      I32GtS -> op 74;
+      I32GtU -> op 75;
+      I32LeS -> op 76;
+      I32LeU -> op 77;
+      I32GeS -> op 78;
+      I32GeU -> op 79;
+      I64Eqz -> op 80;
+      I64Eq -> op 81;
+      I64Ne -> op 82;
+      I64LtS -> op 83;
+      I64LtU -> op 84;
+      I64GtS -> op 85;
+      I64GtU -> op 86;
+      I64LeS -> op 87;
+      I64LeU -> op 88;
+      I64GeS -> op 89;
+      I64GeU -> op 90;
+      F64Eq -> op 97;
+      F64Ne -> op 98;
+      F64Lt -> op 99;
+      F64Gt -> op 100;
+      F64Le -> op 101;
+      F64Ge -> op 102;
+      I32Add -> op 106;
+      I32Sub -> op 107;
+      I32Mul -> op 108;
+      I32DivU -> op 110;
+      I32RemU -> op 112;
+      I32And -> op 113;
+      I32Or -> op 114;
+      I32Xor -> op 115;
+      I32Shl -> op 116;
+      I32ShrU -> op 118;
+      I64Add -> op 124;
+      I64Sub -> op 125;
+      I64Mul -> op 126;
+      I64DivS -> op 127;
+      I64DivU -> op 128;
+      I64RemS -> op 129;
+      I64RemU -> op 130;
+      I64And -> op 131;
+      I64Or -> op 132;
+      I64Xor -> op 133;
+      I64Shl -> op 134;
+      I64ShrS -> op 135;
+      I64ShrU -> op 136;
+      F64Abs -> op 153;
+      F64Neg -> op 154;
+      F64Ceil -> op 155;
+      F64Floor -> op 156;
+      F64Trunc -> op 157;
+      F64Nearest -> op 158;
+      F64Sqrt -> op 159;
+      F64Add -> op 160;
+      F64Sub -> op 161;
+      F64Mul -> op 162;
+      F64Div -> op 163;
+      I32WrapI64 -> op 167;
+      I64ExtendI32S -> op 172;
+      I64ExtendI32U -> op 173;
+      I64TruncF64S -> op 176;
+      F64ConvertI64S -> op 185;
+      F64ConvertI64U -> op 186;
+      I64ReinterpretF64 -> op 189;
+      F64ReinterpretI64 -> op 191;
       RefNull h -> join (op 208) (heapType h);
       RefIsNull -> op 209;
       RefFunc f -> join (op 210) (u32 f);
-      RefEq -> op 211; RefAsNonNull -> op 212;
+      RefEq -> op 211;
+      RefAsNonNull -> op 212;
       StructNew t -> join (gc 0) (u32 t);
       StructGet t f -> all [gc 2, u32 t, u32 f];
       StructSet t f -> all [gc 5, u32 t, u32 f];
@@ -218,45 +405,104 @@ Wasm = module where [
       RefTestNull h -> join (gc 21) (heapType h);
       RefCast h -> join (gc 22) (heapType h);
       RefCastNull h -> join (gc 23) (heapType h);
-      RefI31 -> gc 28; I31GetS -> gc 29; I31GetU -> gc 30; AnyConvertExtern -> gc 26; ExternConvertAny -> gc 27
+      RefI31 -> gc 28;
+      I31GetS -> gc 29;
+      I31GetU -> gc 30;
+      AnyConvertExtern -> gc 26;
+      ExternConvertAny -> gc 27
     ];
 
   private catchClause c::Catch = match c [ CatchTag t l -> all [byte 0, u32 t, u32 l] ];
 
   private section id::Int content::Builder =
-    let bytes = toList content in
-    all [byte id, len (List.length bytes), raw bytes];
+    let bytes = toList content in all [byte id, len (List.length bytes), raw bytes];
 
   private compType t::CompType =
     match t [
       StructT fields -> all [byte 95, len (List.length fields), all (List.map fieldType fields)];
       ArrayT f -> join (byte 94) (fieldType f);
-      FuncT ps rs -> all [byte 96, len (List.length ps), all (List.map valType ps), len (List.length rs), all (List.map valType rs)]
+      FuncT ps rs ->
+        all [byte 96, len (List.length ps), all (List.map valType ps), len (List.length rs), all (List.map valType rs)]
     ];
 
   private functionBody f::Function =
-    let body = toList (all [len (List.length f.locals), all (List.map (l -> join (len 1) (valType l)) f.locals), instrs f.body, byte 11]) in
+    let body =
+      toList
+        (all [
+          len (List.length f.locals),
+          all (List.map (l -> join (len 1) (valType l)) f.locals),
+          instrs f.body,
+          byte 11
+        ]) in
     join (len (List.length body)) (raw body);
 
   encode m::Module =
     let rest = Util.drop m.recGroupSize m.types in
-    let allNames = List.map (i::Import -> i.importName) m.imports ++ List.map (f::Function -> f.functionName) m.functions in
-    let names = toList (all [len (List.length allNames), all (List.map (p::Util.Pair<Int, String> -> join (u32 p.first) (name p.second)) (Util.indexed allNames))]) in
-    toList (all [
-      raw [0, 97, 115, 109, 1, 0, 0, 0],
-      section 1 (if m.recGroupSize == 0 then all [len (List.length rest), all (List.map compType rest)]
-        else all [len (1 + List.length rest), byte 78, len m.recGroupSize, all (List.map compType (List.take m.recGroupSize m.types)), all (List.map compType rest)]),
-      section 2 (all [len (List.length m.imports + (if m.memoryImport then 1 else 0)), all (List.map (i::Import -> all [name i.importModule, name i.importName, byte 0, u32 i.importType]) m.imports),
-        if m.memoryImport then all [name "env", name "memory", byte 2, byte 0, u32 m.memoryPages] else none]),
-      section 3 (all [len (List.length m.functions), all (List.map (f::Function -> u32 f.functionType) m.functions)]),
-      if m.memoryImport then none else section 5 (all [len 1, byte 0, u32 m.memoryPages]),
-      (match m.tags [ [] -> none; ts -> section 13 (all [len (List.length ts), all (List.map (t -> join (byte 0) (u32 t)) ts)]) ]),
-      section 6 (all [len (List.length m.globals), all (List.map (g::Global -> all [valType g.globalType, byte (if g.globalMutable then 1 else 0), instrs g.init, byte 11]) m.globals)]),
-      section 7 (all [len (List.length m.exports + 1), name "memory", byte 2, u32 0, all (List.map (e::Util.Pair<String, Int> -> all [name e.first, byte 0, u32 e.second]) m.exports)]),
-      (match m.declared [ [] -> none; ds -> section 9 (all [len 1, byte 3, byte 0, len (List.length ds), all (List.map u32 ds)]) ]),
-      section 12 (len (List.length m.data)),
-      section 10 (all [len (List.length m.functions), all (List.map functionBody m.functions)]),
-      section 11 (all [len (List.length m.data), all (List.map (d -> all [byte 1, len (List.length d), raw d]) m.data)]),
-      section 0 (all [name "name", byte 1, len (List.length names), raw names])
-    ])
+    let allNames =
+      List.map (i::Import -> i.importName) m.imports ++ List.map (f::Function -> f.functionName) m.functions in
+    let names =
+      toList
+        (all [
+          len (List.length allNames),
+          all (List.map (p::Util.Pair<Int, String> -> join (u32 p.first) (name p.second)) (Util.indexed allNames))
+        ]) in
+    toList
+      (all [
+        raw [0, 97, 115, 109, 1, 0, 0, 0],
+        section
+          1
+          (if m.recGroupSize == 0 then all [len (List.length rest), all (List.map compType rest)]
+          else all [
+            len (1 + List.length rest),
+            byte 78,
+            len m.recGroupSize,
+            all (List.map compType (List.take m.recGroupSize m.types)),
+            all (List.map compType rest)
+          ]),
+        section
+          2
+          (all [
+            len (List.length m.imports + (if m.memoryImport then 1 else 0)),
+            all
+              (List.map
+                (i::Import -> all [name i.importModule, name i.importName, byte 0, u32 i.importType])
+                m.imports),
+            if m.memoryImport then all [name "env", name "memory", byte 2, byte 0, u32 m.memoryPages] else none
+          ]),
+        section 3 (all [len (List.length m.functions), all (List.map (f::Function -> u32 f.functionType) m.functions)]),
+        if m.memoryImport then none else section 5 (all [len 1, byte 0, u32 m.memoryPages]),
+        match m.tags [
+          [] -> none;
+          ts -> section 13 (all [len (List.length ts), all (List.map (t -> join (byte 0) (u32 t)) ts)])
+        ],
+        section
+          6
+          (all [
+            len (List.length m.globals),
+            all
+              (List.map
+                (g::Global ->
+                  all [valType g.globalType, byte (if g.globalMutable then 1 else 0), instrs g.init, byte 11])
+                m.globals)
+          ]),
+        section
+          7
+          (all [
+            len (List.length m.exports + 1),
+            name "memory",
+            byte 2,
+            u32 0,
+            all (List.map (e::Util.Pair<String, Int> -> all [name e.first, byte 0, u32 e.second]) m.exports)
+          ]),
+        match m.declared [
+          [] -> none;
+          ds -> section 9 (all [len 1, byte 3, byte 0, len (List.length ds), all (List.map u32 ds)])
+        ],
+        section 12 (len (List.length m.data)),
+        section 10 (all [len (List.length m.functions), all (List.map functionBody m.functions)]),
+        section
+          11
+          (all [len (List.length m.data), all (List.map (d -> all [byte 1, len (List.length d), raw d]) m.data)]),
+        section 0 (all [name "name", byte 1, len (List.length names), raw names])
+      ])
 ]

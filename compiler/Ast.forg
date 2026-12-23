@@ -79,7 +79,13 @@ Ast = module where [
 
   Entry = type isPure::Bool, entryName::Name, entryType::Maybe<TypeExpr>, entrySpan::Span;
 
-  DotnetImport = type kind::String, namespace::String, alias::Maybe<Name>, from::Maybe<String>, entries::List<Entry>, importSpan::Span;
+  DotnetImport = type
+    kind::String,
+    namespace::String,
+    alias::Maybe<Name>,
+    from::Maybe<String>,
+    entries::List<Entry>,
+    importSpan::Span;
 
   ModuleImport = type path::List<Name>, exposed::List<Name>, moduleImportSpan::Span;
 
@@ -92,7 +98,7 @@ Ast = module where [
     | DModuleImport ModuleImport
     | DForm Name List<FormPart> Span
     | DTest String Span Expr Span
-    | DExport (Maybe<Name>) Span;
+    | DExport Maybe<Name> Span;
 
   Module = type moduleName::Name, decls::List<Decl>;
 
@@ -102,7 +108,8 @@ Ast = module where [
 
   field n::Name v::Expr = ({ fieldName = n, fieldValue = v } :: Field);
 
-  param n::Name t::Maybe<TypeExpr> implicitParam::Bool = ({ paramName = n, paramType = t, isImplicit = implicitParam } :: Param);
+  param n::Name t::Maybe<TypeExpr> implicitParam::Bool =
+    ({ paramName = n, paramType = t, isImplicit = implicitParam } :: Param);
 
   moduleName i::ModuleImport =
     match List.reverse i.path [

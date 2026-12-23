@@ -46,11 +46,69 @@ Forgc = module where [
 
   SourceFile = type | SourceFile String String;
 
-  Options = type command::String, file::String, libraries::List<String>, flags::List<String>, outDir::String, target::String, runtime::String, host::Maybe<String>, dotnet::String, grammar::Maybe<String>, workspace::Modules.Workspace, scope::String, subject::String, library::Maybe<Ast.Module>, sources::Map<String, String>, moreFiles::List<String>, queryAt::Maybe<Query.Location>, loadFile::Maybe<String>, inputs::List<String>, providers::List<String>, port::Int, forgLib::Maybe<String>, packageWanted::String, trusted::List<String>, keyFile::String, releaseVersion::String, newKeyFile::String;
+  Options = type
+    command::String,
+    file::String,
+    libraries::List<String>,
+    flags::List<String>,
+    outDir::String,
+    target::String,
+    runtime::String,
+    host::Maybe<String>,
+    dotnet::String,
+    grammar::Maybe<String>,
+    workspace::Modules.Workspace,
+    scope::String,
+    subject::String,
+    library::Maybe<Ast.Module>,
+    sources::Map<String, String>,
+    moreFiles::List<String>,
+    queryAt::Maybe<Query.Location>,
+    loadFile::Maybe<String>,
+    inputs::List<String>,
+    providers::List<String>,
+    port::Int,
+    forgLib::Maybe<String>,
+    packageWanted::String,
+    trusted::List<String>,
+    keyFile::String,
+    releaseVersion::String,
+    newKeyFile::String;
 
   main world::World = Process.args (args -> w -> start (options args) w) world;
 
-  private options args::List<String> = optionsFrom args ({ command = "", file = "", libraries = [], flags = [], outDir = "out", target = "", runtime = "Forg.Runtime.dll", host = Nothing, dotnet = "", grammar = Nothing, workspace = workspaceOf [] Nothing, scope = "", subject = "", library = Nothing, sources = Map.empty, moreFiles = [], queryAt = Nothing, loadFile = Nothing, inputs = [], providers = [], port = 8080, forgLib = Nothing, packageWanted = "", trusted = [], keyFile = "", releaseVersion = "", newKeyFile = "" } :: Options);
+  private options args::List<String> =
+    optionsFrom
+      args
+      ({
+        command = "",
+        file = "",
+        libraries = [],
+        flags = [],
+        outDir = "out",
+        target = "",
+        runtime = "Forg.Runtime.dll",
+        host = Nothing,
+        dotnet = "",
+        grammar = Nothing,
+        workspace = workspaceOf [] Nothing,
+        scope = "",
+        subject = "",
+        library = Nothing,
+        sources = Map.empty,
+        moreFiles = [],
+        queryAt = Nothing,
+        loadFile = Nothing,
+        inputs = [],
+        providers = [],
+        port = 8080,
+        forgLib = Nothing,
+        packageWanted = "",
+        trusted = [],
+        keyFile = "",
+        releaseVersion = "",
+        newKeyFile = ""
+      } :: Options);
 
   private optionsFrom args::List<String> o::Options =
     match args [
@@ -80,7 +138,9 @@ Forgc = module where [
   private usage =
     "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new [<skeleton>] <name>           make a folder with a new project; the skeletons are\n                                          console (the default), server, browser, web and library\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|browser|llvm] [--runtime <Forg.Runtime.dll|forg_runtime.c>]\n                                          compile a program for .NET, for WebAssembly with --target wasm,\n                                          for a web page with --target browser, or a native program with\n                                          --target llvm (linked with clang; --emit-ll stops at the .ll);\n                                          with --dump-graph a wasm or llvm program prints its effect graph on stderr,\n                                          with --dump-graph=<file>.json it writes it with times to that file\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc run [<file.forg>] [--target wasm|browser|llvm] [--host node] [--port <port>] [<argument>...]\n                                          build a program and run it; a page is served on localhost (.NET only)\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--input <line>]... [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc graph [<file.forg>] [--input <line>]... [--json]\n                                          run main at compile time in a simulated World and print\n                                          its effect graph, as --dump-graph would\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (not on llvm)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (not on llvm)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nPackages:\n  forgc fetch                             get the packages from git and from urls into the cache, check them\n                                          and their release lists, and write forg.lock\n  forgc why [<package>]                   say which packages are effectful, why, and who uses them\n  forgc key new <file> | key public <file> make a secret key, or print the public key of one\n  forgc trust <public key>                approve a key for effectful packages\n  forgc publish --key <file> [--version <v>]\n                                          sign the package in forg.sig; with --version, also add it to releases.forg\n  forgc withdraw <version> yanked|compromised <reason> --key <file>\n                                          mark a version in releases.forg\n  forgc handover --key <old> --new-key <new>\n                                          let the old key hand releases.forg over to a new one\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module\n\n  --lib <folder>                          where `forgLib` in a project file points; the folder `lib` next to\n                                          the runtime if it is left out";
 
-  private projectCommands = ["check", "build", "run", "expand", "types", "core", "resolve", "type", "def", "fmt", "why", "publish", "graph"];
+  private projectCommands = [
+    "check", "build", "run", "expand", "types", "core", "resolve", "type", "def", "fmt", "why", "publish", "graph"
+  ];
 
   private queries = ["type", "def"];
 
@@ -88,7 +148,8 @@ Forgc = module where [
     if Util.contains o.command queries then
       match Query.parseLocation o.file [
         Just loc -> startAt { o | file = loc.atFile, queryAt = Just loc } world;
-        Nothing -> stop "Give a place in a file, like `forgc {o.command} src/Main.forg:12:8` for line 12, column 8." world
+        Nothing ->
+          stop "Give a place in a file, like `forgc {o.command} src/Main.forg:12:8` for line 12, column 8." world
       ]
     else startAt o world;
 
@@ -112,12 +173,16 @@ Forgc = module where [
     else if o.command == "lsp" then languageServer o world
     else if o.command == "eval" && o.file != "" then evaluate o world
     else if o.command == "repl" then readEvalLoop o world
-    else if Util.contains o.command projectCommands == False then Console.print usage world wait Process.exit (if o.command == "" then 0 else 1)
+    else if Util.contains o.command projectCommands == False then
+      Console.print usage world wait Process.exit (if o.command == "" then 0 else 1)
     else if o.file != "" && Packages.isInside o.file == False then withoutProject o world
     else File.readText Packages.projectFile (r ->
       match r [
         Ok text -> openProject (if o.file == Packages.projectFile then { o | file = "" } else o) text;
-        Err _ -> if o.file != "" then withoutProject o else stop "There is no {Packages.projectFile} in this folder. Pass a file, like `forgc {o.command} Main.forg`, or make a project with `forgc new <name>`."
+        Err _ ->
+          if o.file != "" then withoutProject o
+          else stop
+            "There is no {Packages.projectFile} in this folder. Pass a file, like `forgc {o.command} Main.forg`, or make a project with `forgc new <name>`."
       ]) world;
 
   private symbolsOfFile o::Options world::World =
@@ -132,7 +197,8 @@ Forgc = module where [
       ]) world;
 
   private symbolLines indent::String x::Query.Symbol =
-    "{indent}{x.nameSpan.start.line}:{x.nameSpan.start.col} {x.symbolKind} {x.symbolName}\n" ++ String.join "" (List.map (symbolLines (indent ++ "  ")) x.symbolChildren);
+    "{indent}{x.nameSpan.start.line}:{x.nameSpan.start.col} {x.symbolKind} {x.symbolName}\n"
+      ++ String.join "" (List.map (symbolLines (indent ++ "  ")) x.symbolChildren);
 
   private symbolJson x::Query.Symbol =
     jsonObject [
@@ -154,25 +220,34 @@ Forgc = module where [
         Err message -> w -> Console.printError message w wait Process.exit 1
       ]) world;
 
-  private evalOptions o::Options = { o | target = if o.target == "" then "dotnet" else o.target, workspace = workspaceOf o.libraries Nothing };
+  private evalOptions o::Options = {
+    o | target = if o.target == "" then "dotnet" else o.target,
+    workspace = workspaceOf o.libraries Nothing
+  };
 
   Base = type baseFile::String, baseText::String;
 
   private baseModule path::Maybe<String> k world::World =
     match path [
       Nothing -> k (Ok ({ baseFile = "eval.forg", baseText = "Eval = module where [\n]\n" } :: Base)) world;
-      Just p -> File.readText p (r ->
-        match r [
-          Ok text -> k (Ok ({ baseFile = p, baseText = text } :: Base));
-          Err _ -> k (Err "I cannot find the file {p}.")
-        ]) world
+      Just p ->
+        File.readText p (r ->
+          match r [
+            Ok text -> k (Ok ({ baseFile = p, baseText = text } :: Base));
+            Err _ -> k (Err "I cannot find the file {p}.")
+          ]) world
     ];
 
   private withDefinitions text::String definitions::List<String> =
     let end = Util.lastIndexOf 93 text in
     let before = Util.trimEnd (String.slice 0 end text) in
     let separator = if String.endsWith "[" before || String.endsWith ";" before || definitions == [] then "" else ";" in
-    before ++ separator ++ "\n" ++ String.join ";\n" (List.map (d -> "  " ++ d) definitions) ++ "\n" ++ String.slice end 1000000 text;
+    before
+      ++ separator
+      ++ "\n"
+      ++ String.join ";\n" (List.map (d -> "  " ++ d) definitions)
+      ++ "\n"
+      ++ String.slice end 1000000 text;
 
   private checkingIn o::Options path::Maybe<String> definitions::List<String> k world::World =
     baseModule path (base ->
@@ -186,11 +261,12 @@ Forgc = module where [
     loadText o file text (result ->
       match result [
         Err p -> k (Err (shown p.second p.first));
-        Ok loaded -> withUniverse o loaded (u ->
-          match Check.check o.target u loaded.program [
-            Ok c -> k (Ok c);
-            Err ds -> k (Err (shown loaded.sources (Modules.blamingSyntax loaded.forms ds)))
-          ])
+        Ok loaded ->
+          withUniverse o loaded (u ->
+            match Check.check o.target u loaded.program [
+              Ok c -> k (Ok c);
+              Err ds -> k (Err (shown loaded.sources (Modules.blamingSyntax loaded.forms ds)))
+            ])
       ]) world;
 
   private expressionFile = "<expression>";
@@ -202,10 +278,17 @@ Forgc = module where [
       Just at ->
         let expression = String.join "\n" (Util.drop at (List.take (List.length lines - 2) lines)) in
         let inside = line::Int -> line > at && line <= at + List.length (Util.lines expression) in
-        let moved = d::Diagnostic ->
-          if d.span.file == file && inside d.span.start.line then
-            { d | span = { d.span | file = expressionFile, start = { d.span.start | line = d.span.start.line - at }, end = { d.span.end | line = Util.max 1 (d.span.end.line - at) } } }
-          else d in
+        let moved =
+          d::Diagnostic ->
+            if d.span.file == file && inside d.span.start.line then
+              {
+                d | span = {
+                  d.span | file = expressionFile,
+                  start = { d.span.start | line = d.span.start.line - at },
+                  end = { d.span.end | line = Util.max 1 (d.span.end.line - at) }
+                }
+              }
+            else d in
         rendered (Map.insert expressionFile expression sources) (List.map moved ds)
     ];
 
@@ -215,7 +298,8 @@ Forgc = module where [
       [l, ...rest] -> if l == wanted then Just at else firstLineOf wanted rest (at + 1)
     ];
 
-  private rendered sources::Map<String, String> ds::List<Diagnostic> = dropNewline (Diagnostics.render False (linesOf sources) ds);
+  private rendered sources::Map<String, String> ds::List<Diagnostic> =
+    dropNewline (Diagnostics.render False (linesOf sources) ds);
 
   private mapOk f r = match r [ Ok x -> Ok (f x); Err e -> Err e ];
 
@@ -223,20 +307,29 @@ Forgc = module where [
 
   private resultDefinition expr::String = "{evalName} = (\n{expr}\n)";
 
-  private eventsDefinition o::Options effect::String = "{eventsName} = String.join \"\\n\" (List.map show (simulate {inputList o} ({effect})))";
+  private eventsDefinition o::Options effect::String =
+    "{eventsName} = String.join \"\\n\" (List.map show (simulate {inputList o} ({effect})))";
 
-  private valueDefinition o::Options = "{valueName} = match (simulateValue {inputList o} {evalName}) [ Just v -> show v; Nothing -> \"\" ]";
+  private valueDefinition o::Options =
+    "{valueName} = match (simulateValue {inputList o} {evalName}) [ Just v -> show v; Nothing -> \"\" ]";
 
   private valueName = "forgEvalValue";
 
   private inputList o::Options = "[" ++ String.join ", " (List.map forgString o.inputs) ++ "]";
 
   forgString text::String =
-    "\"" ++ String.replace "\n" "\\n" (String.replace "\{" "\\\{" (String.replace "\"" "\\\"" (String.replace "\\" "\\\\" text))) ++ "\"";
+    "\""
+      ++ String.replace
+        "\n"
+        "\\n"
+        (String.replace "\{" "\\\{" (String.replace "\"" "\\\"" (String.replace "\\" "\\\\" text)))
+      ++ "\"";
 
-  test "a string for a definition keeps quotes, braces and backslashes" = forgString "a\"\{b}\\" == "\"a\\\"\\\{b}\\\\\"";
+  test "a string for a definition keeps quotes, braces and backslashes" =
+    forgString "a\"\{b}\\" == "\"a\\\"\\\{b}\\\\\"";
 
-  private isEff typeText::String = String.startsWith "(" typeText && String.endsWith " -> World -> World) -> World -> World" typeText;
+  private isEff typeText::String =
+    String.startsWith "(" typeText && String.endsWith " -> World -> World) -> World -> World" typeText;
 
   private answer o::Options path::Maybe<String> definitions::List<String> expr::String k world::World =
     let withResult = definitions ++ [resultDefinition expr] in
@@ -247,15 +340,23 @@ Forgc = module where [
           let typeText = globalType c evalName in
           if typeText == "World -> World" then
             checkingIn o path (withResult ++ [eventsDefinition o evalName]) (r2 ->
-              k (flatOk (c2 -> mapOk (events -> answerText o "" typeText (linesOfEvents events)) (textOf c2 eventsName)) r2))
+              k
+                (flatOk (c2 ->
+                  mapOk (events -> answerText o "" typeText (linesOfEvents events)) (textOf c2 eventsName)) r2))
           else if isEff typeText then
             checkingIn o path (withResult ++ [eventsDefinition o "{evalName} (_ w -> w)", valueDefinition o]) (r2 ->
-              k (flatOk (c2 -> flatOk (events -> mapOk (shown -> answerText o shown typeText (linesOfEvents events)) (textOf c2 valueName)) (textOf c2 eventsName)) r2))
+              k
+                (flatOk (c2 ->
+                  flatOk
+                    (events ->
+                      mapOk (shown -> answerText o shown typeText (linesOfEvents events)) (textOf c2 valueName))
+                    (textOf c2 eventsName)) r2))
           else k (mapOk (shown -> answerText o shown typeText []) (valueOf c evalName))
       ]) world;
 
   private typeOfExpression o::Options path::Maybe<String> definitions::List<String> expr::String k =
-    checkingIn o path (definitions ++ [resultDefinition expr]) (r -> k (mapOk (c -> "{expr} :: {globalType c evalName}") r));
+    checkingIn o path (definitions ++ [resultDefinition expr]) (r ->
+      k (mapOk (c -> "{expr} :: {globalType c evalName}") r));
 
   private acceptDefinitions o::Options path::Maybe<String> definitions::List<String> k =
     checkingIn o path definitions (r -> k (mapOk (_ -> "") r));
@@ -268,12 +369,23 @@ Forgc = module where [
 
   private valueOf c::Check.Checked name::String = computed c name Eval.showValue;
 
-  private textOf c::Check.Checked name::String = computed c name (v -> Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]));
+  private textOf c::Check.Checked name::String =
+    computed c name (v ->
+      Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]));
 
   private computed c::Check.Checked name::String shown =
     let empty = PartialEval.startState (Core.lower c) in
-    let start = { empty | globals = List.foldl (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc) empty.globals (Map.toList (Extend.compileTime c)) } in
-    let r = PartialEval.attempt PartialEval.testBudget (Eval.evalIn Map.empty (Core.CGlobal name) |> Eval.andThen shown) start in
+    let start = {
+      empty | globals = List.foldl
+        (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc)
+        empty.globals
+        (Map.toList (Extend.compileTime c))
+    } in
+    let r =
+      PartialEval.attempt
+        PartialEval.testBudget
+        (Eval.evalIn Map.empty (Core.CGlobal name) |> Eval.andThen shown)
+        start in
     match r.first [
       PartialEval.Done t -> Ok t;
       PartialEval.GaveUp reason -> Err "I could not compute the value: I gave up {PartialEval.gaveUpText reason}.";
@@ -284,19 +396,26 @@ Forgc = module where [
 
   private answerText o::Options shown::String typeText::String events::List<String> =
     let effectful = typeText == "World -> World" || isEff typeText in
-    if asJson o then jsonObject ([field "type" (Sexp.quote typeText)] ++ (if shown == "" then [] else [field "value" (Sexp.quote shown)])
-      ++ (if effectful then [field "events" ("[" ++ String.join ", " (List.map Sexp.quote events) ++ "]")] else []))
-    else if effectful then String.join "\n" (List.cons (if shown == "" then ":: {typeText}" else "{shown} :: {typeText}") events)
+    if asJson o then
+      jsonObject
+        ([field "type" (Sexp.quote typeText)]
+          ++ (if shown == "" then [] else [field "value" (Sexp.quote shown)])
+          ++ (if effectful then [field "events" ("[" ++ String.join ", " (List.map Sexp.quote events) ++ "]")] else []))
+    else if effectful then
+      String.join "\n" (List.cons (if shown == "" then ":: {typeText}" else "{shown} :: {typeText}") events)
     else "{shown} :: {typeText}";
 
   private readEvalLoop o::Options world::World =
     let ready = evalOptions o in
     if Stdio.available == False then stop "`forgc repl` does not run on llvm yet." world
-    else Repl.run ({
-      answer = answer ready,
-      typeOf = typeOfExpression ready,
-      accept = acceptDefinitions ready
-    } :: Repl.Services) o.loadFile world;
+    else Repl.run
+      ({
+        answer = answer ready,
+        typeOf = typeOfExpression ready,
+        accept = acceptDefinitions ready
+      } :: Repl.Services)
+      o.loadFile
+      world;
 
   private languageServer o::Options world::World =
     let plain = { o | target = "dotnet", workspace = workspaceOf o.libraries Nothing } in
@@ -304,80 +423,126 @@ Forgc = module where [
     else File.readText Packages.projectFile (r ->
       match r [
         Err _ -> Lsp.serve (servicesFor plain);
-        Ok text -> withCache (cache -> Packages.open preludeModules (Packages.places (forgLibOf o) cache) Nothing text (result ->
-          match result [
-            Err _ -> w -> Console.printError "forgc: {Packages.projectFile} has errors, so the language server reads files without it." w wait Lsp.serve (servicesFor plain);
-            Ok project -> Lsp.serve (servicesFor { plain |
-              target = Util.withDefault "dotnet" (List.head project.settings.targets),
-              sources = project.sources,
-              workspace = ({ packages = project.packages, shared = o.libraries, testFiles = [], codeFolder = "" } :: Modules.Workspace) })
-          ]))
+        Ok text ->
+          withCache (cache ->
+            Packages.open preludeModules (Packages.places (forgLibOf o) cache) Nothing text (result ->
+              match result [
+                Err _ ->
+                  w ->
+                    Console.printError
+                      "forgc: {Packages.projectFile} has errors, so the language server reads files without it."
+                      w
+                      wait Lsp.serve (servicesFor plain);
+                Ok project ->
+                  Lsp.serve
+                    (servicesFor
+                      {
+                        plain | target = Util.withDefault "dotnet" (List.head project.settings.targets),
+                        sources = project.sources,
+                        workspace = ({
+                          packages = project.packages,
+                          shared = o.libraries,
+                          testFiles = [],
+                          codeFolder = ""
+                        } :: Modules.Workspace)
+                      })
+              ]))
       ]) world;
 
-  private servicesFor o::Options = ({
-    diagnose = file text k -> loadText o file text (result ->
-      match result [
-        Err p -> k p.first;
-        Ok loaded -> withUniverse o loaded (u ->
-          match compileProgram o u loaded [
-            Compiled _ warnings _ -> k warnings;
-            Failed ds -> k ds
+  private servicesFor o::Options =
+    ({
+      diagnose = file text k ->
+        loadText o file text (result ->
+          match result [
+            Err p -> k p.first;
+            Ok loaded ->
+              withUniverse o loaded (u ->
+                match compileProgram o u loaded [
+                  Compiled _ warnings _ -> k warnings;
+                  Failed ds -> k ds
+                ])
+          ]),
+      hover = loc text k ->
+        loadText o loc.atFile text (result ->
+          match result [
+            Err _ -> k Nothing;
+            Ok loaded ->
+              withUniverse o loaded (u ->
+                let found = Check.typesOf o.target u (Query.covers loc) loaded.program in
+                k
+                  (match Query.typeAt loc found.typings [
+                    Just t -> Just "{codeOf loaded.sources t.typedSpan} :: {t.typeText}";
+                    Nothing -> Nothing
+                  ]))
+          ]),
+      define = loc text k ->
+        loadText o loc.atFile text (result ->
+          match result [
+            Err _ -> k Nothing;
+            Ok loaded ->
+              k (Query.definitionIn loc (programOf loaded) (Parse.parsePartial Map.empty loc.atFile text).partialModule)
           ])
-      ]),
-    hover = loc text k -> loadText o loc.atFile text (result ->
-      match result [
-        Err _ -> k Nothing;
-        Ok loaded -> withUniverse o loaded (u ->
-          let found = Check.typesOf o.target u (Query.covers loc) loaded.program in
-          k (match Query.typeAt loc found.typings [
-            Just t -> Just "{codeOf loaded.sources t.typedSpan} :: {t.typeText}";
-            Nothing -> Nothing
-          ]))
-      ]),
-    define = loc text k -> loadText o loc.atFile text (result ->
-      match result [
-        Err _ -> k Nothing;
-        Ok loaded -> k (Query.definitionIn loc (programOf loaded) (Parse.parsePartial Map.empty loc.atFile text).partialModule)
-      ])
-  } :: Lsp.Services);
+    } :: Lsp.Services);
 
-  private loadText o::Options file::String text::String k = Modules.load (extend o) preludeModules o.workspace (platformOf o) file text k;
+  private loadText o::Options file::String text::String k =
+    Modules.load (extend o) preludeModules o.workspace (platformOf o) file text k;
 
   private formatFiles o::Options world::World =
     match List.filter (f -> f != "") (List.cons o.file o.moreFiles) [
-      [] -> stop "Pass the files to format, like `forgc fmt src/Main.forg`, or run it in a folder with a Project.forg." world;
-      files -> formatEach { o | target = if o.target == "" then "dotnet" else o.target, workspace = workspaceOf o.libraries Nothing } (Util.contains "--check" o.flags) files [] world
+      [] ->
+        stop
+          "Pass the files to format, like `forgc fmt src/Main.forg`, or run it in a folder with a Project.forg."
+          world;
+      files ->
+        formatEach
+          { o | target = if o.target == "" then "dotnet" else o.target, workspace = workspaceOf o.libraries Nothing }
+          (Util.contains "--check" o.flags)
+          files
+          []
+          world
     ];
 
   private projectSources loaded::Modules.Loaded =
-    Util.sortBy (a b -> a < b) (List.filter (f::String -> String.endsWith ".forg" f && Packages.isInside f && String.startsWith "<" f == False) (List.cons Packages.projectFile (Map.keys loaded.sources)))
+    Util.sortBy
+      (a b -> a < b)
+      (List.filter
+        (f::String -> String.endsWith ".forg" f && Packages.isInside f && String.startsWith "<" f == False)
+        (List.cons Packages.projectFile (Map.keys loaded.sources)))
       |> Util.distinct;
 
   private formatEach o::Options checking::Bool files::List<String> changed::List<String> world::World =
     let printing = Util.contains "--stdout" o.flags in
     match files [
       [] -> if checking && changed != [] then Process.exit 1 world else world;
-      [file, ...rest] -> File.readText file (r ->
-        match r [
-          Err _ -> cannotFind file;
-          Ok text -> wordsForFormatting o file text (found ->
-            match found [
-              Err ds -> report o (Map.insert file text Map.empty) ds;
-              Ok words -> match Format.formatWith words file text [
-                Err ds -> report o (Map.insert file text Map.empty) ds;
-                Ok result ->
-                  if printing then (w -> Console.print (dropNewline result) w wait formatEach o checking rest changed)
-                  else if result == text then formatEach o checking rest changed
-                  else if checking then (w -> Console.print file w wait formatEach o checking rest (changed ++ [file]))
-                  else (w -> File.writeText file result w wait formatEach o checking rest changed)
-              ]
-            ])
-        ]) world
+      [file, ...rest] ->
+        File.readText file (r ->
+          match r [
+            Err _ -> cannotFind file;
+            Ok text ->
+              wordsForFormatting o file text (found ->
+                match found [
+                  Err ds -> report o (Map.insert file text Map.empty) ds;
+                  Ok words ->
+                    match Format.formatWith words file text [
+                      Err ds -> report o (Map.insert file text Map.empty) ds;
+                      Ok result ->
+                        if printing then
+                          w -> Console.print (dropNewline result) w wait formatEach o checking rest changed
+                        else if result == text then formatEach o checking rest changed
+                        else if checking then
+                          w -> Console.print file w wait formatEach o checking rest (changed ++ [file])
+                        else w -> File.writeText file result w wait formatEach o checking rest changed
+                    ]
+                ])
+          ]) world
     ];
 
   private usesGrammar o::Options text::String =
-    String.contains "grammar" text || Util.isJust o.grammar
-      || Util.any (p::Modules.Package -> p.folder == Modules.rootFolder && Util.isJust p.packageGrammar) o.workspace.packages;
+    String.contains "grammar" text
+      || Util.isJust o.grammar
+      || Util.any
+        (p::Modules.Package -> p.folder == Modules.rootFolder && Util.isJust p.packageGrammar)
+        o.workspace.packages;
 
   private wordsForFormatting o::Options file::String text::String k world::World =
     if usesGrammar o text == False then k (Ok Map.empty) world
@@ -385,9 +550,19 @@ Forgc = module where [
       match result [
         Err p -> k (Err p.first);
         Ok (Modules.FormsOf words) -> k (Ok words);
-        Ok Modules.WrittenInLanguage -> k (Err [Diagnostics.error "WRITTEN IN A LANGUAGE" (Diagnostics.span file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-          "I cannot format this file, because its grammar reads it as a language of its own:"
-          [Diagnostics.Text "The text of the module belongs to the language (`Syntax.language`), so only that language knows how it should look."] Nothing])
+        Ok Modules.WrittenInLanguage ->
+          k
+            (Err [
+              Diagnostics.error
+                "WRITTEN IN A LANGUAGE"
+                (Diagnostics.span file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+                "I cannot format this file, because its grammar reads it as a language of its own:"
+                [
+                  Diagnostics.Text
+                    "The text of the module belongs to the language (`Syntax.language`), so only that language knows how it should look."
+                ]
+                Nothing
+            ])
       ]) world;
 
   private stop message::String world::World = Console.printError "forgc: {message}" world wait Process.exit 1;
@@ -401,42 +576,65 @@ Forgc = module where [
   private grammarFrom file::Maybe<String> k world::World =
     match file [
       Nothing -> k Nothing world;
-      Just path -> File.readText path (r ->
-        match r [
-          Ok text -> k (Just ({ grammarFile = path, grammarSource = text } :: Modules.ProjectGrammar));
-          Err _ -> cannotFind path
-        ]) world
+      Just path ->
+        File.readText path (r ->
+          match r [
+            Ok text -> k (Just ({ grammarFile = path, grammarSource = text } :: Modules.ProjectGrammar));
+            Err _ -> cannotFind path
+          ]) world
     ];
 
   private openProject o::Options text::String world::World =
-    withCache (cache -> Packages.open preludeModules (Packages.places (forgLibOf o) cache) (if o.target == "" then Nothing else Just o.target) text (result ->
-      match result [
-        Err f -> report o f.failedSources f.problems;
-        Ok project -> checkLocked o cache project (grammarFrom o.grammar (grammar -> runTargets o (withGrammar grammar project)))
-      ])) world;
+    withCache (cache ->
+      Packages.open
+        preludeModules
+        (Packages.places (forgLibOf o) cache)
+        (if o.target == "" then Nothing else Just o.target)
+        text
+        (result ->
+          match result [
+            Err f -> report o f.failedSources f.problems;
+            Ok project ->
+              checkLocked
+                o
+                cache
+                project
+                (grammarFrom o.grammar (grammar -> runTargets o (withGrammar grammar project)))
+          ])) world;
 
   private fetchProject o::Options world::World =
     File.readText Packages.projectFile (r ->
       match r [
         Err _ -> stop "There is no {Packages.projectFile} in this folder.";
-        Ok text -> withCache (cache ->
-          let at = Packages.places (forgLibOf o) cache in
-          Packages.settingsIn preludeModules at "" text (read ->
-            match read [
-              Err f -> report o f.failedSources f.problems;
-              Ok s -> Fetch.all preludeModules at s (outcome ->
-                match outcome [
-                  Fetch.FetchFailed message -> stop message;
-                  Fetch.Fetched done -> Lock.read "" (locked -> lockEntries locked done [] (entries ->
-                    match Util.concatMap (e::Lock.Entry -> swapped locked e) entries [
-                      [] -> releaseChecks cache done entries [] [] (warnings errors ->
-                        if errors != [] then stop (String.join "\n" errors)
-                        else File.writeText Lock.lockFile (Lock.render entries)
-                          wait Console.print (if done == [] then "This project has no packages from git or a url." else String.join "\n" (List.map Fetch.describe done ++ List.map (x -> "warning: " ++ x) warnings ++ ["Wrote {Lock.lockFile}."])));
-                      problems -> stop (String.join "\n" problems)
-                    ]))
-                ])
-            ]))
+        Ok text ->
+          withCache (cache ->
+            let at = Packages.places (forgLibOf o) cache in
+            Packages.settingsIn preludeModules at "" text (read ->
+              match read [
+                Err f -> report o f.failedSources f.problems;
+                Ok s ->
+                  Fetch.all preludeModules at s (outcome ->
+                    match outcome [
+                      Fetch.FetchFailed message -> stop message;
+                      Fetch.Fetched done ->
+                        Lock.read "" (locked ->
+                          lockEntries locked done [] (entries ->
+                            match Util.concatMap (e::Lock.Entry -> swapped locked e) entries [
+                              [] ->
+                                releaseChecks cache done entries [] [] (warnings errors ->
+                                  if errors != [] then stop (String.join "\n" errors)
+                                  else File.writeText Lock.lockFile (Lock.render entries)
+                                    wait Console.print
+                                      (if done == [] then "This project has no packages from git or a url."
+                                      else String.join
+                                        "\n"
+                                        (List.map Fetch.describe done
+                                          ++ List.map (x -> "warning: " ++ x) warnings
+                                          ++ ["Wrote {Lock.lockFile}."])));
+                              problems -> stop (String.join "\n" problems)
+                            ]))
+                    ])
+              ]))
       ]) world;
 
   private lockEntries locked::List<Lock.Entry> done::List<Fetch.Fetched> entries::List<Lock.Entry> k world::World =
@@ -447,15 +645,28 @@ Forgc = module where [
         let old = Lock.find locked r.remoteKind r.address r.pinned in
         let add = e::Lock.Entry -> lockEntries locked rest (List.cons e entries) k in
         entryOf r (e ->
-          let same = match old [ Just o -> o.treeHash == e.treeHash && (o.entryKey == "" || o.entryKey == e.entryKey); Nothing -> True ] in
+          let same =
+            match old [
+              Just o -> o.treeHash == e.treeHash && (o.entryKey == "" || o.entryKey == e.entryKey);
+              Nothing -> True
+            ] in
           if same || f.fresh then add e
-          else Fetch.again r (result -> match result [
-            Err message -> stop message;
-            Ok _ -> entryOf r (again -> match old [
-              Just o -> if o.entryKey != "" && o.entryKey != again.entryKey then stop (Signing.explain r.address (Signing.KeyChanged o.entryKey (if again.entryKey == "" then "(none)" else again.entryKey))) else add again;
-              Nothing -> add again
-            ])
-          ])) world
+          else Fetch.again r (result ->
+            match result [
+              Err message -> stop message;
+              Ok _ ->
+                entryOf r (again ->
+                  match old [
+                    Just o ->
+                      if o.entryKey != "" && o.entryKey != again.entryKey then
+                        stop
+                          (Signing.explain
+                            r.address
+                            (Signing.KeyChanged o.entryKey (if again.entryKey == "" then "(none)" else again.entryKey)))
+                      else add again;
+                    Nothing -> add again
+                  ])
+            ])) world
     ];
 
   private releaseChecks cache::String done::List<Fetch.Fetched> entries::List<Lock.Entry> warnings::List<String> errors::List<String> k world::World =
@@ -464,103 +675,145 @@ Forgc = module where [
       [f, ...rest] ->
         let r = f.fetchedRemote in
         let tree = match Lock.find entries r.remoteKind r.address r.pinned [ Just e -> e.treeHash; Nothing -> "" ] in
-        Fetch.releasesOf cache r tree (c::Fetch.Checked -> releaseChecks cache rest entries (warnings ++ c.warnings) (errors ++ c.errors) k) world
+        Fetch.releasesOf cache r tree (c::Fetch.Checked ->
+          releaseChecks cache rest entries (warnings ++ c.warnings) (errors ++ c.errors) k) world
     ];
 
   private entryOf r::Packages.Remote k world::World =
     Lock.hashOfTree r.remoteFolder (tree ->
       File.readText (r.remoteFolder ++ "/" ++ Lock.signatureFile) (text ->
-        let key = match text [ Ok t -> (match Signing.parse t [ Just sg -> sg.manifest.manifestKey; Nothing -> "" ]); Err _ -> "" ] in
+        let key =
+          match text [
+            Ok t -> match Signing.parse t [ Just sg -> sg.manifest.manifestKey; Nothing -> "" ];
+            Err _ -> ""
+          ] in
         k (Lock.entry r.remoteKind r.address r.pinned tree key))) world;
 
   private swapped locked::List<Lock.Entry> e::Lock.Entry =
     match Lock.find locked e.entryKind e.entryAddress e.entryPinned [
-      Just old -> if old.treeHash != e.treeHash then ["{e.entryAddress} {e.entryPinned} is not what {Lock.lockFile} says: its files have the sha256 {e.treeHash}, not {old.treeHash}. A version must not change its content. Remove its line from {Lock.lockFile} only if you trust the new content."] else [];
+      Just old ->
+        if old.treeHash != e.treeHash then
+          [
+            "{e.entryAddress} {e.entryPinned} is not what {Lock.lockFile} says: its files have the sha256 {e.treeHash}, not {old.treeHash}. A version must not change its content. Remove its line from {Lock.lockFile} only if you trust the new content."
+          ]
+        else [];
       Nothing -> []
     ];
 
   private checkLocked o::Options cache::String project::Packages.Opened k world::World =
     let remote = List.filter (p::Modules.Package -> String.startsWith (cache ++ "/") p.folder) project.packages in
-    if remote == [] then k world
-    else Lock.read "" (locked -> lockedEach o cache locked remote k) world;
+    if remote == [] then k world else Lock.read "" (locked -> lockedEach o cache locked remote k) world;
 
   private lockedEach o::Options cache::String locked::List<Lock.Entry> remote::List<Modules.Package> k world::World =
     match remote [
       [] -> k world;
       [p, ...rest] ->
-        match Util.find (e::Lock.Entry -> Packages.remoteFolderOf cache e.entryKind e.entryAddress e.entryPinned == p.folder) locked [
+        match Util.find (e::Lock.Entry ->
+          Packages.remoteFolderOf cache e.entryKind e.entryAddress e.entryPinned == p.folder) locked [
           Nothing -> stop "The package {p.packageName} is not in {Lock.lockFile}. Run `forgc fetch` to add it." world;
-          Just e -> Lock.hashOfTree p.folder (tree ->
-            if tree != e.treeHash then stop "The files of {e.entryAddress} {e.entryPinned} in {p.folder} have changed since {Lock.lockFile} was written (sha256 {tree}, not {e.treeHash})."
-            else lockedEach o cache locked rest k) world
+          Just e ->
+            Lock.hashOfTree p.folder (tree ->
+              if tree != e.treeHash then
+                stop
+                  "The files of {e.entryAddress} {e.entryPinned} in {p.folder} have changed since {Lock.lockFile} was written (sha256 {tree}, not {e.treeHash})."
+              else lockedEach o cache locked rest k) world
         ]
     ];
 
   private newKey o::Options world::World =
     match o.moreFiles [
-      [file, ..._] -> Host.exists file (taken ->
-        if taken then stop "{file} is already there. I do not overwrite a key."
-        else Digest.randomBytes 32 (seed ->
-          if List.length seed != 32 then stop "I could not get random bytes for a key."
-          else File.writeText file (Digest.hex seed ++ "\n")
-            wait Console.print "Wrote the secret key to {file}. Keep it out of the project and out of git.\nThe public key is:\n  {Signing.publicKeyOf seed}")) world;
+      [file, ..._] ->
+        Host.exists file (taken ->
+          if taken then stop "{file} is already there. I do not overwrite a key."
+          else Digest.randomBytes 32 (seed ->
+            if List.length seed != 32 then stop "I could not get random bytes for a key."
+            else File.writeText file (Digest.hex seed ++ "\n")
+              wait Console.print
+                "Wrote the secret key to {file}. Keep it out of the project and out of git.\nThe public key is:\n  {Signing.publicKeyOf seed}")) world;
       [] -> stop "Say where the secret key goes, like `forgc key new ~/.config/forg/me.key`." world
     ];
 
   private changeReleases seed::List<Int> name::String change message::String world::World =
     File.readText Releases.fileName (r ->
       let key = Signing.publicKeyOf seed in
-      let list = match r [ Ok text -> Util.withDefault (Releases.empty name key) (Releases.parse text); Err _ -> Releases.empty name key ] in
-      if Releases.currentKey list != key then stop "{Releases.fileName} is signed by the key {Releases.currentKey list}, not by this one. Use `forgc handover` to change keys."
+      let list =
+        match r [
+          Ok text -> Util.withDefault (Releases.empty name key) (Releases.parse text);
+          Err _ -> Releases.empty name key
+        ] in
+      if Releases.currentKey list != key then
+        stop
+          "{Releases.fileName} is signed by the key {Releases.currentKey list}, not by this one. Use `forgc handover` to change keys."
       else match change list [
         Err message2 -> stop message2;
-        Ok changed -> File.writeText Releases.fileName (Releases.render (Releases.signed seed changed)) wait Console.print message
+        Ok changed ->
+          File.writeText Releases.fileName (Releases.render (Releases.signed seed changed)) wait Console.print message
       ]) world;
 
   private seedFrom file::String k world::World =
     File.readText file (r ->
       match r [
-        Ok text -> match Digest.fromHex (String.trim text) [
-          Just seed -> if List.length seed == 32 then k seed else stop "{file} is not a secret key from `forgc key new`.";
-          Nothing -> stop "{file} is not a secret key from `forgc key new`."
-        ];
+        Ok text ->
+          match Digest.fromHex (String.trim text) [
+            Just seed ->
+              if List.length seed == 32 then k seed else stop "{file} is not a secret key from `forgc key new`.";
+            Nothing -> stop "{file} is not a secret key from `forgc key new`."
+          ];
         Err _ -> stop "I cannot read the key {file}."
       ]) world;
 
   private withdrawRelease o::Options world::World =
     match o.moreFiles [
       [how, ...why] ->
-        if how != "yanked" && how != "compromised" then stop "Say `yanked` or `compromised`, like `forgc withdraw v1.2.0 yanked \"breaks on Node\" --key me.key`." world
+        if how != "yanked" && how != "compromised" then
+          stop
+            "Say `yanked` or `compromised`, like `forgc withdraw v1.2.0 yanked \"breaks on Node\" --key me.key`."
+            world
         else if o.keyFile == "" then stop "Pass the secret key with `--key <file>`." world
-        else seedFrom o.keyFile (seed -> changeReleases seed "" (l -> Releases.withdraw o.file how (String.join " " why) l) "Marked {o.file} as {how} in {Releases.fileName}.") world;
+        else seedFrom o.keyFile (seed ->
+          changeReleases
+            seed
+            ""
+            (l -> Releases.withdraw o.file how (String.join " " why) l)
+            "Marked {o.file} as {how} in {Releases.fileName}.") world;
       [] -> stop "Say how the version is withdrawn: `yanked` or `compromised`, and why." world
     ];
 
   private handoverKey o::Options world::World =
-    if o.keyFile == "" || o.newKeyFile == "" then stop "Pass the old key with `--key <file>` and the new one with `--new-key <file>`." world
-    else seedFrom o.keyFile (old -> seedFrom o.newKeyFile (new ->
-      File.readText Releases.fileName (r ->
-        match r [
-          Err _ -> stop "There is no {Releases.fileName} here.";
-          Ok text -> match Releases.parse text [
-            Nothing -> stop "{Releases.fileName} cannot be read.";
-            Just list ->
-              if Releases.currentKey list != Signing.publicKeyOf old then stop "{Releases.fileName} is signed by {Releases.currentKey list}, not by the old key you gave."
-              else File.writeText Releases.fileName (Releases.render (Releases.signed new (Releases.handover old (Signing.publicKeyOf new) list)))
-                wait Console.print "The old key hands {Releases.fileName} over to {Signing.publicKeyOf new}."
-          ]
-        ]))) world;
+    if o.keyFile == "" || o.newKeyFile == "" then
+      stop "Pass the old key with `--key <file>` and the new one with `--new-key <file>`." world
+    else seedFrom o.keyFile (old ->
+      seedFrom o.newKeyFile (new ->
+        File.readText Releases.fileName (r ->
+          match r [
+            Err _ -> stop "There is no {Releases.fileName} here.";
+            Ok text ->
+              match Releases.parse text [
+                Nothing -> stop "{Releases.fileName} cannot be read.";
+                Just list ->
+                  if Releases.currentKey list != Signing.publicKeyOf old then
+                    stop "{Releases.fileName} is signed by {Releases.currentKey list}, not by the old key you gave."
+                  else File.writeText
+                    Releases.fileName
+                    (Releases.render (Releases.signed new (Releases.handover old (Signing.publicKeyOf new) list)))
+                    wait Console.print "The old key hands {Releases.fileName} over to {Signing.publicKeyOf new}."
+              ]
+          ]))) world;
 
   private showKey o::Options world::World =
     match o.moreFiles [
-      [file, ..._] -> File.readText file (r ->
-        match r [
-          Ok text -> match Digest.fromHex (String.trim text) [
-            Just seed -> if List.length seed == 32 then Console.print (Signing.publicKeyOf seed) else stop "{file} is not a secret key from `forgc key new`.";
-            Nothing -> stop "{file} is not a secret key from `forgc key new`."
-          ];
-          Err _ -> stop "I cannot read {file}."
-        ]) world;
+      [file, ..._] ->
+        File.readText file (r ->
+          match r [
+            Ok text ->
+              match Digest.fromHex (String.trim text) [
+                Just seed ->
+                  if List.length seed == 32 then Console.print (Signing.publicKeyOf seed)
+                  else stop "{file} is not a secret key from `forgc key new`.";
+                Nothing -> stop "{file} is not a secret key from `forgc key new`."
+              ];
+            Err _ -> stop "I cannot read {file}."
+          ]) world;
       [] -> stop "Say which secret key, like `forgc key public ~/.config/forg/me.key`." world
     ];
 
@@ -569,63 +822,93 @@ Forgc = module where [
 
   private trustKey key::String world::World =
     match Digest.fromHex key [
-      Just bytes -> if List.length bytes != 32 then stop "A public key is 64 hex digits." world
-        else trustFile (folder -> userTrusted (known ->
-          if Util.contains (String.toLower key) known then Console.print "The key is trusted already."
-          else File.createFolder folder wait File.writeText (folder ++ "/trust") (String.join "\n" (known ++ [String.toLower key]) ++ "\n")
-            wait Console.print "Trusted {String.toLower key} in {folder}/trust.")) world;
+      Just bytes ->
+        if List.length bytes != 32 then stop "A public key is 64 hex digits." world
+        else trustFile (folder ->
+          userTrusted (known ->
+            if Util.contains (String.toLower key) known then Console.print "The key is trusted already."
+            else File.createFolder folder
+              wait File.writeText (folder ++ "/trust") (String.join "\n" (known ++ [String.toLower key]) ++ "\n")
+              wait Console.print "Trusted {String.toLower key} in {folder}/trust.")) world;
       Nothing -> stop "A public key is 64 hex digits." world
     ];
 
   private userTrusted k world::World =
-    trustFile (folder -> File.readText (folder ++ "/trust") (r ->
-      k (match r [
-        Ok text -> List.filter (l -> l != "") (List.map (l -> String.toLower (String.trim l)) (Util.lines text));
-        Err _ -> []
-      ]))) world;
+    trustFile (folder ->
+      File.readText (folder ++ "/trust") (r ->
+        k
+          (match r [
+            Ok text -> List.filter (l -> l != "") (List.map (l -> String.toLower (String.trim l)) (Util.lines text));
+            Err _ -> []
+          ]))) world;
 
   private graphOfMain o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check o.target u loaded.program [
       Err ds -> report o loaded.sources ds;
       Ok c ->
         if Map.member "main" c.globals == False then stop "There is no `main`, so there is no effect graph to show."
-        else
-          let empty = PartialEval.startState (Core.lower c) in
-          let start = { empty | globals = List.foldl (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc) empty.globals (Map.toList (Extend.compileTime c)) } in
-          let r = PartialEval.attempt PartialEval.testBudget (Eval.evalIn Map.empty (Core.CGlobal "main") |> Eval.andThen (m -> Eval.graphOf o.inputs m)) start in
-          match r.second.graph [
-            Nothing -> stop "Internal error: no graph was made.";
-            Just g ->
-              let shown = if asJson o then Eval.graphJson g else Eval.graphText g in
-              match r.first [
-                PartialEval.Done _ -> Stdio.write shown;
-                PartialEval.GaveUp reason -> Stdio.write shown wait Console.printError "forgc: the graph stops here, because I gave up {PartialEval.gaveUpText reason}.";
-                PartialEval.Crashed message -> Stdio.write shown wait Console.printError "forgc: the graph stops here, because running `main` at compile time fails: {message}"
-              ]
-          ]
+        else let empty = PartialEval.startState (Core.lower c) in
+        let start = {
+          empty | globals = List.foldl
+            (e::Map.Entry<String, Eval.Value> acc -> Map.insert e.key e.value acc)
+            empty.globals
+            (Map.toList (Extend.compileTime c))
+        } in
+        let r =
+          PartialEval.attempt
+            PartialEval.testBudget
+            (Eval.evalIn Map.empty (Core.CGlobal "main") |> Eval.andThen (m -> Eval.graphOf o.inputs m))
+            start in
+        match r.second.graph [
+          Nothing -> stop "Internal error: no graph was made.";
+          Just g ->
+            let shown = if asJson o then Eval.graphJson g else Eval.graphText g in
+            match r.first [
+              PartialEval.Done _ -> Stdio.write shown;
+              PartialEval.GaveUp reason ->
+                Stdio.write shown
+                  wait Console.printError
+                    "forgc: the graph stops here, because I gave up {PartialEval.gaveUpText reason}.";
+              PartialEval.Crashed message ->
+                Stdio.write shown
+                  wait Console.printError
+                    "forgc: the graph stops here, because running `main` at compile time fails: {message}"
+            ]
+        ]
     ];
 
   private publishOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     if o.keyFile == "" then stop "Pass the secret key with `--key <file>`. `forgc key new <file>` makes one."
     else match Check.check o.target u loaded.program [
       Err ds -> report o loaded.sources ds;
-      Ok c -> match Util.find (p::Modules.Package -> p.folder == Modules.rootFolder) o.workspace.packages [
-        Nothing -> stop "Run `forgc publish` in the folder of a package.";
-        Just root -> File.readText o.keyFile (r ->
-          match r [
-            Err _ -> stop "I cannot read the key {o.keyFile}.";
-            Ok text -> match Digest.fromHex (String.trim text) [
-              Just seed -> if List.length seed != 32 then stop "{o.keyFile} is not a secret key from `forgc key new`." else Lock.hashOfTree "." (tree ->
-                let effectful = (Effectful.reportOf root loaded c).isEffectful in
-                let signed = Signing.sign seed (if o.subject == "" then root.packageName else o.subject) tree effectful in
-                File.writeText Lock.signatureFile (Signing.render signed)
-                  wait Console.print "Signed {signed.manifest.manifestName} ({if effectful then "effectful" else "pure"}) in {Lock.signatureFile}. Commit it before you tag the version."
-                  wait (if o.releaseVersion == "" then (w -> w) else changeReleases seed signed.manifest.manifestName (l -> Releases.publish o.releaseVersion tree effectful l)
-                    "Added {o.releaseVersion} to {Releases.fileName}. Commit it on the default branch."));
-              Nothing -> stop "{o.keyFile} is not a secret key from `forgc key new`."
-            ]
-          ])
-      ]
+      Ok c ->
+        match Util.find (p::Modules.Package -> p.folder == Modules.rootFolder) o.workspace.packages [
+          Nothing -> stop "Run `forgc publish` in the folder of a package.";
+          Just root ->
+            File.readText o.keyFile (r ->
+              match r [
+                Err _ -> stop "I cannot read the key {o.keyFile}.";
+                Ok text ->
+                  match Digest.fromHex (String.trim text) [
+                    Just seed ->
+                      if List.length seed != 32 then stop "{o.keyFile} is not a secret key from `forgc key new`."
+                      else Lock.hashOfTree "." (tree ->
+                        let effectful = (Effectful.reportOf root loaded c).isEffectful in
+                        let signed =
+                          Signing.sign seed (if o.subject == "" then root.packageName else o.subject) tree effectful in
+                        File.writeText Lock.signatureFile (Signing.render signed)
+                          wait Console.print
+                            "Signed {signed.manifest.manifestName} ({if effectful then "effectful" else "pure"}) in {Lock.signatureFile}. Commit it before you tag the version."
+                          wait (if o.releaseVersion == "" then w -> w
+                          else changeReleases
+                            seed
+                            signed.manifest.manifestName
+                            (l -> Releases.publish o.releaseVersion tree effectful l)
+                            "Added {o.releaseVersion} to {Releases.fileName}. Commit it on the default branch."));
+                    Nothing -> stop "{o.keyFile} is not a secret key from `forgc key new`."
+                  ]
+              ])
+        ]
     ];
 
   private trustedPackages o::Options u::DotNet.Universe loaded::Modules.Loaded continue world::World =
@@ -634,25 +917,47 @@ Forgc = module where [
       if remote == [] then continue
       else match Check.check o.target u loaded.program [
         Err _ -> continue;
-        Ok c -> userTrusted (known -> Lock.read "" (locked ->
-          signaturesOf cache (o.trusted ++ known) locked (List.filter (r::Effectful.Report -> r.isEffectful) (List.map (p::Modules.Package -> Effectful.reportOf p loaded c) remote)) [] (problems ->
-            match problems [
-              [] -> continue;
-              ps -> w -> Console.printError (String.join "\n\n" ps) w wait Process.exit 1
-            ])))
+        Ok c ->
+          userTrusted (known ->
+            Lock.read "" (locked ->
+              signaturesOf
+                cache
+                (o.trusted ++ known)
+                locked
+                (List.filter
+                  (r::Effectful.Report -> r.isEffectful)
+                  (List.map (p::Modules.Package -> Effectful.reportOf p loaded c) remote))
+                []
+                (problems ->
+                  match problems [
+                    [] -> continue;
+                    ps -> w -> Console.printError (String.join "\n\n" ps) w wait Process.exit 1
+                  ])))
       ]) world;
 
   private signaturesOf cache::String trusted::List<String> locked::List<Lock.Entry> reports::List<Effectful.Report> problems::List<String> k world::World =
     match reports [
       [] -> k problems world;
       [r, ...rest] ->
-        let lockedKey = match Util.find (e::Lock.Entry -> Packages.remoteFolderOf cache e.entryKind e.entryAddress e.entryPinned == r.reportFolder) locked [ Just e -> e.entryKey; Nothing -> "" ] in
+        let lockedKey =
+          match Util.find (e::Lock.Entry ->
+            Packages.remoteFolderOf cache e.entryKind e.entryAddress e.entryPinned == r.reportFolder) locked [
+            Just e -> e.entryKey;
+            Nothing -> ""
+          ] in
         File.readText (r.reportFolder ++ "/" ++ Lock.signatureFile) (text ->
           Lock.hashOfTree r.reportFolder (tree ->
             let signed = match text [ Ok t -> Signing.parse t; Err _ -> Nothing ] in
             match Signing.check signed tree True trusted lockedKey [
               Nothing -> signaturesOf cache trusted locked rest problems k;
-              Just problem -> signaturesOf cache trusted locked rest (problems ++ ["-- NOT TRUSTED --\n\n" ++ Signing.explain r.reportName problem]) k
+              Just problem ->
+                signaturesOf
+                  cache
+                  trusted
+                  locked
+                  rest
+                  (problems ++ ["-- NOT TRUSTED --\n\n" ++ Signing.explain r.reportName problem])
+                  k
             ])) world
     ];
 
@@ -666,66 +971,102 @@ Forgc = module where [
   private withGrammar grammar::Maybe<Modules.ProjectGrammar> project::Packages.Opened =
     match grammar [
       Nothing -> project;
-      _ -> { project | packages = List.map (p::Modules.Package -> if p.folder == Modules.rootFolder then { p | packageGrammar = grammar } else p) project.packages }
+      _ ->
+        {
+          project | packages = List.map
+            (p::Modules.Package -> if p.folder == Modules.rootFolder then { p | packageGrammar = grammar } else p)
+            project.packages
+        }
     ];
 
   private runTargets o::Options project::Packages.Opened =
     let settings = project.settings in
     let isWhole = o.file == "" && isLibrary settings in
-    if isWhole && o.command != "check" && o.command != "fmt" && o.command != "publish" then stop "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
-    else
-      let ready = { o |
-        library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
-        subject = if isWhole then settings.projectName else "",
-        sources = project.sources,
-        trusted = settings.trusted,
-        workspace = ({ packages = project.packages, shared = o.libraries, testFiles = [], codeFolder = "" } :: Modules.Workspace) } in
-      let targets = targetsFor o settings.targets in
-      let forTarget = t -> { ready |
-        target = t,
-        file = if o.file != "" then o.file else Util.withDefault Packages.projectFile (Packages.mainOf settings t),
-        scope = if List.length targets > 1 then " for {t}" else "",
-        outDir = o.outDir ++ "/" ++ t,
-        workspace = ({
-          packages = project.packages, shared = o.libraries,
-          testFiles = if runsTestFolders o then Packages.testFilesFor settings t else [],
-          codeFolder = Packages.codeFolderOf settings (Packages.mainOf settings t)
-        } :: Modules.Workspace) } in
-      inOrder (List.map (t -> runCommand { (forTarget t) | command = "build" }) (pagesBeforeRun o settings)
+    if isWhole && o.command != "check" && o.command != "fmt" && o.command != "publish" then
+      stop
+        "{settings.projectName} is a library, so there is no program to {o.command}. Pass a file, or use `forgc check`."
+    else let ready = {
+      o | library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
+      subject = if isWhole then settings.projectName else "",
+      sources = project.sources,
+      trusted = settings.trusted,
+      workspace = ({
+        packages = project.packages,
+        shared = o.libraries,
+        testFiles = [],
+        codeFolder = ""
+      } :: Modules.Workspace)
+    } in
+    let targets = targetsFor o settings.targets in
+    let forTarget =
+      t ->
+        {
+          ready | target = t,
+          file = if o.file != "" then o.file else Util.withDefault Packages.projectFile (Packages.mainOf settings t),
+          scope = if List.length targets > 1 then " for {t}" else "",
+          outDir = o.outDir ++ "/" ++ t,
+          workspace = ({
+            packages = project.packages,
+            shared = o.libraries,
+            testFiles = if runsTestFolders o then Packages.testFilesFor settings t else [],
+            codeFolder = Packages.codeFolderOf settings (Packages.mainOf settings t)
+          } :: Modules.Workspace)
+        } in
+    inOrder
+      (List.map (t -> runCommand { forTarget t | command = "build" }) (pagesBeforeRun o settings)
         ++ List.map (t -> runCommand (forTarget t)) targets);
 
   private isLibrary settings::Packages.Settings = match settings.kind [ Packages.Library -> True; _ -> False ];
 
   private targetsFor o::Options all::List<String> =
     if o.command == "check" || o.command == "build" then all
-    else if o.command == "run" && List.length all > 1 then Util.concatMap Util.maybeToList [List.head (List.filter (t -> t != "browser") all)]
+    else if o.command == "run" && List.length all > 1 then
+      Util.concatMap Util.maybeToList [List.head (List.filter (t -> t != "browser") all)]
     else Util.concatMap Util.maybeToList [List.head all];
 
   private pagesBeforeRun o::Options settings::Packages.Settings =
-    if o.command == "run" && o.file == "" && settings.mains != [] && List.length settings.targets > 1 && Util.contains "browser" settings.targets then ["browser"]
+    if o.command == "run"
+      && o.file == ""
+      && settings.mains != []
+      && List.length settings.targets > 1
+      && Util.contains "browser" settings.targets then
+      ["browser"]
     else [];
 
   private runsTestFolders o::Options = o.file == "" && Util.contains o.command ["check", "build", "run"];
 
   private inOrder effects =
     match effects [
-      [] -> (w -> w);
+      [] -> w -> w;
       [f] -> f;
       [f, ...rest] -> w -> f w wait inOrder rest
     ];
 
   private loadProgram o::Options k world::World =
-    let loaded = result -> match result [
-      Ok program -> withWit o program k;
-      Err p -> report o p.second p.first
-    ] in
+    let loaded =
+      result ->
+        match result [
+          Ok program -> withWit o program k;
+          Err p -> report o p.second p.first
+        ] in
     match o.library [
-      Just m -> Modules.loadParsed (extend o) preludeModules o.workspace (platformOf o) o.file (Util.withDefault "" (Map.get o.file o.sources)) m loaded world;
-      Nothing -> File.readText o.file (r ->
-        match r [
-          Ok text -> Modules.load (extend o) preludeModules o.workspace (platformOf o) o.file text loaded;
-          Err _ -> cannotFind o.file
-        ]) world
+      Just m ->
+        Modules.loadParsed
+          (extend o)
+          preludeModules
+          o.workspace
+          (platformOf o)
+          o.file
+          (Util.withDefault "" (Map.get o.file o.sources))
+          m
+          loaded
+          world;
+      Nothing ->
+        File.readText o.file (r ->
+          match r [
+            Ok text -> Modules.load (extend o) preludeModules o.workspace (platformOf o) o.file text loaded;
+            Err _ -> cannotFind o.file
+          ]) world
     ];
 
   private withWit o::Options loaded::Modules.Loaded k world::World =
@@ -744,14 +1085,20 @@ Forgc = module where [
     match paths [
       [] -> k sources world;
       [path, ...rest] ->
-        if String.endsWith ".wit" path then File.readText path (r ->
-          match r [
-            Ok text -> readWit rest (Map.insert (witKey path path) text sources) k;
-            Err _ -> readWit rest sources k
-          ]) world
+        if String.endsWith ".wit" path then
+          File.readText path (r ->
+            match r [
+              Ok text -> readWit rest (Map.insert (witKey path path) text sources) k;
+              Err _ -> readWit rest sources k
+            ]) world
         else File.list path (r ->
           match r [
-            Ok names -> readWitFiles path (Util.sortBy (a b -> a < b) (List.filter (n -> String.endsWith ".wit" n) names)) sources (more -> readWit rest more k);
+            Ok names ->
+              readWitFiles
+                path
+                (Util.sortBy (a b -> a < b) (List.filter (n -> String.endsWith ".wit" n) names))
+                sources
+                (more -> readWit rest more k);
             Err _ -> readWit rest sources k
           ]) world
     ];
@@ -759,30 +1106,44 @@ Forgc = module where [
   private readWitFiles folder::String names::List<String> sources::Map<String, String> k world::World =
     match names [
       [] -> k sources world;
-      [n, ...rest] -> File.readText (folder ++ "/" ++ n) (r ->
-        match r [
-          Ok text -> readWitFiles folder rest (Map.insert (witKey folder n) text sources) k;
-          Err _ -> readWitFiles folder rest sources k
-        ]) world
+      [n, ...rest] ->
+        File.readText (folder ++ "/" ++ n) (r ->
+          match r [
+            Ok text -> readWitFiles folder rest (Map.insert (witKey folder n) text sources) k;
+            Err _ -> readWitFiles folder rest sources k
+          ]) world
     ];
 
   private witFiles sources::Map<String, String> paths::List<String> =
     List.foldl (path acc ->
-      let texts = List.filter (e::Map.Entry<String, String> -> String.startsWith ("<wit>" ++ path ++ "|") e.key) (Map.toList sources) in
-      if texts == [] then acc else Map.insert path (parsedAll path (List.map (e::Map.Entry<String, String> -> e.value) texts)) acc) Map.empty paths;
+      let texts =
+        List.filter
+          (e::Map.Entry<String, String> -> String.startsWith ("<wit>" ++ path ++ "|") e.key)
+          (Map.toList sources) in
+      if texts == [] then acc
+      else Map.insert
+        path
+        (parsedAll path (List.map (e::Map.Entry<String, String> -> e.value) texts))
+        acc) Map.empty paths;
 
   private parsedAll path::String texts::List<String> =
-    List.foldl (text acc -> match acc [
-      WitImports.ReadFailed m -> WitImports.ReadFailed m;
-      WitImports.ReadOk done -> match Wit.parseFile text [
-        Ok parsed -> WitImports.ReadOk (done ++ [parsed]);
-        Err f -> WitImports.ReadFailed "{path}:{f.failLine}: {f.failMessage}"
-      ]
-    ]) (WitImports.ReadOk []) texts;
+    List.foldl
+      (text acc ->
+        match acc [
+          WitImports.ReadFailed m -> WitImports.ReadFailed m;
+          WitImports.ReadOk done ->
+            match Wit.parseFile text [
+              Ok parsed -> WitImports.ReadOk (done ++ [parsed]);
+              Err f -> WitImports.ReadFailed "{path}:{f.failLine}: {f.failMessage}"
+            ]
+        ])
+      (WitImports.ReadOk [])
+      texts;
 
   private usageOf loaded::Modules.Loaded =
     match WitImports.exportsOf loaded.program [
-      Ok ex -> ({ usageImports = witUsage loaded, exportInterface = ex.exportName, usageExports = ex.exported } :: Wit.Usage);
+      Ok ex ->
+        ({ usageImports = witUsage loaded, exportInterface = ex.exportName, usageExports = ex.exported } :: Wit.Usage);
       Err _ -> { Wit.noUsage | usageImports = witUsage loaded }
     ];
 
@@ -791,48 +1152,59 @@ Forgc = module where [
     (WitImports.prepare (witFiles loaded.sources paths) loaded.program).imports;
 
   private runCommand o::Options world::World =
-    if o.command == "expand" then File.readText o.file (r ->
-      match r [
-        Ok text -> Modules.expanded (extend o) preludeModules o.workspace (platformOf o) o.file text (result ->
-          match result [
-            Ok m -> Console.print (Source.moduleText m);
-            Err p -> report o p.second p.first
-          ]);
-        Err _ -> cannotFind o.file
-      ]) world
-    else if o.command == "fmt" then loadProgram o (loaded -> formatEach o (Util.contains "--check" o.flags) (projectSources loaded) []) world
-    else if o.command == "resolve" then loadProgram o (loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)))) world
+    if o.command == "expand" then
+      File.readText o.file (r ->
+        match r [
+          Ok text ->
+            Modules.expanded (extend o) preludeModules o.workspace (platformOf o) o.file text (result ->
+              match result [
+                Ok m -> Console.print (Source.moduleText m);
+                Err p -> report o p.second p.first
+              ]);
+          Err _ -> cannotFind o.file
+        ]) world
+    else if o.command == "fmt" then
+      loadProgram o (loaded -> formatEach o (Util.contains "--check" o.flags) (projectSources loaded) []) world
+    else if o.command == "resolve" then
+      loadProgram o (loaded -> Console.print (dropNewline (Sexp.moduleText o.file (programOf loaded)))) world
     else if o.command == "def" then loadProgram o (loaded -> definitionOf o loaded) world
-    else loadProgram o (loaded -> withUniverse o loaded (u ->
-      match o.command [
-        "core" -> coreOf o u loaded;
-        "run" -> trustedPackages o u loaded (runOf o u loaded);
-        "check" -> trustedPackages o u loaded (checkOf o u loaded);
-        "build" -> trustedPackages o u loaded (buildOf o u loaded);
-        "why" -> whyOf o u loaded;
-        "publish" -> publishOf o u loaded;
-        "graph" -> graphOfMain o u loaded;
-        "type" -> typeAtPlace o u loaded;
-        _ -> typesOf o u loaded
-      ])) world;
+    else loadProgram o (loaded ->
+      withUniverse o loaded (u ->
+        match o.command [
+          "core" -> coreOf o u loaded;
+          "run" -> trustedPackages o u loaded (runOf o u loaded);
+          "check" -> trustedPackages o u loaded (checkOf o u loaded);
+          "build" -> trustedPackages o u loaded (buildOf o u loaded);
+          "why" -> whyOf o u loaded;
+          "publish" -> publishOf o u loaded;
+          "graph" -> graphOfMain o u loaded;
+          "type" -> typeAtPlace o u loaded;
+          _ -> typesOf o u loaded
+        ])) world;
 
   private newProject o::Options =
     match o.moreFiles [
       [] -> newFrom Skeletons.standard o.file;
-      [name, ..._] -> match Skeletons.named o.file [
-        Just skeleton -> newFrom skeleton name;
-        Nothing -> stop "I do not know the skeleton {o.file}. The skeletons are:\n\n{skeletonList}"
-      ]
+      [name, ..._] ->
+        match Skeletons.named o.file [
+          Just skeleton -> newFrom skeleton name;
+          Nothing -> stop "I do not know the skeleton {o.file}. The skeletons are:\n\n{skeletonList}"
+        ]
     ];
 
   private forgLibOf o::Options =
     Util.withDefault (String.join "/" (Util.dropLast (String.split "/" o.runtime) ++ ["lib"])) o.forgLib;
 
-  private skeletonList = String.join "\n" (List.map (s::Skeletons.Skeleton -> "  {s.name}{Util.spaces (10 - String.length s.name)}{s.summary}") Skeletons.all);
+  private skeletonList =
+    String.join
+      "\n"
+      (List.map (s::Skeletons.Skeleton ->
+        "  {s.name}{Util.spaces (10 - String.length s.name)}{s.summary}") Skeletons.all);
 
   private newFrom skeleton::Skeletons.Skeleton name::String world::World =
     let folder = Util.withDefault "" (Util.last (String.split "/" name)) in
-    if isProjectName name == False then stop "{name} cannot be the name of a project. Use letters, digits and `-`, like `my-app` or `me/my-app`." world
+    if isProjectName name == False then
+      stop "{name} cannot be the name of a project. Use letters, digits and `-`, like `my-app` or `me/my-app`." world
     else File.readText (folder ++ "/" ++ Packages.projectFile) (existing ->
       match existing [
         Ok _ -> stop "There is already a project in the folder {folder}.";
@@ -851,18 +1223,34 @@ Forgc = module where [
 
   private isProjectName name::String =
     let parts = String.split "/" name in
-    List.length parts <= 2 && Util.any (p -> p == "" || Util.any (c -> Char.isAlphaNum c == False && c != 45 && c != 95) (String.codePoints p)) parts == False;
+    List.length parts <= 2
+      && Util.any (p ->
+        p == "" || Util.any (c -> Char.isAlphaNum c == False && c != 45 && c != 95) (String.codePoints p)) parts
+        == False;
 
   private workspaceOf libraries::List<String> grammar::Maybe<Modules.ProjectGrammar> =
     ({
-      packages = [({ folder = Modules.rootFolder, uses = [], packageGrammar = grammar, exposed = Nothing, packageName = "" } :: Modules.Package)],
-      shared = libraries, testFiles = [], codeFolder = ""
+      packages = [
+        ({
+          folder = Modules.rootFolder,
+          uses = [],
+          packageGrammar = grammar,
+          exposed = Nothing,
+          packageName = ""
+        } :: Modules.Package)
+      ],
+      shared = libraries,
+      testFiles = [],
+      codeFolder = ""
     } :: Modules.Workspace);
 
   private programOf loaded::Modules.Loaded = loaded.program;
 
   private importedNamespaces program::Ast.Module =
-    Util.distinct (Util.concatMap (d -> match d [ Ast.DImport i -> if i.kind == "dotnet" then [i.namespace] else []; _ -> [] ]) program.decls);
+    Util.distinct
+      (Util.concatMap
+        (d -> match d [ Ast.DImport i -> if i.kind == "dotnet" then [i.namespace] else []; _ -> [] ])
+        program.decls);
 
   private extend o::Options =
     Modules.Extend (grammars loaded k -> withUniverse o loaded (u -> k (Extend.extension o.target u grammars loaded)));
@@ -875,64 +1263,109 @@ Forgc = module where [
 
   private withRuntime o::Options u::DotNet.Universe k =
     Host.ownFolder (own ->
-      firstAssembly (List.cons o.runtime (match own [ Just dir -> ["{dir}/{runtimeName}.dll"]; Nothing -> [] ])) (found ->
-        match found [
-          Just bytes -> k (DotNet.add u [Metadata.read runtimeName netCore bytes]);
-          Nothing -> k u
-        ]));
+      firstAssembly
+        (List.cons o.runtime (match own [ Just dir -> ["{dir}/{runtimeName}.dll"]; Nothing -> [] ]))
+        (found ->
+          match found [
+            Just bytes -> k (DotNet.add u [Metadata.read runtimeName netCore bytes]);
+            Nothing -> k u
+          ]));
 
   private firstAssembly paths::List<String> k =
     match paths [
       [] -> k Nothing;
-      [path, ...rest] -> File.readBytes path (r ->
-        match r [
-          Ok bytes -> if Metadata.isManaged bytes then k (Just bytes) else firstAssembly rest k;
-          Err _ -> firstAssembly rest k
-        ])
+      [path, ...rest] ->
+        File.readBytes path (r ->
+          match r [
+            Ok bytes -> if Metadata.isManaged bytes then k (Just bytes) else firstAssembly rest k;
+            Err _ -> firstAssembly rest k
+          ])
     ];
 
   private withFrameworks o::Options loaded::Modules.Loaded k =
     match importedNamespaces loaded.program [
       [] -> k DotNet.empty;
-      namespaces -> findFramework o (found ->
-        match found [
-          Just dir -> readAssemblies dir netCore (Util.distinct (Util.concatMap DotNet.searchOrder namespaces)) [] (assemblies ->
-            let u = DotNet.universe assemblies in
-            if Util.all (t::Util.Pair<String, String> -> Util.isJust (DotNet.findType u t.first t.second)) (importedTypes loaded.program) then k u
-            else readFrameworks [Util.pair dir netCore, Util.pair (String.replace netCore aspNetCore dir) aspNetCore] (Map.keys u.loaded) [] (more -> k (DotNet.add u more)));
-          Nothing -> w -> Console.printError "forgc: I cannot find the .NET runtime that `import dotnet` reads types from. Pass its folder with `--dotnet <folder>`, like `--dotnet /usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.0`." w wait Process.exit 1
-        ])
+      namespaces ->
+        findFramework o (found ->
+          match found [
+            Just dir ->
+              readAssemblies
+                dir
+                netCore
+                (Util.distinct (Util.concatMap DotNet.searchOrder namespaces))
+                []
+                (assemblies ->
+                  let u = DotNet.universe assemblies in
+                  if Util.all
+                    (t::Util.Pair<String, String> -> Util.isJust (DotNet.findType u t.first t.second))
+                    (importedTypes loaded.program) then
+                    k u
+                  else readFrameworks
+                    [Util.pair dir netCore, Util.pair (String.replace netCore aspNetCore dir) aspNetCore]
+                    (Map.keys u.loaded)
+                    []
+                    (more -> k (DotNet.add u more)));
+            Nothing ->
+              w ->
+                Console.printError
+                  "forgc: I cannot find the .NET runtime that `import dotnet` reads types from. Pass its folder with `--dotnet <folder>`, like `--dotnet /usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.0`."
+                  w
+                  wait Process.exit 1
+          ])
     ];
 
   private netCore = "Microsoft.NETCore.App";
   private aspNetCore = "Microsoft.AspNetCore.App";
 
   private importedTypes program::Ast.Module =
-    Util.concatMap (d -> match d [
-      Ast.DImport i -> if i.kind != "dotnet" then [] else List.map (e::Ast.Entry -> Util.pair i.namespace (String.slice 0 (Util.indexOf 46 e.entryName.text) e.entryName.text)) i.entries;
-      _ -> []
-    ]) program.decls;
+    Util.concatMap
+      (d ->
+        match d [
+          Ast.DImport i ->
+            if i.kind != "dotnet" then []
+            else List.map
+              (e::Ast.Entry ->
+                Util.pair i.namespace (String.slice 0 (Util.indexOf 46 e.entryName.text) e.entryName.text))
+              i.entries;
+          _ -> []
+        ])
+      program.decls;
 
   private readFrameworks folders::List<Util.Pair<String, String>> loadedNames::List<String> done::List<Metadata.Assembly> k =
     match folders [
       [] -> k done;
-      [folder, ...rest] -> File.list folder.first (r ->
-        match r [
-          Ok files ->
-            let names = Util.concatMap (f -> if String.endsWith ".dll" f then [String.slice 0 (String.length f - 4) f] else []) files in
-            readAssemblies folder.first folder.second (List.filter (n -> Util.contains n loadedNames == False) names) [] (more ->
-              readFrameworks rest (loadedNames ++ List.map (a::Metadata.Assembly -> a.assemblyName) more) (done ++ more) k);
-          Err _ -> readFrameworks rest loadedNames done k
-        ])
+      [folder, ...rest] ->
+        File.list folder.first (r ->
+          match r [
+            Ok files ->
+              let names =
+                Util.concatMap (f ->
+                  if String.endsWith ".dll" f then [String.slice 0 (String.length f - 4) f] else []) files in
+              readAssemblies
+                folder.first
+                folder.second
+                (List.filter (n -> Util.contains n loadedNames == False) names)
+                []
+                (more ->
+                  readFrameworks
+                    rest
+                    (loadedNames ++ List.map (a::Metadata.Assembly -> a.assemblyName) more)
+                    (done ++ more)
+                    k);
+            Err _ -> readFrameworks rest loadedNames done k
+          ])
     ];
 
   private frameworksFor u::DotNet.Universe imports::Map<String, String> =
-    let used = Util.distinct (Util.concatMap (spec -> List.map (DotNet.frameworkOf u) (specAssemblies spec)) (Map.values imports)) in
+    let used =
+      Util.distinct
+        (Util.concatMap (spec -> List.map (DotNet.frameworkOf u) (specAssemblies spec)) (Map.values imports)) in
     List.cons netCore (List.filter (f -> f != netCore) used);
 
   private specAssemblies spec::String =
     match String.split ";" spec [
-      [_, owner, _, ps, ..._] -> List.map assemblyOfQualified (List.cons owner (List.filter (p -> p != "") (String.split "|" ps)));
+      [_, owner, _, ps, ..._] ->
+        List.map assemblyOfQualified (List.cons owner (List.filter (p -> p != "") (String.split "|" ps)));
       _ -> []
     ];
 
@@ -949,43 +1382,49 @@ Forgc = module where [
     ];
 
   private frameworkRoots = [
-    "/usr/lib/dotnet/shared/Microsoft.NETCore.App",
-    "/usr/share/dotnet/shared/Microsoft.NETCore.App",
-    "/usr/local/share/dotnet/shared/Microsoft.NETCore.App",
-    "/usr/local/lib/dotnet/shared/Microsoft.NETCore.App",
-    "/opt/dotnet/shared/Microsoft.NETCore.App",
-    "C:/Program Files/dotnet/shared/Microsoft.NETCore.App"
+    "/usr/lib/dotnet/shared/Microsoft.NETCore.App", "/usr/share/dotnet/shared/Microsoft.NETCore.App",
+    "/usr/local/share/dotnet/shared/Microsoft.NETCore.App", "/usr/local/lib/dotnet/shared/Microsoft.NETCore.App",
+    "/opt/dotnet/shared/Microsoft.NETCore.App", "C:/Program Files/dotnet/shared/Microsoft.NETCore.App"
   ];
 
   private findFramework o::Options k =
     if o.dotnet != "" then k (Just o.dotnet)
-    else probeFramework (Util.concatMap (root -> List.map (patch -> root ++ "/10.0." ++ show patch) (List.reverse (List.range 0 60))) frameworkRoots) k;
+    else probeFramework
+      (Util.concatMap (root ->
+        List.map (patch -> root ++ "/10.0." ++ show patch) (List.reverse (List.range 0 60))) frameworkRoots)
+      k;
 
   private probeFramework dirs::List<String> k =
     match dirs [
       [] -> k Nothing;
-      [dir, ...rest] -> File.readBytes (dir ++ "/System.Runtime.dll") (r ->
-        match r [
-          Ok _ -> k (Just dir);
-          Err _ -> probeFramework rest k
-        ])
+      [dir, ...rest] ->
+        File.readBytes (dir ++ "/System.Runtime.dll") (r ->
+          match r [
+            Ok _ -> k (Just dir);
+            Err _ -> probeFramework rest k
+          ])
     ];
 
   private readAssemblies dir::String framework::String names::List<String> done::List<Metadata.Assembly> k =
     match names [
       [] -> k (List.reverse done);
-      [name, ...rest] -> File.readBytes (dir ++ "/" ++ name ++ ".dll") (r ->
-        match r [
-          Ok bytes -> if Metadata.isManaged bytes then readAssemblies dir framework rest (List.cons (Metadata.read name framework bytes) done) k else readAssemblies dir framework rest done k;
-          Err _ -> readAssemblies dir framework rest done k
-        ])
+      [name, ...rest] ->
+        File.readBytes (dir ++ "/" ++ name ++ ".dll") (r ->
+          match r [
+            Ok bytes ->
+              if Metadata.isManaged bytes then
+                readAssemblies dir framework rest (List.cons (Metadata.read name framework bytes) done) k
+              else readAssemblies dir framework rest done k;
+            Err _ -> readAssemblies dir framework rest done k
+          ])
     ];
 
   private coreOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check "dotnet" u loaded.program [
       Ok c ->
         let lowered = Core.lower c in
-        Console.print (CoreText.programText (if Util.contains "--strict" o.flags then Strictness.annotate lowered else lowered));
+        Console.print
+          (CoreText.programText (if Util.contains "--strict" o.flags then Strictness.annotate lowered else lowered));
       Err ds -> report o loaded.sources ds
     ];
 
@@ -993,10 +1432,11 @@ Forgc = module where [
 
   private compileProgram o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match Check.check o.target u loaded.program [
-      Ok c -> match WitImports.exportsOf loaded.program [
-        Err ds -> Failed ds;
-        Ok _ -> compileChecked c u loaded
-      ];
+      Ok c ->
+        match WitImports.exportsOf loaded.program [
+          Err ds -> Failed ds;
+          Ok _ -> compileChecked c u loaded
+        ];
       Err ds -> Failed (Modules.blamingSyntax loaded.forms ds)
     ];
 
@@ -1018,40 +1458,60 @@ Forgc = module where [
       Err ds -> report o loaded.sources ds;
       Ok c ->
         let all = Effectful.reports o.workspace.packages loaded c in
-        let wanted = List.filter (r::Effectful.Report -> o.packageWanted == "" || r.reportName == o.packageWanted || r.reportFolder == o.packageWanted) all in
+        let wanted =
+          List.filter (r::Effectful.Report ->
+            o.packageWanted == "" || r.reportName == o.packageWanted || r.reportFolder == o.packageWanted) all in
         match wanted [
-          [] -> stop (if all == [] then "This project has no packages." else "There is no package {o.packageWanted}. The packages are: {String.join ", " (List.map (r::Effectful.Report -> r.reportName) all)}.");
+          [] ->
+            stop
+              (if all == [] then "This project has no packages."
+              else "There is no package {o.packageWanted}. The packages are: {String.join ", " (List.map (r::Effectful.Report -> r.reportName) all)}.");
           rs -> Console.print (String.join "\n\n" (List.map Effectful.describe rs))
         ]
     ];
 
   private checkOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match compileProgram o u loaded [
-      Compiled program found _ -> runCompiledTests program found (warnings errors ->
-        if errors != [] then report o loaded.sources (errors ++ warnings)
-        else w ->
-          let notRun = List.length (List.filter (d::Diagnostic -> d.title == "TEST NOT RUN") warnings) in
-          let tests = List.length program.tests - notRun in
-          let passed = (if tests > 0 then " {plural tests "test"} passed." else "") ++ (if notRun > 0 then " {plural notRun "test"} not run." else "") in
-          printWarnings loaded.sources warnings w wait Console.print "No errors in {if o.subject == "" then o.file else o.subject}{o.scope}.{passed}");
+      Compiled program found _ ->
+        runCompiledTests program found (warnings errors ->
+          if errors != [] then report o loaded.sources (errors ++ warnings)
+          else w ->
+            let notRun = List.length (List.filter (d::Diagnostic -> d.title == "TEST NOT RUN") warnings) in
+            let tests = List.length program.tests - notRun in
+            let passed =
+              (if tests > 0 then " {plural tests "test"} passed." else "")
+                ++ (if notRun > 0 then " {plural notRun "test"} not run." else "") in
+            printWarnings loaded.sources warnings w
+              wait Console.print "No errors in {if o.subject == "" then o.file else o.subject}{o.scope}.{passed}");
       Failed ds -> report o loaded.sources ds
     ];
 
   private runCompiledTests program::Core.Program warnings::List<Diagnostic> k world::World =
-    let notRun = List.filter (t::Core.Test -> Util.any (d::Diagnostic -> d.title == "TEST NOT RUN" && d.span == t.testSpan) warnings) program.tests in
+    let notRun =
+      List.filter
+        (t::Core.Test -> Util.any (d::Diagnostic -> d.title == "TEST NOT RUN" && d.span == t.testSpan) warnings)
+        program.tests in
     if notRun == [] then k warnings [] world
-    else
-      let numbered = Util.indexed notRun in
-      let extra = Util.concatMap (it::Util.Pair<Int, Core.Test> ->
+    else let numbered = Util.indexed notRun in
+    let extra =
+      Util.concatMap (it::Util.Pair<Int, Core.Test> ->
         [({ globalName = compiledTestName it.first, globalExpr = Core.CLam 0 it.second.testExpr } :: Core.Global)]
           ++ (match it.second.testExpr [
-            Core.CPrim Core.Eq [l, r] -> [
-              ({ globalName = compiledTestName it.first ++ "Left", globalExpr = Core.CLam 0 (Core.CApp (Core.CBuiltin "show") l) } :: Core.Global),
-              ({ globalName = compiledTestName it.first ++ "Right", globalExpr = Core.CLam 0 (Core.CApp (Core.CBuiltin "show") r) } :: Core.Global)];
+            Core.CPrim Core.Eq [l, r] ->
+              [
+                ({
+                  globalName = compiledTestName it.first ++ "Left",
+                  globalExpr = Core.CLam 0 (Core.CApp (Core.CBuiltin "show") l)
+                } :: Core.Global),
+                ({
+                  globalName = compiledTestName it.first ++ "Right",
+                  globalExpr = Core.CLam 0 (Core.CApp (Core.CBuiltin "show") r)
+                } :: Core.Global)
+              ];
             _ -> []
           ])) numbered in
-      let assembly = CilCodegen.compileCounted (Strictness.annotate { program | globals = program.globals ++ extra }) in
-      compiledTests assembly numbered warnings [] k world;
+    let assembly = CilCodegen.compileCounted (Strictness.annotate { program | globals = program.globals ++ extra }) in
+    compiledTests assembly numbered warnings [] k world;
 
   private compiledTestName i::Int = "forgCompiledTest{i}";
 
@@ -1080,36 +1540,81 @@ Forgc = module where [
       [] -> k warnings (List.reverse errors) world;
       [it, ...rest] ->
         let t = it.second in
-        let others = List.filter (d::Diagnostic -> (d.title == "TEST NOT RUN" && d.span == t.testSpan) == False) warnings in
+        let others =
+          List.filter (d::Diagnostic -> (d.title == "TEST NOT RUN" && d.span == t.testSpan) == False) warnings in
         Loader.run assembly (compiledTestName it.first) "" Extend.languageLimit (answer ->
           match answer [
             Nothing -> compiledTests assembly rest warnings errors k;
             Just (Ok "t") -> compiledTests assembly rest others errors k;
-            Just (Ok _) -> compiledSides assembly it.first t (details ->
-              compiledTests assembly rest others (List.cons (Diagnostics.error "TEST FAILED" t.testSpan "The test \"{t.testName}\" failed:" details Nothing) errors) k);
+            Just (Ok _) ->
+              compiledSides assembly it.first t (details ->
+                compiledTests
+                  assembly
+                  rest
+                  others
+                  (List.cons
+                    (Diagnostics.error "TEST FAILED" t.testSpan "The test \"{t.testName}\" failed:" details Nothing)
+                    errors)
+                  k);
             Just (Err message) ->
-              if String.startsWith "gave up: " message then compiledTests assembly rest others (List.cons (Diagnostics.error "TEST DID NOT FINISH" t.testSpan "The test \"{t.testName}\" did not finish:"
-                [Diagnostics.Text "I gave up {String.slice 9 1000000 message}."] (Just "Check for a recursion that never reaches its base case, or an infinite list that is used in full.")) errors) k
-              else compiledTests assembly rest others (List.cons (Diagnostics.error "TEST CRASHED" t.testSpan "The test \"{t.testName}\" crashed:" [Diagnostics.Text message] Nothing) errors) k
+              if String.startsWith "gave up: " message then
+                compiledTests
+                  assembly
+                  rest
+                  others
+                  (List.cons
+                    (Diagnostics.error
+                      "TEST DID NOT FINISH"
+                      t.testSpan
+                      "The test \"{t.testName}\" did not finish:"
+                      [Diagnostics.Text "I gave up {String.slice 9 1000000 message}."]
+                      (Just
+                        "Check for a recursion that never reaches its base case, or an infinite list that is used in full."))
+                    errors)
+                  k
+              else compiledTests
+                assembly
+                rest
+                others
+                (List.cons
+                  (Diagnostics.error
+                    "TEST CRASHED"
+                    t.testSpan
+                    "The test \"{t.testName}\" crashed:"
+                    [Diagnostics.Text message]
+                    Nothing)
+                  errors)
+                k
           ]) world
     ];
 
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
-    if o.target != "wasi" && o.target != "dotnet" && o.target != "browser" && o.target != "llvm" then w -> Console.printError "forgc: only .NET, `--target wasm`, `--target browser` and `--target llvm` can be built so far." w wait Process.exit 1
+    if o.target != "wasi" && o.target != "dotnet" && o.target != "browser" && o.target != "llvm" then
+      w ->
+        Console.printError
+          "forgc: only .NET, `--target wasm`, `--target browser` and `--target llvm` can be built so far."
+          w
+          wait Process.exit 1
     else match compileProgram o u loaded [
-      Compiled program found frameworks -> runCompiledTests program found (warnings errors ->
-        if errors != [] then report o loaded.sources (errors ++ warnings)
-        else w -> printWarnings loaded.sources warnings w wait emitProgram o loaded program frameworks);
+      Compiled program found frameworks ->
+        runCompiledTests program found (warnings errors ->
+          if errors != [] then report o loaded.sources (errors ++ warnings)
+          else w -> printWarnings loaded.sources warnings w wait emitProgram o loaded program frameworks);
       Failed ds -> report o loaded.sources ds
     ];
 
   private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
     let exportsSomething = Util.contains "--component" o.flags && (usageOf loaded).usageExports != [] in
     if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False && exportsSomething == False then
-      report o loaded.sources [Diagnostics.error "NO MAIN" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-        "This module has no `main` definition, so there is nothing to run." []
-        (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
-    else w -> emitFor o loaded program frameworks w wait (if o.command == "run" then launch o program else (x -> x));
+      report o loaded.sources [
+        Diagnostics.error
+          "NO MAIN"
+          (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+          "This module has no `main` definition, so there is nothing to run."
+          []
+          (Just "Add a definition like `main world = Console.print \"Hello\" world`.")
+      ]
+    else w -> emitFor o loaded program frameworks w wait (if o.command == "run" then launch o program else x -> x);
 
   private emitFor o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
     let live = Core.withoutDeadCode "main" program in
@@ -1118,10 +1623,11 @@ Forgc = module where [
     else if o.target == "llvm" then emitLlvm o loaded live
     else emitDotnet o live frameworks;
 
-  private built o::Options file::String = if o.command == "run" then (w -> w) else Console.print "Built {file}";
+  private built o::Options file::String = if o.command == "run" then w -> w else Console.print "Built {file}";
 
   private runOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
-    if Host.available == False then stop "`forgc run` only runs on .NET for now. Build with `forgc build`, and run the result."
+    if Host.available == False then
+      stop "`forgc run` only runs on .NET for now. Build with `forgc build`, and run the result."
     else Host.tempFolder (temp -> buildOf { o | outDir = temp ++ "forgc-run/" ++ runName o } u loaded);
 
   private runName o::Options =
@@ -1132,8 +1638,12 @@ Forgc = module where [
     if o.target == "browser" then Host.serve o.outDir o.port
     else if o.target == "llvm" then Host.run base o.moreFiles Process.exit
     else if o.target == "wasi" then
-      (if o.host == Just "node" then Host.run "node" (["--no-warnings", base ++ ".mjs"] ++ o.moreFiles) Process.exit
-      else Host.run "wasmtime" (["run", "-W", "gc=y,function-references=y,tail-call=y,exceptions=y", "--dir", ".", base ++ ".wasm"] ++ o.moreFiles) Process.exit)
+      if o.host == Just "node" then Host.run "node" (["--no-warnings", base ++ ".mjs"] ++ o.moreFiles) Process.exit
+      else Host.run
+        "wasmtime"
+        (["run", "-W", "gc=y,function-references=y,tail-call=y,exceptions=y", "--dir", ".", base ++ ".wasm"]
+          ++ o.moreFiles)
+        Process.exit
     else Host.run "dotnet" ([base ++ ".dll"] ++ o.moreFiles) Process.exit;
 
   private emitDotnet o::Options program::Core.Program frameworks::List<String> =
@@ -1141,71 +1651,119 @@ Forgc = module where [
       match r [
         Ok runtime ->
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
-          File.createFolder o.outDir wait File.writeBytes dll (CilCodegen.compile program)
-            wait File.writeText (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json") (CilCodegen.runtimeConfig frameworks)
+          File.createFolder o.outDir
+            wait File.writeBytes dll (CilCodegen.compile program)
+            wait File.writeText
+              (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json")
+              (CilCodegen.runtimeConfig frameworks)
             wait File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
             wait built o dll;
-        Err _ -> w -> Console.printError "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`." w wait Process.exit 1
+        Err _ ->
+          w ->
+            Console.printError
+              "forgc: I cannot read the .NET runtime {o.runtime}. Pass its path with `--runtime <Forg.Runtime.dll>`."
+              w
+              wait Process.exit 1
       ]);
 
   private graphSetting o::Options =
     if Util.contains "--dump-graph" o.flags then "1"
-    else Util.withDefault "" (List.head (List.map (f -> String.slice 13 1000000 f) (List.filter (f -> String.startsWith "--dump-graph=" f) o.flags)));
+    else Util.withDefault
+      ""
+      (List.head
+        (List.map (f -> String.slice 13 1000000 f) (List.filter (f -> String.startsWith "--dump-graph=" f) o.flags)));
 
   private emitWasm o::Options loaded::Modules.Loaded program::Core.Program =
     if Util.contains "--component" o.flags then emitComponent o loaded program else emitCoreWasm o loaded program;
 
   private emitComponent o::Options loaded::Modules.Loaded program::Core.Program =
-        let usage = usageOf loaded in
-        match WasmCodegen.compileModule (graphSetting o) True usage program [
-          WasmCodegen.Compiled core _ ->
-            let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
-            let hasRun = Util.any (g::Core.Global -> g.globalName == "main") program.globals in
-            let witFile = o.outDir ++ "/" ++ program.programName ++ ".wit" in
-            let built = if Util.contains "--p3" o.flags then WasiP3.command usage hasRun core else Component.command usage hasRun core in
-            let imported = Util.distinct (List.map (i::Wit.Imported -> i.importedInterface.fullName) usage.usageImports) in
-            File.createFolder o.outDir
-              wait (if usage.usageExports == [] then (w -> w) else File.writeText witFile (Wit.printExports usage.exportInterface (List.map (e::Wit.Exported -> e.exportedFunc) usage.usageExports)))
-              wait readProviders o.providers [] (providers ->
-                if providers == [] then File.writeBytes wasm built wait Console.print "Built {wasm}"
-                else match Component.compose (if Util.contains "--p3" o.flags then WasiP3.wasiImports else Component.wasiImports) providers built imported [
-                  Ok composed -> File.writeBytes wasm composed wait Console.print "Built {wasm}";
-                  Err missing -> report o loaded.sources [Diagnostics.error "CANNOT COMPOSE" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-                    "I cannot put the components together:" [Diagnostics.Text "None of the components given with `--with` exports the WIT interface \"{missing}\" that this program imports."]
-                    (Just "Build the component that exports the interface first, and pass its .wasm file with `--with`.")]
-                ]);
-          WasmCodegen.NotOnWasm message name -> notOnWasm o loaded message
-        ];
+    let usage = usageOf loaded in
+    match WasmCodegen.compileModule (graphSetting o) True usage program [
+      WasmCodegen.Compiled core _ ->
+        let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+        let hasRun = Util.any (g::Core.Global -> g.globalName == "main") program.globals in
+        let witFile = o.outDir ++ "/" ++ program.programName ++ ".wit" in
+        let built =
+          if Util.contains "--p3" o.flags then WasiP3.command usage hasRun core
+          else Component.command usage hasRun core in
+        let imported = Util.distinct (List.map (i::Wit.Imported -> i.importedInterface.fullName) usage.usageImports) in
+        File.createFolder o.outDir
+          wait (if usage.usageExports == [] then w -> w
+          else File.writeText
+            witFile
+            (Wit.printExports usage.exportInterface (List.map (e::Wit.Exported -> e.exportedFunc) usage.usageExports)))
+          wait readProviders o.providers [] (providers ->
+            if providers == [] then File.writeBytes wasm built wait Console.print "Built {wasm}"
+            else match Component.compose
+              (if Util.contains "--p3" o.flags then WasiP3.wasiImports else Component.wasiImports)
+              providers
+              built
+              imported [
+              Ok composed -> File.writeBytes wasm composed wait Console.print "Built {wasm}";
+              Err missing ->
+                report o loaded.sources [
+                  Diagnostics.error
+                    "CANNOT COMPOSE"
+                    (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+                    "I cannot put the components together:"
+                    [
+                      Diagnostics.Text
+                        "None of the components given with `--with` exports the WIT interface \"{missing}\" that this program imports."
+                    ]
+                    (Just
+                      "Build the component that exports the interface first, and pass its .wasm file with `--with`.")
+                ]
+            ]);
+      WasmCodegen.NotOnWasm message name -> notOnWasm o loaded message
+    ];
 
   private readProviders paths::List<String> done::List<List<Int>> k world::World =
     match paths [
       [] -> k done world;
-      [path, ...rest] -> File.readBytes path (r ->
-        match r [
-          Ok bytes -> readProviders rest (done ++ [Bytes.toList bytes]) k;
-          Err _ -> w -> Console.printError "forgc: I cannot read the component {path}." w wait Process.exit 1
-        ]) world
+      [path, ...rest] ->
+        File.readBytes path (r ->
+          match r [
+            Ok bytes -> readProviders rest (done ++ [Bytes.toList bytes]) k;
+            Err _ -> w -> Console.printError "forgc: I cannot read the component {path}." w wait Process.exit 1
+          ]) world
     ];
 
   private notOnWasm o::Options loaded::Modules.Loaded message::String =
-    report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-      "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
-      (Just "Build it for .NET instead (without `--target wasm`).")];
+    report o loaded.sources [
+      Diagnostics.error
+        "NOT AVAILABLE ON WASM"
+        (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+        "This program uses something the WebAssembly target does not support:"
+        [Diagnostics.Text message]
+        (Just "Build it for .NET instead (without `--target wasm`).")
+    ];
 
   private emitCoreWasm o::Options loaded::Modules.Loaded program::Core.Program =
-        let onNode = o.host == Just "node" in
-        let dumpGraph = graphSetting o in
-        match (if onNode then WasmCodegen.compileNode dumpGraph program else WasmCodegen.compileWith dumpGraph program) [
-          WasmCodegen.Compiled bytes specs ->
-            let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
-            let wasmFile = program.programName ++ ".wasm" in
-            File.createFolder o.outDir wait File.writeBytes wasm bytes
-              wait File.writeText (o.outDir ++ "/" ++ program.programName ++ ".mjs") (if onNode then WasmHost.nodeRunner wasmFile specs else WasmCodegen.nodeRunner wasmFile)
-              wait built o wasm;
-          WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-            "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
-            (Just (if String.contains "--host node" message then "Add `--host node` to the command, so the program runs on Node." else "Build it for .NET instead (without `--target wasm`)."))]
-        ];
+    let onNode = o.host == Just "node" in
+    let dumpGraph = graphSetting o in
+    match (if onNode then WasmCodegen.compileNode dumpGraph program else WasmCodegen.compileWith dumpGraph program) [
+      WasmCodegen.Compiled bytes specs ->
+        let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+        let wasmFile = program.programName ++ ".wasm" in
+        File.createFolder o.outDir
+          wait File.writeBytes wasm bytes
+          wait File.writeText
+            (o.outDir ++ "/" ++ program.programName ++ ".mjs")
+            (if onNode then WasmHost.nodeRunner wasmFile specs else WasmCodegen.nodeRunner wasmFile)
+          wait built o wasm;
+      WasmCodegen.NotOnWasm message name ->
+        report o loaded.sources [
+          Diagnostics.error
+            "NOT AVAILABLE ON WASM"
+            (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+            "This program uses something the WebAssembly target does not support:"
+            [Diagnostics.Text message]
+            (Just
+              (if String.contains "--host node" message then
+                "Add `--host node` to the command, so the program runs on Node."
+              else "Build it for .NET instead (without `--target wasm`)."))
+        ]
+    ];
 
   private emitLlvm o::Options loaded::Modules.Loaded program::Core.Program =
     match LlvmCodegen.compileWith (Util.contains "--dump-graph" o.flags) program [
@@ -1215,36 +1773,55 @@ Forgc = module where [
             Ok runtime ->
               let ll = o.outDir ++ "/" ++ program.programName ++ ".ll" in
               let c = o.outDir ++ "/forg_runtime.c" in
-              File.createFolder o.outDir wait File.writeText ll text
+              File.createFolder o.outDir
+                wait File.writeText ll text
                 wait File.writeText c runtime
-                wait (if Util.contains "--emit-ll" o.flags || Spawn.available == False then printLinkCommand ll c (exeOf o program)
-                  else link o clangs ll c (exeOf o program));
-            Err _ -> w -> Console.printError "forgc: I cannot read the LLVM runtime {o.runtime}. Pass its path with `--runtime <forg_runtime.c>`." w wait Process.exit 1
+                wait (if Util.contains "--emit-ll" o.flags || Spawn.available == False then
+                  printLinkCommand ll c (exeOf o program)
+                else link o clangs ll c (exeOf o program));
+            Err _ ->
+              w ->
+                Console.printError
+                  "forgc: I cannot read the LLVM runtime {o.runtime}. Pass its path with `--runtime <forg_runtime.c>`."
+                  w
+                  wait Process.exit 1
           ]);
-      LlvmCodegen.NotOnLlvm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON LLVM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-        "This program uses something the LLVM target does not support:" [Diagnostics.Text message]
-        (Just "Build it for .NET or wasm instead.")]
+      LlvmCodegen.NotOnLlvm message name ->
+        report o loaded.sources [
+          Diagnostics.error
+            "NOT AVAILABLE ON LLVM"
+            (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+            "This program uses something the LLVM target does not support:"
+            [Diagnostics.Text message]
+            (Just "Build it for .NET or wasm instead.")
+        ]
     ];
 
   private exeOf o::Options program::Core.Program = o.outDir ++ "/" ++ program.programName;
 
   private clangs = ["clang", "clang-21", "clang-20", "clang-19", "clang-18"];
 
-  private clangArgs ll::String c::String exe::String = ["-O2", "-Wno-override-module", ll, c, "-lgc", "-lgmp", "-lm", "-lpthread", "-o", exe];
+  private clangArgs ll::String c::String exe::String = [
+    "-O2", "-Wno-override-module", ll, c, "-lgc", "-lgmp", "-lm", "-lpthread", "-o", exe
+  ];
 
   private printLinkCommand ll::String c::String exe::String =
     Console.print "Built {ll}\nLink it with: clang {String.join " " (clangArgs ll c exe)}";
 
   private link o::Options candidates::List<String> ll::String c::String exe::String =
     match candidates [
-      [] -> Console.printError "forgc: I cannot find clang, so {ll} is not linked. Install clang, libgc and libgmp, or link it yourself:"
-        wait printLinkCommand ll c exe;
-      [clang, ...rest] -> Spawn.run clang (clangArgs ll c exe) (r ->
-        match r [
-          Ok 0 -> built o exe;
-          Ok code -> Console.printError "forgc: {clang} failed with exit code {code} while linking {ll}." wait Process.exit 1;
-          Err _ -> link o rest ll c exe
-        ])
+      [] ->
+        Console.printError
+          "forgc: I cannot find clang, so {ll} is not linked. Install clang, libgc and libgmp, or link it yourself:"
+          wait printLinkCommand ll c exe;
+      [clang, ...rest] ->
+        Spawn.run clang (clangArgs ll c exe) (r ->
+          match r [
+            Ok 0 -> built o exe;
+            Ok code ->
+              Console.printError "forgc: {clang} failed with exit code {code} while linking {ll}." wait Process.exit 1;
+            Err _ -> link o rest ll c exe
+          ])
     ];
 
   private emitPage o::Options loaded::Modules.Loaded program::Core.Program =
@@ -1252,13 +1829,20 @@ Forgc = module where [
       WasmCodegen.Compiled bytes specs ->
         let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
         let script = program.programName ++ ".mjs" in
-        File.createFolder o.outDir wait File.writeBytes wasm bytes
+        File.createFolder o.outDir
+          wait File.writeBytes wasm bytes
           wait File.writeText (o.outDir ++ "/" ++ script) (WasmDom.pageRunner (program.programName ++ ".wasm") specs)
           wait File.writeText (o.outDir ++ "/index.html") (WasmDom.indexPage program.programName script)
           wait built o wasm;
-      WasmCodegen.NotOnWasm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON WASM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
-        "This program uses something a page does not support:" [Diagnostics.Text message]
-        (Just "Build it for .NET instead (without `--target browser`).")]
+      WasmCodegen.NotOnWasm message name ->
+        report o loaded.sources [
+          Diagnostics.error
+            "NOT AVAILABLE ON WASM"
+            (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+            "This program uses something a page does not support:"
+            [Diagnostics.Text message]
+            (Just "Build it for .NET instead (without `--target browser`).")
+        ]
     ];
 
   private placeOf o::Options = Util.withDefault (Query.location o.file 1 1) o.queryAt;
@@ -1273,12 +1857,21 @@ Forgc = module where [
     match Query.typeAt loc found.typings [
       Just t ->
         let code = codeOf loaded.sources t.typedSpan in
-        if asJson o then Console.print (jsonObject [field "file" (Sexp.quote t.typedSpan.file), field "start" (jsonPos t.typedSpan.start), field "end" (jsonPos t.typedSpan.end), field "code" (Sexp.quote code), field "type" (Sexp.quote t.typeText)])
+        if asJson o then
+          Console.print
+            (jsonObject [
+              field "file" (Sexp.quote t.typedSpan.file),
+              field "start" (jsonPos t.typedSpan.start),
+              field "end" (jsonPos t.typedSpan.end),
+              field "code" (Sexp.quote code),
+              field "type" (Sexp.quote t.typeText)
+            ])
         else Console.print "{code} :: {t.typeText}";
-      Nothing -> match found.typingProblems [
-        [] -> stop "There is no expression at {describePlace loc}.";
-        ds -> report o loaded.sources ds
-      ]
+      Nothing ->
+        match found.typingProblems [
+          [] -> stop "There is no expression at {describePlace loc}.";
+          ds -> report o loaded.sources ds
+        ]
     ];
 
   private jsonPos p::Diagnostics.Pos = jsonObject [field "line" (show p.line), field "column" (show p.col)];
@@ -1286,7 +1879,9 @@ Forgc = module where [
   private field key::String json::String = Util.pair key json;
 
   private jsonObject fields::List<Util.Pair<String, String>> =
-    "\{" ++ String.join ", " (List.map (f::Util.Pair<String, String> -> Sexp.quote f.first ++ ": " ++ f.second) fields) ++ "}";
+    "\{"
+      ++ String.join ", " (List.map (f::Util.Pair<String, String> -> Sexp.quote f.first ++ ": " ++ f.second) fields)
+      ++ "}";
 
   private codeOf sources::Map<String, String> sp::Diagnostics.Span =
     let lines = Util.lines (Util.withDefault "" (Map.get sp.file sources)) in
@@ -1296,12 +1891,27 @@ Forgc = module where [
 
   private definitionOf o::Options loaded::Modules.Loaded =
     let loc = placeOf o in
-    match Query.definitionIn loc loaded.program (Parse.parsePartial Map.empty loc.atFile (Util.withDefault "" (Map.get loc.atFile loaded.sources))).partialModule [
+    match Query.definitionIn
+      loc
+      loaded.program
+      (Parse.parsePartial
+        Map.empty
+        loc.atFile
+        (Util.withDefault "" (Map.get loc.atFile loaded.sources))).partialModule [
       Just (Query.Defined d) ->
-        if asJson o then Console.print (jsonObject [field "name" (Sexp.quote d.defName), field "kind" (Sexp.quote d.defKind), field "file" (Sexp.quote d.defSpan.file), field "line" (show d.defSpan.start.line), field "column" (show d.defSpan.start.col)])
+        if asJson o then
+          Console.print
+            (jsonObject [
+              field "name" (Sexp.quote d.defName),
+              field "kind" (Sexp.quote d.defKind),
+              field "file" (Sexp.quote d.defSpan.file),
+              field "line" (show d.defSpan.start.line),
+              field "column" (show d.defSpan.start.col)
+            ])
         else Console.print "{d.defSpan.file}:{d.defSpan.start.line}:{d.defSpan.start.col}: {d.defKind} {d.defName}";
       Just (Query.Builtin name) ->
-        if asJson o then Console.print (jsonObject [field "name" (Sexp.quote name), field "kind" (Sexp.quote "builtin")])
+        if asJson o then
+          Console.print (jsonObject [field "name" (Sexp.quote name), field "kind" (Sexp.quote "builtin")])
         else Console.print "{name} is built into forg.";
       Just (Query.Unknown name) -> stop "I cannot find where `{name}` is defined.";
       Nothing -> stop "There is no name at {describePlace loc}."
@@ -1317,16 +1927,19 @@ Forgc = module where [
 
   private platformOf o::Options = ({ target = o.target, host = o.host } :: Modules.Platform);
 
-  private preludeModules = List.map (m::Prelude.ModuleSource -> ({ textName = m.moduleName, textSource = m.text } :: Modules.ModuleText)) Prelude.modules;
+  private preludeModules =
+    List.map (m::Prelude.ModuleSource ->
+      ({ textName = m.moduleName, textSource = m.text } :: Modules.ModuleText)) Prelude.modules;
 
   private linesOf sources::Map<String, String> file::String =
-    if String.startsWith Modules.preludePrefix file then [] else Util.lines (Util.withDefault "" (Map.get file sources));
+    if String.startsWith Modules.preludePrefix file then []
+    else Util.lines (Util.withDefault "" (Map.get file sources));
 
   private finish loaded::Loaded world::World = printModules (Map.toList loaded.modules) world;
 
   private printModules entries::List<Map.Entry<String, Ast.Module>> =
     match entries [
-      [] -> (w -> w);
+      [] -> w -> w;
       [e, ...rest] -> Console.print (dropNewline (Sexp.moduleText e.key e.value)) wait printModules rest
     ];
 
@@ -1356,8 +1969,7 @@ Forgc = module where [
         ]
     ];
 
-  private importsOf m::Ast.Module =
-    Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls;
+  private importsOf m::Ast.Module = Util.concatMap (d -> match d [ Ast.DModuleImport i -> [i]; _ -> [] ]) m.decls;
 
   private findAll pending::List<List<String>> found::List<SourceFile> k world::World =
     match pending [
@@ -1368,35 +1980,40 @@ Forgc = module where [
   private readImport bases::List<String> k world::World =
     match bases [
       [] -> k [] world;
-      [base, ...rest] -> File.readText (base ++ ".forg") (r ->
-        match r [
-          Ok text -> k [SourceFile (base ++ ".forg") text];
-          Err _ -> File.readText (base ++ "/module.forg") (m ->
-            match m [
-              Ok text -> Modules.targetFiles base (files ->
-                readAll (List.map (f -> base ++ "/" ++ f) files) [SourceFile (base ++ "/module.forg") text] k);
-              Err _ -> readImport rest k
-            ])
-        ]) world
+      [base, ...rest] ->
+        File.readText (base ++ ".forg") (r ->
+          match r [
+            Ok text -> k [SourceFile (base ++ ".forg") text];
+            Err _ ->
+              File.readText (base ++ "/module.forg") (m ->
+                match m [
+                  Ok text ->
+                    Modules.targetFiles base (files ->
+                      readAll (List.map (f -> base ++ "/" ++ f) files) [SourceFile (base ++ "/module.forg") text] k);
+                  Err _ -> readImport rest k
+                ])
+          ]) world
     ];
 
   private readAll paths::List<String> found::List<SourceFile> k world::World =
     match paths [
       [] -> k found world;
-      [path, ...rest] -> File.readText path (r ->
-        match r [
-          Ok text -> readAll rest (found ++ [SourceFile path text]) k;
-          Err _ -> readAll rest found k
-        ]) world
+      [path, ...rest] ->
+        File.readText path (r ->
+          match r [
+            Ok text -> readAll rest (found ++ [SourceFile path text]) k;
+            Err _ -> readAll rest found k
+          ]) world
     ];
 
   private readFirst paths::List<String> k world::World =
     match paths [
       [] -> k Nothing world;
-      [path, ...rest] -> File.readText path (r ->
-        match r [
-          Ok text -> k (Just (SourceFile path text));
-          Err _ -> readFirst rest k
-        ]) world
+      [path, ...rest] ->
+        File.readText path (r ->
+          match r [
+            Ok text -> k (Just (SourceFile path text));
+            Err _ -> readFirst rest k
+          ]) world
     ]
 ]

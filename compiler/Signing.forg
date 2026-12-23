@@ -8,7 +8,13 @@ Signing = module where [
   Signed = type manifest::Manifest, signatureHex::String;
 
   manifestText m::Manifest =
-    String.join "\n" ["forg package", "name {m.manifestName}", "tree {m.manifestTree}", "effectful {if m.manifestEffectful then "yes" else "no"}", "key {m.manifestKey}"];
+    String.join "\n" [
+      "forg package",
+      "name {m.manifestName}",
+      "tree {m.manifestTree}",
+      "effectful {if m.manifestEffectful then "yes" else "no"}",
+      "key {m.manifestKey}"
+    ];
 
   render s::Signed = manifestText s.manifest ++ "\nsignature " ++ s.signatureHex ++ "\n";
 
@@ -17,58 +23,96 @@ Signing = module where [
   private utf8Of c::Int =
     if c < 128 then [c]
     else if c < 2048 then [192 + Util.floorDiv c 64, 128 + Util.floorMod c 64]
-    else if c < 65536 then [224 + Util.floorDiv c 4096, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64]
-    else [240 + Util.floorDiv c 262144, 128 + Util.floorMod (Util.floorDiv c 4096) 64, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64];
+    else if c < 65536 then
+      [224 + Util.floorDiv c 4096, 128 + Util.floorMod (Util.floorDiv c 64) 64, 128 + Util.floorMod c 64]
+    else [
+      240 + Util.floorDiv c 262144,
+      128 + Util.floorMod (Util.floorDiv c 4096) 64,
+      128 + Util.floorMod (Util.floorDiv c 64) 64,
+      128 + Util.floorMod c 64
+    ];
 
   publicKeyOf seed::List<Int> = Digest.hex (Ed25519.publicKey Digest.sha512 seed);
 
   sign seed::List<Int> name::String tree::String effectful::Bool =
-    let m = ({ manifestName = name, manifestTree = tree, manifestEffectful = effectful, manifestKey = publicKeyOf seed } :: Manifest) in
+    let m =
+      ({
+        manifestName = name,
+        manifestTree = tree,
+        manifestEffectful = effectful,
+        manifestKey = publicKeyOf seed
+      } :: Manifest) in
     ({ manifest = m, signatureHex = Digest.hex (Ed25519.sign Digest.sha512 seed (bytes (manifestText m))) } :: Signed);
 
   parse text::String =
-    let fields = Util.concatMap (line ->
-      let i = Util.indexOf 32 line in
-      if i < 0 then [] else [Util.pair (String.slice 0 i line) (String.trim (String.slice (i + 1) 1000000 line))]) (Util.lines text) in
-    let get = n -> Util.withDefault "" (Util.find (p::Util.Pair<String, String> -> p.first == n) fields |> (m -> match m [ Just p -> Just p.second; Nothing -> Nothing ])) in
-    if Util.lines text == [] || String.trim (Util.withDefault "" (List.head (Util.lines text))) != "forg package" then Nothing
-    else Just ({
-      manifest = { manifestName = get "name", manifestTree = get "tree", manifestEffectful = get "effectful" == "yes", manifestKey = get "key" },
-      signatureHex = get "signature"
-    } :: Signed);
+    let fields =
+      Util.concatMap
+        (line ->
+          let i = Util.indexOf 32 line in
+          if i < 0 then [] else [Util.pair (String.slice 0 i line) (String.trim (String.slice (i + 1) 1000000 line))])
+        (Util.lines text) in
+    let get =
+      n ->
+        Util.withDefault
+          ""
+          (Util.find (p::Util.Pair<String, String> -> p.first == n) fields
+            |> (m -> match m [ Just p -> Just p.second; Nothing -> Nothing ])) in
+    if Util.lines text == [] || String.trim (Util.withDefault "" (List.head (Util.lines text))) != "forg package" then
+      Nothing
+    else Just
+      ({
+        manifest = {
+          manifestName = get "name",
+          manifestTree = get "tree",
+          manifestEffectful = get "effectful" == "yes",
+          manifestKey = get "key"
+        },
+        signatureHex = get "signature"
+      } :: Signed);
 
   Problem = type | NoSignature | BadSignature | OtherFiles String | Lies | Untrusted String | KeyChanged String String;
 
   check signed::Maybe<Signed> tree::String effectful::Bool trusted::List<String> lockedKey::String =
     match signed [
       Nothing -> Just NoSignature;
-      Just s -> match Digest.fromHex s.manifest.manifestKey [
-        Nothing -> Just BadSignature;
-        Just key -> match Digest.fromHex s.signatureHex [
+      Just s ->
+        match Digest.fromHex s.manifest.manifestKey [
           Nothing -> Just BadSignature;
-          Just signature ->
-            if Ed25519.verify Digest.sha512 key (bytes (manifestText s.manifest)) signature == False then Just BadSignature
-            else if s.manifest.manifestTree != tree then Just (OtherFiles s.manifest.manifestTree)
-            else if effectful && s.manifest.manifestEffectful == False then Just Lies
-            else if lockedKey != "" && lockedKey != s.manifest.manifestKey then Just (KeyChanged lockedKey s.manifest.manifestKey)
-            else if Util.contains s.manifest.manifestKey trusted == False then Just (Untrusted s.manifest.manifestKey)
-            else Nothing
+          Just key ->
+            match Digest.fromHex s.signatureHex [
+              Nothing -> Just BadSignature;
+              Just signature ->
+                if Ed25519.verify Digest.sha512 key (bytes (manifestText s.manifest)) signature == False then
+                  Just BadSignature
+                else if s.manifest.manifestTree != tree then Just (OtherFiles s.manifest.manifestTree)
+                else if effectful && s.manifest.manifestEffectful == False then Just Lies
+                else if lockedKey != "" && lockedKey != s.manifest.manifestKey then
+                  Just (KeyChanged lockedKey s.manifest.manifestKey)
+                else if Util.contains s.manifest.manifestKey trusted == False then
+                  Just (Untrusted s.manifest.manifestKey)
+                else Nothing
+            ]
         ]
-      ]
     ];
 
   explain name::String p::Problem =
     match p [
-      NoSignature -> "{name} is effectful, so it has to be signed, but it has no forg.sig. Ask its author to run `forgc publish`.";
-      BadSignature -> "The signature of {name} is not valid. Its forg.sig has been changed or was not made with its key.";
-      OtherFiles tree -> "The signature of {name} is for other files (sha256 {tree}). The package was changed after it was signed.";
+      NoSignature ->
+        "{name} is effectful, so it has to be signed, but it has no forg.sig. Ask its author to run `forgc publish`.";
+      BadSignature ->
+        "The signature of {name} is not valid. Its forg.sig has been changed or was not made with its key.";
+      OtherFiles tree ->
+        "The signature of {name} is for other files (sha256 {tree}). The package was changed after it was signed.";
       Lies -> "{name} is effectful, but its signature says it is pure. Its author has to sign it again.";
-      Untrusted key -> "{name} is signed with a key you have not approved:\n  {key}\nIf you trust its author, run `forgc trust {key}`, or add it to `trust` in the project file.";
-      KeyChanged old new -> "{name} is now signed with another key:\n  {new}\nforg.lock says it was signed with:\n  {old}\nCheck with its author, then remove its line from forg.lock and run `forgc fetch`."
+      Untrusted key ->
+        "{name} is signed with a key you have not approved:\n  {key}\nIf you trust its author, run `forgc trust {key}`, or add it to `trust` in the project file.";
+      KeyChanged old new ->
+        "{name} is now signed with another key:\n  {new}\nforg.lock says it was signed with:\n  {old}\nCheck with its author, then remove its line from forg.lock and run `forgc fetch`."
     ];
 
   test "a manifest is read back from its text" =
-    let m = ({ manifestName = "me/x", manifestTree = "ab", manifestEffectful = True, manifestKey = "cd" } :: Manifest) in
+    let m =
+      ({ manifestName = "me/x", manifestTree = "ab", manifestEffectful = True, manifestKey = "cd" } :: Manifest) in
     match parse (render ({ manifest = m, signatureHex = "ef" } :: Signed)) [
       Just s -> s.manifest == m && s.signatureHex == "ef";
       Nothing -> False

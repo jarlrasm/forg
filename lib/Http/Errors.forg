@@ -1,20 +1,24 @@
 Errors = module where [
   import Http;
 
-  pages page next req::Http.Request respond world::World =
-    next req (resp -> respond (replaced page resp)) world;
+  pages page next req::Http.Request respond world::World = next req (resp -> respond (replaced page resp)) world;
 
   replaced page resp::Http.Response =
     if resp.status < 400 || plain resp == False then resp
     else match page resp.status [
-      Just shown -> { shown | status = resp.status, headers = shown.headers ++ List.filter (h::Http.Header -> kept h.name) resp.headers };
+      Just shown ->
+        {
+          shown | status = resp.status,
+          headers = shown.headers ++ List.filter (h::Http.Header -> kept h.name) resp.headers
+        };
       Nothing -> resp
     ];
 
   private plain resp::Http.Response =
     match resp.body [
       Http.Empty -> True;
-      Http.Text _ -> (match contentTypeOf resp [ Just t -> String.startsWith "text/plain" (String.toLower t); Nothing -> True ]);
+      Http.Text _ ->
+        match contentTypeOf resp [ Just t -> String.startsWith "text/plain" (String.toLower t); Nothing -> True ];
       _ -> False
     ];
 
@@ -24,24 +28,31 @@ Errors = module where [
       [] -> Nothing
     ];
 
-  private kept name::String =
-    let n = String.toLower name in n != "content-type" && n != "content-length";
+  private kept name::String = let n = String.toLower name in n != "content-type" && n != "content-length";
 
   private page status::Int =
-    if status == 404 then Just (Http.text 200 "<h1>Not here</h1>" |> Http.withContentType "text/html; charset=utf-8") else Nothing;
+    if status == 404 then Just (Http.text 200 "<h1>Not here</h1>" |> Http.withContentType "text/html; charset=utf-8")
+    else Nothing;
 
   private answering resp::Http.Response = Http.pureHandler (r::Http.Request -> resp);
 
   private shown resp::Http.Response = Http.simulate [] (pages page (answering resp)) (Http.get "/");
 
   test "a plain 404 gets the page and keeps its status" =
-    let resp = shown Http.notFound in resp.status == 404 && resp.body == Http.Text "<h1>Not here</h1>" && contentTypeOf resp == Just "text/html; charset=utf-8";
+    let resp = shown Http.notFound in
+    resp.status == 404
+      && resp.body == Http.Text "<h1>Not here</h1>"
+      && contentTypeOf resp == Just "text/html; charset=utf-8";
 
   test "headers other than the content type are kept" =
     (shown (Http.notFound |> Http.withHeader "Allow" "GET")).headers
       == [Http.entry "Content-Type" "text/html; charset=utf-8", Http.entry "Allow" "GET"];
 
   test "statuses without a page, successes and JSON errors are left alone" =
-    [(shown (Http.text 500 "boom")).body, (shown (Http.text 200 "fine")).body, (shown (Http.text 404 "\{}" |> Http.withContentType "application/json")).body]
+    [
+      (shown (Http.text 500 "boom")).body,
+      (shown (Http.text 200 "fine")).body,
+      (shown (Http.text 404 "\{}" |> Http.withContentType "application/json")).body
+    ]
       == [Http.Text "boom", Http.Text "fine", Http.Text "\{}"]
 ]

@@ -15,54 +15,92 @@ Query = module where [
     let count = List.length parts in
     if count < 3 then Nothing
     else match Util.drop (count - 2) parts [
-      [l, c] -> match String.toInt l [
-        Just line -> match String.toInt c [
-          Just column -> Just (location (String.join ":" (List.take (count - 2) parts)) line column);
+      [l, c] ->
+        match String.toInt l [
+          Just line ->
+            match String.toInt c [
+              Just column -> Just (location (String.join ":" (List.take (count - 2) parts)) line column);
+              Nothing -> Nothing
+            ];
           Nothing -> Nothing
         ];
-        Nothing -> Nothing
-      ];
       _ -> Nothing
     ];
 
   covers loc::Location sp::Span =
     sp.file == loc.atFile
-      && (sp.start.line < loc.atLine || (sp.start.line == loc.atLine && sp.start.col <= loc.atColumn))
-      && (loc.atLine < sp.end.line || (loc.atLine == sp.end.line && loc.atColumn < sp.end.col));
+      && (sp.start.line < loc.atLine || sp.start.line == loc.atLine && sp.start.col <= loc.atColumn)
+      && (loc.atLine < sp.end.line || loc.atLine == sp.end.line && loc.atColumn < sp.end.col);
 
   private size sp::Span = (sp.end.line - sp.start.line) * 1000000 + (sp.end.col - sp.start.col);
 
   typeAt loc::Location ts::List<Check.Typing> =
-    List.foldl (t::Check.Typing best ->
+    List.foldl
+      (t::Check.Typing best ->
         match best [
           Just b -> if size t.typedSpan < size b.typedSpan then Just t else best;
           Nothing -> Just t
         ])
-      Nothing (List.filter (t::Check.Typing -> covers loc t.typedSpan) ts);
+      Nothing
+      (List.filter (t::Check.Typing -> covers loc t.typedSpan) ts);
 
   Definition = type defName::String, defKind::String, defSpan::Span;
 
   Found = type | Defined Definition | Builtin String | Unknown String;
 
-  private definition name::String kind::String sp::Span = ({ defName = name, defKind = kind, defSpan = sp } :: Definition);
+  private definition name::String kind::String sp::Span =
+    ({ defName = name, defKind = kind, defSpan = sp } :: Definition);
 
   Scope = type values::Map<String, Definition>, types::Map<String, Definition>, fields::Map<String, Definition>;
 
   private globalsOf ds::List<Ast.Decl> =
-    List.foldl (d acc::Scope ->
+    List.foldl
+      (d acc::Scope ->
         match d [
-          Ast.DValue v -> { acc | values = Map.insert v.valueName.text (definition v.valueName.text "value" v.valueName.span) acc.values };
+          Ast.DValue v ->
+            {
+              acc | values = Map.insert
+                v.valueName.text
+                (definition v.valueName.text "value" v.valueName.span)
+                acc.values
+            };
           Ast.DType t ->
-            let withType = { acc | types = Map.insert t.typeName.text (definition t.typeName.text "type" t.typeName.span) acc.types } in
+            let withType = {
+              acc | types = Map.insert t.typeName.text (definition t.typeName.text "type" t.typeName.span) acc.types
+            } in
             match t.typeBody [
-              Ast.Sum cs -> { withType | values = List.foldl (c::Ast.Ctor vs -> Map.insert c.ctorName.text (definition c.ctorName.text "constructor" c.ctorName.span) vs) withType.values cs };
-              Ast.Record fs -> { withType | fields = List.foldl (f::Ast.RecordField m -> Map.insert f.recordFieldName.text (definition f.recordFieldName.text "field" f.recordFieldName.span) m) withType.fields fs };
+              Ast.Sum cs ->
+                {
+                  withType | values = List.foldl
+                    (c::Ast.Ctor vs ->
+                      Map.insert c.ctorName.text (definition c.ctorName.text "constructor" c.ctorName.span) vs)
+                    withType.values
+                    cs
+                };
+              Ast.Record fs ->
+                {
+                  withType | fields = List.foldl
+                    (f::Ast.RecordField m ->
+                      Map.insert
+                        f.recordFieldName.text
+                        (definition f.recordFieldName.text "field" f.recordFieldName.span)
+                        m)
+                    withType.fields
+                    fs
+                };
               _ -> withType
             ];
-          Ast.DSigDecl sd -> { acc | types = Map.insert sd.sigName.text (definition sd.sigName.text "signature" sd.sigName.span) acc.types };
+          Ast.DSigDecl sd ->
+            {
+              acc | types = Map.insert
+                sd.sigName.text
+                (definition sd.sigName.text "signature" sd.sigName.span)
+                acc.types
+            };
           _ -> acc
         ])
-      ({ values = Map.empty, types = Map.empty, fields = Map.empty } :: Scope) ds;
+      ({ values = Map.empty, types = Map.empty, fields = Map.empty } :: Scope)
+      ds;
 
   definitionAt loc::Location program::Ast.Module =
     let globals = globalsOf program.decls in
@@ -73,22 +111,29 @@ Query = module where [
       Just found -> Just found;
       Nothing ->
         let globals = globalsOf program.decls in
-        firstOf (d -> match d [
-          Ast.DModuleImport i -> firstOf (n::Ast.Name -> if covers loc n.span then exposed globals i.path n else Nothing) i.exposed;
-          _ -> Nothing
-        ]) written.decls
+        firstOf
+          (d ->
+            match d [
+              Ast.DModuleImport i ->
+                firstOf (n::Ast.Name -> if covers loc n.span then exposed globals i.path n else Nothing) i.exposed;
+              _ -> Nothing
+            ])
+          written.decls
     ];
 
   private firstOf search xs =
     match xs [
       [] -> Nothing;
-      [x, ...rest] -> match search x [
-        Just found -> Just found;
-        Nothing -> firstOf search rest
-      ]
+      [x, ...rest] ->
+        match search x [
+          Just found -> Just found;
+          Nothing -> firstOf search rest
+        ]
     ];
 
-  private bind scope::Scope n::Ast.Name kind::String = { scope | values = Map.insert n.text (definition n.text kind n.span) scope.values };
+  private bind scope::Scope n::Ast.Name kind::String = {
+    scope | values = Map.insert n.text (definition n.text kind n.span) scope.values
+  };
 
   private bindAll scope::Scope names::List<Ast.Name> kind::String = List.foldl (n acc -> bind acc n kind) scope names;
 
@@ -97,7 +142,9 @@ Query = module where [
   private value scope::Scope n::Ast.Name =
     match Map.get n.text scope.values [
       Just d -> Just (Defined d);
-      Nothing -> if Util.any (b::Prelude.Builtin -> b.name == n.text) Prelude.builtins then Just (Builtin n.text) else Just (Unknown n.text)
+      Nothing ->
+        if Util.any (b::Prelude.Builtin -> b.name == n.text) Prelude.builtins then Just (Builtin n.text)
+        else Just (Unknown n.text)
     ];
 
   private field scope::Scope n::Ast.Name =
@@ -110,10 +157,11 @@ Query = module where [
     let qualified = String.join "." (List.map (p::Ast.Name -> p.text) path ++ [n.text]) in
     match Map.get qualified scope.values [
       Just d -> Just (Defined d);
-      Nothing -> match Map.get qualified scope.types [
-        Just d -> Just (Defined d);
-        Nothing -> Just (Unknown qualified)
-      ]
+      Nothing ->
+        match Map.get qualified scope.types [
+          Just d -> Just (Defined d);
+          Nothing -> Just (Unknown qualified)
+        ]
     ];
 
   private typeNamed scope::Scope n::Ast.Name =
@@ -131,19 +179,27 @@ Query = module where [
       Ast.DValue v -> searchValue loc scope v;
       Ast.DTest _ _ body _ -> searchExpr loc scope body;
       Ast.DSig n t _ -> if covers loc n.span then value scope n else searchType loc scope t;
-      Ast.DType t -> if covers loc t.typeName.span then itself t.typeName "type" else searchTypeBody loc scope t.typeBody;
+      Ast.DType t ->
+        if covers loc t.typeName.span then itself t.typeName "type" else searchTypeBody loc scope t.typeBody;
       Ast.DSigDecl sd ->
         if covers loc sd.sigName.span then itself sd.sigName "signature"
-        else firstOf (m::Ast.Member -> if covers loc m.memberName.span then itself m.memberName "member" else searchType loc scope m.memberType) sd.members;
+        else firstOf
+          (m::Ast.Member ->
+            if covers loc m.memberName.span then itself m.memberName "member" else searchType loc scope m.memberType)
+          sd.members;
       _ -> Nothing
     ];
 
   private searchTypeBody loc::Location scope::Scope b::Ast.TypeBody =
     match b [
-      Ast.Record fs -> firstOf (f::Ast.RecordField -> if covers loc f.recordFieldName.span then itself f.recordFieldName "field" else searchType loc scope f.recordFieldType) fs;
-      Ast.Sum cs -> firstOf (c::Ast.Ctor ->
-        if covers loc c.ctorName.span then itself c.ctorName "constructor"
-        else firstOf (f::Ast.CtorField -> searchType loc scope f.ctorFieldType) c.ctorFields) cs;
+      Ast.Record fs ->
+        firstOf (f::Ast.RecordField ->
+          if covers loc f.recordFieldName.span then itself f.recordFieldName "field"
+          else searchType loc scope f.recordFieldType) fs;
+      Ast.Sum cs ->
+        firstOf (c::Ast.Ctor ->
+          if covers loc c.ctorName.span then itself c.ctorName "constructor"
+          else firstOf (f::Ast.CtorField -> searchType loc scope f.ctorFieldType) c.ctorFields) cs;
       Ast.Alias t -> searchType loc scope t
     ];
 
@@ -157,22 +213,23 @@ Query = module where [
 
   private searchValue loc::Location scope::Scope v::Ast.Value =
     if covers loc v.valueName.span then itself v.valueName "value"
-    else
-      let inner = bindAll (bindAll scope (paramNames v.params) "parameter") (localNames v.locals) "value" in
-      match Util.find (p::Ast.Param -> covers loc p.paramName.span) v.params [
-        Just p -> itself p.paramName "parameter";
-        Nothing -> firstOf (x -> x) [
+    else let inner = bindAll (bindAll scope (paramNames v.params) "parameter") (localNames v.locals) "value" in
+    match Util.find (p::Ast.Param -> covers loc p.paramName.span) v.params [
+      Just p -> itself p.paramName "parameter";
+      Nothing ->
+        firstOf (x -> x) [
           firstOf (p::Ast.Param -> match p.paramType [ Just t -> searchType loc scope t; Nothing -> Nothing ]) v.params,
           searchExpr loc inner v.body,
           firstOf (searchDecl loc inner) (List.filter (d -> covers loc (Ast.declSpan d)) v.locals)
         ]
-      ];
+    ];
 
   private patternNames p::Ast.Pattern =
     match p [
       Ast.PVar n -> [n];
       Ast.PCon _ args _ -> Util.concatMap patternNames args;
-      Ast.PList items rest _ -> Util.concatMap patternNames items ++ Util.concatMap patternNames (Util.maybeToList rest);
+      Ast.PList items rest _ ->
+        Util.concatMap patternNames items ++ Util.concatMap patternNames (Util.maybeToList rest);
       _ -> []
     ];
 
@@ -207,9 +264,7 @@ Query = module where [
       Ast.ELet v body _ ->
         let inner = bind scope v.valueName "value" in
         firstOf (x -> x) [searchValue loc inner v, searchExpr loc inner body];
-      Ast.EModule ds _ ->
-        let inner = bindAll scope (localNames ds) "value" in
-        firstOf (searchDecl loc inner) ds;
+      Ast.EModule ds _ -> let inner = bindAll scope (localNames ds) "value" in firstOf (searchDecl loc inner) ds;
       Ast.EAnnot x t _ -> firstOf (x -> x) [searchExpr loc scope x, searchType loc scope t];
       Ast.EField x f _ -> if covers loc f.span then field scope f else searchExpr loc scope x;
       Ast.ERecord fs _ -> fieldsAt loc scope fs;
@@ -218,7 +273,8 @@ Query = module where [
     ];
 
   private fieldsAt loc::Location scope::Scope fs::List<Ast.Field> =
-    firstOf (f::Ast.Field -> if covers loc f.fieldName.span then field scope f.fieldName else searchExpr loc scope f.fieldValue) fs;
+    firstOf (f::Ast.Field ->
+      if covers loc f.fieldName.span then field scope f.fieldName else searchExpr loc scope f.fieldValue) fs;
 
   private children e::Ast.Expr =
     match e [
@@ -250,14 +306,35 @@ Query = module where [
 
   private symbolsOfDecl d::Ast.Decl =
     match d [
-      Ast.DValue v -> [symbol v.valueName.text (if v.params == [] then "value" else "function") v.valueSpan v.valueName.span []];
-      Ast.DType t -> [symbol t.typeName.text "type" t.typeSpan t.typeName.span (match t.typeBody [
-        Ast.Sum cs -> List.map (c::Ast.Ctor -> symbol c.ctorName.text "constructor" c.ctorName.span c.ctorName.span []) cs;
-        Ast.Record fs -> List.map (f::Ast.RecordField -> symbol f.recordFieldName.text "field" f.recordFieldName.span f.recordFieldName.span []) fs;
-        Ast.Alias _ -> []
-      ])];
-      Ast.DSigDecl sd -> [symbol sd.sigName.text "signature" sd.sigSpan sd.sigName.span
-        (List.map (m::Ast.Member -> symbol m.memberName.text "member" m.memberName.span m.memberName.span []) sd.members)];
+      Ast.DValue v ->
+        [symbol v.valueName.text (if v.params == [] then "value" else "function") v.valueSpan v.valueName.span []];
+      Ast.DType t ->
+        [
+          symbol
+            t.typeName.text
+            "type"
+            t.typeSpan
+            t.typeName.span
+            (match t.typeBody [
+              Ast.Sum cs ->
+                List.map (c::Ast.Ctor -> symbol c.ctorName.text "constructor" c.ctorName.span c.ctorName.span []) cs;
+              Ast.Record fs ->
+                List.map (f::Ast.RecordField ->
+                  symbol f.recordFieldName.text "field" f.recordFieldName.span f.recordFieldName.span []) fs;
+              Ast.Alias _ -> []
+            ])
+        ];
+      Ast.DSigDecl sd ->
+        [
+          symbol
+            sd.sigName.text
+            "signature"
+            sd.sigSpan
+            sd.sigName.span
+            (List.map
+              (m::Ast.Member -> symbol m.memberName.text "member" m.memberName.span m.memberName.span [])
+              sd.members)
+        ];
       Ast.DTest title titleSpan _ whole -> [symbol title "test" whole titleSpan []];
       _ -> []
     ];
@@ -266,12 +343,13 @@ Query = module where [
 
   private foundAt line::Int column::Int =
     match Parse.parseModule "m.forg" sample [
-      Ok m -> match definitionAt (location "m.forg" line column) m [
-        Just (Defined d) -> "{d.defKind} {d.defName} {d.defSpan.start.line}:{d.defSpan.start.col}";
-        Just (Builtin name) -> "builtin {name}";
-        Just (Unknown name) -> "unknown {name}";
-        Nothing -> "nothing"
-      ];
+      Ok m ->
+        match definitionAt (location "m.forg" line column) m [
+          Just (Defined d) -> "{d.defKind} {d.defName} {d.defSpan.start.line}:{d.defSpan.start.col}";
+          Just (Builtin name) -> "builtin {name}";
+          Just (Unknown name) -> "unknown {name}";
+          Nothing -> "nothing"
+        ];
       Err _ -> "parse error"
     ];
 
