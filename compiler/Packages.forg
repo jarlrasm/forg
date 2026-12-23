@@ -33,7 +33,7 @@ Packages = module where [
   Failed = type problems::List<Diagnostic>, failedSources::Map<String, String>;
 
   private vocabulary = Parse.parseDecls "<project>"
-    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser;\nDependency = type | Path String | Git String String;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
+    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser | Llvm;\nDependency = type | Path String | Git String String;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
 
   private known = [
     Util.pair "name" "String", Util.pair "version" "String", Util.pair "kind" "Kind", Util.pair "targets" "List<Target>",
@@ -213,7 +213,7 @@ Packages = module where [
 
   private tagOf v::Value = match v [ Eval.VData tag _ _ _ -> tag; _ -> 0 ];
 
-  private targetNamed tag::Int = if tag == 0 then "dotnet" else if tag == 1 then "wasi" else "browser";
+  private targetNamed tag::Int = Util.withDefault "dotnet" (List.head (Util.drop tag ["dotnet", "wasi", "browser", "llvm"]));
 
   private dependency v::Value =
     match v [
@@ -229,7 +229,7 @@ Packages = module where [
     let has = n -> Map.member n s.values in
     let missing = n -> hint -> if has n then [] else [Diagnostics.error "MISSING SETTING" (spanOf s "") "This project file has no {code n}:" [] (Just hint)] in
     missing "name" "Add it, for example {code "name = \"me/my-project\";"}."
-      ++ (if s.targets == [] then [Diagnostics.error "NO TARGETS" (spanOf s "targets") "This project has no targets:" [] (Just "The targets are {code "DotNet"}, {code "Wasi"} and {code "Browser"}.")] else [])
+      ++ (if s.targets == [] then [Diagnostics.error "NO TARGETS" (spanOf s "targets") "This project has no targets:" [] (Just "The targets are {code "DotNet"}, {code "Wasi"}, {code "Browser"} and {code "Llvm"}.")] else [])
       ++ (match s.kind [
         App -> missing "main" "An app needs the file that has {code "main"}, for example {code "main = \"src/Main.forg\";"}."
           ++ (if has "modules" then [onlyFor s "modules" "a library"] else []);

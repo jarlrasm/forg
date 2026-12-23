@@ -1,0 +1,10 @@
+CommandDemo = module where [
+  import Command;
+
+  main world::World =
+    Command.run "sh" ["-c", "echo from the child; exit 3"] (r -> w ->
+      Console.print "exit: {r}" w
+        wait Command.run "no-such-program-forg" [] (missing -> Console.print "missing: {Command.succeeded missing}")) world;
+
+  test "a command is an event" = simulate [] (Command.run "make" ["all"] (_ -> w -> w)) == [RunProcess "make" ["all"]]
+]

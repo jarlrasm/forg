@@ -1050,7 +1050,15 @@ type SelfHostedCore() =
     member _.``forgc lowers to the same core program with the same strictness as the F# compiler``(file: string) =
         sameAsFSharp [ "core"; file; "-I"; "lib"; "--strict" ]
 
-type Bootstrap() =
+let private llvmRuntime = Path.Combine(repoRoot, "src", "Forg.Runtime.Llvm", "forg_runtime.c")
+
+let private llvmProgram (out: string) =
+    Directory.GetFiles(out, "*.ll")
+    |> Array.tryExactlyOne
+    |> Option.map (fun ll -> Path.ChangeExtension(ll, null))
+    |> Option.filter File.Exists
+
+type Bootstrap(output: Xunit.Abstractions.ITestOutputHelper) =
     [<Fact>]
     member _.``forgc compiled by itself on wasm reaches a fixpoint``() =
         match findExe "wasmtime" with
@@ -1105,6 +1113,28 @@ type Bootstrap() =
         let stage3Bytes = File.ReadAllBytes(Path.Combine(stage3, "Forgc.dll"))
         Assert.Equal<byte[]>(stage2Bytes, stage3Bytes)
 
+    [<Fact>]
+    member _.``forgc compiled by itself natively reaches a fixpoint``() =
+        // arrange
+        let stage2 = workDir "bootstrap-llvm-stage2"
+        let stage3 = workDir "bootstrap-llvm-stage3"
+        let _, err2, code2, _ =
+            runIn repoRoot "dotnet" [ forgcDll.Force(); "build"; forgcSource; "-I"; "lib"; "-o"; stage2; "--target"; "llvm"; "--runtime"; llvmRuntime ] ""
+        Assert.True((code2 = 0), err2)
+
+        match llvmProgram stage2 with
+        | None -> output.WriteLine "clang is not installed; skipped."
+        | Some native ->
+            // act
+            let _, err3, code3, _ =
+                runIn repoRoot native [ "build"; forgcSource; "-I"; "lib"; "-o"; stage3; "--target"; "llvm"; "--runtime"; llvmRuntime; "--emit-ll" ] ""
+
+            // assert
+            Assert.True((code3 = 0), err3)
+            let stage2Text = File.ReadAllText(Path.Combine(stage2, "Forgc.ll"))
+            let stage3Text = File.ReadAllText(Path.Combine(stage3, "Forgc.ll"))
+            Assert.True((stage2Text = stage3Text), "The native forgc gives a different Forgc.ll than forgc on .NET.")
+
 let private simulatesAPage (source: string) = source.Contains "simulate" && source.Contains "Dom.app"
 
 type ForgcErrors() =
@@ -1131,13 +1161,13 @@ type ForgcErrors() =
         let withoutSummary = lines |> Array.filter (fun l -> not (l.StartsWith "Found ")) |> String.concat "\n"
         Assert.Equal(expected, normalize withoutSummary)
 
-type ForgcPrograms() =
+type ForgcPrograms(output: Xunit.Abstractions.ITestOutputHelper) =
     static member Cases =
         Directory.GetFiles("tests/programs", "*.forg")
         |> Array.sort
         |> Array.collect (fun f ->
             let file = f.Replace('\\', '/')
-            [| [| box file; box "dotnet" |]; [| box file; box "wasmtime" |]; [| box file; box "node" |] |])
+            [| [| box file; box "dotnet" |]; [| box file; box "wasmtime" |]; [| box file; box "node" |]; [| box file; box "llvm" |] |])
 
     [<Theory>]
     [<MemberData("Cases")>]
@@ -1145,29 +1175,43 @@ type ForgcPrograms() =
         // arrange
         let name = Path.GetFileNameWithoutExtension file
         let out = workDir ("forgc-program-" + name + "-" + host)
-        let target = if host = "dotnet" then [ "--runtime"; runtimeDll ] else [ "--target"; "wasm" ]
+        let target =
+            match host with
+            | "dotnet" -> [ "--runtime"; runtimeDll ]
+            | "llvm" -> [ "--target"; "llvm"; "--runtime"; llvmRuntime ]
+            | _ -> [ "--target"; "wasm" ]
         let _, err, code, _ = (runForgcWith "dotnet" ([ "build"; file; "-I"; "lib"; "-o"; out ] @ target)).Value
-        let notOnWasm = host <> "dotnet" && err.Contains "NOT AVAILABLE ON WASM"
-        Assert.True((code = 0 || notOnWasm), err)
+        let notAvailable =
+            host <> "dotnet"
+            && (err.Contains "NOT ON THIS TARGET" || err.Contains "NOT AVAILABLE ON WASM" || (host = "llvm" && err.Contains "NOT AVAILABLE ON LLVM"))
+        Assert.True((code = 0 || notAvailable), err)
         let input = Path.ChangeExtension(file, ".in")
         let stdin = if File.Exists input then Some(File.ReadAllText input) else None
 
         let runBuilt () =
-            if host = "dotnet" then
+            match host with
+            | "dotnet" ->
                 let dll = Directory.GetFiles(out, "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
                 let output, runErr, runCode, _ = runIn out "dotnet" [ dll ] (defaultArg stdin "")
                 Some(output, runErr, runCode)
-            else
-                runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
+            | "llvm" ->
+                match llvmProgram out with
+                | Some program ->
+                    let output, runErr, runCode, _ = runIn out program [] (defaultArg stdin "")
+                    Some(output, runErr, runCode)
+                | None ->
+                    output.WriteLine "clang is not installed; skipped."
+                    None
+            | _ -> runWasm host (Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne) stdin
 
         // act
-        match (if notOnWasm then None else runBuilt ()) with
+        match (if notAvailable then None else runBuilt ()) with
         | None -> ()
         | Some(output, runErr, runCode) ->
             // assert
             Assert.True((runCode = 0), runErr)
-            let wasiGolden = Path.ChangeExtension(file, ".wasi.out")
-            let golden = if host <> "dotnet" && File.Exists wasiGolden then wasiGolden else Path.ChangeExtension(file, ".out")
+            let specific = Path.ChangeExtension(file, (if host = "llvm" then ".llvm.out" else ".wasi.out"))
+            let golden = if host <> "dotnet" && File.Exists specific then specific else Path.ChangeExtension(file, ".out")
             Assert.Equal(normalize (File.ReadAllText golden), normalize output)
 
 let private syntaxFiles (folder: string) =
@@ -1508,6 +1552,39 @@ type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
             match onHost host with
             | Some order -> Assert.Equal<string list>(expected, order)
             | None -> output.WriteLine(sprintf "%s is not installed; skipped." host)
+
+    [<Theory>]
+    [<InlineData("parallel")>]
+    [<InlineData("barrier")>]
+    [<InlineData("wait")>]
+    [<InlineData("continuations")>]
+    member _.``the effect graph on llvm orders the effects as on .NET``(name: string) =
+        // arrange
+        let work = workDir ("graph-parity-llvm-" + name)
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let _, buildErr, buildCode, _ = (runForgcWith "dotnet" [ "build"; file; "-o"; Path.Combine(work, "net"); "--runtime"; runtimeDll ]).Value
+        Assert.True((buildCode = 0), buildErr)
+        let native = Path.Combine(work, "native")
+        let _, nativeErr, nativeCode, _ =
+            (runForgcWith "dotnet" [ "build"; file; "-o"; native; "--target"; "llvm"; "--runtime"; llvmRuntime; "--dump-graph" ]).Value
+        Assert.True((nativeCode = 0), nativeErr)
+        let dll = Directory.GetFiles(Path.Combine(work, "net"), "*.dll") |> Array.filter (fun f -> Path.GetFileName f <> "Forg.Runtime.dll") |> Array.exactlyOne
+        let psi = ProcessStartInfo("dotnet")
+        psi.ArgumentList.Add dll
+        psi.WorkingDirectory <- work
+        psi.Environment["FORG_DUMP_GRAPH"] <- "1"
+
+        // act
+        let _, netGraph, netCode, _ = execute psi None
+        let nativeGraph = llvmProgram native |> Option.map (fun program -> runIn work program [] "")
+
+        // assert
+        Assert.Equal(0, netCode)
+        match nativeGraph with
+        | Some(_, graph, code, _) ->
+            Assert.Equal(0, code)
+            Assert.Equal<string list>(effectOrder netGraph, effectOrder graph)
+        | None -> output.WriteLine "clang is not installed; skipped."
 
 type CustomSyntax() =
     static member Programs =

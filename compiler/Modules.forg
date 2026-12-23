@@ -12,13 +12,14 @@ Modules = module where [
 
   describePlatform p::Platform = match p.host [ Just h -> p.target ++ " on " ++ h; Nothing -> p.target ];
 
-  targetNames = ["dotnet", "wasi", "browser"];
+  targetNames = ["dotnet", "wasi", "browser", "llvm"];
 
   concretePlatforms = [
     ({ target = "dotnet", host = Nothing } :: Platform),
     ({ target = "wasi", host = Just "wasmtime" } :: Platform),
     ({ target = "wasi", host = Just "node" } :: Platform),
-    ({ target = "browser", host = Nothing } :: Platform)
+    ({ target = "browser", host = Nothing } :: Platform),
+    ({ target = "llvm", host = Nothing } :: Platform)
   ];
 
   describePlatforms ps::List<Platform> =

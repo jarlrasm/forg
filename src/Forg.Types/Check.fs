@@ -537,7 +537,7 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
         addCtor "Maybe" 1 [ "Just", 1; "Nothing", 0 ] false [ idOf a ] [] (tMaybe a)
         addCtor "Result" 0 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ a ] (tResult a e)
         addCtor "Result" 1 [ "Ok", 1; "Err", 1 ] false [ idOf a; idOf e ] [ e ] (tResult a e)
-        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1; "ListFiles", 1; "CreateFolder", 1; "Render", 1; "Dom", 1; "Cancel", 0 ]
+        let events = [ "Print", 1; "ReadLine", 0; "ReadFile", 1; "WriteFile", 2; "Sleep", 1; "Barrier", 0; "DotNet", 1; "PrintError", 1; "WriteBytes", 2; "Exit", 1; "ListFiles", 1; "CreateFolder", 1; "Render", 1; "Dom", 1; "Cancel", 0; "RunProcess", 2 ]
         let tEvent = TCon("Event", [])
         addCtor "Event" 0 events false [] [ tString ] tEvent
         addCtor "Event" 1 events false [] [] tEvent
@@ -554,6 +554,7 @@ type private Checker(m: Module, target: Prelude.Target, witEntries: WitEntry lis
         addCtor "Event" 12 events false [] [ tString ] tEvent
         addCtor "Event" 13 events false [] [ tString ] tEvent
         addCtor "Event" 14 events false [] [] tEvent
+        addCtor "Event" 15 events false [] [ tString; tList tString ] tEvent
         addCtor "List" 0 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [] (tList a)
         addCtor "List" 1 [ "Nil", 0; "Cons", 2 ] true [ idOf a ] [ a; tList a ] (tList a)
 

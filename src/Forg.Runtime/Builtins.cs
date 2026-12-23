@@ -269,6 +269,10 @@ public static class Builtins
             () => Data.FromEnumerable(Environment.GetCommandLineArgs().Skip(1).Select(a => (object)a)),
             sim => (null, Data.Nil),
             k)),
+        ["Process.run"] = Fn.Of((program, args, k, w) => Effects.WithResult(w, "Process.run",
+            () => RunProcess(Str(program), Data.Enumerate(args).Select(Str).ToList()),
+            sim => (Simulation.RunProcess(Str(program), Data.Enumerate(args).Select(Str)), Data.Ok(Prims.IntOf(0))),
+            k)),
         ["Process.exit"] = Fn.Of((code, w) => Effects.Do(w, "Process.exit",
             () =>
             {
@@ -313,6 +317,23 @@ public static class Builtins
         foreach (var e in HtmlElements)
             table["Html." + e] = Fn.Of((attrs, children) => Dom.Element(e, attrs, children));
         return table;
+    }
+
+    private static object RunProcess(string program, List<string> args)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(program) { UseShellExecute = false };
+        foreach (var a in args) start.ArgumentList.Add(a);
+        Console.Out.Flush();
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(start)!;
+            process.WaitForExit();
+            return Data.Ok(Prims.IntOf(process.ExitCode));
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            return Data.Err($"Could not start {program}: {e.Message}");
+        }
     }
 
     private static ForgRuntimeException NotInBrowser(string name) =>

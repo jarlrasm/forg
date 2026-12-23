@@ -1,6 +1,6 @@
 # Libraries (`lib/`)
 
-> Status: `Combinators`, `Json`, `HttpJson`, `Http`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and `HttpJson` on .NET and
+> Status: `Combinators`, `Command`, `Json`, `HttpJson`, `Http`, `Syntax`, `Do`, `JsonRecord` and `Logic` work, `Http` and `HttpJson` on .NET and
 > Node. `Syntax`, `Do`, `JsonRecord` and `Logic` are for custom syntax ([SPEC §8.3](../docs/SPEC.md#83-custom-syntax)). See
 > [SPEC §9.6](../docs/SPEC.md#96-libraries-and-targets) and the deviations in SPEC §15.
 
@@ -22,6 +22,7 @@ import Http.Auth;     # lib/Http/Auth/module.forg, the module is named Auth
 | `dotnet` | .NET exe |
 | `wasi` (alias `wasm`) | WASI command on wasmtime or Node (`--host wasmtime\|node`) |
 | `browser` | wasm in a web page |
+| `llvm` | native program built with clang |
 
 ## Simple libraries and libraries with target files
 
@@ -71,11 +72,12 @@ lib/
 
 ## The libraries
 
-| Library | dotnet | wasi (wasmtime) | wasi (node) | browser | Status |
-|---|---|---|---|---|---|
-| `Combinators` | ✓ | ✓ | ✓ | ✓ | works |
-| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | works |
-| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
-| `HttpJson` | ✓ | – | ✓ | – | works (intersection of Http and Json) |
+| Library | dotnet | wasi (wasmtime) | wasi (node) | browser | llvm | Status |
+|---|---|---|---|---|---|---|
+| `Combinators` | ✓ | ✓ | ✓ | ✓ | ✓ | works |
+| [`Command`](Command/README.md) | ✓ | – | planned | – | ✓ | works (`Process.run`) |
+| [`Http`](Http/README.md) | ✓ ASP.NET Core | – | ✓ `node:http` | – | – | works |
+| [`Json`](Json/README.md) | ✓ | ✓ | ✓ | ✓ | ✓ | works (pure forg) |
+| `HttpJson` | ✓ | – | ✓ | – | – | works (intersection of Http and Json) |
 
 The compiler will eventually generate this table from the files and the dependencies.

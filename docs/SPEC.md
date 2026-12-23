@@ -5,8 +5,8 @@
 
 Forg is a lazy, purely functional language where all side effects are described as a graph built up in a
 value of type `World`. When an entrypoint returns a `World`, the graph runs with as much parallelism as the
-dependencies allow. The language has two backends, .NET and WebAssembly, and the targets `dotnet`, `wasi` and
-`browser` (§9.1).
+dependencies allow. The language has three backends, .NET, WebAssembly and LLVM, and the targets `dotnet`, `wasi`,
+`browser` and `llvm` (§9.1).
 
 ## Contents
 1. [Core principles](#1-core-principles)
@@ -867,7 +867,7 @@ cache on disk yet.
 ### 9.1 Standard library
 A shared standard library (`Console`, `File`, `Time`, `Random` …) with an implementation per target. Http is a
 library written in forg (§7.3, §9.6).
-The targets are `dotnet`, `wasi` (WASI command) and `browser` (wasm in a web page).
+The targets are `dotnet`, `wasi` (WASI command), `browser` (wasm in a web page) and `llvm` (a native program, §15 "LLVM backend").
 
 The built-in functions are split into two clear groups (`Prelude.core` and `Prelude.targetOnly`):
 
@@ -878,18 +878,21 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
   first. A program that only uses the core runs everywhere.
 - **Some targets:** Using one of these on a target that lacks it gives the error `NOT ON THIS TARGET`.
 
-| Built-in | dotnet | wasi | browser |
-|---|---|---|---|
-| `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
-| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – |
-| `Process.args`, `Process.exit` | ✓ | ✓ | – |
-| `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – |
-| `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ |
+| Built-in | dotnet | wasi | browser | llvm |
+|---|---|---|---|---|
+| `Console.readLine`, `Console.lines` | ✓ | ✓ | – | ✓ |
+| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – | ✓ |
+| `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
+| `Process.run` | ✓ | – | – | ✓ |
+| `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
+| `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
 `Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
-a `wait`. `Dom.*` and `Html.*` only exist in the browser (§9.4).
+a `wait`. `Process.run program args` starts a program, found on the `PATH`, with the same stdout and stderr, waits for
+it and gives `Ok` with its exit code, or `Err` when it cannot start. WASI preview 1 cannot start processes. In
+`simulate` it gives the event `RunProcess program args` and `Ok 0`. `Dom.*` and `Html.*` only exist in the browser (§9.4).
 
 `forg check --target <target>` checks for a target (the default is `dotnet`). `wasm` is the same target as `wasi`,
 and `forg build/run --target wasm` checks against it. `forg build --target browser` gives a page (§9.4).
@@ -1161,6 +1164,8 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 - **.NET:** Runs on the thread pool.
 - **Wasm:** Async first (asynchronous WASI and JS calls via JSPI and WASI 0.3), and wasm threads for CPU parallelism
   when the host supports it.
+- **LLVM:** A native program with a C runtime, Boehm GC and GMP. The graph runs on one thread, as on wasm, and waits
+  for timers and stdin with `poll`.
 - **Lazy values:** Thunks are memoized and thread-safe.
 
 ---
@@ -1302,7 +1307,7 @@ Project = module where [
 - `name` is required. `kind` is `App` and `targets` is `[DotNet]` if they are left out.
 - An app needs `main`. A library needs `modules = ["Json"]` instead, the names of the modules that others can import. The rest
   of its modules are internal, and importing one from outside is the error `INTERNAL MODULE`.
-- `targets` uses the same targets as the compiler.
+- `targets` uses the same targets as the compiler: `DotNet`, `Wasi`, `Browser` and `Llvm`.
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
@@ -1435,6 +1440,7 @@ forg why <package>                why the package is included, and whether it is
   `do`) is still open.
 - **Libraries:** versioning follows the packages (§13.6).
 - **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
+- **LLVM:** Http, effects that run on several threads, and a way to call C (the counterpart of `import dotnet`).
 - **Sugar for continuations:** a `do [ … ]` block where `x <- eff; rest` means `eff (x -> rest)`, `e; rest` means
   `e wait rest`, and a last value `v` means `k v`, so the block is an `Eff<a>`. `a <- e1 and b <- e2; rest` would
   start both and go on when both are done. It works with `try`/`?` as it is. It is to be tried first as a library
@@ -2429,3 +2435,46 @@ The milestones:
   F# wasm backend.
 - **Tests:** `GraphParity` builds `parallel`, `barrier`, `wait` and `continuations` for .NET and for wasm, and checks
   that for every effect the effects it waits for (through barriers and joins) are the same on .NET, wasmtime and Node.
+
+### LLVM backend (milestone 7)
+- `forgc build <file> --target llvm --runtime <forg_runtime.c>` writes `<Module>.ll` (textual LLVM IR) and the runtime
+  `forg_runtime.c` to the out folder, and links them with clang into the program `<Module>`:
+  `clang -O2 <Module>.ll forg_runtime.c -lgc -lgmp -lm -lpthread`. It tries `clang`, then `clang-21` down to `clang-18`.
+  `--emit-ll` stops before linking, and forgc on wasm, which cannot start clang, prints the command instead. Without
+  clang the message says what to install: clang, libgc and libgmp (on Ubuntu `clang-21 libgc-dev libgmp-dev`).
+- **Code generator** (`compiler/LlvmCodegen.forg`): it reads the same `Core.Program` as the wasm backend and follows its
+  structure: a worklist of lambdas, thunks, direct functions and curried steps, closure conversion with
+  `Strictness.freeVars`, and the cases of a `match` as tests in order. It only compiles the globals that `main` reaches.
+  The Unicode tables of `compiler/UnicodeTables.forg` go into the module as constants.
+- **Values** are pointers. An `Int` that fits in 63 bits and a `Bool` are tagged in the pointer (lowest bit 1 for an
+  `Int`, `010` for a `Bool`); everything else is an object with a kind in its first word. Closures and thunks keep their
+  free variables in the object. Literal strings, floats, constructors without fields, closures without free variables
+  and the globals are constants in the module, so they cost nothing at run time.
+- **Tail calls:** every forg function uses the `tailcc` convention, and calls in tail position are `tail call`, which
+  LLVM guarantees for `tailcc` even when the two functions take a different number of arguments. A call through a
+  closure has one signature, `(closure, argument)`. The C runtime calls forg code through small functions in the module
+  (`forg_apply`, `forg_enter`), and forg code calls a closure made in C through `forg_ccode` and `forg_cthunk`.
+- **Runtime** (`src/Forg.Runtime.Llvm/forg_runtime.c`): C with Boehm GC (conservative, so it needs no help from the
+  generated code), GMP for big integers (with its memory in the GC heap), thunks, show, equality, lazy lists, the built-in
+  functions and the World graph. The graph and the scheduler are those of the wasm runtime: one thread, nodes that run
+  when their dependencies are done, and `poll` for timers and stdin. The program runs on a thread with a 1 GB stack.
+  `Int` follows .NET (division truncates, results are as small as possible); `Int.toFloat` and `String.toFloat` round
+  correctly; `show` on a `Float` is the shortest form that reads back, with .NET's notation.
+- **`--dump-graph`** prints the effect graph in the same text as on wasm.
+- **Target files:** a library can have `llvm.forg`. `compiler/Stdio`, `compiler/Loader` and `compiler/Spawn` have one, so
+  forgc builds itself as a native program. That forgc checks `compiler/Forgc.forg` in about 12 s with a peak of
+  1.7 GB, against 21 s and 1.1 GB on .NET (December 2026). The memory is higher because the collector does not move
+  objects.
+- **`Process.run`** (dotnet and llvm, §9.1) starts a program. forgc uses it for clang through `compiler/Spawn`, and
+  programs use it through `lib/Command`.
+- **Tests:** `ForgcPrograms` runs every golden program natively too (a `<name>.llvm.out` replaces `<name>.out`).
+  `GraphParity` compares the order of the effects with .NET, and `Bootstrap` checks that the native forgc gives the
+  same `Forgc.ll` as forgc on .NET. They are skipped when clang is not installed.
+
+### Deviations on LLVM
+- **Not available:** `import dotnet`, `import js`, `import wit`, `Compiled.call`, the DOM, and `simulate` and
+  `simulateValue` when the program runs (compile-time tests with `simulate` work, as on wasm). `Http` has no `llvm`
+  file yet.
+- **Continuations start when the result is there**, as on wasm.
+- **One thread:** effects overlap while they wait (sleeps, stdin), but CPU work does not run in parallel.
+- **Only forgc** has the backend; the F# compiler says that the llvm target is only built by forgc.

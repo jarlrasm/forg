@@ -10,6 +10,7 @@ Forgc = module where [
   import CoreText;
   import Strictness;
   import WasmCodegen;
+  import LlvmCodegen;
   import CilCodegen;
   import DotNet;
   import Metadata;
@@ -24,6 +25,7 @@ Forgc = module where [
   import Lsp;
   import Repl;
   import Stdio;
+  import Spawn;
   import Diagnostics exposing [ Diagnostic ];
 
   SourceFile = type | SourceFile String String;
@@ -53,7 +55,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm] [--runtime <Forg.Runtime.dll>]\n                                          compile a program for .NET, or for WebAssembly with --target wasm;\n                                          with --dump-graph a wasm program prints its effect graph on stderr\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new <name>                        make a folder with a new project\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|llvm] [--runtime <Forg.Runtime.dll|forg_runtime.c>]\n                                          compile a program for .NET, for WebAssembly with --target wasm, or a native\n                                          program with --target llvm (linked with clang; --emit-ll stops at the .ll);\n                                          with --dump-graph a wasm or llvm program prints its effect graph on stderr\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (.NET only)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (.NET only)\n  forgc fmt [--check | --stdout] <file.forg>...\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module";
 
   private projectCommands = ["check", "build", "expand", "types", "core", "resolve", "type", "def"];
 
@@ -539,7 +541,7 @@ Forgc = module where [
     ];
 
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
-    if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w wait Process.exit 1
+    if o.target != "wasi" && o.target != "dotnet" && o.target != "llvm" then w -> Console.printError "forgc: only .NET, `--target wasm` and `--target llvm` can be built so far." w wait Process.exit 1
     else match compileProgram o u loaded [
       Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w wait emitProgram o loaded program frameworks;
       Failed ds -> report o loaded.sources ds
@@ -551,6 +553,7 @@ Forgc = module where [
         "This module has no `main` definition, so there is nothing to run." []
         (Just "Add a definition like `main world = Console.print \"Hello\" world`.")]
     else if o.target == "wasi" then emitWasm o loaded program
+    else if o.target == "llvm" then emitLlvm o loaded program
     else emitDotnet o program frameworks;
 
   private emitDotnet o::Options program::Core.Program frameworks::List<String> =
@@ -576,6 +579,46 @@ Forgc = module where [
             "This program uses something the WebAssembly target does not support:" [Diagnostics.Text message]
             (Just "Build it for .NET instead (without `--target wasm`).")]
         ];
+
+  private emitLlvm o::Options loaded::Modules.Loaded program::Core.Program =
+    match LlvmCodegen.compileWith (Util.contains "--dump-graph" o.flags) program [
+      LlvmCodegen.Compiled text ->
+        File.readText o.runtime (r ->
+          match r [
+            Ok runtime ->
+              let ll = o.outDir ++ "/" ++ program.programName ++ ".ll" in
+              let c = o.outDir ++ "/forg_runtime.c" in
+              File.createFolder o.outDir wait File.writeText ll text
+                wait File.writeText c runtime
+                wait (if Util.contains "--emit-ll" o.flags || Spawn.available == False then printLinkCommand ll c (exeOf o program)
+                  else link clangs ll c (exeOf o program));
+            Err _ -> w -> Console.printError "forgc: I cannot read the LLVM runtime {o.runtime}. Pass its path with `--runtime <forg_runtime.c>`." w wait Process.exit 1
+          ]);
+      LlvmCodegen.NotOnLlvm message name -> report o loaded.sources [Diagnostics.error "NOT AVAILABLE ON LLVM" (Diagnostics.span o.file (Diagnostics.pos 1 1) (Diagnostics.pos 1 2))
+        "This program uses something the LLVM target does not support:" [Diagnostics.Text message]
+        (Just "Build it for .NET or wasm instead.")]
+    ];
+
+  private exeOf o::Options program::Core.Program = o.outDir ++ "/" ++ program.programName;
+
+  private clangs = ["clang", "clang-21", "clang-20", "clang-19", "clang-18"];
+
+  private clangArgs ll::String c::String exe::String = ["-O2", "-Wno-override-module", ll, c, "-lgc", "-lgmp", "-lm", "-lpthread", "-o", exe];
+
+  private printLinkCommand ll::String c::String exe::String =
+    Console.print "Built {ll}\nLink it with: clang {String.join " " (clangArgs ll c exe)}";
+
+  private link candidates::List<String> ll::String c::String exe::String =
+    match candidates [
+      [] -> Console.printError "forgc: I cannot find clang, so {ll} is not linked. Install clang, libgc and libgmp, or link it yourself:"
+        wait printLinkCommand ll c exe;
+      [clang, ...rest] -> Spawn.run clang (clangArgs ll c exe) (r ->
+        match r [
+          Ok 0 -> Console.print "Built {exe}";
+          Ok code -> Console.printError "forgc: {clang} failed with exit code {code} while linking {ll}." wait Process.exit 1;
+          Err _ -> link rest ll c exe
+        ])
+    ];
 
   private placeOf o::Options = Util.withDefault (Query.location o.file 1 1) o.queryAt;
 

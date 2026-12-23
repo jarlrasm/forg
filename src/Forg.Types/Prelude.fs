@@ -4,14 +4,16 @@ type Target =
     | DotNet
     | Wasi
     | Browser
+    | Llvm
 
     member t.Name =
         match t with
         | DotNet -> "dotnet"
         | Wasi -> "wasi"
         | Browser -> "browser"
+        | Llvm -> "llvm"
 
-    static member All = [ DotNet; Wasi; Browser ]
+    static member All = [ DotNet; Wasi; Browser; Llvm ]
 
     static member Parse(name: string) =
         if name = "wasm" then Some Wasi else Target.All |> List.tryFind (fun t -> t.Name = name)
@@ -84,9 +86,10 @@ let htmlElements =
       "header"; "footer"; "form"; "strong"; "em" ]
 
 let targetOnly =
-    let stdin = [ DotNet; Wasi ]
-    let files = [ DotNet; Wasi ]
-    let processes = [ DotNet; Wasi ]
+    let stdin = [ DotNet; Wasi; Llvm ]
+    let files = [ DotNet; Wasi; Llvm ]
+    let processes = [ DotNet; Wasi; Llvm ]
+    let spawn = [ DotNet; Llvm ]
     let dom = [ Browser ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
@@ -100,6 +103,7 @@ let targetOnly =
       "File.list", "String -> (Result<List<String>, String> -> World -> World) -> World -> World", files
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
       "Process.exit", "Int -> World -> World", processes
+      "Process.run", "String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World", spawn
       "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
       "Dom.render", "List<Html<msg>> -> App<msg>", dom
       "Dom.query", "String -> (Maybe<Node> -> World -> World) -> World -> World", dom

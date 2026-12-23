@@ -721,6 +721,8 @@ Eval = module where [
       [a, b] -> binaryBuiltin name a b;
       [a, b, c] -> ternary name a b c;
       [a, b, c, d] -> match name [
+        "Process.run" -> withResult d c (sim::Sim -> str a |> andThen (program -> strings b |> map (ts ->
+          Util.pair (Util.pair (Just (event 15 "RunProcess" [VStr program, stringList ts])) (VData 0 "Ok" [VInt 0] Nothing)) sim)));
         "Ref.modify" -> withResult d c (sim::Sim ->
           refOf a |> andThen (i -> readRef i |> andThen (old -> call b old |> andThen (updated -> writeRef i updated |> next (ret (Util.pair (Util.pair Nothing updated) sim))))));
         _ -> crash "Internal error: unknown builtin {name}."

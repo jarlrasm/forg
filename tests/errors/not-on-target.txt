@@ -5,7 +5,7 @@
 3│   main world::World = File.readText "a.txt" (r -> Console.print "read it") world
                          ^^^^^^^^^^^^^
 
-It only exists on: dotnet, wasi.
+It only exists on: dotnet, wasi, llvm.
 
 Everything in the core library works on every target, but this one needs
 something that not every platform has.

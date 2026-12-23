@@ -39,6 +39,8 @@ public static class Simulation
     public static object Render(string html) => Data.Of(12, "Render", [html]);
     public static object Dom(string what) => Data.Of(13, "Dom", [what]);
     public static readonly object Cancel = Data.Of(14, "Cancel", []);
+    public static object RunProcess(string program, IEnumerable<string> args) =>
+        Data.Of(15, "RunProcess", [program, Data.FromEnumerable(args.Select(a => (object)a))]);
 
     public static object Run(object input, object effect)
     {

@@ -2,8 +2,8 @@
 
 Forg is a lazy, pure functional language. A program does not *do* things. It builds a graph of effects
 inside a value of type `World`. When an entrypoint returns that `World`, the runtime runs the graph, with as
-much parallelism as the dependencies allow. Forg has two backends, .NET and WebAssembly, and three targets:
-`dotnet`, `wasi` and `browser`.
+much parallelism as the dependencies allow. Forg has three backends, .NET, WebAssembly and LLVM, and four targets:
+`dotnet`, `wasi`, `browser` and `llvm`.
 
 ```
 Hello = module where [
@@ -21,7 +21,7 @@ Hello = module where [
 - **Evaluated at compile time.** Everything that does not depend on the `World` is computed by the compiler,
   and tests run while compiling.
 - **Elm-style error messages.** They are part of the language.
-- **Two backends.** CIL for .NET, and WasmGC for WASI on wasmtime and Node.
+- **Three backends.** CIL for .NET, WasmGC for WASI on wasmtime and Node, and LLVM for native programs.
 
 > **Status:** The bootstrap compiler is written in F# (`src/`). The compiler written in forg (`compiler/`,
 > called `forgc`) parses, type checks and builds both .NET and wasm, and it can build itself. Libraries such as
@@ -382,6 +382,7 @@ that returns a `Task`, forg passes an effect.
 | `dotnet` | `<Module>.dll` | .NET 10 | works |
 | `wasi` (alias `wasm`) | `<Module>.wasm` (WasmGC, WASI preview 1) and `<Module>.mjs` | wasmtime, Node 24 (`--host`) | works |
 | `browser` | — | wasm in a web page | type checking only |
+| `llvm` | `<Module>.ll`, `forg_runtime.c` and the native program `<Module>` | Linux with clang, libgc and libgmp | works, `forgc` only |
 
 ```bash
 dotnet run --project src/forg -- run tests/programs/records.forg --target wasm --host node
@@ -395,13 +396,14 @@ The built-in functions come in two groups (`core` and `targetOnly` in
   program that only uses the core runs everywhere.
 - **The rest exists on some targets:**
 
-  | Built-in | dotnet | wasi | browser |
-  |---|---|---|---|
-  | `Console.readLine`, `Console.lines` | ✓ | ✓ | – |
-  | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – |
-  | `Process.args`, `Process.exit` | ✓ | ✓ | – |
-  | `Compiled.call` | ✓ | – | – |
-  | `import dotnet` | ✓ | – | – |
+  | Built-in | dotnet | wasi | browser | llvm |
+  |---|---|---|---|---|
+  | `Console.readLine`, `Console.lines` | ✓ | ✓ | – | ✓ |
+  | `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list` | ✓ | ✓ | – | ✓ |
+  | `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
+  | `Process.run` | ✓ | – | – | ✓ |
+  | `Compiled.call` | ✓ | – | – | – |
+  | `import dotnet` | ✓ | – | – | – |
 
 Using one of these on a target that lacks it is a compile error, `NOT ON THIS TARGET`, that points at the use.
 
@@ -411,6 +413,16 @@ programs except the .NET ones print the same output on .NET, wasmtime and Node. 
 - `Int` is 64-bit, and overflow is a runtime error. On .NET, `Int` has arbitrary size.
 - `show` on a `Float` gives up to 15 significant digits.
 - Effects run one at a time, in a valid order, and do not overlap yet.
+
+A native program is built with forgc, which calls clang itself:
+
+```bash
+forgc build tests/programs/records.forg -I lib --target llvm --runtime src/Forg.Runtime.Llvm/forg_runtime.c -o out
+./out/Records
+```
+
+It needs clang, libgc and libgmp (`sudo apt install clang-21 libgc-dev libgmp-dev` on Ubuntu). See SPEC §15, "LLVM
+backend".
 
 ---
 
