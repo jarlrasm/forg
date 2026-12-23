@@ -107,6 +107,11 @@ module K =
 
 type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
     let trackEval = defaultArg trackEval false
+    let restarts = wasi.IsNone && not jsMode && not trackEval
+    let deepLimit = 1000
+    let catchDepth = 900
+    let mostStops = 4
+    let mostWaiting = 100000
 
     let wasiFns =
         match wasi with
@@ -136,6 +141,9 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
 
     let force = fn "force" [ a ] [ a ]
     let thunkEval = fn "thunkEval" [ a ] [ a ]
+    let thunkRun = if restarts then fn "thunkRun" [ a ] [ a ] else -1
+    let thunkCatching = if restarts then fn "thunkCatching" [ a ] [ a ] else -1
+    let deepTag = if restarts then b.Tag [ a ] else -1
     let apply = fn "apply" [ a; a ] [ a ]
     let panic = fn "panic" [ str ] []
     let writeStr = fn "writeStr" [ I32; str ] []
@@ -317,6 +325,10 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
     let jsPending = b.Global(I32, [ I32Const 0 ])
     let smallInts = b.Global(refNull T.Env, [ RefNull(Idx T.Env) ])
     let callCount = b.Global(I32, [ I32Const 0 ])
+    let nodeCount = b.Global(I32, [ I32Const 0 ])
+    let forceDepth = b.Global(I32, [ I32Const 0 ])
+    let effectsAtAttempt = b.Global(I32, [ I32Const 0 ])
+    let restartsOff = b.Global(I32, [ I32Const 0 ])
 
     let panicWith (msg: string) = b.Str msg @ [ Call panic; Unreachable ]
     let arg i = [ L 0; I32Const i; ArrayGet T.Env ]
@@ -438,23 +450,100 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
                       GlobalGet currentStack; S 3; Call jsYield; L 3; GlobalSet currentStack ]
                   L 1; StructGet(T.Thunk, 3); Return ]
 
-        def thunkEval [ refNull T.Thunk; anyref; I32 ] (
-            [ L 0; RefCast(Idx T.Thunk); S 1
-              L 1; StructGet(T.Thunk, 0); I32Const 2; I32Eq
-              If(NoResult, [ L 1; StructGet(T.Thunk, 3); Return ], [])
-              L 1; StructGet(T.Thunk, 0); I32Const 1; I32Eq
-              If(NoResult, waitForOtherStack, [])
-              L 1; I32Const 1; StructSet(T.Thunk, 0)
-              Seq(if jsMode then [ L 1; GlobalGet currentStack; RefI31; StructSet(T.Thunk, 3) ] else [])
-              Seq(if trackEval then [ L 1; Call evalPush ] else [])
-              L 1; StructGet(T.Thunk, 2); L 1; StructGet(T.Thunk, 1); CallRef T.ThunkCode; Call force; S 2
-              L 1; L 2; StructSet(T.Thunk, 3)
-              L 1; I32Const 2; StructSet(T.Thunk, 0)
-              Seq(if trackEval then [ GlobalGet evalDepth; I32Const 1; I32Sub; GlobalSet evalDepth ] else [])
-              L 1; RefNull(Idx T.ThunkCode); StructSet(T.Thunk, 1)
-              L 1; RefNull(Idx T.Env); StructSet(T.Thunk, 2)
-              L 2 ]
-        )
+        let resumeWaiting loopDepth =
+            [ L 2; I32Eqz; If(NoResult, [ L 5; GlobalSet effectsAtAttempt; L 6; Return ], [])
+              L 2; I32Const 2; I32Sub; S 2
+              L 1; L 2; ArrayGet T.Env; S 3
+              L 1; L 2; I32Const 1; I32Add; ArrayGet T.Env; RefCast I31; I31GetU; S 4
+              Br loopDepth ]
+
+        let leaveThunk =
+            [ GlobalGet forceDepth; I32Const 1; I32Sub; GlobalSet forceDepth ]
+
+        if restarts then
+            def thunkEval [ refNull T.Thunk ] (
+                [ L 0; RefCast(Idx T.Thunk); S 1
+                  L 1; StructGet(T.Thunk, 0); I32Const 2; I32Eq
+                  If(NoResult, [ L 1; StructGet(T.Thunk, 3); Return ], [])
+                  GlobalGet forceDepth; I32Eqz; GlobalGet forceDepth; I32Const catchDepth; I32Eq; I32Or
+                  If(NoResult, [ L 0; ReturnCall thunkCatching ], [])
+                  L 0; ReturnCall thunkRun ]
+            )
+
+            def thunkRun [ refNull T.Thunk; anyref; anyref ] (
+                [ L 0; RefCast(Idx T.Thunk); S 1
+                  L 1; StructGet(T.Thunk, 0); I32Const 2; I32Eq
+                  If(NoResult, [ L 1; StructGet(T.Thunk, 3); Return ], [])
+                  GlobalGet restartsOff; I32Eqz; GlobalGet forceDepth; I32Const deepLimit; I32GeU; I32And
+                  GlobalGet nodeCount; GlobalGet effectsAtAttempt; I32Eq; I32And
+                  If(NoResult, [ L 0; Throw deepTag ], [])
+                  L 1; StructGet(T.Thunk, 0); I32Const 1; I32Eq
+                  If(NoResult, loopPanic, [])
+                  L 1; I32Const 1; StructSet(T.Thunk, 0)
+                  GlobalGet forceDepth; I32Const 1; I32Add; GlobalSet forceDepth
+                  Block(
+                      Result anyref,
+                      [ TryTable(Result anyref, [ CatchTag(deepTag, 0) ], [ L 1; StructGet(T.Thunk, 2); L 1; StructGet(T.Thunk, 1); CallRef T.ThunkCode; Call force ])
+                        S 2; L 1; L 2; StructSet(T.Thunk, 3); L 1; I32Const 2; StructSet(T.Thunk, 0) ]
+                      @ leaveThunk
+                      @ [ L 1; RefNull(Idx T.ThunkCode); StructSet(T.Thunk, 1); L 1; RefNull(Idx T.Env); StructSet(T.Thunk, 2); L 2; Return ]
+                  )
+                  S 3; L 1; I32Const 0; StructSet(T.Thunk, 0) ]
+                @ leaveThunk
+                @ [ L 3; Throw deepTag ]
+            )
+
+            def thunkCatching [ refNull T.Env; I32; anyref; I32; I32; anyref; anyref; I32; refNull T.Env ] [
+                GlobalGet effectsAtAttempt; S 5; L 0; S 3
+                Loop(
+                    NoResult,
+                    [ GlobalGet nodeCount; GlobalSet effectsAtAttempt
+                      Block(Result anyref, [ TryTable(Result anyref, [ CatchTag(deepTag, 0) ], [ L 3; Call thunkRun ]); S 6 ] @ resumeWaiting 1)
+                      S 7
+                      L 7; RefCast Eq; L 3; RefCast Eq; RefEq
+                      If(NoResult, [ L 5; GlobalSet effectsAtAttempt; L 7; Throw deepTag ], [])
+                      L 4; I32Const 1; I32Add; Tee 4; I32Const mostStops; I32GtU
+                      If(
+                          NoResult,
+                          [ GlobalGet restartsOff; S 8; I32Const 1; GlobalSet restartsOff; L 3; Call thunkRun; S 6; L 8; GlobalSet restartsOff ]
+                          @ resumeWaiting 1,
+                          []
+                      )
+                      L 1; RefIsNull; If(NoResult, [ I32Const 32; ArrayNewDefault T.Env; S 1 ], [])
+                      L 2; L 1; ArrayLen; I32Eq
+                      If(
+                          NoResult,
+                          [ L 2; I32Const mostWaiting; I32GeU
+                            If(NoResult, panicWith "This value is nested too deeply to compute (probably an infinite loop).", [])
+                            L 2; I32Const 2; I32Mul; ArrayNewDefault T.Env; S 9
+                            L 9; I32Const 0; L 1; I32Const 0; L 2; ArrayCopy(T.Env, T.Env)
+                            L 9; S 1 ],
+                          []
+                      )
+                      L 1; L 2; L 3; ArraySet T.Env; L 1; L 2; I32Const 1; I32Add; L 4; RefI31; ArraySet T.Env
+                      L 2; I32Const 2; I32Add; S 2
+                      L 7; S 3; I32Const 0; S 4
+                      Br 0 ]
+                )
+                Unreachable ]
+        else
+            def thunkEval [ refNull T.Thunk; anyref; I32 ] (
+                [ L 0; RefCast(Idx T.Thunk); S 1
+                  L 1; StructGet(T.Thunk, 0); I32Const 2; I32Eq
+                  If(NoResult, [ L 1; StructGet(T.Thunk, 3); Return ], [])
+                  L 1; StructGet(T.Thunk, 0); I32Const 1; I32Eq
+                  If(NoResult, waitForOtherStack, [])
+                  L 1; I32Const 1; StructSet(T.Thunk, 0)
+                  Seq(if jsMode then [ L 1; GlobalGet currentStack; RefI31; StructSet(T.Thunk, 3) ] else [])
+                  Seq(if trackEval then [ L 1; Call evalPush ] else [])
+                  L 1; StructGet(T.Thunk, 2); L 1; StructGet(T.Thunk, 1); CallRef T.ThunkCode; Call force; S 2
+                  L 1; L 2; StructSet(T.Thunk, 3)
+                  L 1; I32Const 2; StructSet(T.Thunk, 0)
+                  Seq(if trackEval then [ GlobalGet evalDepth; I32Const 1; I32Sub; GlobalSet evalDepth ] else [])
+                  L 1; RefNull(Idx T.ThunkCode); StructSet(T.Thunk, 1)
+                  L 1; RefNull(Idx T.Env); StructSet(T.Thunk, 2)
+                  L 2 ]
+            )
 
         if trackEval then
             def evalPush [ refNull T.Env ] (
@@ -980,7 +1069,7 @@ type Runtime(b: Builder, jsMode: bool, ?wasi: int list, ?trackEval: bool) =
             whileLoop ([ L cur ] @ notNull) (body @ [ L cur; StructGet(T.NodeList, 1); S cur ])
         let item cur = [ L cur; StructGet(T.NodeList, 0) ]
 
-        def newNode [] [ I32Const 0; I32Const 0; RefNull(Idx T.NodeList); L 0; L 1; RefNull Any; I32Const 0; I64Const 0L; RefNull(Idx T.CallInfo); StructNew T.Node ]
+        def newNode [] [ GlobalGet nodeCount; I32Const 1; I32Add; GlobalSet nodeCount; I32Const 0; I32Const 0; RefNull(Idx T.NodeList); L 0; L 1; RefNull Any; I32Const 0; I64Const 0L; RefNull(Idx T.CallInfo); StructNew T.Node ]
 
         def newCall [] [ GlobalGet callCount; I32Const 1; I32Add; GlobalSet callCount; GlobalGet callCount; RefNull Any; I32Const 0; RefNull(Idx T.Cleanups); RefNull(Idx T.Node); StructNew T.CallInfo ]
 

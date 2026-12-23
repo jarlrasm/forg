@@ -64,6 +64,7 @@ type Builder() =
     let data = List<byte[]>()
     let dataIndex = Dictionary<string, int>()
     let declared = HashSet<int>()
+    let tags = List<int>()
     let names = Dictionary<string, int>()
     let nameLists = Dictionary<string list, int>()
 
@@ -98,6 +99,10 @@ type Builder() =
     member _.Global(t: ValType, init: Instr list) =
         globals.Add { Type = t; Mutable = true; Init = init }
         globals.Count - 1
+
+    member b.Tag(ps: ValType list) =
+        tags.Add(b.FuncType(ps, []))
+        tags.Count - 1
 
     member _.RefFunc(index: int) =
         declared.Add index |> ignore
@@ -160,4 +165,5 @@ type Builder() =
           ImportMemory = defaultArg importMemory false
           Data = List.ofSeq data
           Exports = exports
-          Declared = List.ofSeq declared }
+          Declared = List.ofSeq declared
+          Tags = List.ofSeq tags }

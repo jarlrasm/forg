@@ -73,13 +73,13 @@ Core = module where [
       [e, ...rest] -> globalsFrom (children e ++ rest) found
     ];
 
-  reachable root::String p::Program =
-    let bodies = List.foldl (g::Global acc -> Map.insert g.globalName g.globalExpr acc) Map.empty p.globals in
-    reachableFrom bodies [root] Set.empty;
+  reachable root::String p::Program = reachableFrom (bodiesOf p) [root] Set.empty;
 
-  withoutDeadCode root::String p::Program =
-    let reached = reachable root p in
+  withoutDeadCode roots::List<String> p::Program =
+    let reached = reachableFrom (bodiesOf p) roots Set.empty in
     { p | globals = List.filter (g::Global -> Set.member g.globalName reached) p.globals };
+
+  private bodiesOf p::Program = List.foldl (g::Global acc -> Map.insert g.globalName g.globalExpr acc) Map.empty p.globals;
 
   private reachableFrom bodies::Map<String, CExpr> pending::List<String> found::Set<String> =
     match pending [
