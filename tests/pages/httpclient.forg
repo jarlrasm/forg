@@ -1,5 +1,6 @@
 PageClient = module where [
-  import HttpClient;
+  import Http;
+  import Http.Client;
 
   Msg = type | Load String | Send | Got String;
 
@@ -18,22 +19,22 @@ PageClient = module where [
       Got text -> text
     ];
 
-  shown r = match r [ Ok text -> text; Err e -> HttpClient.describe e ];
+  shown r = match r [ Ok text -> text; Err e -> Client.describe e ];
 
-  effects client::HttpClient.Client msg::Msg send =
+  effects client::Client.HttpClient msg::Msg send =
     match msg [
-      Load url -> HttpClient.expectText client (HttpClient.get url) (r -> send (Got (shown r)));
-      Send -> HttpClient.expectText client (HttpClient.post "/echo" "hei" |> HttpClient.withHeader "X-Name" "Ada") (r -> send (Got (shown r)));
+      Load url -> Client.expectText client (Client.get url) (r -> send (Got (shown r)));
+      Send -> Client.expectText client (Client.post "/echo" "hei" |> Client.withHeader "X-Name" "Ada") (r -> send (Got (shown r)));
       Got _ -> (w -> w)
     ];
 
   app msgs::List<Msg> = Dom.render (List.scan update "" msgs |> List.map view);
 
-  main world::World = Dom.appWith "#root" app (effects HttpClient.send) world;
+  main world::World = Client.start Client.defaults (client -> Dom.appWith "#root" app (effects client)) world;
 
-  private server req::HttpClient.Request = ({ status = 200, body = "{req.method} {req.url}" } :: HttpClient.Response);
+  private server req::Http.Request = Http.text 200 "{req.method} /{String.join "/" req.path}";
 
   test "a click loads through the client" =
-    List.head (List.reverse (simulate ["click #hello"] (Dom.appWith "#root" app (effects (HttpClient.fake server)))))
+    List.head (List.reverse (simulate ["click #hello"] (Dom.appWith "#root" app (effects (Client.fake server)))))
       == Just (Render "<div><button id=\"hello\">hello</button><button id=\"missing\">missing</button><button id=\"send\">send</button><p>GET /hello</p></div>")
 ]

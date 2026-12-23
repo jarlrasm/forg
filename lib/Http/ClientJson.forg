@@ -1,0 +1,52 @@
+ClientJson = module where [
+  import Http;
+  import Http.Client;
+  import Json;
+
+  get {F::Json.FromJson<a>} client::Client.HttpClient url::String k world::World =
+    Client.expectText client (Client.get url |> Client.withHeader "Accept" "application/json") (r -> k (decodedWith F.fromJson r)) world;
+
+  post {T::Json.ToJson<b>} {F::Json.FromJson<a>} client::Client.HttpClient url::String x::b k world::World =
+    Client.expectText client (Client.post url (Json.render (T.toJson x)) |> Client.withHeader "Content-Type" "application/json")
+      (r -> k (decodedWith F.fromJson r)) world;
+
+  private decodedWith fromJson r::Result<String, Client.ClientError> =
+    match r [
+      Ok text -> match Json.andThen fromJson (Json.parse text) [
+        Ok x -> Ok x;
+        Err e -> Err (Client.InvalidBody (Json.describe e))
+      ];
+      Err e -> Err e
+    ];
+
+  private numbers text::String = Json.andThen (Json.list Json.int) (Json.parse text);
+
+  private doubling req::Http.Request respond =
+    Http.readText req (r -> respond (Http.text 200 (match r [
+      Ok text -> match numbers text [
+        Ok xs -> Json.render (Json.JArray (List.map (n::Int -> Json.JNumber (Int.toFloat (n * 2))) xs));
+        Err _ -> "[]"
+      ];
+      Err _ -> "[]"
+    ])));
+
+  private answering body::String = Client.fake (req::Http.Request -> Http.text 200 body);
+
+  test "get decodes the answer" =
+    simulateValue [] (k -> get (answering "[1,2]") "/numbers" (r::Result<List<Int>, Client.ClientError> -> k r)) == Just (Ok [1, 2]);
+
+  test "post encodes the value and decodes the answer" =
+    simulateValue [] (k -> post (Client.fromHandler doubling) "/double" [1, 2, 3] (r::Result<List<Int>, Client.ClientError> -> k r)) == Just (Ok [2, 4, 6]);
+
+  test "an answer that is not JSON is an InvalidBody" =
+    match (simulateValue [] (k -> get (answering "oops") "/" (r::Result<List<Int>, Client.ClientError> -> k r))) [
+      Just r -> isInvalidBody r;
+      Nothing -> False
+    ];
+
+  private isInvalidBody r::Result<List<Int>, Client.ClientError> =
+    match r [
+      Err e -> match e [ Client.InvalidBody _ -> True; _ -> False ];
+      Ok _ -> False
+    ]
+]

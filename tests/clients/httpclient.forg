@@ -1,21 +1,21 @@
-Client = module where [
-  import HttpClient;
-  import HttpClientJson;
+Fetcher = module where [
+  import Http.Client;
+  import Http.ClientJson;
 
-  shown r = match r [ Ok text -> text; Err e -> HttpClient.describe e ];
+  shown r = match r [ Ok text -> text; Err e -> Client.describe e ];
 
   kind r = match r [
     Ok _ -> "Ok";
-    Err e -> match e [ HttpClient.NetworkError _ -> "NetworkError"; HttpClient.BadStatus s _ -> "BadStatus {s}"; HttpClient.InvalidBody _ -> "InvalidBody" ]
+    Err e -> match e [ Client.ConnectError _ -> "ConnectError"; Client.BadStatus s _ -> "BadStatus {s}"; Client.InvalidBody _ -> "InvalidBody"; _ -> "other" ]
   ];
 
-  ask base::String world::World =
-    HttpClient.text "{base}/hello" (r -> Console.print "get: {shown r}") world
-      wait HttpClient.expectText HttpClient.send (HttpClient.post "{base}/echo" "h\u{e6} \u{1f600}" |> HttpClient.withHeader "X-Name" "Ada") (r -> Console.print "post: {shown r}")
-      wait HttpClient.expectText HttpClient.send (HttpClient.request "PUT" "{base}/things/7" "seven" |> HttpClient.withHeader "Content-Type" "application/x-seven") (r -> Console.print "put: {shown r}")
-      wait HttpClient.text "{base}/missing" (r -> Console.print "missing: {kind r}")
-      wait HttpClient.text "http://127.0.0.1:1/nothing" (r -> Console.print "refused: {kind r}")
-      wait HttpClientJson.post HttpClient.send "{base}/double" [1, 2, 3] (r::Result<List<Int>, HttpClient.ClientError> -> Console.print "json: {r}");
+  ask base::String client::Client.HttpClient world::World =
+    Client.getText client "{base}/hello" (r -> Console.print "get: {shown r}") world
+      wait Client.expectText client (Client.post "{base}/echo" "h\u{e6} \u{1f600}" |> Client.withHeader "X-Name" "Ada") (r -> Console.print "post: {shown r}")
+      wait Client.expectText client (Client.request "PUT" "{base}/things/7" "seven" |> Client.withHeader "Content-Type" "application/x-seven") (r -> Console.print "put: {shown r}")
+      wait Client.getText client "{base}/missing" (r -> Console.print "missing: {kind r}")
+      wait Client.getText client "http://127.0.0.1:1/nothing" (r -> Console.print "refused: {kind r}")
+      wait ClientJson.post client "{base}/double" [1, 2, 3] (r::Result<List<Int>, Client.ClientError> -> Console.print "json: {r}");
 
-  main world::World = Process.args (args -> ask (match List.head args [ Just a -> a; Nothing -> "http://127.0.0.1:18795" ])) world
+  main world::World = Process.args (args -> Client.start Client.defaults (ask (match List.head args [ Just a -> a; Nothing -> "http://127.0.0.1:18795" ]))) world
 ]

@@ -1056,12 +1056,12 @@ main world::World =
 page's message list, which runs `effects` for it too. So a click can load data and show it when it comes:
 
 ```
-effects msg send = match msg [
-  Load -> HttpClient.text "/data" (r -> send (Loaded r));          # lib/HttpClient
+effects client msg send = match msg [
+  Load -> Client.getText client "/data" (r -> send (Loaded r));
   _ -> (w -> w)
 ];
 
-main world::World = Dom.appWith "#root" app effects world;
+main world::World = Client.start Client.defaults (client -> Dom.appWith "#root" app (effects client)) world;
 ```
 
 `view` and `update` stay pure. In `simulate` the effects run in the simulated World, so their events are in the
@@ -1519,7 +1519,7 @@ forg why <package>                why the package is included, and whether it is
 | `console` (the default) | `DotNet`, `Wasi` | `main` prints a greeting, and a test of the greeting |
 | `server` | `DotNet` | `deps = [forgLib]`, a router for `Http.serve`, and tests through `Http.simulate` |
 | `browser` | `Browser` | a counter with `Dom.app`, and tests of `update` and of clicks through `simulate` |
-| `web` | `DotNet`, `Browser` | `mains` with a server and its page and a shared `Api` module; the server serves `out/browser` with `Http.Static` and a count through `HttpJson`, the page loads and changes it through `HttpClientJson`; tests for both in `testsFor` |
+| `web` | `DotNet`, `Browser` | `mains` with a server and its page and a shared `Api` module; the server serves `out/browser` with `Http.Static` and a count through `HttpJson`, the page loads and changes it through `Http.ClientJson`; tests for both in `testsFor` |
 | `library` | `DotNet`, `Wasi`, `Browser` | `kind = Library` with one module, named after the project (`me/my-lib` gives `MyLib`) |
 
 - Every skeleton has `tests = ["tests"]` (§13.1), and its tests are in a test module: `tests/MainTests.forg`, or
@@ -1529,7 +1529,7 @@ forg why <package>                why the package is included, and whether it is
 - `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
   nothing is written.
 - In `web`, `Server.api` takes the handler for the other paths, so its tests pass one that answers 404, and
-  `main` passes `Static.files "out/browser"`. The page takes the `HttpClient.Client` the same way. A page gets no
+  `main` passes `Static.files "out/browser"`. The page takes the `Client.HttpClient` the same way. A page gets no
   first message, so `main` loads the count before it starts `Dom.appWith`.
 
 ---
@@ -2623,6 +2623,14 @@ JavaScript calls.
   `ForgcClients` builds `tests/clients/httpclient.forg` for .NET and for Node, runs it against an echo server in the
   test (`HttpListener`), and both must print `tests/clients/httpclient.out`: GET, POST with UTF-8 and a header, PUT
   with its own content type, 404, a refused connection and JSON.
+- **Merged into `Http.Client` (milestone 7):** `lib/HttpClient` and `Http.Client` did the same job, so `lib/HttpClient`
+  and `lib/HttpClientJson.forg` are gone. `Http.Client` took over `fake`, `request`, `expectText` with `BadStatus`,
+  `describe`, the default text content type and the browser, and `Http.ClientJson` took over the JSON layer.
+  `NetworkError` is `ConnectError`, and `HttpClient.send` is a client from `Client.start`. For the browser, `lib/Http`
+  got `browser.forg` (the pure part, no server) and `Http.Client` got its own `browser.forg` with `fetch`, which always
+  follows redirects. URLs may start with `/` for pages. `harness.mjs` decodes a `Uint8Array` body before it prints
+  the request. The program in `tests/clients/httpclient.forg` is now `Fetcher`, since a module named `Client` hides
+  the library's.
 
 ### Formatter (milestone 6)
 - **`forgc fmt`** (§12) is the module `compiler/Format.forg`. It prints the syntax tree with `Source`, the printer that
