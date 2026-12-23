@@ -36,65 +36,6 @@ Lift = module where [
   private liftable scope::List<CExpr> b::Core.Bind =
     let arity = List.length (parameters b.bindValue) in arity > 0 && Util.all (onlyCalled b.bindVar arity) scope;
 
-  private pieces parts::List<Core.Piece> xs::List<CExpr> =
-    match parts [
-      [] -> [];
-      [p, ...rest] ->
-        match p [
-          Core.PExpr _ ->
-            match xs [
-              [x, ...more] -> List.cons (Core.PExpr x) (pieces rest more);
-              [] -> List.cons p (pieces rest xs)
-            ];
-          other -> List.cons other (pieces rest xs)
-        ]
-    ];
-
-  private rebuild e::CExpr xs::List<CExpr> =
-    match e [
-      Core.CApp _ _ -> match xs [ [f, x] -> Core.CApp f x; _ -> e ];
-      Core.CLam v _ -> match xs [ [b] -> Core.CLam v b; _ -> e ];
-      Core.CLet binds _ ->
-        Core.CLet
-          (List.map (p::Util.Pair<Core.Bind, CExpr> -> { p.first | bindValue = p.second }) (Util.zip binds xs))
-          (Util.withDefault e (Util.last xs));
-      Core.CCon t n names _ -> Core.CCon t n names xs;
-      Core.CPrim op _ -> Core.CPrim op xs;
-      Core.CIf _ _ _ -> match xs [ [a, b, c] -> Core.CIf a b c; _ -> e ];
-      Core.CMatch _ cases ->
-        match xs [
-          [s, ...bodies] ->
-            Core.CMatch
-              s
-              (List.map (p::Util.Pair<Core.Case, CExpr> -> { p.first | caseBody = p.second }) (Util.zip cases bodies));
-          [] -> e
-        ];
-      Core.CField _ i -> match xs [ [r] -> Core.CField r i; _ -> e ];
-      Core.CUpdate _ sets ->
-        match xs [
-          [r, ...values] ->
-            Core.CUpdate
-              r
-              (List.map
-                (p::Util.Pair<Core.FieldSet, CExpr> -> { p.first | setValue = p.second })
-                (Util.zip sets values));
-          [] -> e
-        ];
-      Core.CConcat parts -> Core.CConcat (pieces parts xs);
-      Core.CForce _ -> match xs [ [x] -> Core.CForce x; _ -> e ];
-      _ -> e
-    ];
-
-  private replace calls::Map<Int, CExpr> e::CExpr =
-    match e [
-      Core.CLocal v -> Util.withDefault e (Map.get v calls);
-      _ ->
-        match Core.children e [
-          [] -> e;
-          children -> rebuild e (List.map (replace calls) children)
-        ]
-    ];
-
   private freeOf chosen::List<Core.Bind> =
     let vars = Set.fromList (List.map (b::Core.Bind -> b.bindVar) chosen) in
     let widen =
@@ -123,7 +64,7 @@ Lift = module where [
   private inside owner::String e::CExpr acc::Acc =
     match Core.children e [
       [] -> Util.pair e acc;
-      children -> match walkAll owner children acc ([]) [ r -> Util.pair (rebuild e r.first) r.second ]
+      children -> match walkAll owner children acc ([]) [ r -> Util.pair (Core.rebuild e r.first) r.second ]
     ];
 
   private walkAll owner::String es::List<CExpr> acc::Acc done::List<CExpr> =
@@ -148,16 +89,16 @@ Lift = module where [
     let moved = Set.fromList (List.map (b::Core.Bind -> b.bindVar) chosen) in
     let kept =
       List.map
-        (b::Core.Bind -> { b | bindValue = replace calls b.bindValue })
+        (b::Core.Bind -> { b | bindValue = Core.substitute calls b.bindValue })
         (List.filter (b::Core.Bind -> Set.member b.bindVar moved == False) binds) in
-    let remaining = match kept [ [] -> replace calls body; _ -> Core.CLet kept (replace calls body) ] in
+    let remaining = match kept [ [] -> Core.substitute calls body; _ -> Core.CLet kept (Core.substitute calls body) ] in
     let start = { acc | count = acc.count + List.length chosen } in
     let rest = match kept [ [] -> walk owner remaining start; _ -> inside owner remaining start ] in
     List.foldl (nb::Util.Pair<String, Core.Bind> r::Util.Pair<CExpr, Acc> ->
       let function =
         List.foldl
           (v inner -> Core.CLam v inner)
-          (replace calls nb.second.bindValue)
+          (Core.substitute calls nb.second.bindValue)
           (List.reverse (freeOfBind nb.second)) in
       match walk owner function r.second [
         w ->

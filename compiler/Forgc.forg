@@ -10,6 +10,7 @@ Forgc = module where [
   import CoreText;
   import Strictness;
   import Lift;
+  import Simplify;
   import WasmCodegen;
   import Component;
   import WasiP3;
@@ -1427,7 +1428,7 @@ Forgc = module where [
   private compileChecked c::Check.Checked u::DotNet.Universe loaded::Modules.Loaded =
     let optimized = PartialEval.optimize (Extend.compileTime c) (Core.lower c) in
     match optimized.errors ++ Extend.leftToRun optimized.program [
-      [] -> Compiled (Strictness.annotate (Lift.program optimized.program)) optimized.warnings (frameworksFor u c.imports);
+      [] -> Compiled (Simplify.program (Strictness.annotate (Lift.program optimized.program))) optimized.warnings (frameworksFor u c.imports);
       errors -> Failed (errors ++ optimized.warnings)
     ];
 

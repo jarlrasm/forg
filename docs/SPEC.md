@@ -3255,3 +3255,19 @@ Every effect on .NET runs as a task on a thread with a 256 MB stack, since the e
   wasmtime and Node 0.6 s for 100 000).
 - **Checked:** `parallel`, `barrier`, `wait`, `continuations`, `callbacks`, `contention`, `timeouts`, `events`, `clock`,
   `process` and `trycatch` in `tests/programs` gave their golden output in 20 runs each.
+
+### Simpler lets (milestone 7)
+Every `let` binding that the strictness pass did not force became a thunk on all three targets, also when it was
+never used, only renamed a value, or built a constructor or a function. `compiler/Simplify.forg` runs after the
+strictness pass and rewrites each `let`:
+
+- **Unused bindings** are removed, and so are bindings that only other unused bindings use.
+- **A binding that is a copy** (a variable from outside the `let`, an integer, a boolean, a top-level name or a
+  constructor without fields) is removed, and its uses get the value.
+- **A binding that builds a value** (a constructor with fields, a function, a string or a float) is built at once
+  instead of through a thunk. Building it evaluates none of its fields, so nothing more is computed than before. This
+  is only done when no binding of the same `let` uses it and it uses none of them, because the bindings of a `let` may
+  refer to each other and those built at once are made in order.
+- `forgc core` prints the program before this pass, so it still matches the F# compiler.
+- **Measured** (December 2026, a function with five such bindings called five million times): .NET 1.17 s to 0.81 s,
+  wasmtime 2.56 s to 1.33 s, Node 0.54 s to 0.37 s, LLVM 1.31 s to 0.60 s. `forgc` checking itself takes the same time.

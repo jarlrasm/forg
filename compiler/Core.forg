@@ -64,6 +64,65 @@ Core = module where [
       _ -> []
     ];
 
+  private piecesWith parts::List<Piece> xs::List<CExpr> =
+    match parts [
+      [] -> [];
+      [p, ...rest] ->
+        match p [
+          PExpr _ ->
+            match xs [
+              [x, ...more] -> List.cons (PExpr x) (piecesWith rest more);
+              [] -> List.cons p (piecesWith rest xs)
+            ];
+          other -> List.cons other (piecesWith rest xs)
+        ]
+    ];
+
+  rebuild e::CExpr xs::List<CExpr> =
+    match e [
+      CApp _ _ -> match xs [ [f, x] -> CApp f x; _ -> e ];
+      CLam v _ -> match xs [ [b] -> CLam v b; _ -> e ];
+      CLet binds _ ->
+        CLet
+          (List.map (p::Util.Pair<Bind, CExpr> -> { p.first | bindValue = p.second }) (Util.zip binds xs))
+          (Util.withDefault e (Util.last xs));
+      CCon t n names _ -> CCon t n names xs;
+      CPrim op _ -> CPrim op xs;
+      CIf _ _ _ -> match xs [ [a, b, c] -> CIf a b c; _ -> e ];
+      CMatch _ cases ->
+        match xs [
+          [s, ...bodies] ->
+            CMatch
+              s
+              (List.map (p::Util.Pair<Case, CExpr> -> { p.first | caseBody = p.second }) (Util.zip cases bodies));
+          [] -> e
+        ];
+      CField _ i -> match xs [ [r] -> CField r i; _ -> e ];
+      CUpdate _ sets ->
+        match xs [
+          [r, ...values] ->
+            CUpdate
+              r
+              (List.map
+                (p::Util.Pair<FieldSet, CExpr> -> { p.first | setValue = p.second })
+                (Util.zip sets values));
+          [] -> e
+        ];
+      CConcat parts -> CConcat (piecesWith parts xs);
+      CForce _ -> match xs [ [x] -> CForce x; _ -> e ];
+      _ -> e
+    ];
+
+  substitute values::Map<Int, CExpr> e::CExpr =
+    match e [
+      CLocal v -> Util.withDefault e (Map.get v values);
+      _ ->
+        match children e [
+          [] -> e;
+          children -> rebuild e (List.map (substitute values) children)
+        ]
+    ];
+
   globalsIn e::CExpr = globalsFrom [e] Set.empty;
 
   private globalsFrom pending::List<CExpr> found::Set<String> =

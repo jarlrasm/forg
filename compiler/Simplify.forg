@@ -1,0 +1,81 @@
+Simplify = module where [
+  import Util;
+  import Core exposing [ CExpr ];
+  import Strictness;
+
+  program p::Core.Program = {
+    p | globals = List.map (g::Core.Global -> { g | globalExpr = simplified g.globalExpr }) p.globals
+  };
+
+  private simplified e::CExpr =
+    match e [
+      Core.CLet binds body -> letOf binds body;
+      _ ->
+        match Core.children e [
+          [] -> e;
+          children -> Core.rebuild e (List.map simplified children)
+        ]
+    ];
+
+  private varsOf binds::List<Core.Bind> = Set.fromList (List.map (b::Core.Bind -> b.bindVar) binds);
+
+  private usedIn group::Set<Int> e::CExpr = List.filter (v -> Set.member v group) (Strictness.freeVars e);
+
+  private reached binds::List<Core.Bind> group::Set<Int> pending::List<Int> found::Set<Int> =
+    match pending [
+      [] -> found;
+      [v, ...rest] ->
+        if Set.member v found then reached binds group rest found
+        else reached
+          binds
+          group
+          (Util.concatMap (b::Core.Bind -> if b.bindVar == v then usedIn group b.bindValue else []) binds ++ rest)
+          (Set.insert v found)
+    ];
+
+  private isCopy group::Set<Int> e::CExpr =
+    match e [
+      Core.CLocal v -> Set.member v group == False;
+      Core.CInt _ -> True;
+      Core.CBool _ -> True;
+      Core.CGlobal _ -> True;
+      Core.CBuiltin _ -> True;
+      Core.CCon _ _ _ [] -> True;
+      _ -> False
+    ];
+
+  private isBuilt e::CExpr =
+    match e [
+      Core.CLam _ _ -> True;
+      Core.CCon _ _ _ _ -> True;
+      Core.CString _ -> True;
+      Core.CFloat _ -> True;
+      _ -> False
+    ];
+
+  private letOf binds::List<Core.Bind> body::CExpr =
+    let group = varsOf binds in
+    let live = reached binds group (usedIn group body) Set.empty in
+    let needed = List.filter (b::Core.Bind -> Set.member b.bindVar live) binds in
+    let copies = List.filter (b::Core.Bind -> isCopy group b.bindValue) needed in
+    let values = List.foldl (b::Core.Bind m -> Map.insert b.bindVar b.bindValue m) Map.empty copies in
+    let copied = varsOf copies in
+    let kept =
+      List.map
+        (b::Core.Bind -> { b | bindValue = Core.substitute values b.bindValue })
+        (List.filter (b::Core.Bind -> Set.member b.bindVar copied == False) needed) in
+    let rest = Core.substitute values body in
+    let among = varsOf kept in
+    let usedByBinds = Set.fromList (Util.concatMap (b::Core.Bind -> usedIn among b.bindValue) kept) in
+    let ready =
+      b::Core.Bind ->
+        isBuilt b.bindValue && Set.member b.bindVar usedByBinds == False && usedIn among b.bindValue == [] in
+    match kept [
+      [] -> simplified rest;
+      _ ->
+        Core.CLet
+          (List.map (b::Core.Bind ->
+            { b | bindValue = if ready b then Core.CForce (simplified b.bindValue) else simplified b.bindValue }) kept)
+          (simplified rest)
+    ]
+]
