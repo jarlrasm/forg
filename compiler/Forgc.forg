@@ -15,6 +15,7 @@ Forgc = module where [
   import Wit;
   import WitImports;
   import Effectful;
+  import Fetch;
   import WasmDom;
   import WasmHost;
   import CilCodegen;
@@ -90,6 +91,7 @@ Forgc = module where [
           Nothing -> cannotFind o.file
         ]) world
     else if o.command == "fmt" && o.file != "" then formatFiles o world
+    else if o.command == "fetch" then fetchProject o world
     else if o.command == "symbols" && o.file != "" then symbolsOfFile o world
     else if o.command == "lsp" then languageServer o world
     else if o.command == "eval" && o.file != "" then evaluate o world
@@ -286,14 +288,14 @@ Forgc = module where [
     else File.readText Packages.projectFile (r ->
       match r [
         Err _ -> Lsp.serve (servicesFor plain);
-        Ok text -> Packages.open preludeModules (forgLibOf o) Nothing text (result ->
+        Ok text -> withCache (cache -> Packages.open preludeModules (Packages.places (forgLibOf o) cache) Nothing text (result ->
           match result [
             Err _ -> w -> Console.printError "forgc: {Packages.projectFile} has errors, so the language server reads files without it." w wait Lsp.serve (servicesFor plain);
             Ok project -> Lsp.serve (servicesFor { plain |
               target = Util.withDefault "dotnet" (List.head project.settings.targets),
               sources = project.sources,
               workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) })
-          ])
+          ]))
       ]) world;
 
   private servicesFor o::Options = ({
@@ -391,10 +393,34 @@ Forgc = module where [
     ];
 
   private openProject o::Options text::String world::World =
-    Packages.open preludeModules (forgLibOf o) (if o.target == "" then Nothing else Just o.target) text (result ->
+    withCache (cache -> Packages.open preludeModules (Packages.places (forgLibOf o) cache) (if o.target == "" then Nothing else Just o.target) text (result ->
       match result [
         Err f -> report o f.failedSources f.problems;
         Ok project -> grammarFrom o.grammar (grammar -> runTargets o (withGrammar grammar project))
+      ])) world;
+
+  private fetchProject o::Options world::World =
+    File.readText Packages.projectFile (r ->
+      match r [
+        Err _ -> stop "There is no {Packages.projectFile} in this folder.";
+        Ok text -> withCache (cache ->
+          let at = Packages.places (forgLibOf o) cache in
+          Packages.settingsIn preludeModules at "" text (read ->
+            match read [
+              Err f -> report o f.failedSources f.problems;
+              Ok s -> Fetch.all preludeModules at s (outcome ->
+                match outcome [
+                  Fetch.FetchFailed message -> stop message;
+                  Fetch.Fetched done -> Console.print (if done == [] then "This project has no packages from git or a url." else String.join "\n" (List.map Fetch.describe done))
+                ])
+            ]))
+      ]) world;
+
+  private withCache k world::World =
+    Host.environment "FORG_CACHE" (cache ->
+      match cache [
+        Just folder -> k folder;
+        Nothing -> Host.environment "HOME" (home -> k (Util.withDefault "." home ++ "/.cache/forg"))
       ]) world;
 
   private withGrammar grammar::Maybe<Modules.ProjectGrammar> project::Packages.Opened =

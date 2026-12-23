@@ -24,17 +24,25 @@ Packages = module where [
     grammar::Maybe<String>,
     deps::List<String>,
     forgLib::String,
+    cache::String,
+    remotes::List<Remote>,
     folder::String,
     file::String,
     text::String,
     values::Map<String, Ast.Expr>;
+
+  Remote = type remoteKind::String, address::String, pinned::String, remoteFolder::String;
+
+  Places = type placeLib::String, placeCache::String;
+
+  places lib::String cache::String = ({ placeLib = lib, placeCache = cache } :: Places);
 
   Opened = type settings::Settings, packages::List<Modules.Package>, sources::Map<String, String>;
 
   Failed = type problems::List<Diagnostic>, failedSources::Map<String, String>;
 
   private vocabulary = Parse.parseDecls "<project>"
-    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser;\nDependency = type | Path String | Git String String | ForgLib;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\nforgLib = ForgLib;\ngit address::String version::String = Git address version;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
+    "Kind = type | App | Library | Wrapper;\nTarget = type | DotNet | Wasi | Browser;\nDependency = type | Path String | Git String String | ForgLib | Url String String;\nNative = type | Nuget String String | Npm String String;\npath folder::String = Path folder;\nforgLib = ForgLib;\ngit address::String version::String = Git address version;\nurl address::String sha256::String = Url address sha256;\nnuget package::String version::String = Nuget package version;\nnpm package::String version::String = Npm package version";
 
   private known = [
     Util.pair "name" "String", Util.pair "version" "String", Util.pair "kind" "Kind", Util.pair "targets" "List<Target>",
@@ -68,8 +76,8 @@ Packages = module where [
 
   isInside path::String = String.startsWith "/" path == False && String.startsWith ".." (normal path) == False;
 
-  open prelude::List<Modules.ModuleText> forgLib::String wanted::Maybe<String> text::String k world::World =
-    readSettings prelude forgLib "" projectFile text (read ->
+  open prelude::List<Modules.ModuleText> at::Places wanted::Maybe<String> text::String k world::World =
+    readSettings prelude at "" projectFile text (read ->
       match read [
         Err f -> k (Err f);
         Ok s -> match targetsOf wanted s [
@@ -107,7 +115,10 @@ Packages = module where [
       ]
     ];
 
-  private readSettings prelude::List<Modules.ModuleText> forgLib::String folder::String file::String text::String k world::World =
+  settingsIn prelude::List<Modules.ModuleText> at::Places folder::String text::String k world::World =
+    readSettings prelude at folder (inFolder folder projectFile) text k world;
+
+  private readSettings prelude::List<Modules.ModuleText> at::Places folder::String file::String text::String k world::World =
     match Parse.parseModule file text [
       Err d -> k (failed file text [d]) world;
       Ok m -> match shapeProblems file m [
@@ -118,7 +129,7 @@ Packages = module where [
           Modules.loadParsed nothing prelude workspace platform file text (typed m) (loaded ->
             k (match loaded [
               Err p -> Err ({ problems = p.first, failedSources = p.second } :: Failed);
-              Ok program -> match evaluated forgLib folder file text m program [
+              Ok program -> match evaluated at folder file text m program [
                 Ok s -> Ok s;
                 Err ds -> Err ({ problems = ds, failedSources = program.sources } :: Failed)
               ]
@@ -163,14 +174,14 @@ Packages = module where [
       Nothing -> []
     ];
 
-  private evaluated forgLib::String folder::String file::String text::String m::Ast.Module loaded::Modules.Loaded =
+  private evaluated at::Places folder::String file::String text::String m::Ast.Module loaded::Modules.Loaded =
     match Check.check Check.projectTarget DotNet.empty loaded.program [
       Err ds -> Err ds;
       Ok checked ->
         let start = PartialEval.startState (Core.lower checked) in
         let values = List.foldl (d acc -> match d [ Ast.DValue v -> Map.insert v.valueName.text v.body acc; _ -> acc ]) Map.empty m.decls in
         let blank = ({
-          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, deps = [], forgLib = forgLib,
+          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, deps = [], forgLib = at.placeLib, cache = at.placeCache, remotes = [],
           folder = folder, file = file, text = text, values = values } :: Settings) in
         match List.foldl (n acc -> setting start n acc) (Ok blank) (List.filter (n -> Map.member n values) settingNames) [
           Err d -> Err [d];
@@ -203,9 +214,8 @@ Packages = module where [
         1 -> Ok { s | kind = Library };
         _ -> Err (notYet s name "a wrapper project")
       ]);
-      "deps" -> each v |> Eval.andThen (Eval.mapE (dependency s.forgLib)) |> Eval.map (found ->
-        if Util.contains Nothing found then Err (notYet s name "a package from git")
-        else Ok { s | deps = Util.concatMap Util.maybeToList found });
+      "deps" -> each v |> Eval.andThen (Eval.mapE (dependency s)) |> Eval.map (found ->
+        Ok { s | deps = List.map (d::Util.Pair<String, Maybe<Remote>> -> d.first) found, remotes = Util.concatMap (d::Util.Pair<String, Maybe<Remote>> -> Util.maybeToList d.second) found });
       "native" -> Eval.ret (Err (notYet s name "a package from NuGet or npm"));
       _ -> Eval.str v |> Eval.map (_ -> Ok s)
     ];
@@ -216,12 +226,23 @@ Packages = module where [
 
   private targetNamed tag::Int = if tag == 0 then "dotnet" else if tag == 1 then "wasi" else "browser";
 
-  private dependency forgLib::String v::Value =
+  private dependency s::Settings v::Value =
     match v [
-      Eval.VData 0 _ [folder] _ -> Eval.str folder |> Eval.map Just;
-      Eval.VData 2 _ _ _ -> Eval.ret (Just forgLib);
-      _ -> Eval.ret Nothing
+      Eval.VData 0 _ [folder] _ -> Eval.str folder |> Eval.map (f -> Util.pair f Nothing);
+      Eval.VData 1 _ [address, version] _ -> Eval.str address |> Eval.andThen (a -> Eval.str version |> Eval.map (ver ->
+        let folder = gitFolder s.cache a ver in Util.pair folder (Just (remote "git" a ver folder))));
+      Eval.VData 3 _ [address, sha] _ -> Eval.str address |> Eval.andThen (a -> Eval.str sha |> Eval.map (hash ->
+        let folder = s.cache ++ "/url/" ++ String.toLower hash in Util.pair folder (Just (remote "url" a (String.toLower hash) folder))));
+      _ -> Eval.ret (Util.pair s.forgLib Nothing)
     ];
+
+  private remote kind::String address::String pinned::String folder::String = ({ remoteKind = kind, address = address, pinned = pinned, remoteFolder = folder } :: Remote);
+
+  gitFolder cache::String address::String version::String = cache ++ "/git/" ++ safeName address ++ "/" ++ safeName version;
+
+  private safeName text::String = String.fromCodePoints (List.map (c -> if Char.isAlphaNum c || c == 45 || c == 46 then c else 95) (String.codePoints text));
+
+  test "a git address becomes a folder in the cache" = gitFolder "/c" "https://example.com/me/shapes.git" "v1.0" == "/c/git/https___example.com_me_shapes.git/v1.0";
 
   private notYet s::Settings name::String what::String =
     Diagnostics.error "NOT SUPPORTED YET" (spanOf s name) "This project needs {what}, which forgc cannot use yet:" []
@@ -290,7 +311,7 @@ Packages = module where [
         else if Util.any (p::Modules.Package -> p.folder == folder) found.foundPackages then continue (Ok found) world
         else File.readText (inFolder folder projectFile) (r ->
           match r [
-            Ok text -> readSettings prelude s.forgLib folder (inFolder folder projectFile) text (read ->
+            Ok text -> readSettings prelude (places s.forgLib s.cache) folder (inFolder folder projectFile) text (read ->
               match read [
                 Err f -> k (Err f);
                 Ok package -> match unsuitable at targets package [
@@ -301,7 +322,9 @@ Packages = module where [
             Err _ -> File.list folder (files ->
               continue (match files [
                 Ok _ -> Ok { found | foundPackages = found.foundPackages ++ [plainFolder folder] };
-                Err _ -> fail found (Diagnostics.error "PACKAGE NOT FOUND" at "I cannot find the folder of this package:"
+                Err _ -> if Util.any (r::Remote -> r.remoteFolder == folder) s.remotes then fail found (Diagnostics.error "PACKAGE NOT FETCHED" at "This package is not on this computer yet:"
+                  [Diagnostics.Block folder] (Just "Run {code "forgc fetch"} to get it."))
+                else fail found (Diagnostics.error "PACKAGE NOT FOUND" at "I cannot find the folder of this package:"
                   [Diagnostics.Block folder] (Just (if written == s.forgLib then libraryHint else "The path is relative to the folder of {s.file}.")))
               ]))
           ]) world

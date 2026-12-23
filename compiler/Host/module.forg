@@ -3,7 +3,13 @@ Host = module where [
     available :: Bool;
     tempFolder :: (String -> World -> World) -> World -> World;
     run :: String -> List<String> -> (Int -> World -> World) -> World -> World;
-    serve :: String -> Int -> World -> World
+    serve :: String -> Int -> World -> World;
+    environment :: String -> (Maybe<String> -> World -> World) -> World -> World;
+    allFiles :: String -> (List<String> -> World -> World) -> World -> World;
+    exists :: String -> (Bool -> World -> World) -> World -> World;
+    download :: String -> (Result<List<Int>, String> -> World -> World) -> World -> World;
+    unzip :: String -> String -> (Bool -> World -> World) -> World -> World;
+    removeFolder :: String -> World -> World
   ];
 
   contentType path::String =

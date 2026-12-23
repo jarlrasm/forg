@@ -1450,6 +1450,39 @@ A dependency must be signed if it touches World, exports syntax or is a wrapper.
 - A pure package that becomes effectful in a new version requires a signature and new approval.
 - Your own project and `path` dependencies are not signed.
 
+**Trust lists.** There is no central list of approved packages. Each user decides whom they trust, in a trust list:
+`~/.forg/trust.forg`, or `trust = […]` in the project file. Only effectful packages are checked against it.
+
+```
+Trust = module where [
+  keys = [
+    key "ada" "ed25519:9f3c…e1",
+    key "company-ci" "ed25519:41aa…07" only ["company/*"]
+  ];
+  include = [
+    list "forg-core" "https://forg.dev/trust.forg" "ed25519:7b20…c4",
+    list "company" "git@company:trust.git" "ed25519:41aa…07"
+  ];
+  distrust = [ key "old" "ed25519:aa01…99" ]
+]
+```
+
+- `key` is a publisher the user trusts. `only` limits which package names that key may sign for.
+- `include` adds the keys of another trust list. That list is signed too, with the key written next to it, so a list
+  that was changed is rejected.
+- `distrust` overrides everything that is included. What the user writes in their own list always wins.
+- **When an effectful package is fetched or built:** the compiler checks the signature of its manifest, looks for the
+  key in the user's own keys and then in the included lists, stops if the key is distrusted, and checks `only`. If the
+  key is trusted, `forg.lock` stores the key and the list that trusted it. If not, it is a compile error that shows
+  the key and what `forgc why` says about the package, and suggests `forgc trust <key>`.
+- Included lists are fetched by `forg fetch` and `forg update`, not on every build, so builds work offline. They have
+  versions and a release log like packages (§13.5), so they cannot be rolled back or swapped quietly. `forg update`
+  shows what changed in them (a key added or removed).
+- Pure packages never need trust. The lists only matter for packages that touch `World`, export syntax, or import
+  from .NET, JavaScript or WIT.
+- **Open:** how deep includes may go (perhaps two levels), whether an included list may also distrust keys or only add
+  them, and whether forg has a default list that is on unless the user turns it off (§14).
+
 ### 13.5 Signed release list
 Each package has a signed list of all its releases (`releases.forg`). Each row has the version, hash of the
 source tree, hash of the public module signature, whether the package is effectful, `native` and key ID. The
@@ -1512,6 +1545,8 @@ forg why <package>                why the package is included, and whether it is
 ---
 
 ## 14. Deferred and open questions
+- **Trust lists (§13.4):** the depth of includes, whether an included list may distrust keys, and whether there is a
+  default list that is on unless the user turns it off. There is deliberately no central list of approved packages.
 - **Packages:** central registry, shared log of releases and restricted World (`World<Console>`). The rest of the
   design is in §13.
 - **Host imports in ordinary projects:** whether `import dotnet "System"` should also require a wrapper.

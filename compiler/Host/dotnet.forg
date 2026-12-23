@@ -1,6 +1,18 @@
 Host = module where [
   import dotnet "System.IO" where [
-    Path.GetTempPath :: String
+    Path.GetTempPath :: String;
+    Directory.GetFiles :: String -> String -> SearchOption -> List<String>;
+    Directory.Exists :: String -> Bool;
+    File.Exists :: String -> Bool;
+    Directory.Delete :: String -> Bool -> World;
+    pure SearchOption.AllDirectories :: SearchOption
+  ];
+  import dotnet "System.IO.Compression" where [
+    ZipFile.ExtractToDirectory :: String -> String -> World
+  ];
+  import dotnet "System.Net.Http" where [
+    HttpClient.new :: HttpClient;
+    HttpClient.GetByteArrayAsync :: HttpClient -> String -> List<Int>
   ];
   import dotnet "System.Diagnostics" where [
     ProcessStartInfo.new :: String -> List<String> -> ProcessStartInfo;
@@ -22,6 +34,7 @@ Host = module where [
     HttpListenerResponse.Close :: HttpListenerResponse -> List<Int> -> Bool -> World
   ];
   import dotnet "System" where [
+    Environment.GetEnvironmentVariable :: String -> Maybe<String>;
     Uri.get_AbsolutePath :: Uri -> String;
     pure Uri.UnescapeDataString :: String -> String
   ];
@@ -31,6 +44,29 @@ Host = module where [
   private ok k r = match r [ Ok x -> k x; Err e -> Console.printError "forgc: {e}" ];
 
   tempFolder k world::World = Path.GetTempPath (ok k) world;
+
+  environment name::String k world::World =
+    Environment.GetEnvironmentVariable name (r -> match r [ Ok value -> k value; Err _ -> k Nothing ]) world;
+
+  allFiles folder::String k world::World =
+    Directory.GetFiles folder "*" SearchOption.AllDirectories (r -> match r [ Ok files -> k files; Err _ -> k [] ]) world;
+
+  exists path::String k world::World =
+    Directory.Exists path (r -> match r [
+      Ok True -> k True;
+      _ -> File.Exists path (f -> match f [ Ok answer -> k answer; Err _ -> k False ])
+    ]) world;
+
+  download address::String k world::World =
+    HttpClient.new (client -> match client [
+      Err e -> k (Err e);
+      Ok c -> HttpClient.GetByteArrayAsync c address (r -> match r [ Ok bytes -> k (Ok bytes); Err e -> k (Err e) ])
+    ]) world;
+
+  unzip archive::String folder::String k world::World =
+    (ZipFile.ExtractToDirectory archive folder wait k True) world;
+
+  removeFolder folder::String world::World = Directory.Delete folder True world;
 
   run program::String args::List<String> k world::World =
     ProcessStartInfo.new program args (ok (info ->

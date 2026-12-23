@@ -1,0 +1,70 @@
+Fetch = module where [
+  import Util;
+  import Packages;
+  import Modules;
+  import Host;
+  import Digest;
+
+  Fetched = type fetchedRemote::Packages.Remote, fresh::Bool;
+
+  Outcome = type | Fetched List<Fetched> | FetchFailed String;
+
+  all prelude::List<Modules.ModuleText> at::Packages.Places root::Packages.Settings k world::World =
+    visit prelude at root.remotes [] [] k world;
+
+  private visit prelude::List<Modules.ModuleText> at::Packages.Places pending::List<Packages.Remote> seen::List<String> done::List<Fetched> k world::World =
+    match pending [
+      [] -> k (Fetched (List.reverse done)) world;
+      [r, ...rest] ->
+        if Util.contains r.remoteFolder seen then visit prelude at rest seen done k world
+        else Host.exists r.remoteFolder (present ->
+          if present then nested prelude at r rest (List.cons r.remoteFolder seen) (List.cons ({ fetchedRemote = r, fresh = False } :: Fetched) done) k
+          else one r (result ->
+            match result [
+              Err message -> k (FetchFailed message);
+              Ok _ -> nested prelude at r rest (List.cons r.remoteFolder seen) (List.cons ({ fetchedRemote = r, fresh = True } :: Fetched) done) k
+            ])) world
+    ];
+
+  private nested prelude::List<Modules.ModuleText> at::Packages.Places r::Packages.Remote rest::List<Packages.Remote> seen::List<String> done::List<Fetched> k world::World =
+    File.readText (r.remoteFolder ++ "/" ++ Packages.projectFile) (text ->
+      match text [
+        Err _ -> visit prelude at rest seen done k;
+        Ok source -> Packages.settingsIn prelude at r.remoteFolder source (read ->
+          match read [
+            Err _ -> k (FetchFailed "The project file of {r.address} has errors.");
+            Ok s -> visit prelude at (rest ++ s.remotes) seen done k
+          ])
+      ]) world;
+
+  private one r::Packages.Remote k world::World =
+    if r.remoteKind == "git" then git r k world else archive r k world;
+
+  private git r::Packages.Remote k world::World =
+    Host.run "git" ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", r.pinned, r.address, r.remoteFolder] (code ->
+      if code == 0 then withoutHistory r k
+      else Host.run "git" ["clone", "--quiet", r.address, r.remoteFolder] (cloned ->
+        if cloned != 0 then k (Err "I could not get {r.address} with git.")
+        else Host.run "git" ["-c", "advice.detachedHead=false", "-C", r.remoteFolder, "checkout", "--quiet", r.pinned] (checked ->
+          if checked != 0 then (w -> Host.removeFolder r.remoteFolder w wait k (Err "{r.address} has no version {r.pinned}."))
+          else withoutHistory r k))) world;
+
+  private withoutHistory r::Packages.Remote k world::World = (Host.removeFolder (r.remoteFolder ++ "/.git") wait k (Ok True)) world;
+
+  private archive r::Packages.Remote k world::World =
+    Host.download r.address (got ->
+      match got [
+        Err message -> k (Err "I could not download {r.address}: {message}");
+        Ok bytes ->
+          let hash = Digest.hex (Digest.sha256 bytes) in
+          if hash != r.pinned then k (Err "{r.address} has the sha256 {hash}, not {r.pinned} as the project file says.")
+          else
+            let zip = r.remoteFolder ++ ".zip" in
+            (w -> File.createFolder r.remoteFolder w wait File.writeBytes zip bytes wait Host.unzip zip r.remoteFolder (ok ->
+              if ok then k (Ok True) else k (Err "{r.address} is not a zip archive.")))
+      ]) world;
+
+  describe f::Fetched =
+    let r = f.fetchedRemote in
+    "{if f.fresh then "Fetched" else "Have"} {r.address} {r.pinned}"
+]
