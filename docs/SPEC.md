@@ -1651,8 +1651,11 @@ forg itself is distributed like a signed package, so the same checks apply to it
 - **Error recovery in the parser:** `forgc` recovers at top-level definitions and inside `match`, `where`,
   `module where` blocks and the blocks of custom syntax (§15, "Parser error recovery").
 - **Libraries:** versioning follows the packages (§13.6).
-- **`Http`:** whether `wasi:http` (WASI 0.3) should give Http on wasmtime. See [lib/Http](../lib/Http/README.md).
-- **LLVM:** Http, effects that run on several threads, and a way to call C (the counterpart of `import dotnet`).
+- **`Http` on wasmtime and LLVM (deferred):** `lib/Http` runs on .NET and Node only. On wasmtime it would come from
+  `wasi:http` (WASI 0.3) with `wasmtime serve`, which makes a new instance for each request, so a `Ref` made in `main`
+  is not shared between requests; how state is kept has to be decided first. On LLVM it needs a server in the C
+  runtime. See [lib/Http](../lib/Http/README.md).
+- **LLVM:** effects that run on several threads, and a way to call C (the counterpart of `import dotnet`).
 - **Sugar for continuations:** `do Eff [ … ]` in `lib/Do.forg` (§8.3) is the library version.
   `tests/syntax/server/http.forg` is `tests/servers/http.forg` written with it and answers the same requests. It
   removes the parentheses of nested `wait`s and the `(x -> …)` of each continuation, but a handler of one line gets
