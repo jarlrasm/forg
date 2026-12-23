@@ -1,6 +1,6 @@
 # Http leftovers
 
-Status: plan, not started. Sizes: **S** is one small commit, **M** is about one session, **L** is several
+Status: decided (see "Decisions" at the end). Sizes: **S** is one small commit, **M** is about one session, **L** is several
 sessions. "Core" means a built-in in `compiler/Prelude.forg` together with its runtimes. "Runtime" means
 `src/Forg.Runtime` (C#) or `compiler/WasmRuntime.forg` / `WasmHost.forg`. Only one forg session runs at a time
 (memory), so the order is a sequence, not lanes.
@@ -498,18 +498,23 @@ middleware table.
   `Response` / `Config` in `HttpSig` ("rules that keep the API stable"): check whether forgc's sealing handles them
   now. SPEC says sealing works for types that are not generic, and these are not generic.
 
-## Questions for the user, collected
+## Decisions (2026-12-23)
 
-1. Static: single range only, `FilePart` as the new body, and the one-time ETag change on .NET (1)?
-2. Compression over TLS: opt-in field `compressionOverTls`, off by default (3)?
-3. Close `Http.requests` as "left out on purpose" (4)?
-4. `Bytes` builtins: the set, and `toString` as `Maybe` (5)?
-5. Interop: `byte[]` → `Bytes` by default with `List<Int>` still accepted, and copying at the boundary (6)?
-6. F# compiler: accept no `Bytes` on the F# wasm backend, and retire the F# `Servers` tests when 6 lands (6/7)?
-7. `Time.now` and `Time.monotonic`, with a simulated clock (7)?
-8. `Crypto` as its own library, effects, and the v1 scope with no signing and no Argon2 (8)?
-9. `Http.Client` inside `lib/Http` (no browser for now), and no redirects by default (9)?
-10. `Jwt` as `lib/Jwt.forg`, and the OIDC v1 scope: code + PKCE + logout, no refresh (10, 11)?
-11. Layer-3 hooks now and synchronous callbacks later (12)?
-12. h2c, HTTP/3 and RFC 8441 on Node: defer all three (13–15)?
-13. Which of `RequestId`, error pages, binary multipart and the RateLimit store to build (16)?
+Every "Recommended" answer above is accepted. In short:
+
+1. Static: single range only, `FilePart String Int Int` as the new body, and the one-time ETag change on .NET.
+2. Compression over TLS: opt-in `Config.compressionOverTls`, off by default, with a BREACH warning.
+3. `Http.requests` becomes "left out on purpose".
+4. `Bytes` builtins: `empty`, `slice`, `concat`, `fromString`, `toString` (`Maybe`) and `toStringLossy`. base64 and
+   hex stay pure forg in `Crypto`.
+5. Interop: `byte[]` maps to `Bytes` by default, `List<Int>` is still accepted, and values are copied at the boundary.
+6. F# compiler: no `Bytes` on its wasm backend. The F# `Servers` tests are retired when 6 lands.
+7. `Time.now` and `Time.monotonic`, with a simulated clock.
+8. `Crypto` is its own library of effects, with no signing and no Argon2 in v1.
+9. `Http.Client` lives in `lib/Http`, whole bodies only, and does not follow redirects by default.
+10. `Jwt` is `lib/Jwt.forg`. OIDC v1 is code + PKCE + logout, with no refresh and no userinfo.
+11. Layer-3 hooks now, synchronous callbacks later.
+12. h2c, HTTP/3 and RFC 8441 on Node are deferred.
+13. All four of 16 are built: `RequestId`, error pages, binary multipart parts and the RateLimit store.
+
+Each item is done in its own session, one at a time, starting with 1. Status: 1 in progress.
