@@ -21,6 +21,11 @@ Http = module where [
     pure NodeGlobal.get_Object :: ObjectClass;
     ObjectClass.fromEntries :: ObjectClass -> List<List<String>> -> SecureOptions;
     pure NodeGlobal.get_Reflect :: ReflectObject;
+    pure NodeGlobal.get_Buffer :: TextBufferClass;
+    pure TextBufferClass.from :: TextBufferClass -> String -> Buffer;
+    pure Buffer.get_length :: Buffer -> Int;
+    pure NodeGlobal.get_JSON :: JsonObject;
+    pure JsonObject.parse :: JsonObject -> String -> ZlibOptions;
     ReflectObject.set :: ReflectObject -> SecureOptions -> String -> Bool -> Bool;
     pure NodeGlobal.get_process :: NodeProcess;
     pure NodeGlobal.get_Array :: ArrayClass;
@@ -50,7 +55,16 @@ Http = module where [
     pure Stats.get_mtimeMs :: Stats -> Float
   ];
   import js "node:stream/promises" as NodeStreams where [
-    NodeStreams.pipeline :: ReadStream -> ServerResponse -> Piped
+    NodeStreams.pipeline :: ReadStream -> ReadStream -> ServerResponse -> Piped
+  ];
+  import js "node:stream" as NodeStream where [
+    PassThrough.new :: ReadStream
+  ];
+  import js "node:zlib" as NodeZlib where [
+    NodeZlib.gzipSync :: Buffer -> Buffer;
+    NodeZlib.brotliCompressSync :: Buffer -> ZlibOptions -> Buffer;
+    NodeZlib.createGzip :: ReadStream;
+    NodeZlib.createBrotliCompress :: ZlibOptions -> ReadStream
   ];
   import js "node:buffer" as NodeBuffer where [
     pure NodeBuffer.get_Buffer :: BufferClass;
@@ -107,14 +121,14 @@ Http = module where [
   private onRequest cfg::Config handler::Handler req res world::World =
     let request = limited cfg (toRequest req) in
     Ref.new 0 (answers -> w ->
-      let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse res resp else (x -> x)) in
+      let answer = resp -> Ref.modify answers (n -> n + 1) (n -> if n == 1 then writeResponse cfg request res resp else (x -> x)) in
       w
         |> Call.label (describe request.method request.path)
         |> Call.onCancel (answer cancelledResponse)
         |> (Call.timeout cfg.timeout
              also Call.current (me -> ServerResponse.on res "close" (Ref.read answers (n -> if n == 0 then Call.cancel me else (x -> x))))
              also handler request answer
-             wait Ref.read answers (n -> if n == 0 then writeResponse res (text 500 "The handler did not respond.") else (x -> x)))) world;
+             wait Ref.read answers (n -> if n == 0 then writeResponse cfg request res (text 500 "The handler did not respond.") else (x -> x)))) world;
 
   private toRequest req =
     let target = IncomingMessage.get_url req in
@@ -150,24 +164,50 @@ Http = module where [
         Err e -> k (Err (ReadError e))
       ]) world;
 
-  private writeResponse res resp::Response world::World =
-    ServerResponse.set_statusCode res resp.status world
-      wait writeHeaders res resp.headers
-      wait writeBody res resp.body;
+  private writeResponse cfg::Config request::Request res resp::Response world::World =
+    let encoding = encodingFor cfg request resp in
+    let sent = match encoding [ Just e -> withEncoding e resp; Nothing -> if cfg.compression && compressible resp then withHeader "Vary" "Accept-Encoding" resp else resp ] in
+    ServerResponse.set_statusCode res sent.status world
+      wait writeHeaders res sent.headers
+      wait writeBody res encoding sent.body;
 
-  private writeBody res body::Body world::World =
+  private writeBody res encoding::Maybe<String> body::Body world::World =
     match body [
       Empty -> ServerResponse.end res "" world;
-      Text s -> ServerResponse.end res s world;
-      Bytes data ->
-        ServerResponse.appendHeader res "Content-Length" (String.fromInt (Bytes.length data)) world
-          wait ServerResponse.write res (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data))
-          wait ServerResponse.end res "";
-      FromFile path -> NodeFs.createReadStream path (r ->
-        match r [
-          Ok stream -> NodeStreams.pipeline stream res (_ -> w -> w);
-          Err e -> ServerResponse.end res ""
-        ]) world
+      Text s -> match encoding [
+        Nothing -> ServerResponse.end res s world;
+        Just e -> writeCompressed res e (TextBufferClass.from NodeGlobal.get_Buffer s) world
+      ];
+      Bytes data -> match encoding [
+        Nothing -> writeBuffer res (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world;
+        Just e -> writeCompressed res e (BufferClass.from NodeBuffer.get_Buffer (Bytes.toList data)) world
+      ];
+      FromFile path -> NodeFs.createReadStream path (orEnd res (stream ->
+        compressor encoding (orEnd res (through ->
+          NodeStreams.pipeline stream through res (_ -> w -> w))))) world
+    ];
+
+  private writeBuffer res buffer world::World =
+    ServerResponse.appendHeader res "Content-Length" (String.fromInt (Buffer.get_length buffer)) world
+      wait ServerResponse.write res buffer
+      wait ServerResponse.end res "";
+
+  private writeCompressed res encoding::String buffer world::World =
+    (if encoding == "br" then NodeZlib.brotliCompressSync buffer brotliOptions else NodeZlib.gzipSync buffer) (orEnd res (out -> writeBuffer res out)) world;
+
+  private compressor encoding::Maybe<String> k world::World =
+    match encoding [
+      Just "br" -> NodeZlib.createBrotliCompress brotliOptions k world;
+      Just _ -> NodeZlib.createGzip k world;
+      Nothing -> PassThrough.new k world
+    ];
+
+  private brotliOptions = JsonObject.parse NodeGlobal.get_JSON "\{\"params\": \{\"1\": 4}}";
+
+  private orEnd res next r =
+    match r [
+      Ok x -> next x;
+      Err _ -> ServerResponse.end res ""
     ];
 
   private writeHeaders res hs::List<Header> world::World =

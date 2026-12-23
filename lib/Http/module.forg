@@ -23,7 +23,7 @@ Http = module where [
 
   Tls = type | NoTls | CertFile String String;
 
-  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls;
+  Config = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls, compression::Bool;
 
   HttpSig = sig where [
     serve :: Int -> Handler -> World -> World;
@@ -45,9 +45,54 @@ Http = module where [
     post :: String -> String -> Request
   ];
 
-  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000, maxBodyBytes = 0, tls = NoTls } :: Config);
+  defaults = ({ port = 8080, address = "0.0.0.0", timeout = 0, shutdownTimeout = 30000, maxBodyBytes = 0, tls = NoTls, compression = False } :: Config);
 
   certFile cert::String key::String = CertFile cert key;
+
+  compressible resp::Response =
+    match lookup "Content-Type" resp.headers [
+      Just v -> let mediaType = String.toLower (String.trim (match String.split ";" v [ [t, ..._] -> t; [] -> "" ])) in
+        List.length (List.filter (t -> t == mediaType) compressibleTypes) > 0;
+      Nothing -> False
+    ];
+
+  private compressibleTypes = [
+    "text/plain", "text/css", "application/javascript", "text/javascript", "text/html",
+    "application/xml", "text/xml", "application/json", "text/json", "application/wasm"
+  ];
+
+  encodingFor cfg::Config req::Request resp::Response =
+    let usable = match cfg.tls [ NoTls -> cfg.compression; CertFile _ _ -> False ] in
+    if usable == False || compressible resp == False then Nothing
+    else match resp.body [
+      Empty -> Nothing;
+      _ -> match header "Accept-Encoding" req [
+        Just accepted -> chooseEncoding accepted;
+        Nothing -> Nothing
+      ]
+    ];
+
+  chooseEncoding accepted::String =
+    let offers = List.map offer (String.split "," accepted) in
+    let wanted = name -> List.length (List.filter (o::Header -> (o.name == name || o.name == "*") && o.value != "0") offers) > 0
+                   && List.length (List.filter (o::Header -> o.name == name && o.value == "0") offers) == 0 in
+    if wanted "br" then Just "br" else if wanted "gzip" then Just "gzip" else Nothing;
+
+  private offer part::String =
+    match String.split ";" part [
+      [] -> entry "" "0";
+      [name, ...params] -> entry (String.toLower (String.trim name)) (quality params)
+    ];
+
+  private quality params::List<String> =
+    match List.filter (p -> String.startsWith "q=" (String.trim p)) params [
+      [p, ..._] -> let q = String.trim (String.slice 2 (String.length (String.trim p)) (String.trim p)) in
+        if List.length (List.filter (c -> c != 48 && c != 46) (String.codePoints q)) == 0 then "0" else q;
+      [] -> "1"
+    ];
+
+  withEncoding encoding::String resp::Response =
+    { resp | headers = List.filter (h::Header -> sameName "Content-Length" h.name == False) resp.headers ++ [entry "Content-Encoding" encoding, entry "Vary" "Accept-Encoding"] };
 
   scheme cfg::Config = match cfg.tls [ NoTls -> "http"; CertFile _ _ -> "https" ];
 
@@ -224,6 +269,16 @@ Http = module where [
   test "a bytes body over the limit is refused" =
     simulateValue [] (k -> readBytes (limited { defaults | maxBodyBytes = 2 } (postBytes "/" (Bytes.fromList [1, 2, 3]))) k)
       |> (r -> match r [ Just (Err (TooLarge 2)) -> True; _ -> False ]);
+
+  test "brotli is chosen before gzip, and q=0 refuses" =
+    List.map chooseEncoding ["gzip, deflate, br", "gzip", "br;q=0, gzip;q=0.5", "*", "identity", "gzip;q=0.0"]
+      == [Just "br", Just "gzip", Just "gzip", Just "br", Nothing, Nothing];
+
+  test "only text, json and the like are compressed, and only over plain HTTP" =
+    let req = get "/" |> withRequestHeader "Accept-Encoding" "gzip" in
+    let on = { defaults | compression = True } in
+    [encodingFor on req (text 200 "x"), encodingFor on req (bytes 200 (Bytes.fromList [1])), encodingFor defaults req (text 200 "x"), encodingFor { on | tls = certFile "c" "k" } req (text 200 "x")]
+      == [Just "gzip", Nothing, Nothing, Nothing];
 
   test "paths are split and decoded" = (get "/users/%C3%A6%20b/x?q=1&r=a%2Fb").path == ["users", "\u{e6} b", "x"];
 

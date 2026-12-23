@@ -63,7 +63,7 @@ HttpServer = module where [
     Process.args (args ->
       Ref.new 0 (visits -> Sessions.start Http.randomToken 0 0 (store ->
         let app = Static.filesAt "static" "tests/servers/public" (handle store visits) in
-        Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000 } app
+        Http.serveWith { Http.defaults | port = 18766, timeout = 1500, shutdownTimeout = 5000, maxBodyBytes = 1000, compression = True } app
           also secure args app))) world
       wait Console.print "stopped";
 

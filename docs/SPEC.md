@@ -580,7 +580,8 @@ main world::World = Http.serve 8080 handle world;
   The roadmap towards production (auth, TLS, limits, streaming, WebSockets …) is in the library's README. Middleware
   for CORS, security headers, logging, cookies, Bearer and Basic auth, rate limiting and optional routing with
   parameters, 405 and HEAD (`Http.Route`), urlencoded and multipart forms (`Http.Form`), sessions in a `Ref` (`Http.Sessions`), binary bodies
-  (`Http.readBytes`, `Body | Bytes`), static files (`Http.Static`), TLS with HTTP/2 (`Config.tls`), and `Config.maxBodyBytes`,
+  (`Http.readBytes`, `Body | Bytes`), static files (`Http.Static`), TLS with HTTP/2 (`Config.tls`), compression
+  (`Config.compression`), and `Config.maxBodyBytes`,
   are done (README, "Middleware and limits").
 
 ---

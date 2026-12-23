@@ -5,6 +5,9 @@ Http = module where [
     WebApplicationBuilder.Build :: WebApplicationBuilder -> WebApplication;
     pure WebApplicationBuilder.WebHost;
     pure WebApplicationBuilder.Configuration;
+    pure WebApplicationBuilder.Services;
+    ResponseCompressionBuilderExtensions.UseResponseCompression :: WebApplication -> IApplicationBuilder;
+    ResponseCompressionServicesExtensions.AddResponseCompression :: IServiceCollection -> IServiceCollection;
     RunExtensions.Run :: WebApplication -> (HttpContext -> World -> World) -> World;
     WebApplication.RunAsync :: WebApplication -> String -> World
   ];
@@ -77,9 +80,17 @@ Http = module where [
     WebApplication.CreateSlimBuilder (orFail (builder ->
       LoggingBuilderExtensions.ClearProviders (WebApplicationBuilder.Logging builder) (orFail (_ ->
         HostingAbstractionsWebHostBuilderExtensions.UseShutdownTimeout (WebApplicationBuilder.WebHost builder) (TimeSpan.FromMilliseconds (Int.toFloat cfg.shutdownTimeout)) (orFail (_ ->
-          withTls cfg builder (WebApplicationBuilder.Build builder (orFail (app ->
-            RunExtensions.Run app (ctx -> onRequest cfg handler ctx)
-              wait WebApplication.RunAsync app "{scheme cfg}://{cfg.address}:{cfg.port}"))))))))) world;
+          withTls cfg builder (withCompression cfg builder (WebApplicationBuilder.Build builder (orFail (app ->
+            useCompression cfg app (RunExtensions.Run app (ctx -> onRequest cfg handler ctx))
+              wait WebApplication.RunAsync app "{scheme cfg}://{cfg.address}:{cfg.port}")))))))))) world;
+
+  private withCompression cfg::Config builder next world::World =
+    if cfg.compression then ResponseCompressionServicesExtensions.AddResponseCompression (WebApplicationBuilder.Services builder) (orFail (_ -> next)) world
+    else next world;
+
+  private useCompression cfg::Config app next world::World =
+    if cfg.compression then ResponseCompressionBuilderExtensions.UseResponseCompression app (orFail (_ -> next)) world
+    else next world;
 
   private withTls cfg::Config builder next world::World =
     match cfg.tls [

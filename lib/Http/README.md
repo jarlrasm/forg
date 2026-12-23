@@ -57,7 +57,8 @@ Body       = type | Empty | Text String | Bytes Bytes | FromFile String;
 Response   = type status::Int, headers::List<Header>, body::Body;
 Handler    = Request -> (Response -> World -> World) -> World -> World;   # an Eff<Response>
 Middleware = Handler -> Handler;
-Config     = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls, …;
+Config     = type port::Int, address::String, timeout::Int, shutdownTimeout::Int, maxBodyBytes::Int, tls::Tls,
+                  compression::Bool;
 Tls        = type | NoTls | CertFile String String;     # Http.certFile "cert.pem" "key.pem"
 HttpError  = type | ReadError String | InvalidBody String;
 
@@ -240,7 +241,16 @@ Core, Kestrel gets the files as its default certificate (`Kestrel:Certificates:D
 TLS (h2c) and HTTP/3 are left out: browsers only use HTTP/2 over TLS, and HTTP/3 needs `libmsquic` for Kestrel and has
 no stable server in Node.
 
-**Still open:** compression, OIDC, streaming and WebSockets.
+**Compression:** `compression = True` compresses responses with brotli or gzip, whichever the client's
+`Accept-Encoding` allows (brotli first, `q=0` refuses). Only `text/plain`, `text/css`, `text/html`, `text/javascript`,
+`application/javascript`, `application/json`, `text/json`, `application/xml`, `text/xml` and `application/wasm` are
+compressed, the default list of ASP.NET Core, and those responses get `Vary: Accept-Encoding`. ASP.NET Core uses its
+`ResponseCompression` middleware. Node uses `node:zlib`, in one go for `Text` and `Bytes` bodies and as a stream for
+files. Over TLS nothing is compressed on either host, which is ASP.NET Core's default because of BREACH. Turning it
+on there needs an options callback, and such a callback runs as its own call that the host does not wait for.
+`Http.chooseEncoding` and `Http.encodingFor` are the shared rules.
+
+**Still open:** OIDC, streaming and WebSockets.
 
 ## Roadmap to production
 

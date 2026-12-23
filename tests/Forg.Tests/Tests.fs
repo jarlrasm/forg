@@ -614,6 +614,24 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let overHttp2 = secure (Version(2, 0)) "/"
         let overHttp11 = secure (Version(1, 1)) "/static/hello.txt"
 
+        let compressed (encoding: string) (path: string) =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path)
+            r.Headers.Add("Accept-Encoding", encoding)
+            let response = client.Send r
+            let raw = response.Content.ReadAsStream()
+            use decoded =
+                match Seq.tryHead response.Content.Headers.ContentEncoding with
+                | Some "gzip" -> new IO.Compression.GZipStream(raw, IO.Compression.CompressionMode.Decompress) :> Stream
+                | Some "br" -> new IO.Compression.BrotliStream(raw, IO.Compression.CompressionMode.Decompress) :> Stream
+                | _ -> raw
+            use copy = new MemoryStream()
+            decoded.CopyTo copy
+            String.concat "," response.Content.Headers.ContentEncoding, copy.ToArray()
+
+        let gzipped = compressed "gzip" "/users/42"
+        let brotli = compressed "gzip, br" "/static/hello.txt"
+        let binaryUncompressed = compressed "gzip, br" "/static/data.bin"
+
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
         let missing = get "/no/such/page"
@@ -682,6 +700,9 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal(404, status outside)
         Assert.Equal((200, "Hei fra forg", Version(2, 0)), overHttp2)
         Assert.Equal((200, "Hello from a file ✓\n", Version(1, 1)), overHttp11)
+        Assert.Equal(("gzip", "user 42"), (fst gzipped, Text.Encoding.UTF8.GetString(snd gzipped)))
+        Assert.Equal(("br", "Hello from a file ✓\n"), (fst brotli, Text.Encoding.UTF8.GetString(snd brotli)))
+        Assert.Equal(("", [| 0uy; 255uy; 16uy; 128uy |]), binaryUncompressed)
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
