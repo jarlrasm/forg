@@ -3243,3 +3243,15 @@ inline across the two files without `--lto`. `forgc` now writes five small funct
 - **Measured** (December 2026, without `--lto`): a loop of 20 million additions went from 0.20 s to 0.04 s, and three
   million constructors built and matched from 2.0 s and 811 MB to 0.66 s and 325 MB. The native `forgc` links in 29 s
   instead of 24 s and checks itself in 18.6 s instead of 21.2 s.
+
+### Threads for effects are reused on .NET (milestone 7)
+Every effect on .NET runs as a task on a thread with a 256 MB stack, since the effect may force a deeply nested value.
+`BigStack` used to start a new thread for each such task, which cost about 85 microseconds per effect.
+
+- **Now** a thread that has finished its task waits up to a second for the next one. A new task goes to the thread that
+  became idle last, and a new thread is started only when none is idle. So a task still never waits behind another
+  task, and effects overlap as before.
+- **Measured** (December 2026): 200 000 `Console.print` chained with `wait` took 17 s and now take 1.1 s (LLVM 0.3 s,
+  wasmtime and Node 0.6 s for 100 000).
+- **Checked:** `parallel`, `barrier`, `wait`, `continuations`, `callbacks`, `contention`, `timeouts`, `events`, `clock`,
+  `process` and `trycatch` in `tests/programs` gave their golden output in 20 runs each.
