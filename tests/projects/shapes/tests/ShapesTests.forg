@@ -1,0 +1,9 @@
+ShapesTests = module where [
+  import Area;
+  import Shapes;
+
+  test "a test folder can use the internal modules of its library" = Area.square 3 == 9;
+
+  test "a test folder is read with the grammar and the packages of its project" =
+    Shapes.described 2 == "{same 4} words 2!"
+]

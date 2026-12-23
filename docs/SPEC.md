@@ -608,6 +608,7 @@ test "greets by name" =
 ```
 
 - A failing test is a compile error. If the test is a comparison (`a == b`), the error message shows both sides.
+- Tests can be next to the code or in test modules in the folders that `tests` in the project file names (§13.1).
 - `simulate :: List<String> -> (World -> World) -> List<Event>` runs an effect against a fake World and returns
   the effects as `Event` values: `Print`, `ReadLine`, `ReadFile`, `WriteFile`, `Sleep`, `Barrier`, `DotNet`,
   `PrintError`, `WriteBytes` (path and number of bytes), `Exit`, `ListFiles` and `CreateFolder`. In a simulation, `Process.args` is
@@ -1273,7 +1274,7 @@ file as it is.
 
 ## 13. Projects and packages
 
-> Partly implemented, only in `forgc`: the project file, `path` dependencies, `grammar` and `forgc new`. Everything else is
+> Partly implemented, only in `forgc`: the project file, `path` dependencies, `grammar`, `tests` and `forgc new`. Everything else is
 > design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
@@ -1287,6 +1288,7 @@ Project = module where [
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
   grammar = "src/Grammar.forg";
+  tests   = ["tests"];
   deps = [
     git  "github.com/jarl/forg-json" "v1.2.0",
     path "../forg-util",
@@ -1306,6 +1308,21 @@ Project = module where [
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
+- `tests = ["tests"]` names folders of test modules. It is optional. Each `.forg` file directly in such a folder is
+  a test module: it is compiled with the program and its compile-time tests run (§8.2), but nothing imports it.
+  - The folders are not searched below that level, so a subfolder has to be listed too (`["tests", "tests/http"]`).
+    The files are read in the order of their names. A folder that does not exist is `FOLDER NOT FOUND`, and one
+    outside the project is `OUTSIDE THE PROJECT`.
+  - Test modules are only loaded when the whole project is checked or built: `forgc check` and `forgc build` without a
+    file. `forgc check src/Other.forg`, the language server and the other commands leave them out.
+  - A test module belongs to the project, so it is read with the project's grammar, can import its `deps` and can import
+    the internal modules of a library. An import is looked for next to the test module, then in the folder of the
+    code (the folder of `main` for an app, the project folder for a library), then in the packages.
+  - A test module is an ordinary module: it only sees the names that are not `private`, and its name must be
+    different from the other modules (`ShapesTests`). It can import the module with `main` (`import Main;`), whose
+    names are then written `Main.greeting`.
+  - `build` leaves the code of the test modules out of the program.
+  - Only the test folders of the project being compiled are used. Those of its packages are not.
 
 **How `forgc` uses it:**
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
@@ -2429,3 +2446,19 @@ The milestones:
   F# wasm backend.
 - **Tests:** `GraphParity` builds `parallel`, `barrier`, `wait` and `continuations` for .NET and for wasm, and checks
   that for every effect the effects it waits for (through barriers and joins) are the same on .NET, wasmtime and Node.
+
+### Test folders (milestone 6)
+- `tests = ["tests"]` in `Project.forg` (§13.1). `Packages.open` lists the folders of the root project only, and
+  `Forgc.runTargets` puts the files in `Workspace.testFiles` for a whole-project `check` or `build`, together with
+  `Workspace.codeFolder`.
+- `Modules.loadProgramRoot` visits the test files after the root, as if each were imported under the name of its file.
+  `places` also looks in `codeFolder` for an import from a test file.
+- A test module can import the root module. The root's names have no module prefix in the program, so in a module
+  that imports the root, the renamer drops the root's prefix from qualified names (`Main.greeting` becomes
+  `greeting`). The root itself is left alone, so a root called `Process` can still use `Process.args`.
+- No backend leaves out unused code, so `buildOf` removes the globals of the test modules before it emits the
+  program.
+- `forgc new` writes `tests = ["tests"]` and `tests/MainTests.forg` with the test that used to be in `src/Main.forg`.
+- **Tests:** `tests/projects/shapes/tests` (internal modules, the grammar and a package), `tests/projects/shop/tests`
+  (the main module; the test folder of the `shapes` package does not run), a build without the test code, and
+  `tests/projects/errors/` with `tests-folder-missing`, `tests-outside`, `tests-private` and `failing-test`.

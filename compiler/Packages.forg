@@ -22,6 +22,8 @@ Packages = module where [
     main::Maybe<String>,
     modules::List<String>,
     grammar::Maybe<String>,
+    tests::List<String>,
+    testFiles::List<String>,
     deps::List<String>,
     folder::String,
     file::String,
@@ -38,7 +40,7 @@ Packages = module where [
   private known = [
     Util.pair "name" "String", Util.pair "version" "String", Util.pair "kind" "Kind", Util.pair "targets" "List<Target>",
     Util.pair "main" "String", Util.pair "modules" "List<String>", Util.pair "grammar" "String",
-    Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>"
+    Util.pair "tests" "List<String>", Util.pair "deps" "List<Dependency>", Util.pair "native" "List<Native>"
   ];
 
   private settingNames = List.map (p::Util.Pair<String, String> -> p.first) known;
@@ -74,14 +76,47 @@ Packages = module where [
         Ok s -> match targetsOf wanted s [
           Err d -> k (failed s.file s.text [d]);
           Ok targets -> addPackage prelude targets [] s ({ foundPackages = [], foundSources = Map.empty } :: Found) (added ->
-            k (match added [
-              Err f -> Err f;
-              Ok found -> Ok ({ settings = { s | targets = targets }, packages = found.foundPackages, sources = found.foundSources } :: Opened)
-            ]))
+            match added [
+              Err f -> k (Err f);
+              Ok found -> readTestFolders s s.tests [] found (read ->
+                k (match read [
+                  Err f -> Err f;
+                  Ok files -> Ok ({ settings = { s | targets = targets, testFiles = files }, packages = found.foundPackages, sources = found.foundSources } :: Opened)
+                ]))
+            ])
         ]
       ]) world;
 
   Found = type foundPackages::List<Modules.Package>, foundSources::Map<String, String>;
+
+  codeFolder s::Settings =
+    match s.main [
+      Just file -> folderOf (inFolder s.folder file);
+      Nothing -> s.folder
+    ];
+
+  private folderOf path::String = String.join "/" (Util.dropLast (String.split "/" path));
+
+  test "the code of an app is in the folder of its main file" =
+    List.map folderOf ["src/Main.forg", "Main.forg", "a/b/Main.forg"] == ["src", "", "a/b"];
+
+  private readTestFolders s::Settings pending::List<String> files::List<String> found::Found k world::World =
+    match pending [
+      [] -> k (Ok files) world;
+      [written, ...rest] ->
+        let folder = inFolder s.folder written in
+        let at = stringSpan s "tests" written in
+        if isInside written == False then k (fail found (Diagnostics.error "OUTSIDE THE PROJECT" at "This test folder is outside the project:"
+          [Diagnostics.Block folder] (Just "Test folders are relative to the folder of {s.file} and must be inside it."))) world
+        else File.list (if folder == "" then "." else folder) (listed ->
+          match listed [
+            Err _ -> k (fail found (Diagnostics.error "FOLDER NOT FOUND" at "I cannot find this test folder:"
+              [Diagnostics.Block folder] (Just "The path is relative to the folder of {s.file}.")));
+            Ok names ->
+              let paths = List.map (inFolder folder) (Util.sortBy (a b -> compare a b < 0) (List.filter (String.endsWith ".forg") names)) in
+              readTestFolders s rest (files ++ List.filter (p -> Util.contains p files == False) paths) found k
+          ]) world
+    ];
 
   private targetsOf wanted::Maybe<String> s::Settings =
     match wanted [
@@ -112,7 +147,7 @@ Packages = module where [
       Ok m -> match shapeProblems file m [
         [] ->
           let nothing = Modules.Extend (_ _ done -> done (Err [])) in
-          let workspace = ({ packages = [], shared = [] } :: Modules.Workspace) in
+          let workspace = ({ packages = [], shared = [], testFiles = [], codeFolder = "" } :: Modules.Workspace) in
           let platform = ({ target = Check.projectTarget, host = Nothing } :: Modules.Platform) in
           Modules.loadParsed nothing prelude workspace platform file text (typed m) (loaded ->
             k (match loaded [
@@ -169,7 +204,7 @@ Packages = module where [
         let start = PartialEval.startState (Core.lower checked) in
         let values = List.foldl (d acc -> match d [ Ast.DValue v -> Map.insert v.valueName.text v.body acc; _ -> acc ]) Map.empty m.decls in
         let blank = ({
-          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, deps = [],
+          projectName = "", kind = App, targets = ["dotnet"], main = Nothing, modules = [], grammar = Nothing, tests = [], testFiles = [], deps = [],
           folder = folder, file = file, text = text, values = values } :: Settings) in
         match List.foldl (n acc -> setting start n acc) (Ok blank) (List.filter (n -> Map.member n values) settingNames) [
           Err d -> Err [d];
@@ -196,6 +231,7 @@ Packages = module where [
       "main" -> Eval.str v |> Eval.map (t -> Ok { s | main = Just t });
       "grammar" -> Eval.str v |> Eval.map (t -> Ok { s | grammar = Just t });
       "modules" -> Eval.strings v |> Eval.map (ts -> Ok { s | modules = ts });
+      "tests" -> Eval.strings v |> Eval.map (ts -> Ok { s | tests = ts });
       "targets" -> each v |> Eval.map (vs -> Ok { s | targets = Util.distinct (List.map (x -> targetNamed (tagOf x)) vs) });
       "kind" -> Eval.ret (match tagOf v [
         0 -> Ok { s | kind = App };

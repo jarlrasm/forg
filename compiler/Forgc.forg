@@ -235,7 +235,7 @@ Forgc = module where [
             Ok project -> Lsp.serve (servicesFor { plain |
               target = Util.withDefault "dotnet" (List.head project.settings.targets),
               sources = project.sources,
-              workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) })
+              workspace = ({ packages = project.packages, shared = o.libraries, testFiles = [], codeFolder = "" } :: Modules.Workspace) })
           ])
       ]) world;
 
@@ -335,9 +335,14 @@ Forgc = module where [
         library = if isWhole then Just (Packages.libraryModule settings) else Nothing,
         subject = if isWhole then settings.projectName else "",
         sources = project.sources,
-        workspace = ({ packages = project.packages, shared = o.libraries } :: Modules.Workspace) } in
+        workspace = ({
+          packages = project.packages, shared = o.libraries,
+          testFiles = if runsTestFolders o then settings.testFiles else [], codeFolder = Packages.codeFolder settings
+        } :: Modules.Workspace) } in
       inOrder (List.map (t -> runCommand { ready |
         target = t, scope = if List.length targets > 1 then " for {t}" else "", outDir = o.outDir ++ "/" ++ t }) targets);
+
+  private runsTestFolders o::Options = o.file == "" && (o.command == "check" || o.command == "build");
 
   private inOrder effects =
     match effects [
@@ -388,8 +393,10 @@ Forgc = module where [
       match existing [
         Ok _ -> stop "There is already a project in the folder {folder}.";
         Err _ -> w -> File.createFolder (folder ++ "/src") w
-          wait File.writeText (folder ++ "/" ++ Packages.projectFile) "Project = module where [\n  name    = \"{name}\";\n  version = \"0.1.0\";\n  kind    = App;\n  targets = [DotNet];\n  main    = \"src/Main.forg\"\n]\n"
-          wait File.writeText (folder ++ "/src/Main.forg") "Main = module where [\n  greeting name::String = \"Hello, \{name}!\";\n\n  test \"greets by name\" = greeting \"Ada\" == \"Hello, Ada!\";\n\n  main world::World = Console.print (greeting \"world\") world\n]\n"
+          wait File.createFolder (folder ++ "/tests")
+          wait File.writeText (folder ++ "/" ++ Packages.projectFile) "Project = module where [\n  name    = \"{name}\";\n  version = \"0.1.0\";\n  kind    = App;\n  targets = [DotNet];\n  main    = \"src/Main.forg\";\n  tests   = [\"tests\"]\n]\n"
+          wait File.writeText (folder ++ "/src/Main.forg") "Main = module where [\n  greeting name::String = \"Hello, \{name}!\";\n\n  main world::World = Console.print (greeting \"world\") world\n]\n"
+          wait File.writeText (folder ++ "/tests/MainTests.forg") "MainTests = module where [\n  import Main;\n\n  test \"greets by name\" = Main.greeting \"Ada\" == \"Hello, Ada!\"\n]\n"
           wait Console.print "Made {folder}. Check it with `forgc check` in that folder."
       ]) world;
 
@@ -400,7 +407,7 @@ Forgc = module where [
   private workspaceOf libraries::List<String> grammar::Maybe<Modules.ProjectGrammar> =
     ({
       packages = [({ folder = Modules.rootFolder, uses = [], packageGrammar = grammar, exposed = Nothing, packageName = "" } :: Modules.Package)],
-      shared = libraries
+      shared = libraries, testFiles = [], codeFolder = ""
     } :: Modules.Workspace);
 
   private programOf loaded::Modules.Loaded = loaded.program;
@@ -541,9 +548,14 @@ Forgc = module where [
   private buildOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     if o.target != "wasi" && o.target != "dotnet" then w -> Console.printError "forgc: only .NET and `--target wasm` can be built so far." w wait Process.exit 1
     else match compileProgram o u loaded [
-      Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w wait emitProgram o loaded program frameworks;
+      Compiled program warnings frameworks -> w -> printWarnings loaded.sources warnings w wait emitProgram o loaded (withoutTestModules o.workspace.testFiles program) frameworks;
       Failed ds -> report o loaded.sources ds
     ];
+
+  private withoutTestModules testFiles::List<String> program::Core.Program =
+    let prefixes = List.map (f -> Modules.testModuleName f ++ ".") testFiles in
+    let isTestCode = g::Core.Global -> Util.any (p -> String.startsWith p g.globalName) prefixes in
+    { program | globals = List.filter (g -> isTestCode g == False) program.globals };
 
   private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
     if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False then

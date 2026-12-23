@@ -467,6 +467,7 @@ Project = module where [
   kind    = App;
   targets = [DotNet, Wasi];
   main    = "src/Main.forg";
+  tests   = ["tests"];
   deps = [
     git  "github.com/jarl/forg-json" "v1.2.0",
     path "../forg-util",
@@ -476,7 +477,9 @@ Project = module where [
 ```
 
 `kind` is `App`, `Library` or `Wrapper`. A library has `modules = ["Json"]` instead of `main`, the modules that others can
-import. `grammar = "src/Grammar.forg"` gives the whole project a custom syntax. Without a project file,
+import. `grammar = "src/Grammar.forg"` gives the whole project a custom syntax. `tests = ["tests"]` names folders of
+test modules: their compile-time tests run with `forgc check` and `forgc build`, but they are not part of the built
+program. `forgc new` makes a project with `tests/MainTests.forg`. Without a project file,
 `forg build file.forg` works as before.
 
 ### Using packages

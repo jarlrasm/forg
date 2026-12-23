@@ -1671,7 +1671,7 @@ type Projects() =
         let output = succeeds (Path.Combine(folder, "shop")) [ "check" ]
 
         // assert
-        Assert.Equal("No errors in src/Main.forg for dotnet. 2 tests passed.\nNo errors in src/Main.forg for wasi. 2 tests passed.\n", normalize output)
+        Assert.Equal("No errors in src/Main.forg for dotnet. 3 tests passed.\nNo errors in src/Main.forg for wasi. 3 tests passed.\n", normalize output)
 
     [<Fact>]
     member _.``a file in the project is read with the project file``() =
@@ -1687,7 +1687,32 @@ type Projects() =
         let output = succeeds (Path.Combine(folder, "shapes")) [ "check"; "--target"; "dotnet" ]
 
         // assert
-        Assert.Contains("No errors in test/shapes. 1 test passed.", output)
+        Assert.Contains("No errors in test/shapes. 3 tests passed.", output)
+
+    [<Fact>]
+    member _.``the test folders run only when the whole project is checked``() =
+        // act
+        let whole = succeeds (Path.Combine(folder, "shop")) [ "check"; "--target"; "dotnet" ]
+        let one = succeeds (Path.Combine(folder, "shop")) [ "check"; "src/Main.forg"; "--target"; "dotnet" ]
+
+        // assert
+        Assert.Contains("3 tests passed.", whole)
+        Assert.Contains("2 tests passed.", one)
+
+    [<Fact>]
+    member _.``a build leaves out the code of the test folders``() =
+        // arrange
+        let out = workDir "project-shop-without-tests"
+
+        // act
+        succeeds (Path.Combine(folder, "shop")) [ "build"; "-o"; out; "--runtime"; runtimeDll ] |> ignore
+
+        // assert
+        let built = [ Path.Combine(out, "dotnet", "Main.dll"); Path.Combine(out, "wasi", "Main.wasm") ]
+        for file in built do
+            let text = Text.Encoding.Latin1.GetString(File.ReadAllBytes file)
+            Assert.DoesNotContain("receipt", text)
+            Assert.DoesNotContain("MainTests", text)
 
     [<Fact>]
     member _.``each package is read with its own grammar on every target``() =
@@ -1725,6 +1750,7 @@ type Projects() =
             // assert
             Assert.True((code = 0), err)
             Assert.Contains("No errors in src/Main.forg. 1 test passed.", output)
+            Assert.True(File.Exists(Path.Combine(out, "hello", "tests", "MainTests.forg")))
 
     [<Theory>]
     [<InlineData("me/hello")>]
