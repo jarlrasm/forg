@@ -22,6 +22,7 @@ Host = module where [
     HttpListenerResponse.Close :: HttpListenerResponse -> List<Int> -> Bool -> World
   ];
   import dotnet "System" where [
+    pure AppContext.BaseDirectory :: String;
     Uri.get_AbsolutePath :: Uri -> String;
     pure Uri.UnescapeDataString :: String -> String
   ];
@@ -31,6 +32,8 @@ Host = module where [
   private ok k r = match r [ Ok x -> k x; Err e -> Console.printError "forgc: {e}" ];
 
   tempFolder k world::World = Path.GetTempPath (ok k) world;
+
+  ownFolder k world::World = k (Just AppContext.BaseDirectory) world;
 
   run program::String args::List<String> k world::World =
     ProcessStartInfo.new program args (ok (info ->

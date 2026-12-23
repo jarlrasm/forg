@@ -461,6 +461,30 @@ Forgc = module where [
     Modules.Extend (grammars loaded k -> withUniverse o loaded (u -> k (Extend.extension o.target u grammars loaded)));
 
   private withUniverse o::Options loaded::Modules.Loaded k =
+    withFrameworks o loaded (u ->
+      if Util.contains runtimeName (importedNamespaces loaded.program) then withRuntime o u k else k u);
+
+  private runtimeName = "Forg.Runtime";
+
+  private withRuntime o::Options u::DotNet.Universe k =
+    Host.ownFolder (own ->
+      firstAssembly (List.cons o.runtime (match own [ Just dir -> ["{dir}/{runtimeName}.dll"]; Nothing -> [] ])) (found ->
+        match found [
+          Just bytes -> k (DotNet.add u [Metadata.read runtimeName netCore bytes]);
+          Nothing -> k u
+        ]));
+
+  private firstAssembly paths::List<String> k =
+    match paths [
+      [] -> k Nothing;
+      [path, ...rest] -> File.readBytes path (r ->
+        match r [
+          Ok bytes -> if Metadata.isManaged bytes then k (Just bytes) else firstAssembly rest k;
+          Err _ -> firstAssembly rest k
+        ])
+    ];
+
+  private withFrameworks o::Options loaded::Modules.Loaded k =
     match importedNamespaces loaded.program [
       [] -> k DotNet.empty;
       namespaces -> findFramework o (found ->

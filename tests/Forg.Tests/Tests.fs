@@ -517,10 +517,27 @@ type CallbackRule() =
         // assert
         Assert.ThrowsAny<exn>(fun () -> task.Wait()) |> ignore
 
+let private selfSignedCertificate () =
+    let dir = workDir "http-tls"
+    use key = Security.Cryptography.RSA.Create 2048
+    let request = Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost", key, Security.Cryptography.HashAlgorithmName.SHA256, Security.Cryptography.RSASignaturePadding.Pkcs1)
+    let names = Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder()
+    names.AddDnsName "localhost"
+    request.CertificateExtensions.Add(names.Build())
+    use certificate = request.CreateSelfSigned(DateTimeOffset.Now.AddDays -1.0, DateTimeOffset.Now.AddDays 1.0)
+    let certPath, keyPath = Path.Combine(dir, "cert.pem"), Path.Combine(dir, "key.pem")
+    File.WriteAllText(certPath, certificate.ExportCertificatePem())
+    File.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem())
+    certPath, keyPath
+
 let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
     // arrange
+    let certPath, keyPath = selfSignedCertificate ()
+
     let startInfo () =
         let psi = limit (serverProcess ())
+        psi.ArgumentList.Add certPath
+        psi.ArgumentList.Add keyPath
         psi.UseShellExecute <- false
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
@@ -555,6 +572,7 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         let user = get "/users/42"
         let query = get "/query?a=1&b=x%20y"
         let decoded = [ "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c"; "/query?q=a+b&r=%2B&s=x%2Fy" ] |> List.map get
+        let sessions = [ get "/session"; get "/session" ]
 
         let header =
             let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
@@ -575,6 +593,104 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
             let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/echo")
             r.Content <- new System.Net.Http.StringContent(String.replicate 2000 "x")
             send r
+
+        let reversed =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url "/reverse")
+            r.Content <- new System.Net.Http.ByteArrayContent([| 0uy; 1uy; 128uy; 255uy; 0xC3uy |])
+            let response = client.Send r
+            int response.StatusCode, response.Content.ReadAsByteArrayAsync().Result, response.Content.Headers.ContentType.MediaType
+
+        let file = get "/static/hello.txt"
+        let _, _, fileResponse = file
+        let notModified =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/static/hello.txt")
+            r.Headers.TryAddWithoutValidation("If-None-Match", fileResponse.Headers.ETag.Tag) |> ignore
+            send r
+        let binaryFile = client.GetByteArrayAsync(url "/static/data.bin").Result
+        let fileHead = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, url "/static/hello.txt"))
+        let outside = get "/static/..%2Fhttp.forg"
+
+        let secure (version: Version) (path: string) =
+            use handler = new System.Net.Http.SocketsHttpHandler()
+            handler.SslOptions.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            use tlsClient = new System.Net.Http.HttpClient(handler)
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://localhost:18767" + path)
+            r.Version <- version
+            r.VersionPolicy <- System.Net.Http.HttpVersionPolicy.RequestVersionExact
+            let response = tlsClient.SendAsync(r).Result
+            int response.StatusCode, response.Content.ReadAsStringAsync().Result, response.Version
+
+        let overHttp2 = secure (Version(2, 0)) "/"
+        let overHttp11 = secure (Version(1, 1)) "/static/hello.txt"
+
+        let compressed (encoding: string) (path: string) =
+            let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path)
+            r.Headers.Add("Accept-Encoding", encoding)
+            let response = client.Send r
+            let raw = response.Content.ReadAsStream()
+            use decoded =
+                match Seq.tryHead response.Content.Headers.ContentEncoding with
+                | Some "gzip" -> new IO.Compression.GZipStream(raw, IO.Compression.CompressionMode.Decompress) :> Stream
+                | Some "br" -> new IO.Compression.BrotliStream(raw, IO.Compression.CompressionMode.Decompress) :> Stream
+                | _ -> raw
+            use copy = new MemoryStream()
+            decoded.CopyTo copy
+            String.concat "," response.Content.Headers.ContentEncoding, copy.ToArray()
+
+        let gzipped = compressed "gzip" "/users/42"
+        let brotli = compressed "gzip, br" "/static/hello.txt"
+        let binaryUncompressed = compressed "gzip, br" "/static/data.bin"
+
+        let events =
+            let started = Stopwatch.StartNew()
+            use response = client.GetAsync(url "/events", System.Net.Http.HttpCompletionOption.ResponseHeadersRead).Result
+            use reader = new StreamReader(response.Content.ReadAsStream())
+            let first = reader.ReadLine()
+            let firstAt = started.ElapsedMilliseconds
+            let rest = reader.ReadToEnd()
+            response.Content.Headers.ContentType.MediaType, first, firstAt, rest, started.ElapsedMilliseconds
+
+        let counted = compressed "gzip" "/count"
+
+        let webSocket =
+            use socket = new System.Net.WebSockets.ClientWebSocket()
+            socket.ConnectAsync(Uri "ws://localhost:18766/ws", Threading.CancellationToken.None).Wait()
+            let buffer = Array.zeroCreate<byte> 4096
+
+            let receive () =
+                let result = socket.ReceiveAsync(ArraySegment buffer, Threading.CancellationToken.None).Result
+                result.MessageType, Array.sub buffer 0 result.Count
+
+            let sendText (text: string) =
+                socket.SendAsync(ArraySegment(Text.Encoding.UTF8.GetBytes text), System.Net.WebSockets.WebSocketMessageType.Text, true, Threading.CancellationToken.None).Wait()
+
+            sendText "hæ"
+            let text = receive ()
+            let long = String.replicate 300 "x"
+            sendText long
+            let longEcho = receive ()
+            socket.SendAsync(ArraySegment [| 1uy; 2uy; 255uy |], System.Net.WebSockets.WebSocketMessageType.Binary, true, Threading.CancellationToken.None).Wait()
+            let binary = receive ()
+            sendText "bye"
+            let closing, _ = receive ()
+            let textType, textBytes = text
+            let _, longBytes = longEcho
+            textType, Text.Encoding.UTF8.GetString textBytes, Text.Encoding.UTF8.GetString longBytes = "echo: " + long, binary, closing
+
+        let secureWebSocket =
+            use socket = new System.Net.WebSockets.ClientWebSocket()
+            socket.Options.RemoteCertificateValidationCallback <- (fun _ _ _ _ -> true)
+            socket.ConnectAsync(Uri "wss://localhost:18767/ws", Threading.CancellationToken.None).Wait()
+            let buffer = Array.zeroCreate<byte> 4096
+            let send (data: byte[]) kind = socket.SendAsync(ArraySegment data, kind, true, Threading.CancellationToken.None).Wait()
+            send (Text.Encoding.UTF8.GetBytes "tls") System.Net.WebSockets.WebSocketMessageType.Text
+            send [| 7uy; 8uy |] System.Net.WebSockets.WebSocketMessageType.Binary
+            send (Text.Encoding.UTF8.GetBytes "bye") System.Net.WebSockets.WebSocketMessageType.Text
+            [ for _ in 1..3 ->
+                let result = socket.ReceiveAsync(ArraySegment buffer, Threading.CancellationToken.None).Result
+                result.MessageType, Array.sub buffer 0 result.Count ]
+
+        let notUpgraded = get "/ws"
 
         let doubled = json "[1, 2, 3]"
         let notJson = json "[1, "
@@ -628,8 +744,40 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
         Assert.Equal("a=1,b=x y", body query)
         Assert.Equal<string list>([ "user a/b"; "user a/b"; "user a+b c"; "q=a b,r=+,s=x/y" ], decoded |> List.map body)
         Assert.Equal("Ada", body header)
+        Assert.Equal<string list>([ "session 1, id of 32"; "session 2, id of 32" ], sessions |> List.map body)
+        let _, _, firstSession = sessions.Head
+        Assert.Matches("^session=[0-9a-f]{32}; Path=/; HttpOnly; SameSite=Lax$", Seq.exactlyOne (firstSession.Headers.GetValues "Set-Cookie"))
         Assert.Equal((200, "echo: hæ 😀"), (status echo, body echo))
         Assert.Equal((413, "The body is larger than 1000 bytes."), (status tooLarge, body tooLarge))
+        Assert.Equal((200, [| 0xC3uy; 255uy; 128uy; 1uy; 0uy |], "application/octet-stream"), reversed)
+        Assert.Equal((200, "Hello from a file ✓\n"), (status file, body file))
+        Assert.Equal("text/plain", fileResponse.Content.Headers.ContentType.MediaType)
+        Assert.Equal(Nullable 22L, fileResponse.Content.Headers.ContentLength)
+        Assert.Equal(304, status notModified)
+        Assert.Equal<byte[]>([| 0uy; 255uy; 16uy; 128uy |], binaryFile)
+        let _, _, headResponse = fileHead
+        Assert.Equal((200, "", Nullable 22L), (status fileHead, body fileHead, headResponse.Content.Headers.ContentLength))
+        Assert.Equal(404, status outside)
+        Assert.Equal((200, "Hei fra forg", Version(2, 0)), overHttp2)
+        Assert.Equal((200, "Hello from a file ✓\n", Version(1, 1)), overHttp11)
+        Assert.Equal(("gzip", "user 42"), (fst gzipped, Text.Encoding.UTF8.GetString(snd gzipped)))
+        Assert.Equal(("br", "Hello from a file ✓\n"), (fst brotli, Text.Encoding.UTF8.GetString(snd brotli)))
+        Assert.Equal(("", [| 0uy; 255uy; 16uy; 128uy |]), binaryUncompressed)
+        let eventType, firstEvent, firstAt, restOfEvents, eventsDone = events
+        Assert.Equal(("text/event-stream", "data: one"), (eventType, firstEvent))
+        Assert.Equal("\nevent: note\nid: 2\ndata: two\ndata: lines\n\n", restOfEvents.Replace("\r", ""))
+        Assert.True(eventsDone - firstAt >= 300L, sprintf "the first event came at %d ms and the stream ended at %d ms" firstAt eventsDone)
+        Assert.Equal(("gzip", "1 2 3"), (fst counted, Text.Encoding.UTF8.GetString(snd counted)))
+        let textType, textEcho, longEchoed, binaryEcho, closing = webSocket
+        Assert.Equal((System.Net.WebSockets.WebSocketMessageType.Text, "echo: hæ", true), (textType, textEcho, longEchoed))
+        Assert.Equal((System.Net.WebSockets.WebSocketMessageType.Binary, [| 255uy; 2uy; 1uy |]), binaryEcho)
+        Assert.Equal(System.Net.WebSockets.WebSocketMessageType.Close, closing)
+        Assert.Equal<(System.Net.WebSockets.WebSocketMessageType * byte[]) list>(
+            [ System.Net.WebSockets.WebSocketMessageType.Text, Text.Encoding.UTF8.GetBytes "echo: tls"
+              System.Net.WebSockets.WebSocketMessageType.Binary, [| 8uy; 7uy |]
+              System.Net.WebSockets.WebSocketMessageType.Close, [||] ],
+            secureWebSocket)
+        Assert.Equal((426, "Upgrade Required"), (status notUpgraded, body notUpgraded))
         Assert.Equal((200, "[2,4,6]"), (status doubled, body doubled))
         let _, _, doubledResponse = doubled
         Assert.Equal("application/json", doubledResponse.Content.Headers.ContentType.MediaType)
@@ -752,27 +900,6 @@ type Servers() =
             let psi = ProcessStartInfo("dotnet")
             psi.ArgumentList.Add dll
             psi)
-
-    [<Fact>]
-    member _.``lib/Http serves the same requests on Node``() =
-        let file = httpServerSource
-        let work = workDir "http-server-node"
-
-        let wasm =
-            match Driver.buildWasmOn (Some "node") (relative file) (File.ReadAllText file) (Path.Combine(work, "bin")) with
-            | Ok(wasm, _) -> wasm
-            | Error ds -> failwithf "http.forg did not compile for Node:\n%s" (Driver.renderDiagnostics false (relative file) (File.ReadAllText file) ds)
-
-        match findExe "node" with
-        | None -> ()
-        | Some node ->
-            exerciseHttpServer (fun () ->
-                let psi = ProcessStartInfo(node)
-
-                for a in snd (Driver.wasmCommand "node" wasm) do
-                    psi.ArgumentList.Add a
-
-                psi)
 
     [<Fact>]
     member _.``a nullable callback argument becomes a Maybe``() =

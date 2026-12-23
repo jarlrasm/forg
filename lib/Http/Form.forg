@@ -1,0 +1,172 @@
+Form = module where [
+  import Http;
+
+  Part = type name::String, filename::Maybe<String>, contentType::String, content::String;
+
+  read req::Http.Request k world::World =
+    if isType "application/x-www-form-urlencoded" req then
+      Http.readText req (r -> match r [
+        Ok text -> k (Ok (Http.parseQuery text));
+        Err e -> k (Err e)
+      ]) world
+    else k (Err (Http.InvalidBody "The Content-Type is not application/x-www-form-urlencoded.")) world;
+
+  readMultipart req::Http.Request k world::World =
+    match boundary req [
+      Nothing -> k (Err (Http.InvalidBody "The Content-Type is not multipart/form-data with a boundary.")) world;
+      Just b -> Http.readText req (r -> match r [
+        Ok text -> k (parts b text);
+        Err e -> k (Err e)
+      ]) world
+    ];
+
+  field name::String fields::List<Http.Header> =
+    match values name fields [
+      [v, ..._] -> Just v;
+      [] -> Nothing
+    ];
+
+  values name::String fields::List<Http.Header> =
+    List.map (h::Http.Header -> h.value) (List.filter (h::Http.Header -> h.name == name) fields);
+
+  part name::String ps::List<Part> =
+    match List.filter (p::Part -> p.name == name) ps [
+      [p, ..._] -> Just p;
+      [] -> Nothing
+    ];
+
+  fieldsOf ps::List<Part> =
+    List.map (p::Part -> Http.entry p.name p.content) (List.filter (p::Part -> p.filename == Nothing) ps);
+
+  encode fields::List<Http.Header> =
+    String.join "&" (List.map (h::Http.Header -> "{escape h.name}={escape h.value}") fields);
+
+  private escape text::String = String.replace "%20" "+" (Http.encodeComponent text);
+
+  private isType expected::String req::Http.Request =
+    match Http.header "Content-Type" req [
+      Just v -> mediaType v == expected;
+      Nothing -> False
+    ];
+
+  private mediaType v::String = String.toLower (String.trim (match String.split ";" v [ [t, ..._] -> t; [] -> "" ]));
+
+  private boundary req::Http.Request =
+    match Http.header "Content-Type" req [
+      Just v ->
+        if mediaType v != "multipart/form-data" then Nothing
+        else match List.filter (p -> String.startsWith "boundary=" (String.trim p)) (String.split ";" v) [
+          [p, ..._] -> let raw = String.trim p in Just (unquote (String.slice 9 (String.length raw) raw));
+          [] -> Nothing
+        ];
+      Nothing -> Nothing
+    ];
+
+  private unquote text::String =
+    if String.startsWith "\"" text && String.endsWith "\"" text && String.length text >= 2
+    then String.slice 1 (String.length text - 1) text
+    else text;
+
+  private parts b::String text::String =
+    match String.split "--{b}" text [
+      [] -> Err (Http.InvalidBody "The multipart body has no boundary.");
+      [_, ...sections] -> collect (List.filter (s -> String.startsWith "--" s == False) sections) []
+    ];
+
+  private collect sections::List<String> acc::List<Part> =
+    match sections [
+      [] -> Ok (List.reverse acc);
+      [s, ...rest] -> match section s [
+        Just p -> collect rest (List.cons p acc);
+        Nothing -> Err (Http.InvalidBody "A multipart part has no Content-Disposition with a name.")
+      ]
+    ];
+
+  private section s::String =
+    let body = withoutLeadingNewline s in
+    match String.indexOf "\r\n\r\n" body [
+      Nothing -> Nothing;
+      Just i ->
+        let head = String.split "\r\n" (String.slice 0 i body) in
+        let content = withoutTrailingNewline (String.slice (i + 4) (String.length body) body) in
+        match headerValue "content-disposition" head [
+          Nothing -> Nothing;
+          Just disposition -> match parameter "name" disposition [
+            Nothing -> Nothing;
+            Just name -> Just ({
+              name = name,
+              filename = parameter "filename" disposition,
+              contentType = match headerValue "content-type" head [ Just t -> t; Nothing -> "text/plain" ],
+              content = content
+            } :: Part)
+          ]
+        ]
+    ];
+
+  private withoutLeadingNewline s::String = if String.startsWith "\r\n" s then String.slice 2 (String.length s) s else s;
+
+  private withoutTrailingNewline s::String = if String.endsWith "\r\n" s then String.slice 0 (String.length s - 2) s else s;
+
+  private headerValue name::String lines::List<String> =
+    match lines [
+      [] -> Nothing;
+      [line, ...rest] -> match String.indexOf ":" line [
+        Just i -> if String.toLower (String.trim (String.slice 0 i line)) == name then Just (String.trim (String.slice (i + 1) (String.length line) line)) else headerValue name rest;
+        Nothing -> headerValue name rest
+      ]
+    ];
+
+  private parameter name::String v::String =
+    match List.filter (p -> String.startsWith "{name}=" (String.trim p)) (String.split ";" v) [
+      [p, ..._] -> let raw = String.trim p in Just (unquote (String.slice (String.length name + 1) (String.length raw) raw));
+      [] -> Nothing
+    ];
+
+  private posted contentType::String body::String = Http.post "/" body |> Http.withRequestHeader "Content-Type" contentType;
+
+  test "an urlencoded form is read" =
+    simulateValue [] (k -> read (posted "application/x-www-form-urlencoded" "name=Ada+L&tag=a&tag=b%26c") k)
+      |> (r -> match r [
+        Just (Ok fields) -> field "name" fields == Just "Ada L" && values "tag" fields == ["a", "b&c"];
+        _ -> False
+      ]);
+
+  test "another content type is refused" =
+    simulateValue [] (k -> read (posted "text/plain" "a=1") k)
+      == Just (Err (Http.InvalidBody "The Content-Type is not application/x-www-form-urlencoded."));
+
+  test "a form is encoded" = encode [Http.entry "name" "Ada L", Http.entry "q" "a&b=c"] == "name=Ada+L&q=a%26b%3Dc";
+
+  private multipartBody =
+    String.join "\r\n" [
+      "--XyZ",
+      "Content-Disposition: form-data; name=\"title\"",
+      "",
+      "Hello \u{e6}",
+      "--XyZ",
+      "Content-Disposition: form-data; name=\"file\"; filename=\"notes.txt\"",
+      "Content-Type: text/markdown",
+      "",
+      "line 1\r\nline 2",
+      "--XyZ--",
+      ""
+    ];
+
+  private multipart = simulateValue [] (k -> readMultipart (posted "multipart/form-data; boundary=\"XyZ\"" multipartBody) k);
+
+  test "multipart fields are read" =
+    match multipart [
+      Just (Ok ps) -> fieldsOf ps == [Http.entry "title" "Hello \u{e6}"];
+      _ -> False
+    ];
+
+  test "a multipart file keeps its name, type and lines" =
+    match multipart [
+      Just (Ok ps) -> part "file" ps == Just ({ name = "file", filename = Just "notes.txt", contentType = "text/markdown", content = "line 1\r\nline 2" } :: Part);
+      _ -> False
+    ];
+
+  test "multipart needs a boundary" =
+    simulateValue [] (k -> readMultipart (posted "multipart/form-data" "") k)
+      == Just (Err (Http.InvalidBody "The Content-Type is not multipart/form-data with a boundary."))
+]
