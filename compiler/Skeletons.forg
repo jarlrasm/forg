@@ -1,0 +1,134 @@
+Skeletons = module where [
+  import Util;
+
+  File = type path::String, text::String;
+
+  Skeleton = type name::String, summary::String, files::(String -> List<File>), next::String;
+
+  all = [console, server, browser, library];
+
+  named name::String = Util.find (s::Skeleton -> s.name == name) all;
+
+  standard = console;
+
+  moduleName project::String =
+    String.join "" (List.map capitalised (List.filter (p -> p != "") (String.split "_" (String.replace "-" "_" (lastPart project)))));
+
+  private lastPart project::String = Util.withDefault project (Util.last (String.split "/" project));
+
+  private capitalised part::String = String.toUpper (String.slice 0 1 part) ++ String.slice 1 1000000 part;
+
+  private lines xs::List<String> = String.join "\n" xs ++ "\n";
+
+  private file path::String xs::List<String> = ({ path = path, text = lines xs } :: File);
+
+  private projectFile project::String settings::List<String> =
+    file "Project.forg" (["Project = module where [", "  name    = \"{project}\";", "  version = \"0.1.0\";"] ++ settings ++ ["]"]);
+
+  private console = ({
+    name = "console",
+    summary = "a program for the terminal, on .NET and WASI",
+    files = project -> [
+      projectFile project ["  kind    = App;", "  targets = [DotNet, Wasi];", "  main    = \"src/Main.forg\""],
+      file "src/Main.forg" [
+        "Main = module where [",
+        "  greeting name::String = \"Hello, \{name}!\";",
+        "",
+        "  test \"greets by name\" = greeting \"Ada\" == \"Hello, Ada!\";",
+        "",
+        "  main world::World = Console.print (greeting \"world\") world",
+        "]"
+      ]
+    ],
+    next = "Check it with `forgc check` in that folder, and run it with `forgc build` and `dotnet out/dotnet/Main.dll`."
+  } :: Skeleton);
+
+  private server = ({
+    name = "server",
+    summary = "an HTTP server on .NET, with lib/Http",
+    files = project -> [
+      projectFile project ["  kind    = App;", "  targets = [DotNet];", "  main    = \"src/Main.forg\";", "  deps    = [forgLib]"],
+      file "src/Main.forg" [
+        "Main = module where [",
+        "  import Http;",
+        "",
+        "  answer req::Http.Request =",
+        "    match List.cons req.method req.path [",
+        "      [\"GET\"] -> Http.text 200 \"Hello from forg\";",
+        "      [\"GET\", \"hello\", name] -> Http.text 200 \"Hello, \{name}!\";",
+        "      _ -> Http.notFound",
+        "    ];",
+        "",
+        "  handler = Http.pureHandler answer;",
+        "",
+        "  test \"the root answers\" = (Http.simulate [] handler (Http.get \"/\")).status == 200;",
+        "",
+        "  test \"greets by name\" = (Http.simulate [] handler (Http.get \"/hello/Ada\")).body == Http.Text \"Hello, Ada!\";",
+        "",
+        "  test \"other paths are not found\" = (Http.simulate [] handler (Http.get \"/nothing\")).status == 404;",
+        "",
+        "  main world::World = Console.print \"Listening on http://localhost:8080\" world wait Http.serve 8080 handler",
+        "]"
+      ]
+    ],
+    next = "Check it with `forgc check` in that folder, and start it with `forgc build` and `dotnet out/dotnet/Main.dll`."
+  } :: Skeleton);
+
+  private browser = ({
+    name = "browser",
+    summary = "a web page with Dom.app, in WebAssembly",
+    files = project -> [
+      projectFile project ["  kind    = App;", "  targets = [Browser];", "  main    = \"src/Main.forg\""],
+      file "src/Main.forg" [
+        "Main = module where [",
+        "  Msg = type | Increment | Decrement;",
+        "",
+        "  update msg::Msg count::Int =",
+        "    match msg [",
+        "      Increment -> count + 1;",
+        "      Decrement -> count - 1",
+        "    ];",
+        "",
+        "  view count::Int =",
+        "    Html.div [] [",
+        "      Html.button [Html.id \"decrement\", Html.onClick Decrement] [Html.text \"-\"],",
+        "      Html.span [Html.id \"count\"] [Html.text \"\{count}\"],",
+        "      Html.button [Html.id \"increment\", Html.onClick Increment] [Html.text \"+\"]",
+        "    ];",
+        "",
+        "  app msgs::List<Msg> = Dom.render (List.scan update 0 msgs |> List.map view);",
+        "",
+        "  test \"increment adds one\" = update Increment 1 == 2;",
+        "",
+        "  test \"clicks change the count\" =",
+        "    List.length (simulate [\"click #increment\", \"click #increment\"] (Dom.app \"#root\" app)) == 3;",
+        "",
+        "  main world::World = Dom.app \"#root\" app world",
+        "]"
+      ]
+    ],
+    next = "Check it with `forgc check` in that folder, build it with `forgc build`, and serve out/browser over HTTP to open index.html."
+  } :: Skeleton);
+
+  private library = ({
+    name = "library",
+    summary = "a library that other projects use with `path` in `deps`",
+    files = project ->
+      let m = moduleName project in [
+        projectFile project ["  kind    = Library;", "  targets = [DotNet, Wasi, Browser];", "  modules = [\"{m}\"]"],
+        file "{m}.forg" [
+          "{m} = module where [",
+          "  twice n::Int = n * 2;",
+          "",
+          "  test \"twice doubles\" = twice 21 == 42",
+          "]"
+        ]
+      ],
+    next = "Check it with `forgc check` in that folder."
+  } :: Skeleton);
+
+  test "module names come from the last part of the project name" = moduleName "me/my-fine_lib" == "MyFineLib";
+
+  test "every skeleton has a project file" =
+    Util.all (s::Skeleton -> Util.any (f::File -> f.path == "Project.forg") (s.files "me/x")) all
+]

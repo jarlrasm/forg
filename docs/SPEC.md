@@ -1282,7 +1282,7 @@ file as it is.
 
 ## 13. Projects and packages
 
-> Partly implemented, only in `forgc`: the project file, `path` dependencies, `grammar` and `forgc new`. Everything else is
+> Partly implemented, only in `forgc`: the project file, `path` and `forgLib` dependencies, `grammar` and `forgc new`. Everything else is
 > design. §13.1 and §13.2 say what works.
 
 ### 13.1 Project file
@@ -1315,6 +1315,10 @@ Project = module where [
 - `grammar = "src/Grammar.forg"` names the grammar module of the project (§8.3). It is optional. It is a file of its own
   because it can import packages, and the compiler must read `deps` before it can find them.
 - Without a project file, `forg build file.forg` works as before. `--grammar <file>` sets the grammar module.
+- `forgLib` in `deps` is the libraries that come with the compiler (`lib/`). They are installed in the folder `lib`
+  next to `Forg.Runtime.dll`, and `forgc` looks for them there, so a project does not have to know where forg is.
+  `--lib <folder>` names another folder. If the folder is missing, the error is `PACKAGE NOT FOUND` with a hint
+  about both.
 
 **How `forgc` uses it:**
 - It reads `Project.forg` in the folder it runs in, and does not look in the folders above. On wasm it could not see them.
@@ -1422,13 +1426,30 @@ publisher signs the whole list every time it changes.
 
 ### 13.9 Commands
 ```
-forg new <name> [--wrapper]       create a new project (`forgc new <name>` works)
+forg new [<skeleton>] <name>      create a new project (`forgc new` works, without --wrapper)
+         [--wrapper]
 forg add <source>@<version>       add a dependency and update forg.lock
 forg fetch | update | vendor
 forg build | run | check          without a file argument: the whole project
 forg diff | publish               signature-based versioning and signing
 forg why <package>                why the package is included, and whether it is effectful
 ```
+
+**Skeletons.** `forg new` writes a `Project.forg` and the first source file from a skeleton:
+
+| Skeleton | Targets | What it has |
+|---|---|---|
+| `console` (the default) | `DotNet`, `Wasi` | `main` prints a greeting, and a test of the greeting |
+| `server` | `DotNet` | `deps = [forgLib]`, a router for `Http.serve`, and tests through `Http.simulate` |
+| `browser` | `Browser` | a counter with `Dom.app`, and tests of `update` and of clicks through `simulate` |
+| `library` | `DotNet`, `Wasi`, `Browser` | `kind = Library` with one module, named after the project (`me/my-lib` gives `MyLib`) |
+
+- The skeletons are strings in `compiler/Skeletons.forg`, not files, so `forgc new` also works on wasm, where
+  `forgc` only sees the folders it is given.
+- `forgc new <name>` is `forgc new console <name>`. An unknown skeleton is an error that lists the skeletons, and
+  nothing is written.
+- A server and a page in one project is not a skeleton yet: `Http` has no binary bodies or static files to send the
+  page with, a page cannot call the server, and a project has one `main`.
 
 ---
 

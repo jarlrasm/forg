@@ -80,8 +80,11 @@ node out/HelloWorld.mjs
 syntax. Build it with the F# compiler, and again whenever `compiler/` or `src/Forg.Runtime` changes:
 
 ```bash
-dotnet run --project src/forg -- build compiler/Forgc.forg -I lib -o out/forgc
+dotnet run --project src/forg -- build compiler/Forgc.forg -I lib -o out/forgc && cp -r lib out/forgc/
 ```
+
+The libraries go next to `Forg.Runtime.dll`, because that is where `forgLib` in a project file points (pass
+`--lib <folder>` to use another folder).
 
 `compiler/` also has a `Project.forg`, so once `forgc` is installed, `cd compiler && forgc check` checks the compiler
 with itself.
@@ -106,7 +109,15 @@ dotnet out/dotnet/Main.dll
 ```
 
 ```bash
-wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/HelloWorld.wasm
+wasmtime run -W gc=y,function-references=y,tail-call=y --dir . out/wasi/Main.wasm
+```
+
+`forgc new` makes a console program. Give a skeleton first for another kind of project:
+
+```
+forgc new server me/web       # an HTTP server on .NET with lib/Http, and tests through Http.simulate
+forgc new browser me/page     # a web page with Dom.app; forgc build writes out/browser/index.html
+forgc new library me/shapes   # a library with one module, for `path` in the deps of other projects
 ```
 
 ### Tools
