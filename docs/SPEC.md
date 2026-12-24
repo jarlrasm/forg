@@ -3022,7 +3022,8 @@ JavaScript calls.
 - No real effects happen: a test gets no World, and in a `simulate` a .NET effect gives a `DotNet` event and an error
   result.
 - `Compiled.call` finds the global in any of the `ForgProgram` types, since a large program is split into several.
-- On wasm `forgc` cannot load code, so the warning `TEST NOT RUN` stays. A global that needs .NET is still computed
+- On wasm `forgc` cannot load code, so the warning `TEST NOT RUN` stays. It also stays for a program built for another
+  target than .NET: there the test calls JavaScript, which the compiled .NET code cannot do. A global that needs .NET is still computed
   when the program runs; folding it at compile time would need its value back as a constant, and is not done.
 - **Tests:** `CompiledTests`: the tests of `tests/programs/dotnet.forg` pass, a failing one shows both sides, and on
   wasmtime they are not run.

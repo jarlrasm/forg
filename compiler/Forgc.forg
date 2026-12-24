@@ -1463,7 +1463,7 @@ Forgc = module where [
   private checkOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     match compileProgram o u loaded [
       Compiled program found _ ->
-        runCompiledTests program found (warnings errors ->
+        runCompiledTests o program found (warnings errors ->
           if errors != [] then report o loaded.sources (errors ++ warnings)
           else w ->
             let notRun = List.length (List.filter (d::Diagnostic -> d.title == "TEST NOT RUN") warnings) in
@@ -1476,12 +1476,12 @@ Forgc = module where [
       Failed ds -> report o loaded.sources ds
     ];
 
-  private runCompiledTests program::Core.Program warnings::List<Diagnostic> k world::World =
+  private runCompiledTests o::Options program::Core.Program warnings::List<Diagnostic> k world::World =
     let notRun =
       List.filter
         (t::Core.Test -> Util.any (d::Diagnostic -> d.title == "TEST NOT RUN" && d.span == t.testSpan) warnings)
         program.tests in
-    if notRun == [] then k warnings [] world
+    if notRun == [] || o.target != "dotnet" && o.target != "" then k warnings [] world
     else let numbered = Util.indexed notRun in
     let extra =
       Util.concatMap (it::Util.Pair<Int, Core.Test> ->
@@ -1587,7 +1587,7 @@ Forgc = module where [
           wait Process.exit 1
     else match compileProgram o u loaded [
       Compiled program found frameworks ->
-        runCompiledTests program found (warnings errors ->
+        runCompiledTests o program found (warnings errors ->
           if errors != [] then report o loaded.sources (errors ++ warnings)
           else w -> printWarnings loaded.sources warnings w wait emitProgram o loaded program frameworks);
       Failed ds -> report o loaded.sources ds

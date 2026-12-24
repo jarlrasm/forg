@@ -2579,7 +2579,7 @@ type EditorSupport() =
     member _.``the VS Code grammar highlights the keywords of the parser``() =
         // arrange
         let parse = File.ReadAllText "compiler/Parse.forg"
-        let list = Regex.Match(parse, @"keywords = Set\.fromList \[([^\]]*)\]").Groups.[1].Value
+        let list = Regex.Match(parse, @"keywords =\s+Set\.fromList \[([^\]]*)\]").Groups.[1].Value
         let parserKeywords = Regex.Matches(list, "\"([a-z]+)\"") |> Seq.map (fun m -> m.Groups.[1].Value) |> Set.ofSeq
         let grammar = Text.Json.JsonDocument.Parse(File.ReadAllText "editors/vscode/syntaxes/forg.tmLanguage.json")
 
@@ -3446,13 +3446,20 @@ let preludeForg () =
         "" ]
 
 type GeneratedForg() =
+    static member private Formatted (name: string) (generated: string) =
+        let file = Path.Combine(workDir ("generated-" + name), name + ".forg")
+        File.WriteAllText(file, generated)
+        let output, err, code, _ = (runForgcWith "dotnet" [ "fmt"; "--stdout"; file ]).Value
+        Assert.True((code = 0), err)
+        output
+
     [<Fact>]
     member _.``compiler/Prelude.forg matches the F# prelude``() =
         // arrange
         let path = "compiler/Prelude.forg"
 
         // act
-        let expected = preludeForg ()
+        let expected = GeneratedForg.Formatted "Prelude" (preludeForg ())
 
         // assert
         if updateGolden || not (File.Exists path) then File.WriteAllText(path, expected)
@@ -3464,7 +3471,7 @@ type GeneratedForg() =
         let path = "compiler/UnicodeTables.forg"
 
         // act
-        let expected = Forg.Backend.Wasm.Unicode.forgModule ()
+        let expected = GeneratedForg.Formatted "UnicodeTables" (Forg.Backend.Wasm.Unicode.forgModule ())
 
         // assert
         if updateGolden || not (File.Exists path) then File.WriteAllText(path, expected)

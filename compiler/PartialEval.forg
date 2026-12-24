@@ -285,7 +285,7 @@ PartialEval = module where [
             "TEST NOT RUN"
             t.testSpan
             "The test \"{t.testName}\" was not run:"
-            [Diagnostics.Text "It calls .NET, and forgc cannot do that while compiling."]
+            [Diagnostics.Text "It calls code outside forg, and forgc cannot do that while compiling."]
             Nothing)
           r.second;
       GaveUp reason ->
