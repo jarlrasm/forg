@@ -113,6 +113,9 @@ let private limit (psi: ProcessStartInfo) =
     if not (psi.Environment.ContainsKey "DOTNET_GCHeapCount") then
         psi.Environment["DOTNET_GCHeapCount"] <- "4"
 
+    if not (psi.Environment.ContainsKey "DOTNET_TieredCompilation") then
+        psi.Environment["DOTNET_TieredCompilation"] <- "1"
+
     if not (psi.Environment.ContainsKey "FORG_CACHE") then
         psi.Environment["FORG_CACHE"] <- testCache.Force()
 
