@@ -1,5 +1,6 @@
 PartialEval = module where [
   import Util;
+  import Cells;
   import Core exposing [ CExpr ];
   import Eval exposing [ Value; E; St; Res; Reason ];
   import Diagnostics exposing [ Diagnostic; Span ];
@@ -12,8 +13,8 @@ PartialEval = module where [
 
   Outcome<a> = type | Done a | GaveUp Reason | Crashed String;
 
-  private restore heap::Map<Int, Eval.Cell> =
-    Map.map (c -> match c [ Eval.Busy original -> original; other -> other ]) heap;
+  private restore heap::Cells.Cells<Eval.Cell> =
+    Cells.map (c -> match c [ Eval.Busy original -> original; other -> other ]) heap;
 
   attempt limit::Int m::E<a> s::St =
     match Eval.runE m (Eval.withLimit limit s) [
@@ -53,8 +54,8 @@ PartialEval = module where [
     ({
       heap = List.foldl
         (ig::Util.Pair<Int, Core.Global> acc ->
-          Map.insert (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc)
-        Map.empty
+          Cells.set (ig.first + 1) (Eval.Pending Map.empty ig.second.globalExpr) acc)
+        Cells.empty
         (Util.indexed p.globals),
       next = base,
       steps = 0,

@@ -1,0 +1,90 @@
+Cells = module where [
+  import Util;
+
+  Tree<a> = type | Gap | One a | Many Tree<a> Tree<a> Tree<a> Tree<a> Tree<a> Tree<a> Tree<a> Tree<a>;
+
+  Cells<a> = type tree::Tree<a>, spans::List<Int>;
+
+  empty = { tree = Gap, spans = [] };
+
+  private capacity spans::List<Int> = match spans [ [] -> 1; [widest, ..._] -> widest * 8 ];
+
+  get k::Int cells::Cells<a> = if k < 0 || k >= capacity cells.spans then Nothing else find cells.spans k cells.tree;
+
+  private find spans::List<Int> k::Int t =
+    match t [
+      Gap -> Nothing;
+      One v -> Just v;
+      Many a b c d e f g h ->
+        match spans [
+          [] -> Nothing;
+          [span, ...narrower] ->
+            let i = Util.divide k span in
+            find
+              narrower
+              (k - i * span)
+              (if i < 4 then if i < 2 then if i == 0 then a else b else if i == 2 then c else d
+              else if i < 6 then if i == 4 then e else f
+              else if i == 6 then g
+              else h)
+        ]
+    ];
+
+  set k::Int v::a cells::Cells<a> =
+    if k >= capacity cells.spans then
+      set k v {
+        tree = match cells.tree [ Gap -> Gap; t -> Many t Gap Gap Gap Gap Gap Gap Gap ],
+        spans = List.cons (capacity cells.spans) cells.spans
+      }
+    else match put cells.spans k v cells.tree [ t -> { tree = t, spans = cells.spans } ];
+
+  private put spans::List<Int> k::Int v t =
+    match spans [
+      [] -> One v;
+      [span, ...narrower] ->
+        match t [
+          Many a b c d e f g h ->
+            let i = Util.divide k span in
+            let inner = k - i * span in
+            if i < 4 then
+              if i < 2 then
+                if i == 0 then match put narrower inner v a [ n -> Many n b c d e f g h ]
+                else match put narrower inner v b [ n -> Many a n c d e f g h ]
+              else if i == 2 then match put narrower inner v c [ n -> Many a b n d e f g h ]
+              else match put narrower inner v d [ n -> Many a b c n e f g h ]
+            else if i < 6 then
+              if i == 4 then match put narrower inner v e [ n -> Many a b c d n f g h ]
+              else match put narrower inner v f [ n -> Many a b c d e n g h ]
+            else if i == 6 then match put narrower inner v g [ n -> Many a b c d e f n h ]
+            else match put narrower inner v h [ n -> Many a b c d e f g n ];
+          _ -> put spans k v (Many Gap Gap Gap Gap Gap Gap Gap Gap)
+        ]
+    ];
+
+  map f cells::Cells<a> = { tree = mapTree f cells.tree, spans = cells.spans };
+
+  private mapTree f t =
+    match t [
+      Gap -> Gap;
+      One v -> One (f v);
+      Many a b c d e f1 g h ->
+        Many
+          (mapTree f a)
+          (mapTree f b)
+          (mapTree f c)
+          (mapTree f d)
+          (mapTree f e)
+          (mapTree f f1)
+          (mapTree f g)
+          (mapTree f h)
+    ];
+
+  test "cells keep what is set" =
+    let cells = List.foldl (k acc -> set k (k * 2) acc) empty (List.range 0 699) in
+    List.map (k -> get k cells) [0, 1, 7, 8, 63, 64, 511, 512, 699, 700, -1]
+      == [Just 0, Just 2, Just 14, Just 16, Just 126, Just 128, Just 1022, Just 1024, Just 1398, Nothing, Nothing];
+
+  test "a later set wins and map reaches every cell" =
+    let cells = map (v -> v + 1) (set 3 10 (set 70 5 (set 3 1 empty))) in
+    get 3 cells == Just 11 && get 70 cells == Just 6 && get 4 cells == Nothing
+]

@@ -1,5 +1,6 @@
 Eval = module where [
   import Util;
+  import Cells;
   import Binary;
   import Stdio;
   import Core exposing [ CExpr; CPat ];
@@ -51,7 +52,7 @@ Eval = module where [
     globals::Map<String, Value>,
     graph::Maybe<Graph>;
 
-  St = type heap::Map<Int, Cell>, next::Int, steps::Int, depth::Int, rest::Rest;
+  St = type heap::Cells.Cells<Cell>, next::Int, steps::Int, depth::Int, rest::Rest;
 
   withLimit limit::Int s::St = { s | steps = 0, depth = 0, rest = { s.rest | limit = limit } };
 
@@ -108,11 +109,11 @@ Eval = module where [
   private empty = ([] :: List<Value>);
 
   alloc cell::Cell =
-    E (s::St -> Fine (s.next + 1) { s | heap = Map.insert (s.next + 1) cell s.heap, next = s.next + 1 });
+    E (s::St -> Fine (s.next + 1) { s | heap = Cells.set (s.next + 1) cell s.heap, next = s.next + 1 });
 
   delayed m::E<Value> = alloc (Delayed m) |> map VThunk;
 
-  private cellAt s::St a::Int = Util.withDefault (Ready (VBool False)) (Map.get a s.heap);
+  private cellAt s::St a::Int = Util.withDefault (Ready (VBool False)) (Cells.get a s.heap);
 
   Frame = type
     | KArg Value
@@ -158,7 +159,7 @@ Eval = module where [
 
   private delay e::CExpr env::Map<Int, Value> s::St =
     if trivial e then Fine (immediate e env s) s
-    else Fine (VThunk (s.next + 1)) { s | heap = Map.insert (s.next + 1) (Pending env e) s.heap, next = s.next + 1 };
+    else Fine (VThunk (s.next + 1)) { s | heap = Cells.set (s.next + 1) (Pending env e) s.heap, next = s.next + 1 };
 
   private tick s::St =
     if s.steps + 1 > s.rest.limit then Stop (TooManySteps s.rest.limit) s else Fine True { s | steps = s.steps + 1 };
@@ -192,9 +193,9 @@ Eval = module where [
           Ready w -> loop s2 (Back w) kont depth;
           Busy _ -> Stop (Crash "This value depends on itself (an infinite loop).") s2;
           Pending env e ->
-            push (KUpdate a) kont depth { s2 | heap = Map.insert a (Busy (Pending env e)) s2.heap } (Go e env);
+            push (KUpdate a) kont depth { s2 | heap = Cells.set a (Busy (Pending env e)) s2.heap } (Go e env);
           Delayed m ->
-            match runE m { s2 | heap = Map.insert a (Busy (Delayed m)) s2.heap, depth = depth } [
+            match runE m { s2 | heap = Cells.set a (Busy (Delayed m)) s2.heap, depth = depth } [
               Stop r s3 -> Stop r s3;
               Fine w s3 -> push (KUpdate a) kont depth s3 (Back w)
             ]
@@ -218,7 +219,7 @@ Eval = module where [
         let heap =
           List.foldl
             (ib::Util.Pair<Int, Core.Bind> acc ->
-              Map.insert (base + 1 + ib.first) (Pending env2 ib.second.bindValue) acc)
+              Cells.set (base + 1 + ib.first) (Pending env2 ib.second.bindValue) acc)
             s.heap
             (Util.indexed binds) in
         loop { s | heap = heap, next = base + List.length binds } (Go body env2) kont depth;
@@ -286,7 +287,7 @@ Eval = module where [
   private frame s::St v::Value f::Frame kont::List<Frame> depth::Int =
     match f [
       KArg arg -> apply s v arg kont depth;
-      KUpdate a -> loop { s | heap = Map.insert a (Ready v) s.heap } (Back v) kont depth;
+      KUpdate a -> loop { s | heap = Cells.set a (Ready v) s.heap } (Back v) kont depth;
       KCall -> loop s (Back v) kont depth;
       KIf t e env ->
         match v [
