@@ -174,6 +174,14 @@ WasiP3 = module where [
       exportFunc (method "stat-at") 34
     ];
 
+  private systemClockInstance =
+    instanceType [
+      defined (all [byte 114, Component.vec [param "seconds" (byte 120), param "nanoseconds" (byte 121)]]),
+      exportType "instant" 0,
+      defined (funcType False [] (Just (ref 1))),
+      exportFunc "now" 2
+    ];
+
   private preopensInstance descriptor::Int =
     instanceType [
       aliasOuter descriptor,
@@ -455,51 +463,64 @@ WasiP3 = module where [
                       Made w5 createDirectory ->
                         match lowered i.filesI (method "open-at") opts w5 [
                           Made w6a openAt ->
-                            match lowered i.filesI (method "stat-at") opts w6a [
-                              Made w6 statAt ->
-                                match Component.canon (all ([byte 3, u32 i.descriptorT])) w6 [
-                                  Made w7 dropDescriptor ->
-                                    match Component.canon
-                                      (all ([
-                                        byte 22,
-                                        u32 i.fileFutureT,
-                                        Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
-                                      ]))
-                                      w7 [
-                                      Made w8 futureRead ->
-                                        match Component.canon (all ([byte 26, u32 i.fileFutureT])) w8 [
-                                          Made w9 dropFuture ->
-                                            match Component.canon (all ([byte 17, u32 i.streamT, byte 0])) w9 [
-                                              Made w10 cancelRead ->
-                                                match Component.canon (all ([byte 19, u32 i.streamT])) w10 [
-                                                  Made w11 dropReadable ->
-                                                    match Component.canon
-                                                      (all ([
-                                                        byte 15,
-                                                        u32 i.entryStreamT,
-                                                        Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
-                                                      ]))
-                                                      w11 [
-                                                      Made w12 readEntries ->
-                                                        match Component.canon
-                                                          (all ([byte 19, u32 i.entryStreamT]))
-                                                          w12 [
-                                                          Made w13 dropEntries ->
-                                                            LoweredFiles w13 [
-                                                              Util.pair "get-directories" directories,
-                                                              Util.pair "read-via-stream" readVia,
-                                                              Util.pair "write-via-stream" writeVia,
-                                                              Util.pair "read-directory" readDirectory,
-                                                              Util.pair "create-directory-at" createDirectory,
-                                                              Util.pair "open-at" openAt,
-                                                              Util.pair "stat-at" statAt,
-                                                              Util.pair "drop-descriptor" dropDescriptor,
-                                                              Util.pair "future-read" futureRead,
-                                                              Util.pair "drop-future" dropFuture,
-                                                              Util.pair "stream-cancel-read" cancelRead,
-                                                              Util.pair "drop-readable" dropReadable,
-                                                              Util.pair "read-entries" readEntries,
-                                                              Util.pair "drop-entries" dropEntries
+                            match Component.importInstanceType
+                              (interfaceName "clocks/system-clock")
+                              systemClockInstance
+                              w6a [
+                              Made w6b systemClock ->
+                                match lowered systemClock "now" opts w6b [
+                                  Made w6c wallNow ->
+                                    match lowered i.filesI (method "stat-at") opts w6c [
+                                      Made w6 statAt ->
+                                        match Component.canon (all ([byte 3, u32 i.descriptorT])) w6 [
+                                          Made w7 dropDescriptor ->
+                                            match Component.canon
+                                              (all ([
+                                                byte 22,
+                                                u32 i.fileFutureT,
+                                                Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
+                                              ]))
+                                              w7 [
+                                              Made w8 futureRead ->
+                                                match Component.canon (all ([byte 26, u32 i.fileFutureT])) w8 [
+                                                  Made w9 dropFuture ->
+                                                    match Component.canon (all ([byte 17, u32 i.streamT, byte 0])) w9 [
+                                                      Made w10 cancelRead ->
+                                                        match Component.canon (all ([byte 19, u32 i.streamT])) w10 [
+                                                          Made w11 dropReadable ->
+                                                            match Component.canon
+                                                              (all ([
+                                                                byte 15,
+                                                                u32 i.entryStreamT,
+                                                                Component.vec [
+                                                                  memoryOption memory,
+                                                                  all [byte 4, u32 realloc]
+                                                                ]
+                                                              ]))
+                                                              w11 [
+                                                              Made w12 readEntries ->
+                                                                match Component.canon
+                                                                  (all ([byte 19, u32 i.entryStreamT]))
+                                                                  w12 [
+                                                                  Made w13 dropEntries ->
+                                                                    LoweredFiles w13 [
+                                                                      Util.pair "get-directories" directories,
+                                                                      Util.pair "read-via-stream" readVia,
+                                                                      Util.pair "write-via-stream" writeVia,
+                                                                      Util.pair "read-directory" readDirectory,
+                                                                      Util.pair "create-directory-at" createDirectory,
+                                                                      Util.pair "open-at" openAt,
+                                                                      Util.pair "stat-at" statAt,
+                                                                      Util.pair "wall-now" wallNow,
+                                                                      Util.pair "drop-descriptor" dropDescriptor,
+                                                                      Util.pair "future-read" futureRead,
+                                                                      Util.pair "drop-future" dropFuture,
+                                                                      Util.pair "stream-cancel-read" cancelRead,
+                                                                      Util.pair "drop-readable" dropReadable,
+                                                                      Util.pair "read-entries" readEntries,
+                                                                      Util.pair "drop-entries" dropEntries
+                                                                    ]
+                                                                ]
                                                             ]
                                                         ]
                                                     ]
@@ -545,6 +566,7 @@ WasiP3 = module where [
     imp "create-directory-at" [I32, I32, I32, I32] [],
     imp "open-at" [I32, I32, I32, I32, I32, I32, I32] [],
     imp "stat-at" [I32, I32, I32, I32, I32] [],
+    imp "wall-now" [I32] [],
     imp "drop-descriptor" [I32] [],
     imp "future-read" [I32, I32] [I32],
     imp "drop-future" [I32] [],
@@ -1957,9 +1979,27 @@ WasiP3 = module where [
       "proc_exit" -> Util.pair [] (finishWriting ++ [L 0, I32Const 0, I32Ne, callImport "exit", Unreachable]);
       "args_sizes_get" -> Util.pair [] [L 0, I32Const 0, I32Store 0, L 1, I32Const 0, I32Store 0, I32Const 0];
       "args_get" -> Util.pair [] [I32Const 0];
-      "clock_time_get" -> Util.pair [] [L 2, callImport "now", I64Store 0, I32Const 0];
+      "clock_time_get" -> Util.pair [] clockTime;
       _ -> Util.pair [] [I32Const 76]
     ];
+
+  private clockTime = [
+    L 0,
+    If NoResult [L 2, callImport "now", I64Store 0, I32Const 0, Return] [],
+    I32Const retPtr,
+    callImport "wall-now",
+    L 2,
+    I32Const retPtr,
+    I64Load 0,
+    I64Const 1000000000,
+    I64Mul,
+    I32Const retPtr,
+    I32Load 8,
+    I64ExtendI32U,
+    I64Add,
+    I64Store 0,
+    I32Const 0
+  ];
 
   adapterModule =
     let importTypes = List.map (i::AdapterImport -> Component.funcType i.importParams i.importResults) adapterImports in

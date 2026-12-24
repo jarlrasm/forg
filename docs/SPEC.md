@@ -2556,7 +2556,8 @@ Still different from §9.7 and §9.2:
   that forgc builds overlap too.
 - **In components:** the `poll_oneoff` shim subscribes one `wasi:io` pollable per subscription
   (`subscribe-duration` for the clock, `input-stream.subscribe` for stdin) and waits with `wasi:io/poll.poll`;
-  `clock_time_get` is `wasi:clocks/monotonic-clock.now`. Effects from WIT imports are nodes like JS imports, and the
+  `clock_time_get` is `wasi:clocks/monotonic-clock.now` for both clocks, so `Time.now` is not the wall clock in a
+  component on WASI 0.2 (on WASI 0.3 the realtime clock is `wasi:clocks/system-clock.now`). Effects from WIT imports are nodes like JS imports, and the
   exports run their effect through the same loop.
 - **WASI 0.3:** `forgc build --target wasm --component --p3` (`compiler/WasiP3.forg`) gives a component on WASI 0.3
   (`@0.3.0`). It runs with `wasmtime run -S p3 -W component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y`
