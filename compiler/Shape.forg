@@ -30,6 +30,8 @@ Shape = module where [
       _ -> ({ word = "", kind = UnknownKind, replaces = False, shapes = [] } :: Form)
     ];
 
+  kindToken token::String = kindOf (String.split ":" token);
+
   private kindOf parts::List<String> =
     match parts [
       ["expression"] -> Expression;

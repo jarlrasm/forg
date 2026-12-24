@@ -187,7 +187,12 @@ Format = module where [
                 Just tokens ->
                   let form = Shape.readForm tokens in
                   match form.kind [
-                    Shape.Operator _ _ -> match parts [ [Ast.FExpr l, Ast.FExpr r] -> Ast.EBinOp word l r sp; _ -> e ];
+                    Shape.Operator _ _ ->
+                      match parts [
+                        [Ast.FExpr l, Ast.FExpr r] ->
+                          Ast.EForm word [Ast.FExpr l, Ast.FWord (kindOf tokens), Ast.FExpr r] sp;
+                        _ -> e
+                      ];
                     _ -> Ast.EForm word (arrange form.shapes parts) sp
                   ];
                 Nothing -> e
@@ -206,6 +211,8 @@ Format = module where [
           _ -> d
         ] in
     match Walk.decls (Walk.everywhere visit) m.decls True [ Walk.Walked ds _ -> { m | decls = List.map decl ds } ];
+
+  private kindOf tokens::List<String> = match tokens [ [_, kind, ..._] -> kind; _ -> "" ];
 
   arrange shapes::List<Shape.Shape> parts::List<Ast.FormPart> =
     match shapes [

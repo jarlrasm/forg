@@ -207,6 +207,10 @@ public static class Graph
     private static readonly ConcurrentDictionary<int, double> Starts = new();
     private static readonly ConcurrentDictionary<int, double> Ends = new();
     private static readonly ConcurrentBag<Task> Timers = [];
+    private static readonly object Writing = new();
+    private static int _written;
+
+    static Graph() => Configure(Environment.GetEnvironmentVariable("FORG_DUMP_GRAPH"));
 
     public static void Configure(string? setting)
     {
@@ -233,6 +237,29 @@ public static class Graph
         Lines.GroupBy(l => l.Call)
             .OrderBy(g => g.Key.Id)
             .SelectMany(g => g.OrderBy(l => l.Node.Id).Select(l => l.Line).Prepend($"-- call #{g.Key.Id} {g.Key.Label} --"));
+
+    public static void Write()
+    {
+        if (!Enabled) return;
+        lock (Writing)
+        {
+            if (JsonFile is not null) WriteJson();
+            else WriteText();
+        }
+    }
+
+    private static void WriteText()
+    {
+        var calls = Lines.GroupBy(l => l.Call).Where(g => g.Key.Id > _written).OrderBy(g => g.Key.Id).ToArray();
+        if (calls.Length == 0) return;
+        if (_written == 0) Console.Error.WriteLine("-- effect graph --");
+        _written = calls[^1].Key.Id;
+        foreach (var call in calls)
+        {
+            Console.Error.WriteLine($"-- call #{call.Key.Id} {call.Key.Label} --");
+            foreach (var line in call.OrderBy(l => l.Node.Id)) Console.Error.WriteLine(line.Line);
+        }
+    }
 
     public static void WriteJson()
     {

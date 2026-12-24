@@ -1,0 +1,29 @@
+-- NOT ON THIS TARGET ------------------------- tests/errors/serve-on-dotnet.forg
+
+`Serve.write` does not exist on the `dotnet` target:
+
+3│     Serve.write id (Bytes.fromString method) world;
+       ^^^^^^^^^^^
+
+It only exists on: wasi.
+
+Everything in the core library works on every target, but this one needs
+something that not every platform has.
+
+Hint: Use only core builtins in code meant for every target, or pass the effect
+in from target-specific code.
+
+-- NOT ON THIS TARGET ------------------------- tests/errors/serve-on-dotnet.forg
+
+`Serve.requests` does not exist on the `dotnet` target:
+
+5│   main world::World = Serve.requests answer world
+                         ^^^^^^^^^^^^^^
+
+It only exists on: wasi.
+
+Everything in the core library works on every target, but this one needs
+something that not every platform has.
+
+Hint: Use only core builtins in code meant for every target, or pass the effect
+in from target-specific code.

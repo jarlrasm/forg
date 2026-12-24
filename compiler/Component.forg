@@ -402,8 +402,15 @@ Component = module where [
       "[method]input-stream.subscribe"
       [Util.pair "self" (WBorrow "input-stream")]
       (Just (WOwn "pollable")),
-    wasiFn "clocks/monotonic-clock" "now" [] (Just WU64)
+    wasiFn "clocks/monotonic-clock" "now" [] (Just WU64),
+    wasiFn
+      "clocks/wall-clock"
+      "now"
+      []
+      (Just (WRecord "datetime" [Util.pair "seconds" WU64, Util.pair "nanoseconds" WU32]))
   ];
+
+  private keyOf interface::String n::String = if interface == iface "clocks/wall-clock" then "wall-" ++ n else n;
 
   private loweredSignature n::String =
     match n [
@@ -417,6 +424,7 @@ Component = module where [
       "poll" -> Util.pair [I32, I32, I32] [];
       "[method]input-stream.subscribe" -> Util.pair [I32] [I32];
       "now" -> Util.pair [] [I64];
+      "wall-now" -> Util.pair [I32] [];
       _ -> Util.pair [] []
     ];
 
@@ -484,20 +492,27 @@ Component = module where [
                                                     |> useResource "pollable" pollable
                                                     |> funcsOf "clocks/monotonic-clock")
                                                   w11 [
-                                                  Made w12 clockI ->
-                                                    WithWasi w12 {
-                                                      wasiInstances = [
-                                                        Util.pair (iface "io/error") errorI,
-                                                        Util.pair (iface "io/poll") pollI,
-                                                        Util.pair (iface "io/streams") streamsI,
-                                                        Util.pair (iface "cli/stdin") stdinI,
-                                                        Util.pair (iface "cli/stdout") stdoutI,
-                                                        Util.pair (iface "cli/stderr") stderrI,
-                                                        Util.pair (iface "cli/exit") exitI,
-                                                        Util.pair (iface "clocks/monotonic-clock") clockI
-                                                      ],
-                                                      pollable = pollable
-                                                    }
+                                                  Made w12a clockI ->
+                                                    match importInstance
+                                                      (iface "clocks/wall-clock")
+                                                      (funcsOf "clocks/wall-clock" emptyInstance)
+                                                      w12a [
+                                                      Made w12 wallI ->
+                                                        WithWasi w12 {
+                                                          wasiInstances = [
+                                                            Util.pair (iface "io/error") errorI,
+                                                            Util.pair (iface "io/poll") pollI,
+                                                            Util.pair (iface "io/streams") streamsI,
+                                                            Util.pair (iface "cli/stdin") stdinI,
+                                                            Util.pair (iface "cli/stdout") stdoutI,
+                                                            Util.pair (iface "cli/stderr") stderrI,
+                                                            Util.pair (iface "cli/exit") exitI,
+                                                            Util.pair (iface "clocks/monotonic-clock") clockI,
+                                                            Util.pair (iface "clocks/wall-clock") wallI
+                                                          ],
+                                                          pollable = pollable
+                                                        }
+                                                    ]
                                                 ]
                                             ]
                                         ]
@@ -610,7 +625,8 @@ Component = module where [
     p1 "args_get" [I32, I32] [I32],
     p1 "fd_prestat_get" [I32, I32] [I32],
     p1 "fd_prestat_dir_name" [I32, I32, I32] [I32],
-    p1 "clock_time_get" [I32, I64, I32] [I32]
+    p1 "clock_time_get" [I32, I64, I32] [I32],
+    p1 "path_filestat_get" [I32, I32, I32, I32, I32] [I32]
   ];
 
   AdapterImport = type
@@ -631,7 +647,7 @@ Component = module where [
       { adapterModule = "mem", adapterName = "release", adapterParams = [I32], adapterResults = [] }
     ]
       ++ List.map (wf::WasiFunc ->
-        let s = loweredSignature wf.wasiFunc.funcName in
+        let s = loweredSignature (keyOf wf.wasiInterface wf.wasiFunc.funcName) in
         ({
           adapterModule = wf.wasiInterface,
           adapterName = wf.wasiFunc.funcName,
@@ -659,7 +675,8 @@ Component = module where [
       [p, ..._] -> p.second
     ];
 
-  private importIndex n::String = positionOf n (List.map (i::AdapterImport -> i.adapterName) adapterImports) 0;
+  private importIndex n::String =
+    positionOf n (List.map (i::AdapterImport -> keyOf i.adapterModule i.adapterName) adapterImports) 0;
 
   private realloc = importIndex "cabi_realloc";
   private markHeap = importIndex "mark";
@@ -904,6 +921,24 @@ Component = module where [
     I32Const 0
   ];
 
+  private clockTime = [
+    L 0,
+    If NoResult [L 2, wasiCall "now", I64Store 0, I32Const 0, Return] [],
+    I32Const retPtr,
+    wasiCall "wall-now",
+    L 2,
+    I32Const retPtr,
+    I64Load 0,
+    I64Const 1000000000,
+    I64Mul,
+    I32Const retPtr,
+    I32Load 8,
+    I64ExtendI32U,
+    I64Add,
+    I64Store 0,
+    I32Const 0
+  ];
+
   private shim n::String =
     match n [
       "fd_write" -> Util.pair [I32, I32, I32, I32, I32, I32, I32] fdWrite;
@@ -913,7 +948,7 @@ Component = module where [
       "args_sizes_get" -> Util.pair [] [L 0, I32Const 0, I32Store 0, L 1, I32Const 0, I32Store 0, I32Const 0];
       "args_get" -> Util.pair [] [I32Const 0];
       "fd_close" -> Util.pair [] [I32Const 0];
-      "clock_time_get" -> Util.pair [] [L 2, wasiCall "now", I64Store 0, I32Const 0];
+      "clock_time_get" -> Util.pair [] clockTime;
       "fd_readdir" -> Util.pair [] [I32Const 8];
       "fd_prestat_get" -> Util.pair [] [I32Const 8];
       "fd_prestat_dir_name" -> Util.pair [] [I32Const 8];

@@ -26,6 +26,7 @@ Forgc = module where [
   import LlvmCodegen;
   import WasmDom;
   import WasmHost;
+  import JsExports;
   import CilCodegen;
   import Loader;
   import DotNet;
@@ -343,18 +344,26 @@ Forgc = module where [
           let typeText = globalType c evalName in
           if typeText == "World -> World" then
             checkingIn o path (withResult ++ [eventsDefinition o evalName]) (r2 ->
-              k
-                (flatOk (c2 ->
-                  mapOk (events -> answerText o "" typeText (linesOfEvents events)) (textOf c2 eventsName)) r2))
+              match r2 [
+                Err message -> k (Err message);
+                Ok c2 ->
+                  textOf c2 eventsName (events ->
+                    k (mapOk (found -> answerText o "" typeText (linesOfEvents found)) events))
+              ])
           else if isEff typeText then
             checkingIn o path (withResult ++ [eventsDefinition o "{evalName} (_ w -> w)", valueDefinition o]) (r2 ->
-              k
-                (flatOk (c2 ->
-                  flatOk
-                    (events ->
-                      mapOk (shown -> answerText o shown typeText (linesOfEvents events)) (textOf c2 valueName))
-                    (textOf c2 eventsName)) r2))
-          else k (mapOk (shown -> answerText o shown typeText []) (valueOf c evalName))
+              match r2 [
+                Err message -> k (Err message);
+                Ok c2 ->
+                  textOf c2 eventsName (events ->
+                    match events [
+                      Err message -> k (Err message);
+                      Ok found ->
+                        textOf c2 valueName (shown ->
+                          k (mapOk (value -> answerText o value typeText (linesOfEvents found)) shown))
+                    ])
+              ])
+          else valueOf c evalName (shown -> k (mapOk (value -> answerText o value typeText []) shown))
       ]) world;
 
   private typeOfExpression o::Options path::Maybe<String> definitions::List<String> expr::String k =
@@ -370,24 +379,54 @@ Forgc = module where [
       Nothing -> "?"
     ];
 
-  private valueOf c::Check.Checked name::String = computed c name Eval.showValue;
+  private valueOf c::Check.Checked name::String k = computed c name Eval.showValue (shownBy "show" name) k;
 
-  private textOf c::Check.Checked name::String =
-    computed c name (v ->
-      Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]));
+  private textOf c::Check.Checked name::String k =
+    computed
+      c
+      name
+      (v -> Eval.whnf v |> Eval.andThen (w -> match w [ Eval.VStr t -> Eval.ret t; _ -> Eval.showValue w ]))
+      (Core.CGlobal name)
+      k;
 
-  private computed c::Check.Checked name::String shown =
-    let start = Eval.knowing (Extend.compileTime c) (PartialEval.startState (Core.lower c)) in
+  private shownBy builtin::String name::String = Core.CApp (Core.CBuiltin builtin) (Core.CGlobal name);
+
+  private computed c::Check.Checked name::String shown compiled::Core.CExpr k =
+    let lowered = Core.lower c in
+    let start = Eval.knowing (Extend.compileTime c) (PartialEval.startState lowered) in
     let r =
       PartialEval.attempt
         PartialEval.testBudget
         (Eval.evalIn Map.empty (Core.CGlobal name) |> Eval.andThen shown)
         start in
     match r.first [
-      PartialEval.Done t -> Ok t;
-      PartialEval.GaveUp reason -> Err "I could not compute the value: I gave up {PartialEval.gaveUpText reason}.";
-      PartialEval.Crashed message -> Err "Computing the value fails: {message}"
+      PartialEval.Done t -> k (Ok t);
+      PartialEval.GaveUp (Eval.Foreign called) -> computedOnHost lowered compiled (gaveUp (Eval.Foreign called)) k;
+      PartialEval.GaveUp reason -> k (gaveUp reason);
+      PartialEval.Crashed message -> k (Err "Computing the value fails: {message}")
     ];
+
+  private gaveUp reason = Err "I could not compute the value: I gave up {PartialEval.gaveUpText reason}.";
+
+  private compiledEvalName = "forgCompiledEval";
+
+  private computedOnHost program::Core.Program compiled::Core.CExpr unable k =
+    let extra = ({ globalName = compiledEvalName, globalExpr = Core.CLam 0 compiled } :: Core.Global) in
+    let assembly = CilCodegen.compileCounted (Strictness.annotate { program | globals = program.globals ++ [extra] }) in
+    Loader.run assembly compiledEvalName "" Extend.languageLimit (answer ->
+      match answer [
+        Nothing -> k unable;
+        Just (Ok text) ->
+          k
+            (match Encoded.value text [
+              Eval.VStr found -> Ok found;
+              _ -> Err "Computing the value fails: its text could not be read back."
+            ]);
+        Just (Err message) ->
+          if String.startsWith "gave up: " message then
+            k (Err "I could not compute the value: I gave up {String.slice 9 1000000 message}.")
+          else k (Err "Computing the value fails: {message}")
+      ]);
 
   private linesOfEvents events::String = if events == "" then [] else String.split "\n" events;
 
@@ -1594,7 +1633,7 @@ Forgc = module where [
     ];
 
   private emitProgram o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
-    let exportsSomething = Util.contains "--component" o.flags && (usageOf loaded).usageExports != [] in
+    let exportsSomething = exportedNames o loaded != [] in
     if Util.any (g::Core.Global -> g.globalName == "main") program.globals == False && exportsSomething == False then
       report o loaded.sources [
         Diagnostics.error
@@ -1611,12 +1650,16 @@ Forgc = module where [
     if o.target == "wasi" then emitWasm o loaded live
     else if o.target == "browser" then emitPage o loaded live
     else if o.target == "llvm" then emitLlvm o loaded live
-    else emitDotnet o live frameworks;
+    else emitDotnet o live (exportsFor o loaded) frameworks;
 
   private exportedNames o::Options loaded::Modules.Loaded =
-    if Util.contains "--component" o.flags then
-      List.map (e::Wit.Exported -> e.exportedName) (usageOf loaded).usageExports
+    List.map (e::Wit.Exported -> e.exportedName) (exportsFor o loaded);
+
+  private exportsFor o::Options loaded::Modules.Loaded =
+    if Util.contains "--component" o.flags || o.target == "dotnet" || onNode o then (usageOf loaded).usageExports
     else [];
+
+  private onNode o::Options = o.target == "wasi" && o.host == Just "node";
 
   private built o::Options file::String = if o.command == "run" then w -> w else Console.print "Built {file}";
 
@@ -1641,13 +1684,13 @@ Forgc = module where [
         Process.exit
     else Host.run "dotnet" ([base ++ ".dll"] ++ o.moreFiles) Process.exit;
 
-  private emitDotnet o::Options program::Core.Program frameworks::List<String> =
+  private emitDotnet o::Options program::Core.Program exports::List<Wit.Exported> frameworks::List<String> =
     File.readBytes o.runtime (r ->
       match r [
         Ok runtime ->
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
           File.createFolder o.outDir
-            wait File.write dll (CilCodegen.compile program)
+            wait File.write dll (CilCodegen.compileExporting exports program)
             wait File.writeText
               (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json")
               (CilCodegen.runtimeConfig frameworks)
@@ -1680,7 +1723,9 @@ Forgc = module where [
         let hasRun = Util.any (g::Core.Global -> g.globalName == "main") program.globals in
         let witFile = o.outDir ++ "/" ++ program.programName ++ ".wit" in
         let built =
-          if Util.contains "--p3" o.flags then WasiP3.command usage hasRun core
+          if Util.contains "--p3" o.flags then
+            let serves = Core.usesBuiltin "Serve.requests" program in
+            WasiP3.command usage hasRun serves (serves || Core.usesBuiltin "Serve.send" program) core
           else Component.command usage hasRun core in
         let imported = Util.distinct (List.map (i::Wit.Imported -> i.importedInterface.fullName) usage.usageImports) in
         File.createFolder o.outDir
@@ -1735,17 +1780,29 @@ Forgc = module where [
     ];
 
   private emitCoreWasm o::Options loaded::Modules.Loaded program::Core.Program =
-    let onNode = o.host == Just "node" in
+    let hosted = o.host == Just "node" in
     let dumpGraph = graphSetting o in
-    match (if onNode then WasmCodegen.compileNode dumpGraph program else WasmCodegen.compileWith dumpGraph program) [
+    let found = usageOf loaded in
+    let exports = if hosted then found.usageExports else [] in
+    let usage = { Wit.noUsage | exportInterface = found.exportInterface, usageExports = exports } in
+    let isLibrary = exports != [] && Util.any (g::Core.Global -> g.globalName == "main") program.globals == False in
+    match (if hosted then WasmCodegen.compileNode dumpGraph usage program
+    else WasmCodegen.compileWith dumpGraph program) [
       WasmCodegen.Compiled bytes specs ->
-        let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
+        let base = o.outDir ++ "/" ++ program.programName in
+        let wasm = base ++ ".wasm" in
         let wasmFile = program.programName ++ ".wasm" in
         File.createFolder o.outDir
           wait File.write wasm bytes
           wait File.writeText
-            (o.outDir ++ "/" ++ program.programName ++ ".mjs")
-            (if onNode then WasmHost.nodeRunner wasmFile specs else WasmCodegen.nodeRunner wasmFile)
+            (base ++ ".mjs")
+            (if isLibrary then
+              WasmHost.libraryRunner program.programName wasmFile specs (List.map JsExports.spec exports)
+            else if hosted then WasmHost.nodeRunner wasmFile specs
+            else WasmCodegen.nodeRunner wasmFile)
+          wait (if isLibrary then
+            File.writeText (base ++ ".d.ts") (JsExports.declarations program.programName usage.exportInterface exports)
+          else w -> w)
           wait built o wasm;
       WasmCodegen.NotOnWasm message name ->
         report o loaded.sources [

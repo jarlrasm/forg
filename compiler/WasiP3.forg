@@ -151,7 +151,35 @@ WasiP3 = module where [
             param "flags" (ref 13)
           ]
           (Just (ref 26))),
-      exportFunc (method "open-at") 27
+      exportFunc (method "open-at") 27,
+      defined (all [byte 114, Component.vec [param "seconds" (byte 120), param "nanoseconds" (byte 121)]]),
+      exportType "instant" 28,
+      defined (all [byte 107, ref 29]),
+      defined
+        (all [
+          byte 114,
+          Component.vec [
+            param "type" (ref 5),
+            param "link-count" u64T,
+            param "size" u64T,
+            param "data-access-timestamp" (ref 30),
+            param "data-modification-timestamp" (ref 30),
+            param "status-change-timestamp" (ref 30)
+          ]
+        ]),
+      exportType "descriptor-stat" 31,
+      defined (all [byte 106, byte 1, ref 32, byte 1, ref 3]),
+      defined
+        (funcType True [param "self" (ref 19), param "path-flags" (ref 9), param "path" (byte 115)] (Just (ref 33))),
+      exportFunc (method "stat-at") 34
+    ];
+
+  private systemClockInstance =
+    instanceType [
+      defined (all [byte 114, Component.vec [param "seconds" (byte 120), param "nanoseconds" (byte 121)]]),
+      exportType "instant" 0,
+      defined (funcType False [] (Just (ref 1))),
+      exportFunc "now" 2
     ];
 
   private preopensInstance descriptor::Int =
@@ -434,49 +462,66 @@ WasiP3 = module where [
                     match lowered i.filesI (method "create-directory-at") opts w4 [
                       Made w5 createDirectory ->
                         match lowered i.filesI (method "open-at") opts w5 [
-                          Made w6 openAt ->
-                            match Component.canon (all ([byte 3, u32 i.descriptorT])) w6 [
-                              Made w7 dropDescriptor ->
-                                match Component.canon
-                                  (all ([
-                                    byte 22,
-                                    u32 i.fileFutureT,
-                                    Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
-                                  ]))
-                                  w7 [
-                                  Made w8 futureRead ->
-                                    match Component.canon (all ([byte 26, u32 i.fileFutureT])) w8 [
-                                      Made w9 dropFuture ->
-                                        match Component.canon
-                                          (all ([byte 15, u32 i.streamT, Component.vec [memoryOption memory]]))
-                                          w9 [
-                                          Made w10 readSync ->
-                                            match Component.canon (all ([byte 19, u32 i.streamT])) w10 [
-                                              Made w11 dropReadable ->
-                                                match Component.canon
-                                                  (all ([
-                                                    byte 15,
-                                                    u32 i.entryStreamT,
-                                                    Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
-                                                  ]))
-                                                  w11 [
-                                                  Made w12 readEntries ->
-                                                    match Component.canon (all ([byte 19, u32 i.entryStreamT])) w12 [
-                                                      Made w13 dropEntries ->
-                                                        LoweredFiles w13 [
-                                                          Util.pair "get-directories" directories,
-                                                          Util.pair "read-via-stream" readVia,
-                                                          Util.pair "write-via-stream" writeVia,
-                                                          Util.pair "read-directory" readDirectory,
-                                                          Util.pair "create-directory-at" createDirectory,
-                                                          Util.pair "open-at" openAt,
-                                                          Util.pair "drop-descriptor" dropDescriptor,
-                                                          Util.pair "future-read" futureRead,
-                                                          Util.pair "drop-future" dropFuture,
-                                                          Util.pair "stream-read-sync" readSync,
-                                                          Util.pair "drop-readable" dropReadable,
-                                                          Util.pair "read-entries" readEntries,
-                                                          Util.pair "drop-entries" dropEntries
+                          Made w6a openAt ->
+                            match Component.importInstanceType
+                              (interfaceName "clocks/system-clock")
+                              systemClockInstance
+                              w6a [
+                              Made w6b systemClock ->
+                                match lowered systemClock "now" opts w6b [
+                                  Made w6c wallNow ->
+                                    match lowered i.filesI (method "stat-at") opts w6c [
+                                      Made w6 statAt ->
+                                        match Component.canon (all ([byte 3, u32 i.descriptorT])) w6 [
+                                          Made w7 dropDescriptor ->
+                                            match Component.canon
+                                              (all ([
+                                                byte 22,
+                                                u32 i.fileFutureT,
+                                                Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
+                                              ]))
+                                              w7 [
+                                              Made w8 futureRead ->
+                                                match Component.canon (all ([byte 26, u32 i.fileFutureT])) w8 [
+                                                  Made w9 dropFuture ->
+                                                    match Component.canon (all ([byte 17, u32 i.streamT, byte 0])) w9 [
+                                                      Made w10 cancelRead ->
+                                                        match Component.canon (all ([byte 19, u32 i.streamT])) w10 [
+                                                          Made w11 dropReadable ->
+                                                            match Component.canon
+                                                              (all ([
+                                                                byte 15,
+                                                                u32 i.entryStreamT,
+                                                                Component.vec [
+                                                                  memoryOption memory,
+                                                                  all [byte 4, u32 realloc]
+                                                                ]
+                                                              ]))
+                                                              w11 [
+                                                              Made w12 readEntries ->
+                                                                match Component.canon
+                                                                  (all ([byte 19, u32 i.entryStreamT]))
+                                                                  w12 [
+                                                                  Made w13 dropEntries ->
+                                                                    LoweredFiles w13 [
+                                                                      Util.pair "get-directories" directories,
+                                                                      Util.pair "read-via-stream" readVia,
+                                                                      Util.pair "write-via-stream" writeVia,
+                                                                      Util.pair "read-directory" readDirectory,
+                                                                      Util.pair "create-directory-at" createDirectory,
+                                                                      Util.pair "open-at" openAt,
+                                                                      Util.pair "stat-at" statAt,
+                                                                      Util.pair "wall-now" wallNow,
+                                                                      Util.pair "drop-descriptor" dropDescriptor,
+                                                                      Util.pair "future-read" futureRead,
+                                                                      Util.pair "drop-future" dropFuture,
+                                                                      Util.pair "stream-cancel-read" cancelRead,
+                                                                      Util.pair "drop-readable" dropReadable,
+                                                                      Util.pair "read-entries" readEntries,
+                                                                      Util.pair "drop-entries" dropEntries
+                                                                    ]
+                                                                ]
+                                                            ]
                                                         ]
                                                     ]
                                                 ]
@@ -520,16 +565,19 @@ WasiP3 = module where [
     imp "read-directory" [I32, I32] [],
     imp "create-directory-at" [I32, I32, I32, I32] [],
     imp "open-at" [I32, I32, I32, I32, I32, I32, I32] [],
+    imp "stat-at" [I32, I32, I32, I32, I32] [],
+    imp "wall-now" [I32] [],
     imp "drop-descriptor" [I32] [],
     imp "future-read" [I32, I32] [I32],
     imp "drop-future" [I32] [],
-    imp "stream-read-sync" [I32, I32, I32] [I32],
+    imp "stream-cancel-read" [I32] [I32],
     imp "drop-readable" [I32] [],
     imp "read-entries" [I32, I32, I32] [I32],
     imp "drop-entries" [I32] [],
     imp "mark" [] [I32],
     imp "release" [I32] [],
-    imp "wit-dispatch" [I32, I32, I32] []
+    imp "wit-dispatch" [I32, I32, I32] [],
+    imp "http-dispatch" [I32, I32, I32] [I32]
   ];
 
   private callImport n::String = Call (positionOf n (List.map (i::AdapterImport -> i.importName) adapterImports) 0);
@@ -568,7 +616,13 @@ WasiP3 = module where [
     GlobalGet global
   ];
 
+  private kept = [I32Const servedKeep, I32Const 0, I32Const 0, callImport "http-dispatch", Drop];
+
   private witCalls = [
+    L 0,
+    I32Const WasmLib.serveCall,
+    I32Eq,
+    If NoResult [L 1, L 2, L 3, callImport "http-dispatch", Return] [],
     L 0,
     I32Const WasmCanon.releaseCall,
     I32GeU,
@@ -604,15 +658,18 @@ WasiP3 = module where [
     let count = List.length signatures in
     Component.moduleOf
       (List.map (s::Util.Pair<List<ValType>, List<ValType>> -> Component.funcType s.first s.second) signatures
-        ++ [Component.funcType [I32, I32, I32] []])
+        ++ [Component.funcType [I32, I32, I32] [], Component.funcType [I32, I32, I32] [I32]])
       (List.map
         (i -> ({ importModule = "wit", importName = "k{i}", importType = i } :: Wasm.Import))
         (List.range 0 (count - 1)))
-      [Component.fn "wit-dispatch" count [] (Component.dispatchBody 0 signatures)]
+      [
+        Component.fn "wit-dispatch" count [] (Component.dispatchBody 0 signatures),
+        Component.fn "no-http" (count + 1) [] [I32Const 8]
+      ]
       []
       0
       True
-      [Util.pair "wit-dispatch" count];
+      [Util.pair "wit-dispatch" count, Util.pair "no-http" (count + 1)];
 
   private fdWrite = [
     L 0,
@@ -701,7 +758,10 @@ WasiP3 = module where [
   private helper n::String =
     Call (List.length adapterImports + List.length Component.preview1 + 1 + positionOf n helperNames 0);
 
-  private helperNames = ["start-read", "await-read", "on-read", "errno", "load-preopens", "slot"];
+  private helperNames = [
+    "start-read", "await-read", "on-read", "errno", "load-preopens", "slot", "file-start", "file-done", "on-event",
+    "sub-ready", "reads-ready"
+  ];
 
   private loadedGlobal = 9;
   private preopenCountGlobal = 10;
@@ -710,6 +770,13 @@ WasiP3 = module where [
   private entriesGlobal = 13;
 
   private maxFiles = 64;
+  private slotSize = 32;
+  private slotBuffer = 16;
+  private slotBuffered = 20;
+  private slotOffset = 24;
+  private slotFlags = 28;
+  private flagPending = 1;
+  private flagEof = 2;
 
   private errno = [
     L 0,
@@ -746,12 +813,13 @@ WasiP3 = module where [
     I32Const 0,
     I32Const 0,
     I32Const 4,
-    I32Const (maxFiles * 16),
+    I32Const (maxFiles * slotSize),
     callImport "realloc",
     GlobalSet tableGlobal,
+    Seq kept,
     I32Const 0,
     S 0,
-    whileLoop [L 0, I32Const (maxFiles * 16), I32LtU] [
+    whileLoop [L 0, I32Const (maxFiles * slotSize), I32LtU] [
       GlobalGet tableGlobal,
       L 0,
       I32Add,
@@ -775,7 +843,7 @@ WasiP3 = module where [
     whileLoop [L 0, GlobalGet preopenCountGlobal, I32LtU] [
       GlobalGet tableGlobal,
       L 0,
-      I32Const 16,
+      I32Const slotSize,
       I32Mul,
       I32Add,
       GlobalGet preopenListGlobal,
@@ -808,7 +876,7 @@ WasiP3 = module where [
     L 0,
     I32Const 3,
     I32Sub,
-    I32Const 16,
+    I32Const slotSize,
     I32Mul,
     I32Add,
     S 1,
@@ -938,7 +1006,7 @@ WasiP3 = module where [
         I32LtU,
         GlobalGet tableGlobal,
         L 12,
-        I32Const 16,
+        I32Const slotSize,
         I32Mul,
         I32Add,
         I32Load 0,
@@ -953,7 +1021,7 @@ WasiP3 = module where [
     If NoResult [I32Const retPtr, I32Load 4, callImport "drop-descriptor", I32Const 33, Return] [],
     GlobalGet tableGlobal,
     L 12,
-    I32Const 16,
+    I32Const slotSize,
     I32Mul,
     I32Add,
     S 10,
@@ -970,6 +1038,15 @@ WasiP3 = module where [
     L 10,
     I32Const 0,
     I32Store 12,
+    L 10,
+    I32Const 0,
+    I32Store slotBuffered,
+    L 10,
+    I32Const 0,
+    I32Store slotOffset,
+    L 10,
+    I32Const 0,
+    I32Store slotFlags,
     L 8,
     L 12,
     I32Const 3,
@@ -986,41 +1063,192 @@ WasiP3 = module where [
     I32Eqz,
     If NoResult [I32Const 8, Return] [],
     L 4,
-    I32Load 4,
+    helper "file-start",
+    L 4,
+    I32Load slotBuffered,
     I32Eqz,
     If
       NoResult
       [
         L 4,
-        I32Load 0,
-        I64Const 0,
-        I32Const retPtr,
-        callImport "read-via-stream",
-        L 4,
-        I32Const retPtr,
-        I32Load 0,
-        I32Store 4,
-        L 4,
-        I32Const retPtr,
-        I32Load 4,
-        I32Store 12
+        I32Load slotFlags,
+        I32Const flagEof,
+        I32And,
+        If NoResult [L 3, I32Const 0, I32Store 0, I32Const 0, Return] [I32Const 6, Return]
       ]
       [],
-    L 4,
-    I32Load 4,
-    L 1,
-    I32Load 0,
     L 1,
     I32Load 4,
-    callImport "stream-read-sync",
     S 5,
+    L 5,
+    L 4,
+    I32Load slotBuffered,
+    I32GtU,
+    If NoResult [L 4, I32Load slotBuffered, S 5] [],
+    I32Const 0,
+    S 6,
+    whileLoop [L 6, L 5, I32LtU] [
+      L 1,
+      I32Load 0,
+      L 6,
+      I32Add,
+      L 4,
+      I32Load slotBuffer,
+      L 4,
+      I32Load slotOffset,
+      I32Add,
+      L 6,
+      I32Add,
+      I32Load8U 0,
+      I32Store8 0,
+      L 6,
+      I32Const 1,
+      I32Add,
+      S 6
+    ],
+    L 4,
+    L 4,
+    I32Load slotOffset,
+    L 5,
+    I32Add,
+    I32Store slotOffset,
+    L 4,
+    L 4,
+    I32Load slotBuffered,
+    L 5,
+    I32Sub,
+    I32Store slotBuffered,
     L 3,
     L 5,
-    I32Const 4,
-    I32ShrU,
     I32Store 0,
     I32Const 0,
     Return
+  ];
+
+  private fileStart =
+    [
+      L 0,
+      I32Load slotBuffered,
+      L 0,
+      I32Load slotFlags,
+      I32Or,
+      If NoResult [Return] [],
+      L 0,
+      I32Load 4,
+      I32Eqz,
+      If
+        NoResult
+        [
+          L 0,
+          I32Load 0,
+          I64Const 0,
+          I32Const retPtr,
+          callImport "read-via-stream",
+          L 0,
+          I32Const retPtr,
+          I32Load 0,
+          I32Store 4,
+          L 0,
+          I32Const retPtr,
+          I32Load 4,
+          I32Store 12
+        ]
+        []
+    ]
+      ++ ensureSet
+      ++ [
+        L 0,
+        I32Load slotBuffer,
+        I32Eqz,
+        If
+          NoResult
+          [
+            L 0,
+            I32Const 0,
+            I32Const 0,
+            I32Const 1,
+            I32Const bufferSize,
+            callImport "realloc",
+            I32Store slotBuffer,
+            Seq kept
+          ]
+          [],
+        L 0,
+        I32Load 4,
+        L 0,
+        I32Load slotBuffer,
+        I32Const bufferSize,
+        callImport "stream-read",
+        S 1,
+        L 1,
+        I32Const (-1),
+        I32Eq,
+        If
+          NoResult
+          [L 0, I32Load 4, GlobalGet setGlobal, callImport "join", L 0, I32Const flagPending, I32Store slotFlags]
+          [L 0, L 1, helper "file-done"]
+      ];
+
+  private fileDone = [
+    L 0,
+    I32Load slotFlags,
+    I32Const flagPending,
+    I32And,
+    If NoResult [L 0, I32Load 4, I32Const 0, callImport "join"] [],
+    L 0,
+    L 1,
+    I32Const 15,
+    I32And,
+    I32Const 1,
+    I32Eq,
+    I32Const 1,
+    I32Shl,
+    I32Store slotFlags,
+    L 0,
+    L 1,
+    I32Const 4,
+    I32ShrU,
+    I32Store slotBuffered,
+    L 0,
+    I32Const 0,
+    I32Store slotOffset
+  ];
+
+  private onEvent = [
+    I32Const retPtr,
+    I32Load 0,
+    S 0,
+    L 0,
+    GlobalGet stdinGlobal,
+    I32Eq,
+    If NoResult [I32Const retPtr, I32Load 4, helper "on-read", Return] [],
+    GlobalGet tableGlobal,
+    I32Eqz,
+    If NoResult [Return] [],
+    whileLoop [L 1, I32Const maxFiles, I32LtU] [
+      GlobalGet tableGlobal,
+      L 1,
+      I32Const slotSize,
+      I32Mul,
+      I32Add,
+      S 2,
+      L 2,
+      I32Load 4,
+      L 0,
+      I32Eq,
+      L 2,
+      I32Load slotFlags,
+      I32Const flagPending,
+      I32And,
+      I32Const 0,
+      I32Ne,
+      I32And,
+      If NoResult [L 2, I32Const retPtr, I32Load 4, helper "file-done", Return] [],
+      L 1,
+      I32Const 1,
+      I32Add,
+      S 1
+    ]
   ];
 
   private fileWriter = [
@@ -1094,7 +1322,25 @@ WasiP3 = module where [
       [],
     L 1,
     I32Load 4,
-    If NoResult [L 1, I32Load 4, callImport "drop-readable", L 1, I32Load 12, callImport "drop-future"] [],
+    If
+      NoResult
+      [
+        L 1,
+        I32Load slotFlags,
+        I32Const flagPending,
+        I32And,
+        If
+          NoResult
+          [L 1, I32Load 4, I32Const 0, callImport "join", L 1, I32Load 4, callImport "stream-cancel-read", Drop]
+          [],
+        L 1,
+        I32Load 4,
+        callImport "drop-readable",
+        L 1,
+        I32Load 12,
+        callImport "drop-future"
+      ]
+      [],
     L 1,
     I32Load 0,
     callImport "drop-descriptor",
@@ -1110,6 +1356,15 @@ WasiP3 = module where [
     L 1,
     I32Const 0,
     I32Store 12,
+    L 1,
+    I32Const 0,
+    I32Store slotBuffered,
+    L 1,
+    I32Const 0,
+    I32Store slotOffset,
+    L 1,
+    I32Const 0,
+    I32Store slotFlags,
     I32Const 0
   ];
 
@@ -1137,7 +1392,8 @@ WasiP3 = module where [
         I32Const 4,
         I32Const (entrySize * entriesPerRead),
         callImport "realloc",
-        GlobalSet entriesGlobal
+        GlobalSet entriesGlobal,
+        Seq kept
       ]
       [],
     L 5,
@@ -1292,6 +1548,72 @@ WasiP3 = module where [
     I32Const 0
   ];
 
+  private statResult = retPtr + 8;
+
+  private fileStat = [
+    L 0,
+    helper "slot",
+    S 5,
+    L 5,
+    I32Eqz,
+    If NoResult [I32Const 8, Return] [],
+    L 5,
+    I32Load 0,
+    L 1,
+    I32Const 1,
+    I32And,
+    L 2,
+    L 3,
+    I32Const retPtr,
+    callImport "stat-at",
+    I32Const retPtr,
+    I32Load8U 0,
+    If NoResult [I32Const statResult, I32Load8U 0, helper "errno", Return] [],
+    L 4,
+    I64Const 0,
+    I64Store 16,
+    L 4,
+    I32Const 4,
+    I32Const 3,
+    I32Const 0,
+    I32Const statResult,
+    I32Load8U 0,
+    I32Const 2,
+    I32Eq,
+    Select,
+    I32Const statResult,
+    I32Load8U 0,
+    I32Const 5,
+    I32Eq,
+    Select,
+    I32Store8 16,
+    L 4,
+    I32Const statResult,
+    I64Load 24,
+    I64Store 32,
+    L 4,
+    I64Const 0,
+    I64Store 48,
+    I32Const statResult,
+    I32Load8U 56,
+    If
+      NoResult
+      [
+        L 4,
+        I32Const statResult,
+        I64Load 64,
+        I64Const 1000000000,
+        I64Mul,
+        I32Const statResult,
+        I32Load 72,
+        I64ExtendI32U,
+        I64Add,
+        I64Store 48
+      ]
+      [],
+    I32Const 0
+  ];
+
   private ready = [GlobalGet bufferedGlobal, GlobalGet eofGlobal, I32Or];
 
   private ensureSet = [
@@ -1302,7 +1624,15 @@ WasiP3 = module where [
     I32Eqz,
     If
       NoResult
-      [I32Const 0, I32Const 0, I32Const 1, I32Const bufferSize, callImport "realloc", GlobalSet bufferGlobal]
+      [
+        I32Const 0,
+        I32Const 0,
+        I32Const 1,
+        I32Const bufferSize,
+        callImport "realloc",
+        GlobalSet bufferGlobal,
+        Seq kept
+      ]
       []
   ];
 
@@ -1354,8 +1684,53 @@ WasiP3 = module where [
       callImport "set-wait",
       I32Const 2,
       I32Eq,
-      If NoResult [I32Const retPtr, I32Load 4, helper "on-read"] []
+      If NoResult [helper "on-event"] []
     ]
+  ];
+
+  private subReady = [
+    L 0,
+    I32Load8U 8,
+    I32Eqz,
+    If NoResult [I32Const 0, Return] [],
+    L 0,
+    I32Load 16,
+    S 1,
+    L 1,
+    I32Eqz,
+    If NoResult [Seq ready, I32Const 0, I32Ne, Return] [],
+    L 1,
+    helper "slot",
+    S 2,
+    L 2,
+    I32Eqz,
+    If NoResult [I32Const 1, Return] [],
+    L 2,
+    I32Load slotBuffered,
+    L 2,
+    I32Load slotFlags,
+    I32Const flagEof,
+    I32And,
+    I32Or,
+    I32Const 0,
+    I32Ne
+  ];
+
+  private readsReady = [
+    whileLoop [L 2, L 1, I32LtU] [
+      L 0,
+      L 2,
+      I32Const 48,
+      I32Mul,
+      I32Add,
+      helper "sub-ready",
+      If NoResult [I32Const 1, Return] [],
+      L 2,
+      I32Const 1,
+      I32Add,
+      S 2
+    ],
+    I32Const 0
   ];
 
   private fdRead = [
@@ -1404,7 +1779,7 @@ WasiP3 = module where [
     I32Const 0
   ];
 
-  private waiting = [L 8, I32Eqz, L 5, I32Eqz, Seq ready, I32Eqz, I32Or, I32And, L 6, L 5, I32Or, I32And];
+  private waiting = [L 8, I32Eqz, L 14, I32Eqz, I32And, L 6, L 5, I32Or, I32And];
 
   private pollOneoff = [
     L 3,
@@ -1425,18 +1800,42 @@ WasiP3 = module where [
       S 12,
       L 12,
       I32Load8U 8,
-      If NoResult [I32Const 1, S 5] [I32Const 1, S 6, L 12, I64Load 24, S 7],
+      If
+        NoResult
+        [
+          I32Const 1,
+          S 5,
+          L 12,
+          I32Load 16,
+          S 15,
+          L 15,
+          If NoResult [L 15, helper "slot", S 15, L 15, If NoResult [L 15, helper "file-start"] []] [
+            helper "start-read"
+          ]
+        ]
+        [
+          L 6,
+          I32Eqz,
+          L 12,
+          I64Load 24,
+          L 7,
+          I64LtU,
+          I32Or,
+          If NoResult [L 12, I64Load 24, S 7] [],
+          I32Const 1,
+          S 6
+        ],
       L 4,
       I32Const 1,
       I32Add,
       S 4
     ],
-    L 5,
-    If NoResult [helper "start-read"] [],
+    L 0,
+    L 2,
+    helper "reads-ready",
+    S 14,
     L 6,
-    L 5,
-    Seq ready,
-    I32And,
+    L 14,
     I32Eqz,
     I32And,
     If
@@ -1461,7 +1860,7 @@ WasiP3 = module where [
       L 10,
       I32Const 2,
       I32Eq,
-      If NoResult [I32Const retPtr, I32Load 4, helper "on-read"] [],
+      If NoResult [helper "on-event", L 0, L 2, helper "reads-ready", S 14] [],
       L 10,
       I32Const 1,
       I32Eq,
@@ -1517,7 +1916,7 @@ WasiP3 = module where [
       S 12,
       L 12,
       I32Load8U 8,
-      If (Result I32) ready [L 8],
+      If (Result I32) [L 12, helper "sub-ready"] [L 8],
       If
         NoResult
         [
@@ -1571,17 +1970,36 @@ WasiP3 = module where [
       "fd_read" -> Util.pair [I32, I32, I32] fdRead;
       "path_open" -> Util.pair [I32, I32, I32, I32, I32] pathOpen;
       "path_create_directory" -> Util.pair [I32] createDirectory;
+      "path_filestat_get" -> Util.pair [I32] fileStat;
       "fd_close" -> Util.pair [I32] fdClose;
       "fd_readdir" -> Util.pair [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32] readDirectory;
       "fd_prestat_get" -> Util.pair [] prestatGet;
       "fd_prestat_dir_name" -> Util.pair [I32, I32, I32] prestatDirName;
-      "poll_oneoff" -> Util.pair [I32, I32, I32, I64, I32, I32, I32, I32, I32, I32] pollOneoff;
+      "poll_oneoff" -> Util.pair [I32, I32, I32, I64, I32, I32, I32, I32, I32, I32, I32, I32] pollOneoff;
       "proc_exit" -> Util.pair [] (finishWriting ++ [L 0, I32Const 0, I32Ne, callImport "exit", Unreachable]);
       "args_sizes_get" -> Util.pair [] [L 0, I32Const 0, I32Store 0, L 1, I32Const 0, I32Store 0, I32Const 0];
       "args_get" -> Util.pair [] [I32Const 0];
-      "clock_time_get" -> Util.pair [] [L 2, callImport "now", I64Store 0, I32Const 0];
+      "clock_time_get" -> Util.pair [] clockTime;
       _ -> Util.pair [] [I32Const 76]
     ];
+
+  private clockTime = [
+    L 0,
+    If NoResult [L 2, callImport "now", I64Store 0, I32Const 0, Return] [],
+    I32Const retPtr,
+    callImport "wall-now",
+    L 2,
+    I32Const retPtr,
+    I64Load 0,
+    I64Const 1000000000,
+    I64Mul,
+    I32Const retPtr,
+    I32Load 8,
+    I64ExtendI32U,
+    I64Add,
+    I64Store 0,
+    I32Const 0
+  ];
 
   adapterModule =
     let importTypes = List.map (i::AdapterImport -> Component.funcType i.importParams i.importResults) adapterImports in
@@ -1607,7 +2025,12 @@ WasiP3 = module where [
           Component.fn "on-read" (finishType + 1) [] onRead,
           Component.fn "errno" (finishType + 2) [] errno,
           Component.fn "load-preopens" finishType [I32] loadPreopens,
-          Component.fn "slot" (finishType + 2) [I32] slotOf
+          Component.fn "slot" (finishType + 2) [I32] slotOf,
+          Component.fn "file-start" (finishType + 1) [I32] fileStart,
+          Component.fn "file-done" (finishType + 3) [] fileDone,
+          Component.fn "on-event" finishType [I32, I32, I32] onEvent,
+          Component.fn "sub-ready" (finishType + 2) [I32, I32] subReady,
+          Component.fn "reads-ready" (finishType + 4) [I32] readsReady
         ] in
     let globals =
       List.map
@@ -1616,7 +2039,13 @@ WasiP3 = module where [
     Component.moduleOf
       (importTypes
         ++ exportTypes
-        ++ [Component.funcType [] [], Component.funcType [I32] [], Component.funcType [I32] [I32]])
+        ++ [
+          Component.funcType [] [],
+          Component.funcType [I32] [],
+          Component.funcType [I32] [I32],
+          Component.funcType [I32, I32] [],
+          Component.funcType [I32, I32] [I32]
+        ])
       imports
       functions
       globals
@@ -1626,6 +2055,1040 @@ WasiP3 = module where [
         (ip::Util.Pair<Int, Component.Preview1> -> Util.pair ip.second.p1Name (base + ip.first))
         (Util.indexed Component.preview1)
         ++ [Util.pair "finish" (base + List.length Component.preview1)]);
+
+  private servedInfo = 1;
+  private servedStart = 2;
+  private servedKeep = 3;
+  private servedToken = 4;
+  private servedWrite = 5;
+  private servedFinish = 6;
+  private servedSend = 7;
+
+  private steps w0::Writer fs =
+    List.foldl
+      (f acc::Util.Pair<Writer, List<Int>> ->
+        match f acc.second acc.first [ Made w i -> Util.pair w (acc.second ++ [i]) ])
+      (Util.pair w0 [])
+      fs;
+
+  private at ids::List<Int> k::Int = Util.withDefault 0 (List.head (Util.drop k ids));
+
+  private caseOf c::Util.Pair<String, Maybe<Builder>> =
+    match c.second [
+      Nothing -> all [Component.name c.first, byte 0, byte 0];
+      Just payload -> all [Component.name c.first, byte 1, payload, byte 0]
+    ];
+
+  private variantWith cases::List<Util.Pair<String, Maybe<Builder>>> =
+    all [byte 113, Component.vec (List.map caseOf cases)];
+
+  private plain names::List<String> = List.map (n -> Util.pair n Nothing) names;
+
+  private with n::String index::Int = Util.pair n (Just (ref index));
+
+  private resourceExport n::String = all [byte 4, extern n, byte 3, byte 1];
+
+  private recordOf fields::List<Util.Pair<String, Builder>> =
+    all [byte 114, Component.vec (List.map (f::Util.Pair<String, Builder> -> param f.first f.second) fields)];
+
+  private optionOf t::Builder = join (byte 107) t;
+
+  private own index::Int = join (byte 105) (u32 index);
+
+  private borrow index::Int = join (byte 104) (u32 index);
+
+  private resultOf ok::Maybe<Builder> error::Maybe<Builder> =
+    all [
+      byte 106,
+      match ok [ Just t -> join (byte 1) t; Nothing -> byte 0 ],
+      match error [ Just t -> join (byte 1) t; Nothing -> byte 0 ]
+    ];
+
+  private futureOf t::Builder = all [byte 101, byte 1, t];
+
+  private tupleOf ts::List<Builder> = join (byte 111) (Component.vec ts);
+
+  private listOf t::Builder = join (byte 112) t;
+
+  private errorPayload n::String =
+    match n [
+      "DNS-error" -> Just (ref 6);
+      "TLS-alert-received" -> Just (ref 9);
+      "HTTP-request-body-size" -> Just (ref 13);
+      "HTTP-request-header-section-size" -> Just (ref 10);
+      "HTTP-request-header-size" -> Just (ref 14);
+      "HTTP-request-trailer-section-size" -> Just (ref 10);
+      "HTTP-request-trailer-size" -> Just (ref 12);
+      "HTTP-response-header-section-size" -> Just (ref 10);
+      "HTTP-response-header-size" -> Just (ref 12);
+      "HTTP-response-body-size" -> Just (ref 13);
+      "HTTP-response-trailer-section-size" -> Just (ref 10);
+      "HTTP-response-trailer-size" -> Just (ref 12);
+      "HTTP-response-transfer-coding" -> Just (ref 3);
+      "HTTP-response-content-coding" -> Just (ref 3);
+      "internal-error" -> Just (ref 3);
+      _ -> Nothing
+    ];
+
+  private httpErrors = List.map (n::String -> Util.pair n (errorPayload n)) WasmLib.httpErrorNames;
+
+  private internalError = List.length httpErrors - 1;
+
+  private httpMethods = ["get", "head", "post", "put", "delete", "connect", "options", "trace", "patch"];
+
+  private stringT = byte 115;
+  private u16T = byte 123;
+
+  private httpTypesInstance =
+    instanceType [
+      resourceExport "fields",
+      resourceExport "request",
+      resourceExport "response",
+      defined (optionOf stringT),
+      defined (optionOf u16T),
+      defined (recordOf [Util.pair "rcode" (ref 3), Util.pair "info-code" (ref 4)]),
+      exportType "DNS-error-payload" 5,
+      defined (optionOf u8T),
+      defined (recordOf [Util.pair "alert-id" (ref 7), Util.pair "alert-message" (ref 3)]),
+      exportType "TLS-alert-received-payload" 8,
+      defined (optionOf (byte 121)),
+      defined (recordOf [Util.pair "field-name" (ref 3), Util.pair "field-size" (ref 10)]),
+      exportType "field-size-payload" 11,
+      defined (optionOf u64T),
+      defined (optionOf (ref 12)),
+      defined (variantWith httpErrors),
+      exportType "error-code" 15,
+      defined (variantWith (plain ["invalid-syntax", "forbidden", "immutable", "size-exceeded"] ++ [with "other" 3])),
+      exportType "header-error" 17,
+      defined (variantWith (plain httpMethods ++ [Util.pair "other" (Just stringT)])),
+      exportType "method" 19,
+      defined (own 0),
+      defined (borrow 0),
+      defined (borrow 1),
+      defined (own 1),
+      defined (own 2),
+      defined (borrow 2),
+      defined (listOf u8T),
+      defined (tupleOf [stringT, ref 27]),
+      defined (listOf (ref 28)),
+      defined (funcType False [] (Just (ref 21))),
+      exportFunc "[constructor]fields" 30,
+      defined (resultOf (Just (ref 21)) (Just (ref 18))),
+      defined (funcType False [param "entries" (ref 29)] (Just (ref 31))),
+      exportFunc "[static]fields.from-list" 32,
+      defined (funcType False [param "self" (ref 22)] (Just (ref 29))),
+      exportFunc "[method]fields.copy-all" 33,
+      defined (funcType False [param "self" (ref 23)] (Just (ref 20))),
+      exportFunc "[method]request.get-method" 34,
+      defined (funcType False [param "self" (ref 23)] (Just (ref 3))),
+      exportFunc "[method]request.get-path-with-query" 35,
+      defined (funcType False [param "self" (ref 23)] (Just (ref 21))),
+      exportFunc "[method]request.get-headers" 36,
+      defined streamOfBytes,
+      defined (resultOf Nothing (Just (ref 16))),
+      defined (futureOf (ref 38)),
+      defined (optionOf (ref 21)),
+      defined (resultOf (Just (ref 40)) (Just (ref 16))),
+      defined (futureOf (ref 41)),
+      defined (tupleOf [ref 37, ref 42]),
+      defined (funcType False [param "this" (ref 24), param "res" (ref 39)] (Just (ref 43))),
+      exportFunc "[static]request.consume-body" 44,
+      defined (optionOf (ref 37)),
+      defined (tupleOf [ref 25, ref 39]),
+      defined
+        (funcType
+          False
+          [param "headers" (ref 21), param "contents" (ref 45), param "trailers" (ref 42)]
+          (Just (ref 46))),
+      exportFunc "[static]response.new" 47,
+      defined (resultOf Nothing Nothing),
+      defined (funcType False [param "self" (ref 26), param "status-code" u16T] (Just (ref 48))),
+      exportFunc "[method]response.set-status-code" 49,
+      defined (resultOf Nothing (Just (ref 18))),
+      defined (funcType False [param "self" (ref 22), param "name" stringT, param "value" (ref 27)] (Just (ref 50))),
+      exportFunc "[method]fields.append" 51,
+      defined (variantWith (plain ["HTTP", "HTTPS"] ++ [Util.pair "other" (Just stringT)])),
+      exportType "scheme" 52,
+      resourceExport "request-options",
+      defined (own 54),
+      defined (optionOf (ref 55)),
+      defined (tupleOf [ref 24, ref 39]),
+      defined
+        (funcType
+          False
+          [
+            param "headers" (ref 21),
+            param "contents" (ref 45),
+            param "trailers" (ref 42),
+            param "options" (ref 56)
+          ]
+          (Just (ref 57))),
+      exportFunc "[static]request.new" 58,
+      defined (optionOf (ref 53)),
+      defined (funcType False [param "self" (ref 23), param "scheme" (ref 59)] (Just (ref 48))),
+      exportFunc "[method]request.set-scheme" 60,
+      defined (funcType False [param "self" (ref 23), param "authority" (ref 3)] (Just (ref 48))),
+      exportFunc "[method]request.set-authority" 61,
+      defined (funcType False [param "self" (ref 23), param "path-with-query" (ref 3)] (Just (ref 48))),
+      exportFunc "[method]request.set-path-with-query" 62,
+      defined (funcType False [param "self" (ref 23), param "method" (ref 20)] (Just (ref 48))),
+      exportFunc "[method]request.set-method" 63,
+      defined (funcType False [param "self" (ref 26)] (Just u16T)),
+      exportFunc "[method]response.get-status-code" 64,
+      defined (funcType False [param "self" (ref 26)] (Just (ref 21))),
+      exportFunc "[method]response.get-headers" 65,
+      defined (funcType False [param "this" (ref 25), param "res" (ref 39)] (Just (ref 43))),
+      exportFunc "[static]response.consume-body" 66
+    ];
+
+  private clientInstance request::Int response::Int error::Int =
+    instanceType [
+      aliasOuter request,
+      exportType "request" 0,
+      aliasOuter response,
+      exportType "response" 2,
+      aliasOuter error,
+      exportType "error-code" 4,
+      defined (own 1),
+      defined (own 3),
+      defined (resultOf (Just (ref 7)) (Just (ref 5))),
+      defined (funcType True [param "request" (ref 6)] (Just (ref 8))),
+      exportFunc "send" 9
+    ];
+
+  HttpTypes = type
+    httpI::Int,
+    fieldsT::Int,
+    handledT::Int,
+    doneFutureT::Int,
+    trailersFutureT::Int,
+    handleT::Int,
+    randomI::Int,
+    clientI::Int;
+
+  WithHttpTypes = type | WithHttpTypes Writer HttpTypes;
+
+  private importHttp w0::Writer =
+    let made =
+      steps w0 [
+        _ -> Component.importInstanceType (interfaceName "http/types") httpTypesInstance,
+        ids -> Component.aliasExport (at ids 0) "fields" Component.TypeSort,
+        ids -> Component.aliasExport (at ids 0) "request" Component.TypeSort,
+        ids -> Component.aliasExport (at ids 0) "response" Component.TypeSort,
+        ids -> Component.aliasExport (at ids 0) "error-code" Component.TypeSort,
+        ids -> Component.typeDef (own (at ids 3)),
+        ids -> Component.typeDef (resultOf (Just (ref (at ids 5))) (Just (ref (at ids 4)))),
+        ids -> Component.typeDef (resultOf Nothing (Just (ref (at ids 4)))),
+        ids -> Component.typeDef (futureOf (ref (at ids 7))),
+        ids -> Component.typeDef (own (at ids 1)),
+        ids -> Component.typeDef (optionOf (ref (at ids 9))),
+        ids -> Component.typeDef (resultOf (Just (ref (at ids 10))) (Just (ref (at ids 4)))),
+        ids -> Component.typeDef (futureOf (ref (at ids 11))),
+        ids -> Component.typeDef (own (at ids 2)),
+        ids -> Component.typeDef (funcType True [param "request" (ref (at ids 13))] (Just (ref (at ids 6)))),
+        _ ->
+          Component.importInstanceType
+            (interfaceName "random/random")
+            (instanceType [defined (funcType False [] (Just u64T)), exportFunc "get-random-u64" 0]),
+        ids ->
+          Component.importInstanceType (interfaceName "http/client") (clientInstance (at ids 2) (at ids 3) (at ids 4))
+      ] in
+    let ids = made.second in
+    WithHttpTypes made.first {
+      httpI = at ids 0,
+      fieldsT = at ids 1,
+      handledT = at ids 6,
+      doneFutureT = at ids 8,
+      trailersFutureT = at ids 12,
+      handleT = at ids 14,
+      randomI = at ids 15,
+      clientI = at ids 16
+    };
+
+  HttpContext = type
+    httpTypes::HttpTypes,
+    byteStreamT::Int,
+    httpMemory::Int,
+    httpRealloc::Int,
+    httpMark::Int,
+    httpRelease::Int;
+
+  HttpImport = type
+    httpName::String,
+    httpParams::List<ValType>,
+    httpResults::List<ValType>,
+    httpMake::HttpContext -> Writer -> Made;
+
+  private served n::String ps::List<ValType> rs::List<ValType> make =
+    ({ httpName = n, httpParams = ps, httpResults = rs, httpMake = make } :: HttpImport);
+
+  private inMemory c::HttpContext = [memoryOption c.httpMemory, all [byte 4, u32 c.httpRealloc]];
+
+  private fromHost n::String ps::List<ValType> rs::List<ValType> exported::String needsMemory::Bool =
+    served n ps rs (c w -> lowered c.httpTypes.httpI exported (if needsMemory then inMemory c else []) w);
+
+  private builtIn n::String ps::List<ValType> rs::List<ValType> code =
+    served n ps rs (c w -> Component.canon (code c) w);
+
+  private httpImports = [
+    served "realloc" [I32, I32, I32, I32] [I32] (c w -> Made w c.httpRealloc),
+    served "mark" [] [I32] (c w -> Made w c.httpMark),
+    served "release" [I32] [] (c w -> Made w c.httpRelease),
+    builtIn "busy" [] [] (_ -> byte 36),
+    builtIn "idle" [] [] (_ -> byte 37),
+    fromHost "get-method" [I32, I32] [] "[method]request.get-method" True,
+    fromHost "get-path" [I32, I32] [] "[method]request.get-path-with-query" True,
+    fromHost "get-headers" [I32] [I32] "[method]request.get-headers" False,
+    fromHost "copy-all" [I32, I32] [] "[method]fields.copy-all" True,
+    builtIn "drop-fields" [I32] [] (c -> all [byte 3, u32 c.httpTypes.fieldsT]),
+    fromHost "consume-body" [I32, I32, I32] [] "[static]request.consume-body" True,
+    builtIn "done-new" [] [I64] (c -> all [byte 21, u32 c.httpTypes.doneFutureT]),
+    builtIn "done-write" [I32, I32] [I32] (c ->
+      all [byte 23, u32 c.httpTypes.doneFutureT, Component.vec [memoryOption c.httpMemory]]),
+    builtIn "stream-read" [I32, I32, I32] [I32] (c ->
+      all [byte 15, u32 c.byteStreamT, Component.vec [memoryOption c.httpMemory]]),
+    builtIn "drop-readable" [I32] [] (c -> all [byte 19, u32 c.byteStreamT]),
+    builtIn "drop-trailers" [I32] [] (c -> all [byte 26, u32 c.httpTypes.trailersFutureT]),
+    fromHost "from-list" [I32, I32, I32] [] "[static]fields.from-list" True,
+    fromHost "new-fields" [] [I32] "[constructor]fields" False,
+    fromHost "append" [I32, I32, I32, I32, I32, I32] [] "[method]fields.append" True,
+    builtIn "stream-new" [] [I64] (c -> all [byte 14, u32 c.byteStreamT]),
+    builtIn "trailers-new" [] [I64] (c -> all [byte 21, u32 c.httpTypes.trailersFutureT]),
+    fromHost "response-new" [I32, I32, I32, I32, I32] [] "[static]response.new" True,
+    fromHost "set-status" [I32, I32] [I32] "[method]response.set-status-code" False,
+    builtIn "task-return" [I32, I32, I32, I64, I32, I32, I32, I32] [] (c ->
+      all [byte 9, byte 0, ref c.httpTypes.handledT, Component.vec [memoryOption c.httpMemory]]),
+    builtIn "stream-write" [I32, I32, I32] [I32] (c ->
+      all [byte 16, u32 c.byteStreamT, Component.vec [memoryOption c.httpMemory]]),
+    builtIn "drop-writable" [I32] [] (c -> all [byte 20, u32 c.byteStreamT]),
+    builtIn "trailers-write" [I32, I32] [I32] (c ->
+      all [byte 23, u32 c.httpTypes.trailersFutureT, Component.vec [memoryOption c.httpMemory]]),
+    builtIn "drop-done" [I32] [] (c -> all [byte 26, u32 c.httpTypes.doneFutureT]),
+    served "random" [] [I64] (c w -> lowered c.httpTypes.randomI "get-random-u64" [] w),
+    fromHost "request-new" [I32, I32, I32, I32, I32, I32, I32] [] "[static]request.new" True,
+    fromHost "set-method" [I32, I32, I32, I32] [I32] "[method]request.set-method" True,
+    fromHost "set-scheme" [I32, I32, I32, I32, I32] [I32] "[method]request.set-scheme" True,
+    fromHost "set-authority" [I32, I32, I32, I32] [I32] "[method]request.set-authority" True,
+    fromHost "set-path" [I32, I32, I32, I32] [I32] "[method]request.set-path-with-query" True,
+    served "client-send" [I32, I32] [I32] (c w -> lowered c.httpTypes.clientI "send" ([byte 6] ++ inMemory c) w),
+    fromHost "response-status" [I32] [I32] "[method]response.get-status-code" False,
+    fromHost "response-headers" [I32] [I32] "[method]response.get-headers" False,
+    fromHost "response-body" [I32, I32, I32] [] "[static]response.consume-body" True,
+    builtIn "set-new" [] [I32] (_ -> byte 31),
+    builtIn "set-wait" [I32, I32] [I32] (c -> all [byte 32, byte 0, u32 c.httpMemory]),
+    builtIn "join" [I32, I32] [] (_ -> byte 35),
+    builtIn "subtask-drop" [I32] [] (_ -> byte 13)
+  ];
+
+  private sendFunction = List.length httpImports + 3;
+
+  private hcall n::String = Call (positionOf n (List.map (i::HttpImport -> i.httpName) httpImports) 0);
+
+  private markGlobal = 0;
+  private answeredGlobal = 1;
+  private keptGlobal = 2;
+  private infoGlobal = 3;
+  private infoWords = 9;
+  private bodyGlobal = infoGlobal + 7;
+  private bodySizeGlobal = infoGlobal + 8;
+  private doneGlobal = infoGlobal + infoWords;
+  private writerGlobal = doneGlobal + 1;
+  private trailersGlobal = doneGlobal + 2;
+  private sentGlobal = doneGlobal + 3;
+  private clientSetGlobal = doneGlobal + 4;
+  private started = 1;
+  private finished = 2;
+
+  private scratch local::Int = [I32Const 0, I32Const 0, I32Const 8, I32Const 32, hcall "realloc", S local];
+
+  private cleared local::Int = [L local, I64Const 0, I64Store 0, L local, I64Const 0, I64Store 8];
+
+  private upper local::Int = [L local, I64Const 32, I64ShrU, I32WrapI64];
+
+  private readWhole stream::Int buffer::Int size::Int capacity::Int got::Int = [
+    I32Const bufferSize,
+    S capacity,
+    I32Const 0,
+    I32Const 0,
+    I32Const 1,
+    L capacity,
+    hcall "realloc",
+    S buffer,
+    I32Const 0,
+    S size,
+    Block NoResult [
+      Loop NoResult [
+        L stream,
+        L buffer,
+        L size,
+        I32Add,
+        L capacity,
+        L size,
+        I32Sub,
+        hcall "stream-read",
+        S got,
+        L size,
+        L got,
+        I32Const 4,
+        I32ShrU,
+        I32Add,
+        S size,
+        L got,
+        I32Const 15,
+        I32And,
+        BrIf 1,
+        L capacity,
+        L size,
+        I32Sub,
+        I32Const 4096,
+        I32LtU,
+        If
+          NoResult
+          [
+            L buffer,
+            L capacity,
+            I32Const 1,
+            L capacity,
+            I32Const 2,
+            I32Mul,
+            hcall "realloc",
+            S buffer,
+            L capacity,
+            I32Const 2,
+            I32Mul,
+            S capacity
+          ]
+          [],
+        Br 0
+      ]
+    ]
+  ];
+
+  private beginRequest =
+    [
+      hcall "busy",
+      hcall "mark",
+      GlobalSet markGlobal,
+      I32Const 0,
+      GlobalSet answeredGlobal,
+      I32Const 0,
+      GlobalSet keptGlobal
+    ]
+      ++ scratch 1
+      ++ [
+        L 0,
+        L 1,
+        hcall "get-method",
+        L 1,
+        I32Load8U 0,
+        GlobalSet infoGlobal,
+        L 1,
+        I32Load 4,
+        GlobalSet (infoGlobal + 1),
+        L 1,
+        I32Load 8,
+        GlobalSet (infoGlobal + 2),
+        I32Const 0,
+        GlobalSet (infoGlobal + 3),
+        I32Const 0,
+        GlobalSet (infoGlobal + 4),
+        L 0,
+        L 1,
+        hcall "get-path",
+        L 1,
+        I32Load8U 0,
+        If NoResult [L 1, I32Load 4, GlobalSet (infoGlobal + 3), L 1, I32Load 8, GlobalSet (infoGlobal + 4)] [],
+        L 0,
+        hcall "get-headers",
+        S 2,
+        L 2,
+        L 1,
+        hcall "copy-all",
+        L 1,
+        I32Load 0,
+        GlobalSet (infoGlobal + 5),
+        L 1,
+        I32Load 4,
+        GlobalSet (infoGlobal + 6),
+        L 2,
+        hcall "drop-fields",
+        hcall "done-new",
+        S 7
+      ]
+      ++ upper 7
+      ++ [
+        GlobalSet doneGlobal,
+        L 0,
+        L 7,
+        I32WrapI64,
+        L 1,
+        hcall "consume-body",
+        L 1,
+        I32Load 0,
+        S 3,
+        L 1,
+        I32Load 4,
+        S 4,
+        Seq (readWhole 3 8 9 5 6),
+        L 8,
+        GlobalSet bodyGlobal,
+        L 9,
+        GlobalSet bodySizeGlobal,
+        L 3,
+        hcall "drop-readable",
+        L 4,
+        hcall "drop-trailers"
+      ];
+
+  private finishResponse local::Int = [
+    GlobalGet answeredGlobal,
+    I32Const started,
+    I32Eq,
+    If
+      NoResult
+      ([I32Const finished, GlobalSet answeredGlobal, GlobalGet writerGlobal, hcall "drop-writable"]
+        ++ scratch local
+        ++ cleared local
+        ++ [GlobalGet trailersGlobal, L local, hcall "trailers-write", Drop, GlobalGet sentGlobal, hcall "drop-done"])
+      []
+  ];
+
+  private endRequest =
+    [
+      GlobalGet answeredGlobal,
+      I32Eqz,
+      If
+        NoResult
+        [
+          I32Const 1,
+          I32Const internalError,
+          I32Const 0,
+          I64Const 0,
+          I32Const 0,
+          I32Const 0,
+          I32Const 0,
+          I32Const 0,
+          hcall "task-return"
+        ]
+        []
+    ]
+      ++ finishResponse 0
+      ++ scratch 0
+      ++ cleared 0
+      ++ [
+        GlobalGet doneGlobal,
+        L 0,
+        hcall "done-write",
+        Drop,
+        GlobalGet keptGlobal,
+        I32Eqz,
+        If NoResult [GlobalGet markGlobal, hcall "release"] [],
+        hcall "idle"
+      ];
+
+  private writePiece = [
+    GlobalGet answeredGlobal,
+    I32Const started,
+    I32Ne,
+    If NoResult [I32Const 0, Return] [],
+    Block NoResult [
+      Loop NoResult [
+        L 8,
+        L 1,
+        I32Load 4,
+        I32GeU,
+        BrIf 1,
+        GlobalGet writerGlobal,
+        L 1,
+        I32Load 0,
+        L 8,
+        I32Add,
+        L 1,
+        I32Load 4,
+        L 8,
+        I32Sub,
+        hcall "stream-write",
+        S 9,
+        L 8,
+        L 9,
+        I32Const 4,
+        I32ShrU,
+        I32Add,
+        S 8,
+        L 9,
+        I32Const 15,
+        I32And,
+        BrIf 1,
+        Br 0
+      ]
+    ],
+    I32Const 0,
+    Return
+  ];
+
+  private infoWord k::Int = [L 2, GlobalGet (infoGlobal + k), I32Store (4 * k)];
+
+  private headersOneByOne fields::Int index::Int entry::Int = [
+    hcall "new-fields",
+    S fields,
+    I32Const 0,
+    S index,
+    whileLoop [L index, L 1, I32Load 8, I32LtU] [
+      L 1,
+      I32Load 4,
+      L index,
+      I32Const 16,
+      I32Mul,
+      I32Add,
+      S entry,
+      L fields,
+      L entry,
+      I32Load 0,
+      L entry,
+      I32Load 4,
+      L entry,
+      I32Load 8,
+      L entry,
+      I32Load 12,
+      L 3,
+      hcall "append",
+      L index,
+      I32Const 1,
+      I32Add,
+      S index
+    ],
+    L fields
+  ];
+
+  private writable local::Int = upper local;
+
+  private sendRequest =
+    scratch 3
+      ++ [
+        L 1,
+        I32Load 4,
+        L 1,
+        I32Load 8,
+        L 3,
+        hcall "from-list",
+        L 3,
+        I32Load8U 0,
+        If (Result I32) (headersOneByOne 4 5 6) [L 3, I32Load 4],
+        S 4,
+        hcall "trailers-new",
+        S 16,
+        L 1,
+        I32Load 40,
+        If NoResult [hcall "stream-new", S 15] [],
+        L 4,
+        L 1,
+        I32Load 40,
+        I32Const 0,
+        I32Ne,
+        L 15,
+        I32WrapI64,
+        L 16,
+        I32WrapI64,
+        I32Const 0,
+        I32Const 0,
+        L 3,
+        hcall "request-new",
+        L 3,
+        I32Load 0,
+        S 7,
+        L 3,
+        I32Load 4,
+        S 8,
+        L 7,
+        I32Const (List.length httpMethods),
+        L 1,
+        I32Load 12,
+        L 1,
+        I32Load 16,
+        hcall "set-method",
+        Drop,
+        L 7,
+        I32Const 1,
+        L 1,
+        I32Load 0,
+        I32Const 0,
+        I32Const 0,
+        hcall "set-scheme",
+        Drop,
+        L 7,
+        I32Const 1,
+        L 1,
+        I32Load 20,
+        L 1,
+        I32Load 24,
+        hcall "set-authority",
+        Drop,
+        L 7,
+        I32Const 1,
+        L 1,
+        I32Load 28,
+        L 1,
+        I32Load 32,
+        hcall "set-path",
+        Drop,
+        I32Const 0,
+        I32Const 0,
+        I32Const 8,
+        I32Const 64,
+        hcall "realloc",
+        S 11,
+        L 7,
+        L 11,
+        hcall "client-send",
+        S 9,
+        L 1,
+        I32Load 40,
+        If
+          NoResult
+          ([
+            Block NoResult [
+              Loop
+                NoResult
+                ([L 10, L 1, I32Load 40, I32GeU, BrIf 1]
+                  ++ writable 15
+                  ++ [
+                    L 1,
+                    I32Load 36,
+                    L 10,
+                    I32Add,
+                    L 1,
+                    I32Load 40,
+                    L 10,
+                    I32Sub,
+                    hcall "stream-write",
+                    S 19,
+                    L 10,
+                    L 19,
+                    I32Const 4,
+                    I32ShrU,
+                    I32Add,
+                    S 10,
+                    L 19,
+                    I32Const 15,
+                    I32And,
+                    BrIf 1,
+                    Br 0
+                  ])
+            ]
+          ]
+            ++ writable 15
+            ++ [hcall "drop-writable"])
+          []
+      ]
+      ++ cleared 3
+      ++ writable 16
+      ++ [
+        L 3,
+        hcall "trailers-write",
+        Drop,
+        L 9,
+        I32Const 15,
+        I32And,
+        I32Const 2,
+        I32Ne,
+        If
+          NoResult
+          [
+            L 9,
+            I32Const 4,
+            I32ShrU,
+            S 9,
+            GlobalGet clientSetGlobal,
+            I32Eqz,
+            If NoResult [hcall "set-new", GlobalSet clientSetGlobal] [],
+            L 9,
+            GlobalGet clientSetGlobal,
+            hcall "join",
+            Block NoResult [
+              Loop NoResult [
+                GlobalGet clientSetGlobal,
+                L 3,
+                hcall "set-wait",
+                I32Const 1,
+                I32Eq,
+                L 3,
+                I32Load 0,
+                L 9,
+                I32Eq,
+                I32And,
+                L 3,
+                I32Load 4,
+                I32Const 2,
+                I32Eq,
+                I32And,
+                BrIf 1,
+                Br 0
+              ]
+            ],
+            L 9,
+            I32Const 0,
+            hcall "join",
+            L 9,
+            hcall "subtask-drop"
+          ]
+          [],
+        L 8,
+        hcall "drop-done",
+        L 11,
+        I32Load8U 0,
+        If NoResult [L 2, I32Const 1, I32Store 0, L 2, L 11, I32Load8U 8, I32Store 4, I32Const 0, Return] [],
+        L 11,
+        I32Load 8,
+        S 12,
+        L 2,
+        I32Const 0,
+        I32Store 0,
+        L 2,
+        L 12,
+        hcall "response-status",
+        I32Store 4,
+        L 12,
+        hcall "response-headers",
+        S 4,
+        L 4,
+        L 3,
+        hcall "copy-all",
+        L 2,
+        L 3,
+        I32Load 0,
+        I32Store 8,
+        L 2,
+        L 3,
+        I32Load 4,
+        I32Store 12,
+        L 4,
+        hcall "drop-fields",
+        hcall "done-new",
+        S 17,
+        L 12,
+        L 17,
+        I32WrapI64,
+        L 3,
+        hcall "response-body",
+        L 3,
+        I32Load 0,
+        S 20,
+        L 3,
+        I32Load 4,
+        S 21
+      ]
+      ++ readWhole 20 13 14 18 19
+      ++ [L 20, hcall "drop-readable", L 21, hcall "drop-trailers"]
+      ++ cleared 3
+      ++ writable 17
+      ++ [L 3, hcall "done-write", Drop, L 2, L 13, I32Store 16, L 2, L 14, I32Store 20, I32Const 0];
+
+  private servedOperation =
+    [
+      L 0,
+      I32Const servedSend,
+      I32Eq,
+      If NoResult [L 0, L 1, L 2, Call sendFunction, Return] [],
+      L 0,
+      I32Const servedKeep,
+      I32Eq,
+      If NoResult [I32Const 1, GlobalSet keptGlobal, I32Const 0, Return] [],
+      L 0,
+      I32Const servedToken,
+      I32Eq,
+      If NoResult [L 2, hcall "random", I64Store 0, L 2, hcall "random", I64Store 8, I32Const 0, Return] [],
+      L 0,
+      I32Const servedInfo,
+      I32Eq,
+      If NoResult (Util.concatMap infoWord (List.range 0 (infoWords - 1)) ++ [I32Const 0, Return]) [],
+      L 0,
+      I32Const servedWrite,
+      I32Eq,
+      If NoResult writePiece [],
+      L 0,
+      I32Const servedFinish,
+      I32Eq,
+      If NoResult (finishResponse 3 ++ [I32Const 0, Return]) [],
+      L 0,
+      I32Const servedStart,
+      I32Ne,
+      If NoResult [I32Const 0, Return] [],
+      GlobalGet answeredGlobal,
+      If NoResult [I32Const 0, Return] [],
+      I32Const started,
+      GlobalSet answeredGlobal
+    ]
+      ++ scratch 3
+      ++ [
+        L 1,
+        I32Load 4,
+        L 1,
+        I32Load 8,
+        L 3,
+        hcall "from-list",
+        L 3,
+        I32Load8U 0,
+        If (Result I32) (headersOneByOne 4 7 8) [L 3, I32Load 4],
+        S 4,
+        hcall "stream-new",
+        S 10,
+        hcall "trailers-new",
+        S 11,
+        L 4,
+        I32Const 1,
+        L 10,
+        I32WrapI64,
+        L 11,
+        I32WrapI64,
+        L 3,
+        hcall "response-new",
+        L 3,
+        I32Load 0,
+        S 5,
+        L 3,
+        I32Load 4,
+        S 6,
+        L 5,
+        L 1,
+        I32Load 0,
+        hcall "set-status",
+        Drop,
+        I32Const 0,
+        L 5,
+        I32Const 0,
+        I64Const 0,
+        I32Const 0,
+        I32Const 0,
+        I32Const 0,
+        I32Const 0,
+        hcall "task-return"
+      ]
+      ++ upper 10
+      ++ [GlobalSet writerGlobal]
+      ++ upper 11
+      ++ [GlobalSet trailersGlobal, L 6, GlobalSet sentGlobal, I32Const 0];
+
+  private httpModule =
+    let count = List.length httpImports in
+    Component.moduleOf
+      (List.map (i::HttpImport -> Component.funcType i.httpParams i.httpResults) httpImports
+        ++ [Component.funcType [I32] [], Component.funcType [] [], Component.funcType [I32, I32, I32] [I32]])
+      (List.map
+        (ip::Util.Pair<Int, HttpImport> ->
+          ({ importModule = "host", importName = ip.second.httpName, importType = ip.first } :: Wasm.Import))
+        (Util.indexed httpImports))
+      [
+        Component.fn "begin" count [I32, I32, I32, I32, I32, I32, I64, I32, I32] beginRequest,
+        Component.fn "end" (count + 1) [I32] endRequest,
+        Component.fn "http-dispatch" (count + 2) [I32, I32, I32, I32, I32, I32, I32, I64, I64] servedOperation,
+        Component.fn "send" (count + 2) [
+          I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I64, I64, I64, I32, I32, I32, I32
+        ] sendRequest
+      ]
+      (List.map
+        (_ -> ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global))
+        (List.range 0 clientSetGlobal))
+      0
+      True
+      [Util.pair "begin" count, Util.pair "end" (count + 1), Util.pair "http-dispatch" (count + 2)];
+
+  private handlerModule =
+    Component.moduleOf
+      [Component.funcType [] [], Component.funcType [I32] []]
+      [
+        ({ importModule = "main", importName = "_start", importType = 0 } :: Wasm.Import),
+        { importModule = "main", importName = "forg_serve", importType = 0 },
+        { importModule = "http", importName = "begin", importType = 1 },
+        { importModule = "http", importName = "end", importType = 0 }
+      ]
+      [
+        Component.fn "handle" 1 [] [
+          L 0,
+          Call 2,
+          GlobalGet 0,
+          I32Eqz,
+          If NoResult [I32Const 1, GlobalSet 0, Call 0] [],
+          Call 1,
+          Call 3
+        ]
+      ]
+      [({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global)]
+      0
+      False
+      [Util.pair "handle" 4];
+
+  Served = type servedDispatch::Int, servedBegin::Int, servedEnd::Int, servedHandleT::Int;
+
+  WithServed = type | WithServed Writer Served;
+
+  private notServed dispatchInst::Int w0::Writer =
+    match Component.aliasCoreExport dispatchInst "no-http" Component.CoreFunc w0 [
+      Made w1 f -> WithServed w1 { servedDispatch = f, servedBegin = 0, servedEnd = 0, servedHandleT = 0 }
+    ];
+
+  private servedBy i::Imported memory::Int realloc::Int markF::Int releaseF::Int env::Int w0::Writer =
+    match importHttp w0 [
+      WithHttpTypes w1 types ->
+        let context =
+          ({
+            httpTypes = types,
+            byteStreamT = i.streamT,
+            httpMemory = memory,
+            httpRealloc = realloc,
+            httpMark = markF,
+            httpRelease = releaseF
+          } :: HttpContext) in
+        let lowerings = steps w1 (List.map (h::HttpImport -> _ -> h.httpMake context) httpImports) in
+        let items =
+          List.map
+            (p::Util.Pair<HttpImport, Int> -> Component.coreItem p.first.httpName Component.CoreFunc p.second)
+            (Util.zip httpImports lowerings.second) in
+        let made =
+          steps lowerings.first [
+            _ -> Component.coreModule httpModule,
+            _ -> Component.coreInline items,
+            ids -> Component.coreInstantiate (at ids 0) [Util.pair "env" env, Util.pair "host" (at ids 1)],
+            ids -> Component.aliasCoreExport (at ids 2) "http-dispatch" Component.CoreFunc,
+            ids -> Component.aliasCoreExport (at ids 2) "begin" Component.CoreFunc,
+            ids -> Component.aliasCoreExport (at ids 2) "end" Component.CoreFunc
+          ] in
+        WithServed made.first {
+          servedDispatch = at made.second 3,
+          servedBegin = at made.second 4,
+          servedEnd = at made.second 5,
+          servedHandleT = types.handleT
+        }
+    ];
+
+  private handlerExport s::Served memory::Int realloc::Int mainInst::Int w0::Writer =
+    (steps w0 [
+      _ -> Component.aliasCoreExport mainInst "_start" Component.CoreFunc,
+      _ -> Component.aliasCoreExport mainInst "forg_serve" Component.CoreFunc,
+      _ -> Component.coreModule handlerModule,
+      ids ->
+        Component.coreInline [
+          Component.coreItem "_start" Component.CoreFunc (at ids 0),
+          Component.coreItem "forg_serve" Component.CoreFunc (at ids 1)
+        ],
+      _ ->
+        Component.coreInline [
+          Component.coreItem "begin" Component.CoreFunc s.servedBegin,
+          Component.coreItem "end" Component.CoreFunc s.servedEnd
+        ],
+      ids -> Component.coreInstantiate (at ids 2) [Util.pair "main" (at ids 3), Util.pair "http" (at ids 4)],
+      ids -> Component.aliasCoreExport (at ids 5) "handle" Component.CoreFunc,
+      ids ->
+        Component.canonFunc
+          (all [
+            byte 0,
+            byte 0,
+            u32 (at ids 6),
+            Component.vec [byte 6, memoryOption memory, all [byte 4, u32 realloc]],
+            u32 s.servedHandleT
+          ]),
+      ids -> Component.inlineInstance [Component.coreItem "handle" Component.Func (at ids 7)],
+      ids -> Component.exportAs (interfaceName "http/handler") Component.Instance (at ids 8)
+    ]).first;
 
   private runnerModule =
     Component.moduleOf
@@ -1663,7 +3126,7 @@ WasiP3 = module where [
       ++ List.map (p::Util.Pair<String, Int> -> Component.coreItem p.first Component.CoreFunc p.second) l.files
       ++ extra;
 
-  command usage::Wit.Usage hasRun::Bool core::List<Int> =
+  command usage::Wit.Usage hasRun::Bool serves::Bool requests::Bool core::List<Int> =
     match importAll Component.empty [
       With w0a i ->
         match Component.importInterfaces usage.usageImports w0a ([]) [
@@ -1713,59 +3176,81 @@ WasiP3 = module where [
                                                                       "wit-dispatch"
                                                                       Component.CoreFunc
                                                                       w9c [
-                                                                      Made w9d dispatchF ->
-                                                                        match Component.coreInline
-                                                                          (hostItems l ([
-                                                                            Component.coreItem
-                                                                              "mark"
-                                                                              Component.CoreFunc
-                                                                              markF,
-                                                                            Component.coreItem
-                                                                              "release"
-                                                                              Component.CoreFunc
-                                                                              releaseF,
-                                                                            Component.coreItem
-                                                                              "wit-dispatch"
-                                                                              Component.CoreFunc
-                                                                              dispatchF
-                                                                          ]))
-                                                                          w9d [
-                                                                          Made w10 host ->
-                                                                            match Component.coreInstantiate
-                                                                              adapterMod
-                                                                              ([
-                                                                                Util.pair "env" env,
-                                                                                Util.pair "host" host
-                                                                              ])
-                                                                              w10 [
-                                                                              Made w11 adapterInst ->
+                                                                      Made w9e dispatchF ->
+                                                                        match (if requests then
+                                                                          servedBy
+                                                                            i
+                                                                            memory
+                                                                            realloc
+                                                                            markF
+                                                                            releaseF
+                                                                            env
+                                                                            w9e
+                                                                        else notServed dispatchInst w9e) [
+                                                                          WithServed w9d served ->
+                                                                            match Component.coreInline
+                                                                              (hostItems l ([
+                                                                                Component.coreItem
+                                                                                  "http-dispatch"
+                                                                                  Component.CoreFunc
+                                                                                  served.servedDispatch,
+                                                                                Component.coreItem
+                                                                                  "mark"
+                                                                                  Component.CoreFunc
+                                                                                  markF,
+                                                                                Component.coreItem
+                                                                                  "release"
+                                                                                  Component.CoreFunc
+                                                                                  releaseF,
+                                                                                Component.coreItem
+                                                                                  "wit-dispatch"
+                                                                                  Component.CoreFunc
+                                                                                  dispatchF
+                                                                              ]))
+                                                                              w9d [
+                                                                              Made w10 host ->
                                                                                 match Component.coreInstantiate
-                                                                                  mainMod
+                                                                                  adapterMod
                                                                                   ([
                                                                                     Util.pair "env" env,
-                                                                                    Util.pair
-                                                                                      "wasi_snapshot_preview1"
-                                                                                      adapterInst
+                                                                                    Util.pair "host" host
                                                                                   ])
-                                                                                  w11 [
-                                                                                  Made w12 mainInst ->
-                                                                                    Component.bytes
-                                                                                      (Component.exportInterface
-                                                                                        usage
-                                                                                        mainInst
-                                                                                        memory
-                                                                                        realloc
-                                                                                        (if hasRun then
-                                                                                          runExport
-                                                                                            l
-                                                                                            i
+                                                                                  w10 [
+                                                                                  Made w11 adapterInst ->
+                                                                                    match Component.coreInstantiate
+                                                                                      mainMod
+                                                                                      ([
+                                                                                        Util.pair "env" env,
+                                                                                        Util.pair
+                                                                                          "wasi_snapshot_preview1"
+                                                                                          adapterInst
+                                                                                      ])
+                                                                                      w11 [
+                                                                                      Made w12 mainInst ->
+                                                                                        Component.bytes
+                                                                                          (Component.exportInterface
+                                                                                            usage
+                                                                                            mainInst
                                                                                             memory
                                                                                             realloc
-                                                                                            adapterMod
-                                                                                            mainInst
-                                                                                            adapterInst
-                                                                                            w12
-                                                                                        else w12))
+                                                                                            (withHandler
+                                                                                              serves
+                                                                                              served
+                                                                                              memory
+                                                                                              realloc
+                                                                                              mainInst
+                                                                                              (if hasRun then
+                                                                                                runExport
+                                                                                                  l
+                                                                                                  i
+                                                                                                  memory
+                                                                                                  realloc
+                                                                                                  adapterMod
+                                                                                                  mainInst
+                                                                                                  adapterInst
+                                                                                                  w12
+                                                                                              else w12)))
+                                                                                    ]
                                                                                 ]
                                                                             ]
                                                                         ]
@@ -1786,6 +3271,9 @@ WasiP3 = module where [
             ]
         ]
     ];
+
+  private withHandler serves::Bool s::Served memory::Int realloc::Int mainInst::Int w::Writer =
+    if serves then handlerExport s memory realloc mainInst w else w;
 
   private runExport l::Lowerings i::Imported memory::Int realloc::Int adapterMod::Int mainInst::Int adapterInst::Int w12::Writer =
     match Component.aliasCoreExport mainInst "_start" Component.CoreFunc w12 [

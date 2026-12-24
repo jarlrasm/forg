@@ -1,0 +1,16 @@
+-- TYPE MISMATCH ----------------------------- tests/wit/errors/wrong-member.forg
+
+The `half` member of this module does not match the `Api` signature:
+
+5│ ] :: Api
+        ^^^
+
+It is:
+
+    Int -> String
+
+But the `Api` signature says it should be:
+
+    Int -> Int
+
+The difference is that one has `Int` where the other has `String`.

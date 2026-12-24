@@ -46,7 +46,7 @@ Wit = module where [
   private parts kebab::String =
     String.split "-" (if String.startsWith "%" kebab then String.slice 1 1000000 kebab else kebab);
 
-  private capital word::String =
+  capital word::String =
     if word == "" then word else String.toUpper (String.slice 0 1 word) ++ String.slice 1 1000000 word;
 
   camel kebab::String =

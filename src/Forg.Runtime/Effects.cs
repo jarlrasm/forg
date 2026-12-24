@@ -159,7 +159,6 @@ public static class Effects
     public static int RunMain(object main, string[] args)
     {
         ThreadPool.SetMinThreads(Math.Max(64, Environment.ProcessorCount * 4), 64);
-        Graph.Configure(Environment.GetEnvironmentVariable("FORG_DUMP_GRAPH"));
         var exit = 0;
         var thread = new Thread(() =>
         {
@@ -177,12 +176,7 @@ public static class Effects
         thread.Start();
         thread.Join();
         Console.Out.Flush();
-        if (Graph.JsonFile is not null) Graph.WriteJson();
-        else if (Graph.Enabled)
-        {
-            Console.Error.WriteLine("-- effect graph --");
-            foreach (var line in Graph.Dump()) Console.Error.WriteLine(line);
-        }
+        Graph.Write();
         return exit;
     }
 

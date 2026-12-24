@@ -320,6 +320,36 @@ public static class Builtins
             },
             sim => Simulation.Exit(Int(code)))),
 
+        ["Serve.requests"] = Fn.Of((handler, w) => Effects.Do(w, "Serve.requests",
+            () => throw NotServed("Serve.requests"),
+            _ => null)),
+        ["Serve.body"] = Fn.Of((id, k, w) => Effects.WithResult(w, "Serve.body",
+            () => throw NotServed("Serve.body"),
+            _ => (null, Data.Err("There is no request in a simulation.")),
+            k)),
+        ["Serve.start"] = Fn.Of((id, status, headers, w) => Effects.Do(w, "Serve.start",
+            () => throw NotServed("Serve.start"),
+            _ => null)),
+        ["Serve.write"] = Fn.Of((id, piece, w) => Effects.Do(w, "Serve.write",
+            () => throw NotServed("Serve.write"),
+            _ => null)),
+        ["Serve.finish"] = Fn.Of((id, w) => Effects.Do(w, "Serve.finish",
+            () => throw NotServed("Serve.finish"),
+            _ => null)),
+
+        ["Serve.token"] = Fn.Of((k, w) => Effects.WithResult(w, "Serve.token",
+            () => throw NotServed("Serve.token"),
+            _ => (null, "00000000000000000000000000000000"),
+            k)),
+        ["Serve.stat"] = Fn.Of((path, k, w) => Effects.WithResult(w, "Serve.stat",
+            () => throw NotServed("Serve.stat"),
+            _ => (null, Data.Nothing),
+            k)),
+        ["Serve.send"] = Fn.Of((request, body, k, w) => Effects.WithResult(w, "Serve.send",
+            () => throw NotServed("Serve.send"),
+            _ => (null, Data.Err("There is no network in a simulation.")),
+            k)),
+
         ["Dom.app"] = Fn.Of((selector, app, w) => Effects.Do(w, "Dom.app",
             () => throw NotInBrowser("Dom.app"),
             sim =>
@@ -382,6 +412,9 @@ public static class Builtins
             return Data.Err($"Could not start {program}: {e.Message}");
         }
     }
+
+    private static ForgRuntimeException NotServed(string name) =>
+        new($"`{name}` only runs in a component served by a host (build with --target wasm --component --p3).");
 
     private static ForgRuntimeException NotInBrowser(string name) =>
         new($"`{name}` only runs in the browser (build with --target browser).");

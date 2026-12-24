@@ -10,10 +10,23 @@ public static class Exports
 
     public static object Value(object value) => Thunk.Force(value);
 
-    public static void Run(object effect) =>
-        Call.Start("export", call => (World)Thunk.Force(Fn.Call(effect, World.ForCall(call)))).GetAwaiter().GetResult();
+    public static void Run(object effect) => RunNamed(effect, "export");
 
-    public static object RunFor(object effectWithResult)
+    public static void RunNamed(object effect, string label)
+    {
+        try
+        {
+            Call.Start(label, call => (World)Thunk.Force(Fn.Call(effect, World.ForCall(call)))).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            Graph.Write();
+        }
+    }
+
+    public static object RunFor(object effectWithResult) => RunNamedFor(effectWithResult, "export");
+
+    public static object RunNamedFor(object effectWithResult, string label)
     {
         object? result = null;
         var keep = Fn.Of((r, w) =>
@@ -21,7 +34,7 @@ public static class Exports
             result = r;
             return w;
         });
-        Run(Fn.Call(effectWithResult, keep));
+        RunNamed(Fn.Call(effectWithResult, keep), label);
         return Thunk.Force(result!);
     }
 }

@@ -1705,6 +1705,170 @@ type ForgcBrowserPrograms(output: Xunit.Abstractions.ITestOutputHelper) =
                 Assert.True((code = 0), sprintf "%s exited with %d:\n%s" name code err)
                 Assert.Equal(normalize (File.ReadAllText(Path.Combine(dir "programs", name + ".out"))), normalize out)
 
+type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
+    let port = 18768
+
+    let serving (wasm: string) (exe: string) =
+        let psi = ProcessStartInfo(exe)
+
+        for a in [ "serve"; "-S"; "p3,cli"; "-W"; "gc=y,function-references=y,tail-call=y,exceptions=y,component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y"; "--dir"; "."; "--addr"; sprintf "127.0.0.1:%d" port; wasm ] do
+            psi.ArgumentList.Add a
+
+        psi.WorkingDirectory <- Path.GetDirectoryName wasm
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        psi
+
+    [<Fact>]
+    member _.``lib/Http answers requests in a component under wasmtime serve``() =
+        // arrange
+        let out = workDir "forgc-http-wasmtime"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; "tests/servers/wasi.forg"; "-I"; "lib"; "--target"; "wasm"; "--component"; "--p3"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne |> Path.GetFullPath
+        File.WriteAllText(Path.Combine(out, "hello.txt"), "hello from a file")
+        Directory.CreateDirectory(Path.Combine(out, "public")) |> ignore
+
+        for f in Directory.GetFiles(Path.Combine(dir "servers", "public")) do
+            File.Copy(f, Path.Combine(out, "public", Path.GetFileName f), true)
+
+        match findExe "wasmtime" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some exe ->
+            use server = Process.Start(serving wasm exe)
+            let printed = Collections.Generic.List<string>()
+            server.OutputDataReceived.Add(fun e -> if not (isNull e.Data) then lock printed (fun () -> printed.Add(e.Data.Trim())))
+            server.BeginOutputReadLine()
+            server.BeginErrorReadLine()
+
+            try
+                use client = new System.Net.Http.HttpClient()
+                let url (path: string) = sprintf "http://127.0.0.1:%d%s" port path
+
+                let send (request: System.Net.Http.HttpRequestMessage) =
+                    let response = client.Send request
+                    int response.StatusCode, response.Content.ReadAsStringAsync().Result, response
+
+                let get (path: string) = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url path))
+
+                let post (path: string) (content: System.Net.Http.HttpContent) =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, url path)
+                    r.Content <- content
+                    send r
+
+                let answer (status, body, _) = status, body
+
+                let rec first attempts =
+                    try
+                        get "/"
+                    with _ when attempts > 0 ->
+                        Threading.Thread.Sleep 200
+                        first (attempts - 1)
+
+                // act
+                let root = first 50
+                let visits = [ get "/visits"; get "/visits" ]
+                let _, userBody, user = get "/users/42"
+                let decoded = [ "/query?a=1&b=x%20y"; "/users/a%2Fb"; "/users/a%252Fb"; "/users/a+b%20c" ] |> List.map (get >> answer)
+
+                let header =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/header")
+                    r.Headers.Add("X-Name", "Ada")
+                    send r
+
+                let echo = post "/echo" (new System.Net.Http.StringContent("hæ 😀"))
+                let tooLarge = post "/echo" (new System.Net.Http.StringContent(String('a', 2000)))
+                let _, _, reversed = post "/reverse" (new System.Net.Http.ByteArrayContent([| 0uy; 255uy; 7uy |]))
+                let doubled = post "/double" (new System.Net.Http.StringContent("[1,2,3]"))
+                let _, firstSession, sessionResponse = get "/session"
+
+                let secondSession =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/session")
+                    r.Headers.Add("Cookie", (sessionResponse.Headers.GetValues "Set-Cookie" |> Seq.head).Split(';').[0])
+                    send r
+
+                let events =
+                    let started = Stopwatch.StartNew()
+                    use response = client.GetAsync(url "/events", System.Net.Http.HttpCompletionOption.ResponseHeadersRead).Result
+                    use reader = new StreamReader(response.Content.ReadAsStream())
+                    let first = reader.ReadLine()
+                    let firstAt = started.ElapsedMilliseconds
+                    let rest = reader.ReadToEnd()
+                    response.Content.Headers.ContentType.MediaType, first, firstAt, rest, started.ElapsedMilliseconds
+
+                let others = [ "/count"; "/file"; "/part"; "/ws"; "/nothing"; "/silent" ] |> List.map (get >> answer)
+                let _, forbiddenBody, forbidden = get "/forbidden"
+                let throughClient = [ "/proxy"; "/proxy-header"; "/refused" ] |> List.map (get >> answer)
+                let _, staticBody, staticFile = get "/static/hello.txt"
+
+                let withHeader (name: string) (value: string) =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/static/hello.txt")
+                    r.Headers.TryAddWithoutValidation(name, value) |> ignore
+                    send r
+
+                let notModified, _, _ = withHeader "If-None-Match" staticFile.Headers.ETag.Tag
+                let binaryFile = client.GetByteArrayAsync(url "/static/data.bin").Result
+                let headStatus, headBody, headResponse = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, url "/static/hello.txt"))
+                let outside, _, _ = get "/static/..%2Fhello.txt"
+                let partStatus, partBody, part = withHeader "Range" "bytes=1-2"
+                let pastEndStatus, _, pastEnd = withHeader "Range" "bytes=100-"
+                let clock = Stopwatch.StartNew()
+                let slow = get "/slow"
+                let slowTook = clock.Elapsed
+
+                // assert
+                Assert.Equal((200, "Hei fra forg"), answer root)
+                Assert.Equal<(int * string) list>([ 200, "visitor 1"; 200, "visitor 2" ], List.map answer visits)
+                Assert.Equal("user 42", userBody)
+                Assert.Equal("application/json", user.Content.Headers.ContentType.MediaType)
+                Assert.Equal("yes", user.Headers.GetValues "X-Forg" |> Seq.head)
+                Assert.Equal<(int * string) list>([ 200, "a=1,b=x y"; 200, "user a/b"; 200, "user a/b"; 200, "user a+b c" ], decoded)
+                Assert.Equal((200, "Ada"), answer header)
+                Assert.Equal((200, "echo: hæ 😀"), answer echo)
+                Assert.Equal((413, "The body is larger than 1000 bytes."), answer tooLarge)
+                Assert.Equal<byte[]>([| 7uy; 255uy; 0uy |], reversed.Content.ReadAsByteArrayAsync().Result)
+                Assert.Equal((200, "[2,4,6]"), answer doubled)
+                Assert.Equal("session 1, id of 32", firstSession)
+                Assert.Equal((200, "session 2, id of 32"), answer secondSession)
+
+                Assert.Equal<(int * string) list>(
+                    [ 200, "1 2 3"; 200, "hello from a file"; 206, "el"; 426, "Upgrade Required"; 404, "Not Found"; 500, "The handler did not respond." ],
+                    others
+                )
+
+                Assert.Equal(("kept", "yes"), (forbiddenBody, forbidden.Headers.GetValues "X-Kept" |> Seq.head))
+
+                Assert.Equal<(int * string) list>(
+                    [ 200, "proxied 200: echo: via the client"
+                      200, "header client, type Just \"text/plain; charset=utf-8\""
+                      502, "The request failed: connection-refused" ],
+                    throughClient
+                )
+                Assert.Equal("Hello from a file ✓\n", staticBody)
+                Assert.Equal("text/plain", staticFile.Content.Headers.ContentType.MediaType)
+                Assert.Equal(Nullable 22L, staticFile.Content.Headers.ContentLength)
+                Assert.True(staticFile.Content.Headers.LastModified.HasValue, "a file should have Last-Modified")
+                Assert.Equal<string seq>([ "bytes" ], staticFile.Headers.GetValues "Accept-Ranges")
+                Assert.Equal(304, notModified)
+                Assert.Equal<byte[]>([| 0uy; 255uy; 16uy; 128uy |], binaryFile)
+                Assert.Equal((200, "", Nullable 22L), (headStatus, headBody, headResponse.Content.Headers.ContentLength))
+                Assert.Equal(404, outside)
+                Assert.Equal((206, "el", "bytes 1-2/22"), (partStatus, partBody, part.Content.Headers.ContentRange.ToString()))
+                Assert.Equal((416, "bytes */22"), (pastEndStatus, pastEnd.Content.Headers.ContentRange.ToString()))
+
+                let eventType, firstEvent, firstAt, restOfEvents, eventsDone = events
+                Assert.Equal(("text/event-stream", "data: one"), (eventType, firstEvent))
+                Assert.Equal("\nevent: note\nid: 2\ndata: two\ndata: lines\n\n", restOfEvents.Replace("\r", ""))
+                Assert.True(eventsDone - firstAt >= 300L, sprintf "the first event came at %d ms and the stream ended at %d ms" firstAt eventsDone)
+                Assert.Equal((503, "The request was cancelled before it was answered."), answer slow)
+                Assert.True(slowTook.TotalMilliseconds < 2800.0, sprintf "the slow request was answered after %.0f ms" slowTook.TotalMilliseconds)
+                Threading.Thread.Sleep 300
+                Assert.Contains(printed, fun (l: string) -> l.EndsWith "cancelled slow")
+                Assert.DoesNotContain(printed, fun (l: string) -> l.EndsWith "slow finished")
+            finally
+                server.Kill()
+
 [<Xunit.Collection("Http servers on port 18766")>]
 type ForgcServers() =
     let build (work: string) (args: string list) =
@@ -2591,6 +2755,31 @@ type EditorSupport() =
         Assert.NotEmpty(parserKeywords)
         Assert.Equal<Set<string>>(parserKeywords, grammarKeywords)
 
+    [<Fact>]
+    member _.``the VS Code package has the files its manifest names``() =
+        // arrange
+        let folder = Path.Combine("editors", "vscode")
+        use manifest = Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "package.json")))
+        let root = manifest.RootElement
+        let contributes = root.GetProperty "contributes"
+        let ignored = File.ReadAllLines(Path.Combine(folder, ".vscodeignore")) |> Array.map (fun l -> l.Trim()) |> Set.ofArray
+
+        // act
+        let named =
+            [ yield root.GetProperty("main").GetString()
+              for l in contributes.GetProperty("languages").EnumerateArray() -> l.GetProperty("configuration").GetString()
+              for g in contributes.GetProperty("grammars").EnumerateArray() -> g.GetProperty("path").GetString() ]
+            |> List.map (fun path -> path.Substring 2)
+
+        // assert
+        Assert.Equal(3, named.Length)
+
+        for path in named do
+            Assert.True(File.Exists(Path.Combine(folder, path)), path)
+            Assert.DoesNotContain(path, ignored)
+
+        Assert.StartsWith("https://", root.GetProperty("repository").GetProperty("url").GetString())
+
 type Evaluation() =
     static member Files =
         Directory.GetFiles("tests/eval", "*.cases") |> Array.sort |> Array.map (fun f -> [| box (f.Replace('\\', '/')) |])
@@ -2919,6 +3108,51 @@ type CustomSyntax() =
         Assert.Equal(cold, damaged)
         Assert.Equal(cold, changed)
         Assert.Equal(2, entries().Length)
+
+    [<Fact>]
+    member _.``a compiled language is kept on disk and used again when only the body changes``() =
+        // arrange
+        let work = workDir "language-cache"
+        let cache = Path.Combine(work, "cache")
+        let family = Path.Combine(work, "Family.forg")
+        let logic = Path.Combine(work, "logic.forg")
+        File.Copy("tests/syntax/Family.forg", family)
+        File.Copy("tests/syntax/logic.forg", logic)
+        let check () =
+            let psi = ProcessStartInfo("dotnet")
+            psi.ArgumentList.Add(forgcDll.Force())
+
+            for a in [ "check"; logic; "-I"; Path.GetFullPath "lib" ] do
+                psi.ArgumentList.Add a
+
+            psi.Environment["FORG_CACHE"] <- cache
+            let output, err, code, _ = execute psi None
+            Assert.True((code = 0), err)
+            output
+        let assemblies () = Directory.GetFiles(Path.Combine(cache, "languages"), "*.dll")
+        let edit (before: string) (after: string) = File.WriteAllText(family, File.ReadAllText(family).Replace(before, after))
+
+        // act
+        let cold = check ()
+        let written = assemblies ()
+        let size = FileInfo(written[0]).Length
+        edit "% who is whose parent" "% who is whose parent, again"
+        let bodyChanged = check ()
+        File.WriteAllBytes(written[0], [| 77uy; 90uy |])
+        edit ", again" ", once more"
+        let damaged = check ()
+        let rewritten = FileInfo(written[0]).Length
+        edit "grammar _ = Logic.language;" "grammar _  =  Logic.language;"
+        let headChanged = check ()
+
+        // assert
+        Assert.Contains("1 test passed", cold)
+        Assert.Single(written) |> ignore
+        Assert.Contains("1 test passed", bodyChanged)
+        Assert.Contains("1 test passed", damaged)
+        Assert.Equal(size, rewritten)
+        Assert.Contains("1 test passed", headChanged)
+        Assert.Equal(2, assemblies().Length)
 
     [<Fact>]
     member _.``forgc on wasm reads a language in the evaluator``() =
@@ -3945,6 +4179,80 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.Equal("tick", first)
             Assert.Equal("got hi", second)
 
+    static member private RunWithFiles(name: string, body: string, files: (string * string) list) =
+        let work = workDir ("forgc-p3-" + name)
+        let file = Path.Combine(work, "reads.forg")
+        File.WriteAllText(file, "Reads = module where [\n" + body + "\n]\n")
+        let wasm = Wit.BuildComponent(file, Path.Combine(work, "bin"), [ "--p3" ])
+
+        for path, text in files do
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName wasm, path), text)
+
+        Wit.RunP3(wasm, None)
+
+    static member private Shown = "  shown r::Result<String, String> = match r [ Ok text -> \"got {String.length text}\"; Err e -> \"failed {e}\" ];\n"
+
+    [<Fact>]
+    member _.``on WASI 0.3 a sleep ends while a file is still being read``() =
+        // arrange
+        let body = Wit.Shown + "  main world::World = world |> (File.readText \"big.txt\" (r -> Console.print (shown r)) also (Time.sleep 1 wait Console.print \"tick\"))"
+
+        // act
+        let result = Wit.RunWithFiles("read-overlap", body, [ "big.txt", String('a', 8000000) ])
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal("tick\ngot 8000000\n", normalize stdout)
+
+    [<Fact>]
+    member _.``on WASI 0.3 a small file is read before a large one that was opened first``() =
+        // arrange
+        let body = "  shown name::String r::Result<String, String> = match r [ Ok text -> \"{name} {String.length text}\"; Err e -> \"failed {e}\" ];\n  main world::World = world |> (File.readText \"big.txt\" (r -> Console.print (shown \"big\" r)) also File.readText \"small.txt\" (r -> Console.print (shown \"small\" r)))"
+
+        // act
+        let result = Wit.RunWithFiles("read-two", body, [ "big.txt", String('a', 8000000); "small.txt", "x" ])
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal("small 1\nbig 8000000\n", normalize stdout)
+
+    [<Fact>]
+    member _.``on WASI 0.3 more files are read at once than may be open``() =
+        // arrange
+        let body = "  one n::Int world::World = world |> File.readText \"f{n}.txt\" (r -> Console.print (match r [ Ok text -> text; Err e -> \"failed {e}\" ]));\n  main world::World = List.foldl (n w -> w also one n world) world (List.range 1 40)"
+        let files = [ for n in 1..40 -> sprintf "f%d.txt" n, sprintf "file %02d" n ]
+
+        // act
+        let result = Wit.RunWithFiles("read-many", body, files)
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal<string list>(List.map snd files, (normalize stdout).Trim().Split('\n') |> Array.sort |> List.ofArray)
+
+    [<Fact>]
+    member _.``on WASI 0.3 a cancelled call stops reading its file``() =
+        // arrange
+        let body = Wit.Shown + "  main world::World =\n    world\n      |> Call.onCancel (Console.print \"cancelled\")\n      |> (Call.timeout 1 also File.readText \"big.txt\" (r -> Console.print (shown r)))"
+
+        // act
+        let result = Wit.RunWithFiles("read-cancel", body, [ "big.txt", String('a', 8000000) ])
+
+        // assert
+        match result with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some(stdout, err, code, _) ->
+            Assert.True((code = 0), err)
+            Assert.Equal("cancelled\n", normalize stdout)
+
     [<Fact>]
     member _.``an exported module becomes a component with a WIT file``() =
         // arrange
@@ -4021,6 +4329,97 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         Assert.Equal(box "a square has 4 sides", call "Describe" [| "a square"; Numerics.BigInteger 4 |])
         Assert.Equal(box 5.0, call "Measure" [| 2.5 |])
         Assert.Equal("Ok 42", Forg.Runtime.Prims.Show(call "Parse" [| "42" |]))
+
+    [<Fact>]
+    member _.``forgc makes an exported module a static class for .NET code``() =
+        // arrange
+        let out = workDir "forgc-wit-dotnet"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "-o"; out; "--runtime"; runtimeDll ]).Value
+        Assert.True((code = 0), err)
+
+        // act
+        let geometry = Reflection.Assembly.LoadFrom(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
+        let describe = geometry.GetMethod "Describe"
+        let call name (args: obj[]) = geometry.GetMethod(name: string).Invoke(null, args)
+
+        // assert
+        Assert.Equal<string[]>([| "name"; "count" |], describe.GetParameters() |> Array.map (fun p -> p.Name))
+        Assert.Equal(typeof<Numerics.BigInteger>, (describe.GetParameters()).[1].ParameterType)
+        Assert.Equal(box "a square has 4 sides", call "Describe" [| "a square"; Numerics.BigInteger 4 |])
+        Assert.Equal(box 5.0, call "Measure" [| 2.5 |])
+        Assert.Equal("Ok 42", Forg.Runtime.Prims.Show(call "Parse" [| "42" |]))
+
+    [<Fact>]
+    member _.``an exported function called from .NET writes its effect graph``() =
+        // arrange
+        let out = workDir "forgc-wit-dotnet-graph"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "-o"; out; "--runtime"; runtimeDll ]).Value
+        Assert.True((code = 0), err)
+        let geometry = Reflection.Assembly.LoadFrom(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
+        let file = Path.Combine(out, "graph.json")
+
+        // act
+        Forg.Runtime.Graph.Configure file
+
+        try
+            geometry.GetMethod("Report").Invoke(null, [| box "hello" |]) |> ignore
+        finally
+            Forg.Runtime.Graph.Configure null
+
+        // assert
+        use json = Text.Json.JsonDocument.Parse(File.ReadAllText file)
+
+        let report =
+            json.RootElement.GetProperty("calls").EnumerateArray()
+            |> Seq.filter (fun c -> c.GetProperty("label").GetString() = "Report")
+            |> Seq.exactlyOne
+
+        Assert.Equal<string list>(
+            [ "Console.print" ],
+            [ for n in report.GetProperty("nodes").EnumerateArray() -> n.GetProperty("label").GetString() ]
+        )
+
+    [<Fact>]
+    member _.``an export of a component writes its effect graph``() =
+        // arrange
+        let out = workDir "forgc-wit-component-graph"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "--target"; "wasm"; "--component"; "--dump-graph"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+
+        match findExe "wasmtime" with
+        | None -> output.WriteLine "wasmtime is not installed; skipped."
+        | Some exe ->
+            let psi = ProcessStartInfo(exe)
+
+            for a in [ "run"; "-W"; "gc=y,function-references=y,tail-call=y,exceptions=y"; "--invoke"; "measure(2.5)"; Path.Combine(out, "Geometry.wasm") ] do
+                psi.ArgumentList.Add a
+
+            // act
+            let stdout, graph, runCode, _ = execute psi None
+
+            // assert
+            Assert.True((runCode = 0), graph)
+            Assert.Equal("measuring 2.5\n5\n", normalize stdout)
+            Assert.Equal("-- effect graph --\n-- call #1 measure --\n#2 Console.print\n#3 barrier <- #2\n", normalize graph)
+
+    [<Fact>]
+    member _.``an exported module is called from JavaScript on Node``() =
+        // arrange
+        let out = workDir "forgc-wit-node"
+        let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "--target"; "wasm"; "--host"; "node"; "--dump-graph"; "-o"; out ]).Value
+        Assert.True((code = 0), err)
+        golden (Path.GetFullPath(witFile "Geometry.d.ts")) (File.ReadAllText(Path.Combine(out, "Geometry.d.ts")))
+
+        match findExe "node" with
+        | None -> output.WriteLine "node is not installed; skipped."
+        | Some node ->
+            // act
+            let stdout, graph, runCode, _ = runIn out node [ "--no-warnings"; Path.GetFullPath(witFile "geometry.mjs"); Path.GetFullPath(Path.Combine(out, "Geometry.mjs")) ] ""
+
+            // assert
+            Assert.True((runCode = 0), graph)
+            golden (Path.GetFullPath(witFile "geometry.node.out")) stdout
+            Assert.StartsWith("-- effect graph --\n-- call #1 report --\n#2 Console.print\n#3 barrier <- #2\n-- call #2 measure --\n", normalize graph)
 
     static member Errors =
         Directory.GetFiles(Path.Combine("tests", "wit", "errors"), "*.forg")

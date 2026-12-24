@@ -903,6 +903,16 @@ back as text and goes through the same checks as the result of a form.
   evaluator, which cannot call them.
 - **On wasm** `forgc` cannot load code, so a language runs in the evaluator. The result is the same, but a large module can
   reach the limits of the evaluator (`compiler/Loader/`).
+- **The compiled language is kept on disk** in `$FORG_CACHE/languages/` (or `$HOME/.cache/forg/languages/`), as
+  `<key>.dll` with the sha256 of its bytes in `<key>.sha256` (`Extend.cachedAssembly`). The key is the sha256 of
+  `forgc`'s stamp (as for the grammar cache), the name of the reader, and the path and text of every file of the
+  grammar's program, with the body taken out of the module's own text. So a module whose body changed, which misses
+  the grammar cache, still finds its language compiled; a change in its head or in the language gives another file.
+  A file whose bytes do not match the `.sha256` file is compiled and written again. The grammar's program is still
+  checked, since the evaluator needs it for the forms and for the result. Measured with `tests/syntax/logic.forg`:
+  2.9 s with an empty cache, 1.7 s when only the language is in the cache, 1.3 s when the module is too.
+  `CustomSyntax` tests that a changed body uses the same file, a damaged file is written again, and a changed head
+  gives a second file.
 
 Measured in December 2026 with `forgc` on .NET:
 
@@ -951,9 +961,23 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
 | `Process.run` | ✓ | – | – | ✓ |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
+| `Serve.requests`, `Serve.body`, `Serve.start`, `Serve.write`, `Serve.finish`, `Serve.token`, `Serve.stat`, `Serve.send` (requests from and to the host, for `lib/Http`) | – | ✓ | – | – |
 | `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
+`Serve.*` is what `lib/Http` is built on where the host owns the listener (§15, "Requests from the host on WASI
+0.3"); programs use `Http`, not these. `Serve.requests handler` registers the function that answers a request. It
+gets an id, the method, the path with its query, and the headers as a list of names and values in turn.
+`Serve.body id` gives the request's body. `Serve.start id status headers` begins the answer, `Serve.write id bytes`
+sends a piece of its body, and `Serve.finish id` ends it. `Serve.token` gives 32 hex digits of random numbers from
+the host. Those six only do something
+in a component on WASI 0.3; on other wasm hosts `Serve.requests` says on stderr that the host cannot serve.
+`Serve.stat path` gives `Just [size, modified]` for a file, the time in Unix milliseconds, and `Nothing` for a
+folder or a missing file; it works on every wasm host with files, and is a list because there is no built-in
+record. `Serve.send [method, scheme, authority, path, name, value, …] body` sends a request and gives the answer as
+`Ok [body, status, name, value, …]`, all `Bytes`, or `Err` with the name of the host's error (`connection-refused`);
+it needs a component on WASI 0.3 and gives an `Err` everywhere else. The F#
+wasm backend gives `NOT AVAILABLE ON WASM`, and the compile-time evaluator cannot run them.
 `Console.readBytes n` gives the next `n` bytes of stdin, fewer at the end of the input and none after it. It reads
 from the same input as `Console.readLine`, so the two can be mixed: a line read after some bytes starts where the bytes
 stopped. `Console.write` writes text to stdout without a newline. In a simulation `readBytes` takes the input lines
@@ -1238,8 +1262,9 @@ await Geometry.SaveReport("report.txt", s);           // runs the World graph in
 Shape loaded = await Geometry.LoadShape("s.json");    // Err gives ForgException<string>
 ```
 
-**From JavaScript:** `forg build --target node|browser --lib` gives `Geometry.wasm`, `Geometry.mjs` and
-`Geometry.d.ts`. The wasm module exports raw `anyref` functions and small helpers (strings, data, forcing), and
+**From JavaScript:** `forgc build Geometry.forg --target wasm --host node` gives `Geometry.wasm`, `Geometry.mjs` and
+`Geometry.d.ts` when the module has exports and no `main` (there is no `--lib` flag for it: `--lib` says where
+`forgLib` points). The wasm module exports raw `anyref` functions and small helpers (strings, data, forcing), and
 the `.mjs` file does the conversion:
 
 ```js
@@ -1253,6 +1278,9 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 ```
 
 - Without JSPI the effects run synchronously, and the promise completes at once.
+- What is built today differs from the table above ("Exports for JavaScript" in §15): a constructor's one field is
+  `value`, as in `{ tag: "Circle", value: … }`, an `Int` has to fit in 64 bits, and functions, `Bytes` and abstract
+  types cannot cross.
 - The same signature also becomes a WIT interface: `forg build --target wasm --component` gives a component that
   wasmtime, Rust or `jco` can use without `.mjs` glue (see "WIT import, `export` and components").
 
@@ -1658,18 +1686,18 @@ forg itself is distributed like a signed package, so the same checks apply to it
 - **Packages:** central registry, shared log of releases and restricted World (`World<Console>`). The rest of the
   design is in §13.
 - **Host imports in ordinary projects:** whether `import dotnet "System"` should also require a wrapper.
-- **Custom syntax (§8.3):** how `forgc` on wasm could load a compiled grammar, a cache for compiled grammars, and whether
-  a syntax may later see types.
+- **Custom syntax (§8.3):** how `forgc` on wasm could load a compiled grammar, and whether a syntax may later see
+  types.
 - **Strictness analysis:** the details are deferred.
 - **Exact semantics of `also`** when branches fork from different World ancestors.
 - **Representation of dynamic module values** in the runtime.
 - **Error recovery in the parser:** `forgc` recovers at top-level definitions and inside `match`, `where`,
   `module where` blocks and the blocks of custom syntax (§15, "Parser error recovery").
 - **Libraries:** versioning follows the packages (§13.6).
-- **`Http` on wasmtime and LLVM (deferred):** `lib/Http` runs on .NET and Node only. On wasmtime it would come from
-  `wasi:http` (WASI 0.3) with `wasmtime serve`, which makes a new instance for each request, so a `Ref` made in `main`
-  is not shared between requests; how state is kept has to be decided first. On LLVM it needs a server in the C
-  runtime. See [lib/Http](../lib/Http/README.md).
+- **`Http` on LLVM (deferred):** `lib/Http` runs on .NET, on Node and under `wasmtime serve` (§15, "Requests from the
+  host on WASI 0.3"). On LLVM it needs a server in the C runtime. See [lib/Http](../lib/Http/README.md).
+- **`Http` on wasmtime:** whether state should be kept outside the instance (for example through `wasi:keyvalue`),
+  since an instance only lives for some requests.
 - **LLVM:** effects that run on several threads, and a way to call C (the counterpart of `import dotnet`).
 - **Sugar for continuations:** `do Eff [ … ]` in `lib/Do.forg` (§8.3) is the library version.
   `tests/syntax/server/http.forg` is `tests/servers/http.forg` written with it and answers the same requests. It
@@ -1876,7 +1904,7 @@ The tests run with `dotnet test tests/Forg.Tests`. The golden files are updated 
   `wasmtime run --invoke 'describe("a square", 4)' Geometry.wasm`.
 - **WASI 0.2 inside components:** The runtime still calls WASI preview 1 functions. In a component they are small
   functions that call WASI 0.2 instead (`wasi:cli/stdout`, `stderr`, `stdin`, `exit`, `wasi:io/streams`,
-  `wasi:clocks/monotonic-clock`, `wasi:io/poll`).
+  `wasi:clocks/monotonic-clock`, `wasi:clocks/wall-clock`, `wasi:io/poll`).
 - **Importing:** `import wit "forg:geometry/geometry-api" from "Geometry.wit" where [ pure area; report ]`. `from`
   gives a .wit file or a folder of them, relative to the source file. The records, variants and enums the imported
   functions use become forg types, so `Square 3.0` builds a WIT `shape`. A function is called as `<Interface>.<name>`
@@ -1896,7 +1924,8 @@ The tests run with `dotnet test tests/Forg.Tests`. The golden files are updated 
 Still different from §9.7 and §9.2:
 - **The typed layers:** The C# layer has only methods with `BigInteger`, `double`, `bool` and `string`; records, sum
   types, `Maybe`, `Result` and `List` are forg values (`object`), effects run synchronously and return `void` or the
-  result instead of a `Task`. The JavaScript layer (`.mjs` and `.d.ts`) and `forg build --lib` do not exist yet.
+  result instead of a `Task`. The JavaScript layer is described in "Exports for JavaScript"; the browser has
+  none yet.
 - **Lists are eager at the WIT boundary,** so an infinite list cannot be exported to a component.
 - **Not yet in WIT:** `char`, `tuple`, `flags`, `result` without both types, and exporting resources. Resource
   handles from imports are never dropped.
@@ -1920,7 +1949,9 @@ Still different from §9.7 and §9.2:
   - **Exports** are core functions `export:<name>` of the program, lifted in the component and exported through a
     nested component that gives the types their names, as the F# compiler does. A module without `main` has no
     `wasi:cli/run`. Exports call an init function first, which `_start` calls too.
-  - **Not yet in `forgc`:** the static .NET class for an exported module.
+  - **The static .NET class:** `forgc build` on `dotnet` writes `Forg.Exports.<Module>` as its own type in the
+    assembly (`compiler/CilCodegen.forg`), with the same methods, parameter names and conversions as the F#
+    compiler. A module without `main` gets no entry point and is marked as a DLL.
 
 ### Preparing for self-hosting: multi-file programs
 - **Imports:** `import X;`, `import A.B.X;` and `exposing`, as described in §4.1b.
@@ -2340,7 +2371,8 @@ Still different from §9.7 and §9.2:
   connects Http and Json. `Servers` in the tests starts `tests/servers/http.forg` and sends real requests: routing,
   404, headers, query, UTF-8 in the body, JSON, a handler that never responds and one that crashes.
 - **The built-in `Http.*` and the type `Request` are removed.** Their test (`tests/servers/counter.forg`) is replaced
-  by `tests/servers/http.forg`, and `tests/errors-wasm/http-not-on-wasi` now shows the error for the library.
+  by `tests/servers/http.forg`. (`tests/errors-wasm/http-not-on-wasi` showed the error for the library until `Http`
+  got a file for hostless wasi.)
 - **Fixed bug:** A barrier (`!`) or `&` hid errors in the effects before it, so the program ended with code 0 even
   if an effect had failed. The error now carries on, and the effects after the barrier still run (§5.6).
 - **Fixed bug:** Effects on the same object waited for each other in the order they were put on World. An effect
@@ -2499,6 +2531,15 @@ Still different from §9.7 and §9.2:
   subscription on stdin while a line is wanted. On wasmtime that is WASI preview 1 itself. On Node the `.mjs` gives an
   async `poll_oneoff` as `WebAssembly.Suspending`, calls `_start` through `WebAssembly.promising` and reads stdin as a
   stream, so timers and input keep going while the program waits. The same `.wasm` runs on both hosts.
+- **File reads:** `File.readText` and `File.readBytes` open the file and then read one piece of 64 KiB each time the
+  loop has no node that is ready, so sleeps, input and other reads go on while a large file is read: a small file
+  read after a large one is done first. `fd_read` on a file may answer errno 6 (nothing yet), and then the loop
+  waits in `poll_oneoff` with an `fd_read` subscription for that descriptor too. At most 16 files are being read at
+  a time; the next reads wait in a queue. A read whose call is cancelled closes its file before the next piece.
+  While `Console.lines` waits for a line, reads wait too. Writes, `File.list` and `File.createFolder` still run to
+  the end in their node. With `--host node` the pieces are read between the nodes of one tick, so other forg effects
+  go on, but events from JS wait until the reads are done. Only programs built by `forgc` read this way; the F#
+  backend still reads a whole file in one node.
 - **Continuations:** The continuation of an effect with a result (`Console.readLine`, `File.readText`, `Ref.read` …)
   runs when the result is there, as a node of its own. Forcing the result therefore never waits. Effects in the
   continuation that do not use the result start a little later than on .NET, where the continuation gets a promise
@@ -2518,7 +2559,8 @@ Still different from §9.7 and §9.2:
   that forgc builds overlap too.
 - **In components:** the `poll_oneoff` shim subscribes one `wasi:io` pollable per subscription
   (`subscribe-duration` for the clock, `input-stream.subscribe` for stdin) and waits with `wasi:io/poll.poll`;
-  `clock_time_get` is `wasi:clocks/monotonic-clock.now`. Effects from WIT imports are nodes like JS imports, and the
+  `clock_time_get` is `wasi:clocks/wall-clock.now` for the realtime clock and `wasi:clocks/monotonic-clock.now` for
+  the monotonic one (on WASI 0.3 the realtime clock is `wasi:clocks/system-clock.now`). Effects from WIT imports are nodes like JS imports, and the
   exports run their effect through the same loop.
 - **WASI 0.3:** `forgc build --target wasm --component --p3` (`compiler/WasiP3.forg`) gives a component on WASI 0.3
   (`@0.3.0`). It runs with `wasmtime run -S p3 -W component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y`
@@ -2536,6 +2578,12 @@ Still different from §9.7 and §9.2:
     the whole `read-directory` stream on its first call, and `path_create_directory` is `create-directory-at`. `fd_close`
     drops the writable end and waits for the future of the write, so the file is complete when the next call reads it.
     At most 64 files are open at a time.
+  - A file is read like stdin, with an async `stream.read` into a buffer of 64 KiB that belongs to the descriptor's
+    place in the table. When the read is not done at once, the stream joins the waitable set and `fd_read` answers
+    errno 6; `poll_oneoff` takes `fd_read` subscriptions for files, and an event says which stream it is for.
+    `fd_close` cancels a read that is still running with `stream.cancel-read`. wasmtime 52 has so far answered every
+    file read at once, so this path is there for hosts and files that are slower, and no test reaches it; that reads
+    overlap on wasmtime comes from the loop reading a piece at a time.
   - **WIT:** `import wit` and `export module` work with `--p3` too. The adapter always has three more imports, `mark`,
     `release` and `wit-dispatch`, so its function indices stay the same: `fd_write` sees the descriptors of WIT calls as
     on WASI 0.2, and `wit-dispatch` comes from a small third core module that imports the lowered WIT functions and
@@ -2543,12 +2591,97 @@ Still different from §9.7 and §9.2:
     synchronous functions as on WASI 0.2, and a module without `main` has no `wasi:cli/run`. `--with` composes with
     both sets of WASI imports, 0.2 and 0.3, so a component on WASI 0.3 can use a provider built for either; a
     component on WASI 0.2 needs providers on WASI 0.2.
-- **What remains for WASI 0.3:** Files still block the loop while they are read or written (a component on WASI 0.2 has
-  no files at all). Next are file streams as nodes of the loop, so file reads overlap, and `wasi:http` for `lib/Http`.
+- **What remains for WASI 0.3:** A file write still blocks the loop until it is done, and an error from the future
+  of a file read is not looked at (a component on WASI 0.2 has no files at all). Next is `wasi:http` for `lib/Http`.
 - **Tests:** `WasmOverlap` checks that two parallel 200 ms sleeps overlap on wasmtime and on Node. All golden
   programs give the same output on .NET, wasmtime and Node, also when forgc builds them. `Wit` runs
   `tests/wit/Geometry` exported, `App` composed with a provider on WASI 0.3 and on WASI 0.2, and `Arguments` importing
-  from the host, all as components on WASI 0.3.
+  from the host, all as components on WASI 0.3. Four more tests read files on WASI 0.3: a sleep of 1 ms ends while
+  8 MB are read, a small file is done before a large one opened first, 40 files are read at once, and a call that
+  times out stops reading.
+
+### Requests from the host on WASI 0.3 (milestone 5)
+A component built with `--target wasm --component --p3` whose program uses `Serve.requests` exports
+`wasi:http/handler@0.3.0` and runs under `wasmtime serve -S p3,cli` (`cli` because the adapter also imports the
+file system). `wasmtime serve` owns the listener, TLS and HTTP/2.
+
+- **Not through `import wit`:** the interface needs streams, futures, tuples, async functions and resources in an
+  export, none of which the WIT support has. So it is written by hand in `compiler/WasiP3.forg`, as files are: the
+  instance type of `wasi:http/types` (`httpTypesInstance`, with the whole `error-code` variant, which the result of
+  `handle` needs), the lowered functions and the stream and future builtins for its types (`httpImports`), and the
+  export.
+- **Three core modules take part.** A module of its own (`httpModule`) reads a request and sends the answer; it is
+  instantiated before the adapter. The adapter gets one more import, `http-dispatch`, and passes the operations of
+  the program on to it. A small module instantiated last (`handlerModule`) has `handle`: begin the request, run
+  `_start` the first time, call the program's `forg_serve`, end the request. A component that does not serve gets a
+  function that does nothing for `http-dispatch` (`no-http` in the dispatch module), and imports nothing from
+  `wasi:http`.
+- **From the program to the adapter** the three builtins use the channel WIT calls use: `fd_write` with a reserved
+  descriptor (`WasmLib.serveCall`), an operation, an argument and an address for the answer. So the runtime's list
+  of imports is unchanged, and on a host without the adapter the call is an ordinary failed write, which is how
+  `Serve.requests` knows that it cannot serve.
+- **One request:** `begin` reads the method, the path, the headers (`fields.copy-all`) and the whole body
+  (`request.consume-body`, read to its end) into memory. `forg_serve` builds the handler's arguments from that and
+  runs the handler as a call of its own, named `request`, with the loop exports use. `Serve.start` makes the
+  `fields` and the `response` with a body stream, sets the status and gives the response to the host with
+  `task.return`; the task goes on after that. `Serve.write` writes a piece to the body stream, and `Serve.finish`
+  closes it and writes the trailers. If the handler finishes without starting an answer, `end` returns the error
+  `internal-error`, which wasmtime turns into a 500.
+- **Streamed answers:** wasmtime passes a piece on when it is written, so `Http.stream` and `Http.sse` send each
+  chunk as the handler makes it (the first event of the test comes about 400 ms before the second). A write waits
+  until the host has taken the piece (a synchronous `stream.write`), so while a slow client takes one, the timers
+  of that request do not fire; making writes nodes of the loop is not done. A piece is in memory only during its
+  write (`mark` and `release` around it). An answer that was started and never finished, because the handler
+  ended or its call was cancelled, is finished by `end`: the client gets what was written and the response ends.
+  Writes to a client that has gone do nothing; the call is not cancelled as it is on Node.
+- **State is per instance.** `main` runs once per instance, at its first request, and a `Ref` lives as long as the
+  instance. wasmtime 52 keeps an instance for up to 128 requests (`--max-instance-reuse-count`), so state is not
+  shared by all requests of a server, and a program must not count on it.
+- **One request at a time per instance.** The runtime has one ready queue, one waitable set and one scratch area,
+  so two tasks in one instance would run each other's nodes. `begin` and `end` turn `backpressure` on and off around
+  a request, and wasmtime sends a request that comes meanwhile to another instance. Checked with two slow requests
+  at once: both are answered after the time of one.
+- **Memory:** the data of a request is released when it ends (`mark` and `release` of the allocator), unless the
+  adapter made something that has to stay during it (the file table, a file buffer, the buffer of stdin); it says
+  so with the operation `keep`, and that request releases nothing.
+- **`lib/Http/wasi.forg`** puts `Http` on these builtins: `serveWith` registers with `Serve.requests`, and each
+  request gets what it gets on Node (the call's label, `timeout`, `maxBodyBytes`, only the first answer counts, 503
+  when it is cancelled, 500 when the handler does not answer). `randomToken` is `Serve.token`, 16 bytes from
+  `wasi:random` as hex. Since the file is `wasi.forg`, a hostless wasm build of a program with `Http` is no longer
+  `NOT ON THIS TARGET`; outside a served component `Serve.requests` says on stderr that the host cannot serve.
+  What differs from the other hosts is in `lib/Http/README.md`, "On wasmtime": the `Config` fields the host owns,
+  state per instance, no WebSockets.
+- **File information:** `Http.fileStat` is `Serve.stat`, so `Http.Static` serves a folder with its validators and
+  ranges. The runtime asks through preview 1 (`path_filestat_get`, following links), one more import that every
+  wasm host has to answer: wasmtime and Node's WASI do, the page's `wasi` object answers "no such file", the
+  WASI 0.2 adapter, which has no files, answers "not supported", and the WASI 0.3 adapter calls
+  `descriptor.stat-at` and fills in the three fields the runtime reads (the type, the size and the time of change).
+- **Headers the host refuses:** `fields.from-list` refuses the whole list when one header is forbidden
+  (`Connection`, for one). `Serve.start` then adds the headers one at a time with `fields.append` and leaves out
+  only the refused ones.
+- **Requests to other servers:** `lib/Http/Client/wasi.forg` puts `Http.Client` on `Serve.send`, which goes through
+  `wasi:http/client`. The request module makes the `fields` and a `request` with a body stream, sets the method (as
+  `other`, which the host reads as the usual methods), the scheme, the authority and the path, and calls `send`
+  lowered async, because the host reads the body while the call runs: it starts the call, writes the body and the
+  trailers, and waits for the call on a waitable set of its own. Then it reads the status, the headers and the
+  whole body. The request and its answer are in memory only during the call (`mark` and `release`). The module and
+  the imports from `wasi:http` are there when a program uses `Serve.requests` or `Serve.send`, so a program that
+  only sends runs under `wasmtime run -S p3,http`. Limits: the loop stands still until the answer is there, so
+  nothing else of that request runs and its timeout cannot fire meanwhile; redirects are not followed
+  (`followRedirects` does nothing); a url has to be absolute; `maxBytes` is checked after the body is read; and
+  every failure is a `ConnectError` with the name of the host's `error-code` case
+  (`WasmLib.httpErrorNames`, which the instance type is made from as well).
+- **Not yet:** the request's body is read whole before the handler runs. `Crypto` has no hostless wasi file.
+  Several requests at once in one instance.
+- **Tests:** `ServedByWasmtime` builds `tests/servers/wasi.forg` and sends it the plain requests of the other server
+  test under `wasmtime serve`: routes, the query and its decoding, a header, bodies as text, bytes and JSON, the
+  body limit, a session with its cookie, a stream, events that arrive apart, a file and a part of one, 426, 404,
+  the handler that does not answer, and the timeout. From `Http.Static` it asks for a file (type, length,
+  `Last-Modified`, `Accept-Ranges`), the same with a matching `If-None-Match`, bytes, `HEAD`, a path out of the
+  folder, a range and a range past the end; and a response with a forbidden header keeps its other headers.
+  Three routes use `Http.Client`: a `POST` with a body to the server's own port (another instance answers), a
+  `GET` with a header, and a port nobody listens on. `tests/errors/serve-on-dotnet` has the error on a target without the builtins.
+  `tests/errors-wasm/http-not-on-wasi` is gone, since `Http` now has a file for wasi.
 
 ### `before` and evaluating with `!`
 - **Infix `!` is now `before`:** `Console.print "a" before Console.print "b"`. `before` is a keyword, with the
@@ -2688,12 +2821,12 @@ The milestones:
 5. Wasm backend (WasmGC + WASI). Done: the first part, arbitrary-precision integers, exact formatting of
    floating-point numbers, Unicode case mapping and trimming, JS import, overlap between branches with JSPI on Node,
    `lib/Http` on Node, WIT import, `export`, wasm components, overlap within a branch and on wasmtime through
-   `poll_oneoff`, the browser target with DOM, and components on WASI 0.3 from `forgc` with sleeps, stdin and files. Remaining:
-   file reads that overlap, and Http on WASI 0.3.
+   `poll_oneoff`, the browser target with DOM, components on WASI 0.3 from `forgc` with sleeps, stdin and files,
+   file reads that overlap, and `lib/Http` under `wasmtime serve` with streamed answers. Remaining for Http on WASI
+   0.3: static files and the client.
 6. Tooling (LSP, graph visualization, REPL, formatter) and self-hosting. Done: `forgc fmt`, `type`, `def`, `symbols`,
    `lsp` with a VS Code extension, `eval`, `repl`, the effect graph as JSON with a viewer, on wasm and static, and parser
-   recovery. Remaining: the deviations listed in the sections below, a browser target in
-   `forgc`.
+   recovery, and the browser target in `forgc`. Remaining: the deviations listed in the sections below.
 
 ### Calls: one World and one graph per call from the host
 - **Calls (§5.8):** `main`, every callback from the host and every exported function now start a call with its own
@@ -2755,6 +2888,45 @@ JavaScript calls.
 - **Tests:** `ForgcServers` runs `tests/node/jsimport.forg` against its golden file and `tests/servers/http.forg`
   on ASP.NET Core and on Node, all built by forgc. `ForgcErrors` runs the JavaScript import errors.
 
+### Exports for JavaScript (milestone 6)
+`forgc build <file> --target wasm --host node` on a module with exports and no `main` gives a library for Node
+(§9.7): `<Module>.wasm`, `<Module>.mjs` with `export const <Module> = { load }`, and `<Module>.d.ts`. With a `main`
+the build is a program as before.
+
+- **Types** are the ones a component has, since the exports are checked into WIT types (`WitImports.toWit`).
+  `compiler/JsExports.forg` turns them into the descriptors the runner reads and into TypeScript:
+
+  | forg | JavaScript | descriptor |
+  |---|---|---|
+  | `Int` | `bigint`, within 64 bits | `"n"` |
+  | `Float`, `Bool`, `String` | number, boolean, string | `"f"`, `"b"`, `"s"` |
+  | record | an object with the forg field names | `["r", name, [[field, d]…]]` |
+  | sum type | `{ tag: "Circle", value }` or `{ tag: "Small" }` | `["u", [[constructor, d or null]…]]`, in tag order |
+  | `Maybe<a>` | the value or `undefined` | `["m", d]` |
+  | `List<a>` | a result is a generator that forces the list as it is read; an argument is any iterable | `["g", d]` |
+  | `Result<a, e>` | as the result of a function: the `Ok` value, or a thrown `ForgError` with `.error` (a rejected promise for an effect); inside other data: `{ tag: "Ok", value }` or `{ tag: "Err", value }` | `["x", d, d]` |
+
+- **Functions:** A pure member is a function that gives its value. `… -> World -> World` gives a `Promise<void>`
+  that settles when the call's barrier is done, and an effect with a continuation gives a promise of its result.
+  They run as calls of their own with `forg_run` and `forg_run_eff`, exactly as a JavaScript callback does.
+- **In the wasm module** each export is a function `export:<name>` without parameters that gives the global; the
+  runner applies the arguments. Four more host functions build what JavaScript could not: `forg_env` and
+  `forg_env_set` (the fields), `forg_mk_data` (a record or a constructor) and `forg_label` (the name of the next
+  call, for the effect graph). `drive` answers -1 when there is no `main` to wait for.
+- **The runner** (`WasmHost.libraryRunner`) shares `hostCode` and the Node host with the program runner. `load()`
+  instantiates the module once. A library never ends the process: an error rejects the calls that are waiting, and a
+  panic in a pure member is thrown to its caller, after which the module can be called again.
+- **Deviations from §9.7:** the field of a constructor is `value`, not its name, since a WIT variant has no field
+  names and a constructor has at most one field. Functions, `Bytes` and abstract types cannot cross. There is no
+  layer for the browser.
+- **Members against the signature:** `forgc` took the types at the boundary from the signature without comparing
+  them with the members, so `half :: Int -> Int; half n = "text"` passed and failed at the boundary when the
+  program ran. `Check.checkExports` now unifies each member of the exported signature with its definition, after
+  the module is inferred, and gives the `TYPE MISMATCH` the F# compiler gives ("The `half` member of this module
+  does not match the `Api` signature", `tests/wit/errors/wrong-member`).
+- **Tests:** `tests/wit/geometry.mjs` calls every export of `Geometry` from Node, with the golden
+  `tests/wit/geometry.node.out` and the declarations in `tests/wit/Geometry.d.ts`; unit tests in `JsExports`.
+
 ### `forgc run` (milestone 6)
 - `forgc run [<file.forg>] [--target wasm|browser] [--host node] [--port <port>] [<argument>...]` builds the program
   into `<temp>/forgc-run/<name>-<target>` and runs it: `dotnet <Name>.dll` on .NET, `wasmtime run` for wasm, `node
@@ -2811,15 +2983,19 @@ JavaScript calls.
   written when the line ends). `forgc expand` ignores the marks.
 - **Tests:** `tests/format/*.forg` with the `.formatted` golden files, formatting a golden file again changes
   nothing, `tests/format/errors/`, `--check` and rewriting in place, and every file of `compiler/` and `lib/`
-  formats without errors. Unit tests in `compiler/Layout.forg` and `compiler/Format.forg`.
+  formats without errors. `tests/format/operators` mixes operators from a grammar with built-in ones. Unit tests in `compiler/Layout.forg` and `compiler/Format.forg`.
 - **Custom syntax:** A file with a `grammar`, or in a project with one, is read with the words of its grammar
   (`Modules.formWords` loads it the way `check` does). Before printing, the formatter puts the words back between the
   parts of each form, following the form's shape (`Ast.FWord`): a block stays a block of items, and the pieces of
-  `Commas` and `Optional` are written inline. An operator from a grammar is written like a built-in one. A file that
+  `Commas` and `Optional` are written inline. A file that
   its grammar reads as a language (`Syntax.language`) is the error `WRITTEN IN A LANGUAGE`.
-- **Deviations:** An operator from a grammar gets parentheses even where its precedence makes them unnecessary,
-  because the printer only knows the precedence of the built-in operators. In a string with
-  `{…}`, escapes like `\u{e9}` become the character itself. `compiler/` and `lib/` are not formatted yet.
+- **Operators from a grammar** are written like built-in ones, with the precedence and the side the grammar gives
+  them. The formatter hands the printer an operator as its form with the kind (`left:9`, `right:4`) between the two
+  sides, and `Source.infix` reads both kinds of operator into one shape, so parentheses come out the same way for
+  both. Two operators of the same precedence that group to different sides keep their parentheses. Before this the
+  printer took every such operator for one of precedence 6, and `(x <|> y) == z` was the error `FORMATTER BUG`.
+- **Deviations:** In a string with
+  `{…}`, escapes like `\u{e9}` become the character itself.
 - **Literals** keep the text they were written with: numbers like `1.50e3`, and strings without `{…}` with their
   escapes.
 - **A whole project:** Without files, in a folder with a `Project.forg`, `forgc fmt` formats `Project.forg` and every
@@ -2882,10 +3058,13 @@ JavaScript calls.
 ### VS Code extension (milestone 6)
 - **`editors/vscode/`** highlights `.forg` files with a TextMate grammar (`syntaxes/forg.tmLanguage.json`) and starts
   `forgc lsp` for errors, hover, go to definition, formatting and the outline. `forg.server.command` and
-  `forg.server.libraries` choose the command and the `-I` folders. It is installed with a link into
-  `~/.vscode/extensions` (see its README).
-- **Tests:** `EditorSupport` checks that the grammar highlights every keyword of the parser.
-- **Deviations:** It is not packaged as a `.vsix`, and nothing tests it inside VS Code.
+  `forg.server.libraries` choose the command and the `-I` folders.
+- **Package:** `npm run package` in that folder makes `forg-0.1.0.vsix` with `@vscode/vsce` (fetched by `npx`), and
+  `code --install-extension` installs it. The manifest names the repository, and `.vscodeignore` leaves the lock
+  file out. A link into `~/.vscode/extensions` still works while changing the extension (see its README).
+- **Tests:** `EditorSupport` checks that the grammar highlights every keyword of the parser, and that the files the
+  manifest names are there and not left out of the package.
+- **Deviations:** Nothing builds the package or tests it inside VS Code; that needs npm and the network.
 ### Errors in generated code (milestone 6)
 - Code that a form makes has the span of the whole form, and the pieces the user wrote keep their own spans, so hover
   and go to definition work on them. `Modules` notes where each form was used before it is expanded
@@ -2904,8 +3083,16 @@ JavaScript calls.
   value it gives, its type and the events.
 - **Errors** in the expression point at the expression itself (`<expression>`, line 1), also with `--load`.
 - **Compile time:** The evaluator gets the same compile-time values as `forgc check`, so `Syntax.expand` works.
-- **Deviations:** Calls to .NET cannot run.
-- **Tests:** `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
+- **Calls to .NET:** When the evaluator stops at a call to .NET and `forgc` runs on .NET, eval compiles the module in
+  memory with one more global, a function that gives the text of the value (`show` of it, or the events), and calls
+  it with `Compiled.call`, as compile-time tests do ("Tests that call .NET"). The same limits hold, and a value that
+  takes more than 100 000 000 steps is "I gave up after 100,000,000 steps". No real effects happen: in the
+  simulation a .NET effect is a `DotNet` event with an error result. `forgc repl` answers the same way. A step limit
+  or a recursion that is too deep now passes through the wrapper of a .NET call (`Interop.cs`) as it is, instead of
+  as "`Math.Max` failed", so a compile-time test stopped inside one is `TEST DID NOT FINISH`, not `TEST CRASHED`.
+- **Deviations:** On wasm and LLVM `forgc` cannot load code, so there a call to .NET is still "I gave up because it
+  calls .NET".
+- **Tests:** `tests/eval/dotnet.cases` calls .NET. `tests/eval/*.cases`, one expression per line, with the answers in `.out`; a line that starts with `--`
   sets options for the lines after it.
 
 ### `forgc repl` (milestone 6)
@@ -2930,8 +3117,19 @@ JavaScript calls.
   no square root to draw a slanted line. A dependency that is not in the list (a continuation) gets no edge, and an edge
   that skips a layer can cross the boxes of the layer between. Its pure parts have
   compile-time tests, and `tests/graph/viewer.events` drives it in the fake DOM of the browser tests.
-- **Not yet:** a dump from a library called from C# or JavaScript; only `main` writes one.
-- **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them.
+- **From an exported module:** A module called through `Forg.Exports.<Module>` writes its graph too. `Graph` reads
+  `FORG_DUMP_GRAPH` when it is first used, not in `RunMain`, and an exported effect writes when its call has ended:
+  the JSON file is written again with every call so far, and the text form prints the calls it has not printed
+  yet, under one `-- effect graph --` heading. A callback that is still running then has the nodes it had so far.
+  The call has the name of the exported function (`-- call #2 Measure --`), from `Exports.RunNamed` and
+  `RunNamedFor`; `Run` and `RunFor` stay for the F# backend, with the label `export`. In a wasm component built with
+  `--dump-graph`, an export dumps after its effect is done (`-- call #1 measure --`); `graph.dump` goes on after the
+  last call it printed, so several exports called in one instance do not repeat each other.
+- **From JavaScript:** A library built with `--dump-graph` prints the calls it has not printed yet each time its
+  loop has nothing left to do, each under the name of the exported function.
+- **Not yet:** `forgc run --dump-graph` on .NET sets nothing; the variable `FORG_DUMP_GRAPH` does.
+- **Tests:** `tests/programs/parallel` with a JSON dump: the three sleeps overlap and the print starts after them. `Geometry`
+  called from .NET with a JSON dump, and its component called with `wasmtime --invoke`.
 
 ### The effect graph on wasm (milestone 6)
 - `forgc build --target wasm --dump-graph` builds a program that writes its effect graph to stderr when `main` is

@@ -1,0 +1,5 @@
+WrongMember = export module where [
+  Api = sig where [ half :: Int -> Int; named :: String -> String ];
+  half n = "half of {n}";
+  named text = "named {text}"
+] :: Api

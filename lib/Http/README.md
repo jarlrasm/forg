@@ -14,7 +14,7 @@ The library **has replaced the built-in** `Http.serve`, `Http.method`, `Http.pat
 |---|---|
 | `dotnet` | `dotnet.forg`, ASP.NET Core (Kestrel) |
 | `wasi` on Node | `wasi.node.forg`, `node:http` |
-| `wasi` on wasmtime | – (WASI preview 1 has no sockets, see open questions) |
+| `wasi` on wasmtime | `wasi.forg`, `wasi:http` (WASI 0.3) under `wasmtime serve`; see "On wasmtime" |
 | `browser` | `browser.forg`: the types, the pure functions and `Http.Client`, but no server |
 
 ## Example
@@ -232,7 +232,7 @@ body. Both count against `maxBodyBytes`. At the host boundary `Bytes` becomes a 
 (Node) with one copy (SPEC §9.2).
 
 **Files:** `Http.fileStat path k` gives `Just { size, modified }` for a file and `Nothing` for a folder or a missing
-file, on both hosts. `modified` is in Unix milliseconds. A response with the body `FromFile path`, or `FilePart path
+file, on .NET, Node and wasmtime. `modified` is in Unix milliseconds. A response with the body `FromFile path`, or `FilePart path
 start length` for a part, is sent by the host without reading the file into forg. `Http.httpDate ms` writes an HTTP
 date (`Sun, 06 Nov 1994 08:49:37 GMT`), and `Http.parseHttpDate` reads one back as `Maybe<Int>`.
 
@@ -312,7 +312,7 @@ socket is closed when the session effect is done. A request that is not an upgra
 The README first sketched incoming messages as a lazy list. That needs a lazy list that effects fill (see
 "Streaming"), so `receive` is an effect, like `Console.readLine`.
 
-**HTTP client:** `import Http.Client` sends requests from forg on .NET, on Node and in the browser, with the same
+**HTTP client:** `import Http.Client` sends requests from forg on .NET, on Node, on wasmtime and in the browser, with the same
 `Header`, `Body` and `Response` as the server.
 
 ```
@@ -328,6 +328,7 @@ Client.start Client.defaults (client ->
 |---|---|
 | `dotnet` | one `System.Net.Http.HttpClient` per `Client.start`, from a `Forg.Runtime` helper (`HttpExchange`) |
 | `wasi` on Node | Node's `fetch` |
+| `wasi` on wasmtime | `wasi:http`'s client (WASI 0.3); see "On wasmtime" |
 | `browser` | the page's `fetch`; redirects are always followed, because a page cannot see a 3xx |
 
 - `Client.start config k` makes one client. `Client.defaults` has `maxBytes = 0` (no limit) and
@@ -517,6 +518,28 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 - **WebSockets over HTTP/2 on Node** (RFC 8441). Browsers open a separate HTTP/1.1 connection for a WebSocket when the
   server does not offer it, and that works over TLS today. Kestrel accepts them by itself.
 
+### On wasmtime
+
+`forgc build server.forg --target wasm --component --p3` gives a component that exports `wasi:http/handler`, and
+`wasmtime serve -S p3,cli --dir . server.wasm` runs it. The host owns the listener, so this host is different from
+the other two, and the rule that every layer-2 field works on every host has this exception:
+
+- **`Config`:** `timeout` and `maxBodyBytes` work. `port`, `address`, `tls`, `shutdownTimeout`, `compression` and
+  `compressionOverTls` are ignored; `wasmtime serve --addr` and whatever stands in front of it decide them.
+- **State:** `main` runs once per instance, at its first request, and wasmtime keeps an instance for a limited number
+  of requests (128 by default) and starts others when requests come at the same time. A `Ref` made in `main` is
+  therefore shared by some requests, not by all. Keep state that has to last outside the program.
+- **Bodies:** a request's body is read whole before the handler runs. A `Stream` and server-sent events go out
+  chunk by chunk, but a write waits until the host has taken the chunk, so the request's timeout cannot fire while
+  a slow client takes one. `FromFile` and `FilePart` read the file into memory.
+- **Files:** `Http.Static` works for the folders wasmtime was given with `--dir`. A header the host forbids in a
+  response (`Connection`, `Transfer-Encoding`, `Keep-Alive` and the like) is left out; the others are sent.
+- **`Http.Client`** sends through `wasi:http`, also from a program that is not a server
+  (`wasmtime run -S p3,http`). The url has to be absolute, redirects are not followed, and while a request is out
+  nothing else of the incoming request runs, so its `timeout` cannot fire. A failure is a `ConnectError` with the
+  host's name for it, such as `connection-refused` or `DNS-error`.
+- **Not there:** WebSockets (`wasi:http` has no upgrade; `Http.webSocket` answers 426) and `Crypto`.
+
 ### Rules that keep the API stable
 
 - **No record literals for `Request`, `Response` or `Config` in user code.** Use helpers (`text`,
@@ -529,4 +552,5 @@ HM checks the whole chain. A route that uses `user` without going through auth g
 ## Open questions
 
 - The syntax `import js "…" as Name`.
-- Whether `wasi.forg` should come through `wasi:http` (WASI 0.3), so that Http also works on wasmtime.
+- On wasmtime: writes and outgoing requests that do not hold up a request's timers, and several requests at once
+  in one instance.

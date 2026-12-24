@@ -346,7 +346,7 @@ Pe = module where [
         Binary.u32 0,
         Binary.u32 0,
         Binary.u16 224,
-        Binary.u16 34,
+        Binary.u16 (if image.entryPoint == 0 then 8226 else 34),
         optionalHeader,
         sectionHeader
       ] in

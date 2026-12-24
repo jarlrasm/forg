@@ -99,6 +99,7 @@ let targetOnly =
     let spawn = [ DotNet; Llvm ]
     let streams = [ DotNet; Wasi ]
     let dom = [ Browser ]
+    let served = [ Wasi ]
 
     [ "Console.readLine", "(String -> World -> World) -> World -> World", stdin
       "Console.lines", "(List<String> -> World -> World) -> World -> World", stdin
@@ -115,6 +116,14 @@ let targetOnly =
       "Process.args", "(List<String> -> World -> World) -> World -> World", processes
       "Process.exit", "Int -> World -> World", processes
       "Process.run", "String -> List<String> -> (Result<Int, String> -> World -> World) -> World -> World", spawn
+      "Serve.requests", "(Int -> String -> String -> List<String> -> World -> World) -> World -> World", served
+      "Serve.body", "Int -> (Result<Bytes, String> -> World -> World) -> World -> World", served
+      "Serve.start", "Int -> Int -> List<String> -> World -> World", served
+      "Serve.write", "Int -> Bytes -> World -> World", served
+      "Serve.finish", "Int -> World -> World", served
+      "Serve.token", "(String -> World -> World) -> World -> World", served
+      "Serve.stat", "String -> (Maybe<List<Int>> -> World -> World) -> World -> World", served
+      "Serve.send", "List<String> -> Bytes -> (Result<List<Bytes>, String> -> World -> World) -> World -> World", served
       "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
       "Dom.appWith", "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", dom
       "Dom.render", "List<Html<msg>> -> App<msg>", dom

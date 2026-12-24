@@ -2,6 +2,7 @@ Source = module where [
   import Ast;
   import Modules;
   import Parse;
+  import Shape;
   import Layout exposing [ Doc ];
   import Template;
   import Util;
@@ -238,7 +239,7 @@ Source = module where [
       Ast.EList items s -> let list = listOf s items in if place.lists then list else parens list;
       Ast.EApp _ _ _ -> only applicationStrength place (application place e []);
       Ast.ENeg x _ -> only operandStrength place (join [text "-", exprAt (at applicationStrength place) x]);
-      Ast.EBinOp op a b _ -> operation place op a b;
+      Ast.EBinOp _ _ _ _ -> match infix e [ Just i -> operation place i; Nothing -> Layout.empty ];
       Ast.EBarrier x _ ->
         let strength = Parse.precedence "wait" in
         only strength place (join [exprAt (at (strength + 1) place) x, text " wait"]);
@@ -285,7 +286,8 @@ Source = module where [
                 (spanning s.start.line s.end.line)
                 (List.map markedDecl ds)
             ]));
-      Ast.EForm word parts _ -> openEnded place (form word parts)
+      Ast.EForm word parts _ ->
+        match infix e [ Just i -> operation place i; Nothing -> openEnded place (form word parts) ]
     ];
 
   private elses f::Ast.Expr =
@@ -382,25 +384,49 @@ Source = module where [
       _ -> suffixed place x
     ];
 
-  private operation place::Place op::Ast.Name a::Ast.Expr b::Ast.Expr =
-    let strength = Parse.precedence op.text in
-    let whole = chain place strength op a b in
-    only strength place (Layout.Group (join [whole.first, Layout.Nest (join whole.second)]));
+  Infix = type infixOp::Ast.Name, infixRight::Bool, infixStrength::Int, before::Ast.Expr, after::Ast.Expr;
 
-  private chain place::Place strength::Int op::Ast.Name a::Ast.Expr b::Ast.Expr =
-    let step = d -> join [Layout.Line, text (op.text ++ " "), d] in
-    if Parse.rightAssoc op.text then
-      let more = chainFrom place strength b in
-      Util.pair (exprAt (at (strength + 1) place) a) (List.cons (step more.first) more.second)
-    else let earlier = chainFrom place strength a in
-    Util.pair earlier.first (earlier.second ++ [step (exprAt (at (strength + 1) place) b)]);
-
-  private chainFrom place::Place strength::Int e::Ast.Expr =
+  private infix e::Ast.Expr =
     match e [
       Ast.EBinOp op a b _ ->
-        if Parse.precedence op.text == strength then chain place strength op a b
-        else Util.pair (exprAt (at strength place) e) [];
-      _ -> Util.pair (exprAt (at strength place) e) []
+        Just
+          ({
+            infixOp = op,
+            infixRight = Parse.rightAssoc op.text,
+            infixStrength = Parse.precedence op.text,
+            before = a,
+            after = b
+          } :: Infix);
+      Ast.EForm op [Ast.FExpr a, Ast.FWord kind, Ast.FExpr b] _ ->
+        match Shape.kindToken kind [
+          Shape.Operator isRight strength ->
+            Just ({ infixOp = op, infixRight = isRight, infixStrength = strength, before = a, after = b } :: Infix);
+          _ -> Nothing
+        ];
+      _ -> Nothing
+    ];
+
+  private operation place::Place i::Infix =
+    let whole = chain place i in
+    only i.infixStrength place (Layout.Group (join [whole.first, Layout.Nest (join whole.second)]));
+
+  private chain place::Place i::Infix =
+    let strength = i.infixStrength in
+    let step = d -> join [Layout.Line, text (i.infixOp.text ++ " "), d] in
+    if i.infixRight then
+      let more = chainFrom place i i.after in
+      Util.pair (exprAt (at (strength + 1) place) i.before) (List.cons (step more.first) more.second)
+    else let earlier = chainFrom place i i.before in
+    Util.pair earlier.first (earlier.second ++ [step (exprAt (at (strength + 1) place) i.after)]);
+
+  private chainFrom place::Place outer::Infix e::Ast.Expr =
+    let alone = strength -> Util.pair (exprAt (at strength place) e) [] in
+    match infix e [
+      Just i ->
+        if i.infixStrength != outer.infixStrength then alone outer.infixStrength
+        else if i.infixRight == outer.infixRight then chain place i
+        else alone (outer.infixStrength + 1);
+      Nothing -> alone outer.infixStrength
     ];
 
   private arm a::Ast.Arm =

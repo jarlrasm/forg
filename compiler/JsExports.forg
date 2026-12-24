@@ -1,0 +1,152 @@
+JsExports = module where [
+  import Util;
+  import Sexp;
+  import Wit exposing [ WType; WFunc; Exported ];
+
+  private listed items::List<String> = "[" ++ String.join "," items ++ "]";
+
+  private optional t::Maybe<WType> = match t [ Just x -> descriptor x; Nothing -> "null" ];
+
+  descriptor t::WType =
+    match t [
+      Wit.WS64 -> Sexp.quote "n";
+      Wit.WF64 -> Sexp.quote "f";
+      Wit.WBool -> Sexp.quote "b";
+      Wit.WString -> Sexp.quote "s";
+      Wit.WList x -> listed [Sexp.quote "g", descriptor x];
+      Wit.WOption x -> listed [Sexp.quote "m", descriptor x];
+      Wit.WResult ok err -> listed [Sexp.quote "x", optional ok, optional err];
+      Wit.WRecord n fs ->
+        listed [
+          Sexp.quote "r",
+          Sexp.quote (Wit.pascal n),
+          listed
+            (List.map (f::Util.Pair<String, WType> -> listed [Sexp.quote (Wit.camel f.first), descriptor f.second]) fs)
+        ];
+      Wit.WVariant _ cs ->
+        listed [
+          Sexp.quote "u",
+          listed
+            (List.map (c::Util.Pair<String, Maybe<WType>> ->
+              listed [Sexp.quote (Wit.pascal c.first), optional c.second]) cs)
+        ];
+      Wit.WEnum _ names ->
+        listed [Sexp.quote "u", listed (List.map (n -> listed [Sexp.quote (Wit.pascal n), "null"]) names)];
+      _ -> Sexp.quote "o"
+    ];
+
+  private formOf e::Exported =
+    if e.isEffect == False then "p" else match e.exportedFunc.funcResult [ Nothing -> "v"; Just _ -> "e" ];
+
+  private field name::String value::String = Sexp.quote name ++ ":" ++ value;
+
+  spec e::Exported =
+    "\{"
+      ++ String.join "," [
+        field "name" (Sexp.quote e.exportedName),
+        field "form" (Sexp.quote (formOf e)),
+        field
+          "params"
+          (listed (List.map (p::Util.Pair<String, WType> -> descriptor p.second) e.exportedFunc.funcParams)),
+        field "result" (optional e.exportedFunc.funcResult)
+      ]
+      ++ "}";
+
+  private tagged name::String value::Maybe<String> =
+    match value [
+      Nothing -> "\{ tag: {Sexp.quote name} }";
+      Just t -> "\{ tag: {Sexp.quote name}; value: {t} }"
+    ];
+
+  private optionalType t::Maybe<WType> = match t [ Just x -> typeOf x; Nothing -> "undefined" ];
+
+  typeOf t::WType =
+    match t [
+      Wit.WS64 -> "bigint";
+      Wit.WF64 -> "number";
+      Wit.WBool -> "boolean";
+      Wit.WString -> "string";
+      Wit.WList x -> "Iterable<{typeOf x}>";
+      Wit.WOption x -> "{typeOf x} | undefined";
+      Wit.WResult ok err -> tagged "Ok" (Just (optionalType ok)) ++ " | " ++ tagged "Err" (Just (optionalType err));
+      Wit.WRecord n _ -> Wit.pascal n;
+      Wit.WVariant n _ -> Wit.pascal n;
+      Wit.WEnum n _ -> Wit.pascal n;
+      _ -> "unknown"
+    ];
+
+  private given t::WType = match t [ Wit.WResult ok _ -> optionalType ok; _ -> typeOf t ];
+
+  private returned e::Exported =
+    let value = match e.exportedFunc.funcResult [ Just t -> given t; Nothing -> "void" ] in
+    if e.isEffect then "Promise<{value}>" else value;
+
+  private member e::Exported =
+    let params =
+      List.map (p::Util.Pair<String, WType> -> "{Wit.camel p.first}: {typeOf p.second}") e.exportedFunc.funcParams in
+    "  {e.exportedName}({String.join ", " params}): {returned e};";
+
+  private declared t::WType =
+    match t [
+      Wit.WRecord n fs ->
+        "export interface {Wit.pascal n} \{\n"
+          ++ String.join "\n" (List.map (f::Util.Pair<String, WType> -> "  {Wit.camel f.first}: {typeOf f.second};") fs)
+          ++ "\n}\n";
+      Wit.WVariant n cs ->
+        "export type {Wit.pascal n} =\n"
+          ++ String.join
+            "\n"
+            (List.map (c::Util.Pair<String, Maybe<WType>> ->
+              "  | "
+                ++ tagged (Wit.pascal c.first) (match c.second [ Just x -> Just (typeOf x); Nothing -> Nothing ])) cs)
+          ++ ";\n";
+      Wit.WEnum n names ->
+        "export type {Wit.pascal n} =\n"
+          ++ String.join "\n" (List.map (c -> "  | " ++ tagged (Wit.pascal c) Nothing) names)
+          ++ ";\n";
+      _ -> ""
+    ];
+
+  private typesOf e::Exported =
+    Util.concatMap
+      (t -> List.reverse (Wit.namedTypes t))
+      (List.map (p::Util.Pair<String, WType> -> p.second) e.exportedFunc.funcParams
+        ++ Util.maybeToList e.exportedFunc.funcResult);
+
+  apiName interface::String =
+    match List.reverse (String.split "/" interface) [ [last, ..._] -> Wit.pascal last; [] -> "Api" ];
+
+  declarations moduleName::String interface::String exports::List<Exported> =
+    let api = apiName interface in
+    String.join
+      "\n"
+      (List.map declared (Util.distinct (Util.concatMap typesOf exports))
+        ++ [
+          "export interface {api} \{\n" ++ String.join "\n" (List.map member exports) ++ "\n}\n",
+          "export declare class ForgError extends Error \{\n  error: unknown;\n}\n",
+          "export declare const {moduleName}: \{ load(): Promise<{api}> };\n"
+        ]);
+
+  private point = Wit.WRecord "point" [Util.pair "x" Wit.WF64, Util.pair "y" Wit.WF64];
+
+  private shape = Wit.WVariant "shape" [Util.pair "circle" (Just point), Util.pair "square" (Just Wit.WF64)];
+
+  test "a record is described with its forg names" =
+    descriptor point == "[\"r\",\"Point\",[[\"x\",\"f\"],[\"y\",\"f\"]]]";
+
+  test "a sum type lists its constructors in tag order" =
+    descriptor shape == "[\"u\",[[\"Circle\",[\"r\",\"Point\",[[\"x\",\"f\"],[\"y\",\"f\"]]]],[\"Square\",\"f\"]]]";
+
+  test "an effect with a result is a promise of the Ok value" =
+    returned
+      ({
+        exportedName = "parse",
+        exportedFunc = ({
+          funcName = "parse",
+          funcParams = [],
+          funcResult = Just (Wit.WResult (Just Wit.WS64) (Just Wit.WString))
+        } :: WFunc),
+        isEffect = True
+      } :: Exported)
+      == "Promise<bigint>"
+]
