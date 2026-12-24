@@ -70,6 +70,9 @@ let private removeWorkOfFinishedRuns () =
 
 do removeWorkOfFinishedRuns ()
 
+let private loadedAlone (path: string) =
+    Runtime.Loader.AssemblyLoadContext(Path.GetFileName(Path.GetDirectoryName path), false).LoadFromAssemblyPath(Path.GetFullPath path)
+
 let private workDir (name: string) =
     let d = Path.Combine(workRoot, name + "-" + string Environment.ProcessId)
     if Directory.Exists d then Directory.Delete(d, true)
@@ -4322,7 +4325,7 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
             | Error ds -> failwithf "Geometry did not build for .NET:\n%s" (Driver.renderDiagnostics false file (File.ReadAllText file) ds)
 
         // act
-        let geometry = Reflection.Assembly.LoadFrom(dll).GetType("Forg.Exports.Geometry")
+        let geometry = loadedAlone(dll).GetType("Forg.Exports.Geometry")
         let call name (args: obj[]) = geometry.GetMethod(name: string).Invoke(null, args)
 
         // assert
@@ -4338,7 +4341,7 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         Assert.True((code = 0), err)
 
         // act
-        let geometry = Reflection.Assembly.LoadFrom(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
+        let geometry = loadedAlone(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
         let describe = geometry.GetMethod "Describe"
         let call name (args: obj[]) = geometry.GetMethod(name: string).Invoke(null, args)
 
@@ -4355,7 +4358,7 @@ type Wit(output: Xunit.Abstractions.ITestOutputHelper) =
         let out = workDir "forgc-wit-dotnet-graph"
         let _, err, code, _ = (runForgcWith "dotnet" [ "build"; witFile "Geometry.forg"; "-o"; out; "--runtime"; runtimeDll ]).Value
         Assert.True((code = 0), err)
-        let geometry = Reflection.Assembly.LoadFrom(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
+        let geometry = loadedAlone(Path.Combine(out, "Geometry.dll")).GetType("Forg.Exports.Geometry")
         let file = Path.Combine(out, "graph.json")
 
         // act

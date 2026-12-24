@@ -317,19 +317,23 @@ WasiP3 = module where [
       Component.WithWasi w1 wasi ->
         match importAll w1 [
           With w2 i ->
-            Util.pair
-              w2
-              (wasi.wasiInstances
-                ++ List.map (p::Util.Pair<String, Int> -> Util.pair (interfaceName p.first) p.second) [
-                  Util.pair "cli/types" i.typesI,
-                  Util.pair "cli/stdout" i.stdoutI,
-                  Util.pair "cli/stderr" i.stderrI,
-                  Util.pair "cli/stdin" i.stdinI,
-                  Util.pair "cli/exit" i.exitI,
-                  Util.pair "clocks/monotonic-clock" i.clockI,
-                  Util.pair "filesystem/types" i.filesI,
-                  Util.pair "filesystem/preopens" i.preopensI
-                ])
+            match Component.importInstanceType (interfaceName "clocks/system-clock") systemClockInstance w2 [
+              Made w3 systemClock ->
+                Util.pair
+                  w3
+                  (wasi.wasiInstances
+                    ++ List.map (p::Util.Pair<String, Int> -> Util.pair (interfaceName p.first) p.second) [
+                      Util.pair "cli/types" i.typesI,
+                      Util.pair "cli/stdout" i.stdoutI,
+                      Util.pair "cli/stderr" i.stderrI,
+                      Util.pair "cli/stdin" i.stdinI,
+                      Util.pair "cli/exit" i.exitI,
+                      Util.pair "clocks/monotonic-clock" i.clockI,
+                      Util.pair "filesystem/types" i.filesI,
+                      Util.pair "filesystem/preopens" i.preopensI,
+                      Util.pair "clocks/system-clock" systemClock
+                    ])
+            ]
         ]
     ];
 
