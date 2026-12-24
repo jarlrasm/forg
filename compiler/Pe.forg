@@ -8,7 +8,7 @@ Pe = module where [
 
   Table = type tableId::Int, columns::List<Column>, rows::List<List<Cell>>;
 
-  Image = type tables::List<Table>, userStrings::List<Int>, bodies::List<List<Int>>, entryPoint::Int;
+  Image = type tables::List<Table>, userStrings::List<Int>, bodies::List<Bytes>, entryPoint::Int;
 
   module_ = 0;
   typeRef = 1;
@@ -244,7 +244,7 @@ Pe = module where [
 
   BodyLayout = type bodyOffsets::Map<Int, Int>, nextOffset::Int, bodyBytes::Bytes;
 
-  private layoutBodies bodies::List<List<Int>> offset::Int index::Int offsets::Map<Int, Int> parts::List<Bytes> =
+  private layoutBodies bodies::List<Bytes> offset::Int index::Int offsets::Map<Int, Int> parts::List<Bytes> =
     match bodies [
       [] ->
         ({ bodyOffsets = offsets, nextOffset = offset, bodyBytes = Bytes.concat (List.reverse parts) } :: BodyLayout);
@@ -255,10 +255,10 @@ Pe = module where [
               marked ->
                 layoutBodies
                   rest
-                  (start + List.length b)
+                  (start + Bytes.length b)
                   (index + 1)
                   marked
-                  (List.cons (Bytes.fromList b) (List.cons (Binary.blank (start - offset)) parts))
+                  (List.cons b (List.cons (Binary.blank (start - offset)) parts))
             ]
         ]
     ];

@@ -24,7 +24,7 @@ CilCodegen = module where [
 
   GlobalInit = type | ThunkInit String Int | ClosureInit String Int;
 
-  MethodDef = type methodName::String, methodFlags::Int, methodSig::List<Int>, methodBody::List<Int>;
+  MethodDef = type methodName::String, methodFlags::Int, methodSig::List<Int>, methodBody::Bytes;
 
   Cg = type
     vars::Map<Int, Location>,
@@ -1117,7 +1117,7 @@ CilCodegen = module where [
             C (x::Cg ->
               match Cil.methodBody (List.reverse x.code) token [
                 body ->
-                  match List.length body [
+                  match Bytes.length body [
                     _ ->
                       match Map.insert
                         row
@@ -1389,7 +1389,7 @@ CilCodegen = module where [
       List.map
         (row ->
           Util.withDefault
-            ({ methodName = "", methodFlags = 0, methodSig = [], methodBody = [] } :: MethodDef)
+            ({ methodName = "", methodFlags = 0, methodSig = [], methodBody = Bytes.fromList [] } :: MethodDef)
             (Map.get row s.methods))
         (List.range 1 s.methodCount) in
     let userStrings = Binary.toList (Binary.all (List.map Binary.raw (List.reverse s.usChunks))) in

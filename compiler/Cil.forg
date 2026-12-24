@@ -151,16 +151,18 @@ Cil = module where [
 
   methodBody is::List<Instr> localsToken::Int =
     let labels = layout is 0 Map.empty in
-    let code = Binary.toList (encode is labels 0 []) in
-    let codeSize = List.length code in
+    let code = Binary.packed (encode is labels 0 []) in
+    let codeSize = Bytes.length code in
     let stack = maxStack is in
-    if codeSize < 64 && stack <= 8 && localsToken == 0 then List.cons (codeSize * 4 + 2) code
-    else Binary.toList
-      (Binary.all [
-        Binary.u16 (if localsToken == 0 then 12291 else 12307),
-        Binary.u16 stack,
-        Binary.u32 codeSize,
-        Binary.u32 localsToken,
-        Binary.raw code
-      ])
+    if codeSize < 64 && stack <= 8 && localsToken == 0 then Bytes.concat [Bytes.fromList [codeSize * 4 + 2], code]
+    else Bytes.concat [
+      Binary.packed
+        (Binary.all [
+          Binary.u16 (if localsToken == 0 then 12291 else 12307),
+          Binary.u16 stack,
+          Binary.u32 codeSize,
+          Binary.u32 localsToken
+        ]),
+      code
+    ]
 ]
