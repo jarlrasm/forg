@@ -1,5 +1,6 @@
 Types = module where [
   import Util;
+  import Cells;
   import Diagnostics exposing [ Diagnostic ];
 
   Constraint = type | CNum | COrd | CEq | CAppend | CWorldLike;
@@ -24,9 +25,9 @@ Types = module where [
 
   Failure = type | Raised Diagnostic | Mismatch | ConstraintFailed Constraint Type | InfiniteType Int Type;
 
-  Unifier<c> = type vars::Map<Int, VarInfo>, nextId::Int, level::Int, visibleArity::Map<String, Int>, checker::c;
+  Unifier<c> = type vars::Cells.Cells<VarInfo>, nextId::Int, level::Int, visibleArity::Map<String, Int>, checker::c;
 
-  emptyUnifier c = ({ vars = Map.empty, nextId = 0, level = 0, visibleArity = Map.empty, checker = c } :: Unifier<c>);
+  emptyUnifier c = ({ vars = Cells.empty, nextId = 0, level = 0, visibleArity = Map.empty, checker = c } :: Unifier<c>);
 
   Outcome<c, a> = type | Done a Unifier<c> | Failed Failure Unifier<c>;
 
@@ -91,7 +92,7 @@ Types = module where [
         (Var id)
         {
           u | nextId = id,
-          vars = Map.insert id ({ link = Nothing, level = u.level, constraints = [] } :: VarInfo) u.vars
+          vars = Cells.set id ({ link = Nothing, level = u.level, constraints = [] } :: VarInfo) u.vars
         });
 
   freshConstrained c::Constraint =
@@ -103,10 +104,10 @@ Types = module where [
         ]);
 
   varInfo u::Unifier<c> id::Int =
-    Util.withDefault ({ link = Nothing, level = 0, constraints = [] } :: VarInfo) (Map.get id u.vars);
+    Util.withDefault ({ link = Nothing, level = 0, constraints = [] } :: VarInfo) (Cells.get id u.vars);
 
   updateVar id::Int f =
-    andThen (u::Unifier<c> -> setUnifier { u | vars = Map.insert id (f (varInfo u id)) u.vars }) unifier;
+    andThen (u::Unifier<c> -> setUnifier { u | vars = Cells.set id (f (varInfo u id)) u.vars }) unifier;
 
   pruneIn u::Unifier<c> t::Type =
     match t [
