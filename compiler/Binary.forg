@@ -22,12 +22,15 @@ Binary = module where [
   private power256 n::Int = if n == 0 then 1 else 256 * power256 (n - 1);
 
   private littleFrom n::Int v::Int =
-    if n == 0 then none else join (byte (Util.floorMod v 256)) (littleFrom (n - 1) (Util.floorDiv v 256));
+    if n == 0 then none else let rest = Util.divide v 256 in join (byte (v - 256 * rest)) (littleFrom (n - 1) rest);
 
-  littleEndian n::Int v::Int = littleFrom n (Util.floorMod v (power256 n));
+  private within limit::Int n::Int v::Int =
+    if v >= 0 && v < limit then littleFrom n v else littleFrom n (Util.floorMod v limit);
 
-  u16 v::Int = littleEndian 2 v;
-  u32 v::Int = littleEndian 4 v;
+  littleEndian n::Int v::Int = within (power256 n) n v;
+
+  u16 v::Int = within 65536 2 v;
+  u32 v::Int = within 4294967296 4 v;
   u64 v::Int = littleEndian 8 v;
 
   bigEndian n::Int v::Int = raw (List.reverse (toList (littleEndian n v)));
