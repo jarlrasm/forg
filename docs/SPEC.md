@@ -3298,3 +3298,29 @@ strictness pass and rewrites each `let`:
   a `Maybe` on the way, went from 1.72 s to 1.14 s on .NET, 2.92 s to 2.01 s on wasmtime, 0.78 s to 0.51 s on Node and
   2.30 s to 0.49 s on LLVM. The loop with five `let` bindings above went on to 0.48 s, 0.56 s, 0.28 s and 0.02 s.
   `forgc` built with it is 1 % larger and checks itself in the same time.
+
+### Bytes for what forgc writes, and numbered stores (milestone 7)
+- **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
+  the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with
+  `File.write`. Before, both were lists with one cell per byte that were appended, measured and copied several times:
+  - `compiler/Pe.forg`: the metadata streams, the method bodies and the headers are `Bytes`;
+  - `compiler/Cil.forg`: a method body is packed when the method is finished;
+  - `compiler/Wasm.forg`: every section and every function body is packed (`Wasm.encoded`; `Wasm.encode` still gives
+    the list, for the component writer).
+  `Bytes.concat` now also exists on LLVM, since the native `forgc` needs it.
+- **`compiler/Cells.forg`** is a store for values with the keys 0, 1, 2, …: a tree with eight branches per level, so a
+  lookup or a change takes no comparisons and no rebalancing. The compile-time evaluator keeps its cells in it and the
+  unifier its type variables; both used a `Map` before.
+- **Compiled tests only for .NET programs:** a test that the evaluator cannot run is run as compiled code (see "Tests
+  that call .NET"). For a program built for another target such a test calls JavaScript, so it is not run and the
+  warning `TEST NOT RUN` stays; before, `forgc` tried to run it on .NET and the test crashed.
+- **How it was found:** `perf` needs root on the development machine and the .NET sampling profiler points at the
+  wrong functions for lazy code, so `forgc` was built with `--target llvm --emit-ll`, linked with `clang -pg`, and
+  profiled with `gprof`. That profile only sees time in the program itself, not in the garbage collector.
+- **Measured** (December 2026, `forgc` on .NET working on its own source): `check` went from 19.0 s to 15.5 s,
+  building for .NET from 28.5 s and 2.6 GB to 23.2 s and 2.0 GB, and building for wasm from 30.1 s and 4.1 GB to
+  25.8 s and about 3 GB. The files written are the same byte for byte.
+- **Left as it is:** the compile-time evaluator runs about a million steps per second and never frees a cell, so a
+  test that builds a `Map` of 6,000 entries takes 13 s and 1.7 GB (19 s and 2.7 GB before `Cells`). Computing the
+  constants of `forgc` takes about 3 s of a `check` and its tests 1.4 s. The parser is limited by what its combinators
+  allocate (4 s for 550 kB). Both need another design, not a faster store.
