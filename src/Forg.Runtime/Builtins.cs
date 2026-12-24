@@ -347,6 +347,10 @@ public static class Builtins
             () => throw NotServed("Serve.stat"),
             _ => (null, Data.Nothing),
             k)),
+        ["Serve.send"] = Fn.Of((request, body, k, w) => Effects.WithResult(w, "Serve.send",
+            () => throw NotServed("Serve.send"),
+            _ => (null, Data.Err("There is no network in a simulation.")),
+            k)),
 
         ["Dom.app"] = Fn.Of((selector, app, w) => Effects.Do(w, "Dom.app",
             () => throw NotInBrowser("Dom.app"),

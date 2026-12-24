@@ -1603,6 +1603,7 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
 
                 let others = [ "/count"; "/file"; "/part"; "/ws"; "/nothing"; "/silent" ] |> List.map (get >> answer)
                 let _, forbiddenBody, forbidden = get "/forbidden"
+                let throughClient = [ "/proxy"; "/proxy-header"; "/refused" ] |> List.map (get >> answer)
                 let _, staticBody, staticFile = get "/static/hello.txt"
 
                 let withHeader (name: string) (value: string) =
@@ -1641,6 +1642,13 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
                 )
 
                 Assert.Equal(("kept", "yes"), (forbiddenBody, forbidden.Headers.GetValues "X-Kept" |> Seq.head))
+
+                Assert.Equal<(int * string) list>(
+                    [ 200, "proxied 200: echo: via the client"
+                      200, "header client, type Just \"text/plain; charset=utf-8\""
+                      502, "The request failed: connection-refused" ],
+                    throughClient
+                )
                 Assert.Equal("Hello from a file ✓\n", staticBody)
                 Assert.Equal("text/plain", staticFile.Content.Headers.ContentType.MediaType)
                 Assert.Equal(Nullable 22L, staticFile.Content.Headers.ContentLength)

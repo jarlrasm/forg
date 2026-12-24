@@ -8,8 +8,8 @@ WasmRuntime = module where [
     nameOf0; nameOf1; tEnv; tStr; tCode; tThunkCode; tClosure; tThunk; tInt; tFloat; tData; tWorld; tRef; tImpl;
     tPartial; tLimbs; tBig; tNode; tNodeList; tCallInfo; tCleanups; tEdge; outBuf; inBuf; fileBuf; bufSize; errnoAgain;
     maxOpenReads; pollSubs; pollEvents; pollCount; hostAllocCall; hostMarkCall; hostReleaseCall; serveCall; hostSlot;
-    serveInfo; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl; pageDecl;
-    declVar; externref
+    serveInfo; httpErrorNames; errnoExists; a; str; mag; posInf; negInf; negZero; int64; fnDecl; typedDecl; importDecl;
+    pageDecl; declVar; externref
   ];
   import Wasm exposing [ anyref; refNull; refOf ];
 
@@ -24,7 +24,7 @@ WasmRuntime = module where [
     "print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "writeText", "refNew", "refRead",
     "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend", "timeNow",
     "timeMonotonic", "write", "serveRequests", "serveBody", "serveStart", "serveWrite", "serveFinish", "serveToken",
-    "serveStat"
+    "serveStat", "serveSend"
   ];
 
   action name::String = fnIndex ("action:" ++ name);
@@ -168,6 +168,7 @@ WasmRuntime = module where [
       Util.pair "Serve.finish" 2,
       Util.pair "Serve.token" 2,
       Util.pair "Serve.stat" 3,
+      Util.pair "Serve.send" 4,
       Util.pair "File.readText" 3,
       Util.pair "File.readBytes" 3,
       Util.pair "Bytes.length" 1,
@@ -1156,7 +1157,8 @@ WasmRuntime = module where [
     Util.pair "serveWrite" "Serve.write",
     Util.pair "serveFinish" "Serve.finish",
     Util.pair "serveToken" "Serve.token",
-    Util.pair "serveStat" "Serve.stat"
+    Util.pair "serveStat" "Serve.stat",
+    Util.pair "serveSend" "Serve.send"
   ];
 
   private actionCode name::String =
@@ -7127,6 +7129,234 @@ WasmRuntime = module where [
           Call cons,
           Call cons,
           Call just
+        ]),
+    def (impl "Serve.send") [] (withCall 3 2 "serveSend"),
+    def
+      (action "serveSend")
+      [anyref, I32, I32, I32, refNull tStr, I32, I32, I32, I32, anyref, I32]
+      ([
+        I32Const serveCall,
+        I32Const 0,
+        I32Const 0,
+        I32Const hostSlot,
+        Call fdWrite,
+        If
+          NoResult
+          (strI "This host cannot send requests: build with --target wasm --component --p3." ++ [Call err, Return])
+          [],
+        I32Const hostMarkCall,
+        I32Const 0,
+        I32Const 0,
+        I32Const hostSlot,
+        Call fdWrite,
+        Drop,
+        I32Const hostSlot,
+        I32Load 0,
+        S 8
+      ]
+        ++ arg 0
+        ++ [
+          S 1,
+          whileLoop [L 1, forceI, Tee 1, tagOf0, tagOf1, I32Const 1, I32Eq] [
+            L 2,
+            I32Const 1,
+            I32Add,
+            S 2,
+            L 1,
+            fieldsOf0,
+            fieldsOf1,
+            I32Const 1,
+            ArrayGet tEnv,
+            S 1
+          ],
+          L 2,
+          I32Const 4,
+          I32LtS,
+          If NoResult (strI "A request needs a method, a scheme, an authority and a path." ++ [Call err, Return]) [],
+          I32Const 4,
+          L 2,
+          I32Const 8,
+          I32Mul,
+          Call memAlloc,
+          S 3
+        ]
+        ++ arg 0
+        ++ [
+          S 1,
+          whileLoop [L 1, forceI, Tee 1, tagOf0, tagOf1, I32Const 1, I32Eq] [
+            L 1,
+            fieldsOf0,
+            fieldsOf1,
+            I32Const 0,
+            ArrayGet tEnv,
+            Call strOf,
+            S 5,
+            I32Const 1,
+            L 5,
+            ArrayLen,
+            Call memAlloc,
+            S 6,
+            L 5,
+            L 6,
+            Call copyToMem,
+            L 3,
+            L 4,
+            I32Const 8,
+            I32Mul,
+            I32Add,
+            L 6,
+            I32Store 0,
+            L 3,
+            L 4,
+            I32Const 8,
+            I32Mul,
+            I32Add,
+            L 5,
+            ArrayLen,
+            I32Store 4,
+            L 4,
+            I32Const 1,
+            I32Add,
+            S 4,
+            L 1,
+            fieldsOf0,
+            fieldsOf1,
+            I32Const 1,
+            ArrayGet tEnv,
+            S 1
+          ],
+          I32Const 4,
+          I32Const 44,
+          Call memAlloc,
+          S 7,
+          L 7,
+          L 3,
+          I32Load 12,
+          I32Const 5,
+          I32Eq,
+          I32Store 0,
+          L 7,
+          L 3,
+          I32Const 32,
+          I32Add,
+          I32Store 4,
+          L 7,
+          L 2,
+          I32Const 4,
+          I32Sub,
+          I32Const 1,
+          I32ShrU,
+          I32Store 8,
+          L 7,
+          L 3,
+          I64Load 0,
+          I64Store 12,
+          L 7,
+          L 3,
+          I64Load 16,
+          I64Store 20,
+          L 7,
+          L 3,
+          I64Load 24,
+          I64Store 28
+        ]
+        ++ arg 1
+        ++ [
+          Call bytesData,
+          S 5,
+          I32Const 1,
+          L 5,
+          ArrayLen,
+          Call memAlloc,
+          S 6,
+          L 5,
+          L 6,
+          Call copyToMem,
+          L 7,
+          L 6,
+          I32Store 36,
+          L 7,
+          L 5,
+          ArrayLen,
+          I32Store 40,
+          I32Const 4,
+          I32Const 24,
+          Call memAlloc,
+          S 9,
+          I32Const serveCall,
+          I32Const 7,
+          L 7,
+          L 9,
+          Call fdWrite,
+          Drop,
+          L 9,
+          I32Load 0,
+          If
+            (Result anyref)
+            (List.foldl
+              (name::Util.Pair<Int, String> otherwise::List<Instr> ->
+                [L 9, I32Load 4, I32Const name.first, I32Eq, If (Result anyref) (strI name.second) otherwise])
+              (strI "unknown error")
+              (List.reverse (Util.indexed httpErrorNames))
+              ++ [Call err])
+            [
+              Call nil,
+              S 10,
+              L 9,
+              I32Load 12,
+              S 11,
+              whileLoop [L 11, I32Const 0, I32GtS] [
+                L 11,
+                I32Const 1,
+                I32Sub,
+                S 11,
+                L 9,
+                I32Load 8,
+                L 11,
+                I32Const 16,
+                I32Mul,
+                I32Add,
+                S 6,
+                L 6,
+                I32Load 0,
+                L 6,
+                I32Load 4,
+                Call memStr,
+                Call mkBytes,
+                L 6,
+                I32Load 8,
+                L 6,
+                I32Load 12,
+                Call memStr,
+                Call mkBytes,
+                L 10,
+                Call cons,
+                Call cons,
+                S 10
+              ],
+              L 9,
+              I32Load 16,
+              L 9,
+              I32Load 20,
+              Call memStr,
+              Call mkBytes,
+              L 9,
+              I32Load 4,
+              Seq number,
+              Call mkBytes,
+              L 10,
+              Call cons,
+              Call cons,
+              Call ok
+            ],
+          S 10,
+          I32Const hostReleaseCall,
+          L 8,
+          I32Const 0,
+          I32Const hostSlot,
+          Call fdWrite,
+          Drop,
+          L 10
         ]),
     def (impl "Serve.start") [] (doCall 3 "serveStart"),
     def

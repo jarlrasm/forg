@@ -1,0 +1,67 @@
+Client = module where [
+  start cfg::ClientConfig k world::World =
+    k ({ exchange = request -> answer -> exchangeWith cfg request answer } :: HttpClient) world;
+
+  private exchangeWith cfg::ClientConfig request::ClientRequest answer world::World =
+    match target request.url [
+      Just parts ->
+        Serve.send ([request.verb] ++ parts ++ sent request.sentHeaders) (bodyBytes request.payload) (r ->
+          answer
+            (match r [
+              Ok pieces -> answered cfg pieces;
+              Err e -> Err (ConnectError e)
+            ])) world;
+      Nothing -> answer (Err (InvalidUrl request.url)) world
+    ];
+
+  target url::String =
+    let whole = match String.split "#" url [ [u, ..._] -> u; [] -> url ] in
+    if String.startsWith "https://" whole then located "https" (String.slice 8 (String.length whole) whole)
+    else if String.startsWith "http://" whole then located "http" (String.slice 7 (String.length whole) whole)
+    else Nothing;
+
+  private located scheme::String rest::String =
+    let cut =
+      match String.indexOf "/" rest [
+        Just i -> i;
+        Nothing -> match String.indexOf "?" rest [ Just i -> i; Nothing -> String.length rest ]
+      ] in
+    let path = String.slice cut (String.length rest) rest in
+    if cut == 0 then Nothing
+    else Just [scheme, String.slice 0 cut rest, if String.startsWith "/" path then path else "/" ++ path];
+
+  private sent headers::List<Http.Header> =
+    match headers [
+      [] -> [];
+      [h, ...rest] -> [h.name, h.value] ++ sent rest
+    ];
+
+  private answered cfg::ClientConfig pieces::List<Bytes> =
+    match pieces [
+      [body, status, ...headers] ->
+        limited
+          cfg.maxBytes
+          ({
+            status = match String.toInt (Bytes.toStringLossy status) [ Just n -> n; Nothing -> 0 ],
+            headers = received headers,
+            body = Http.Bytes body
+          } :: Http.Response);
+      _ -> Err (ConnectError "The host gave no answer.")
+    ];
+
+  private received pieces::List<Bytes> =
+    match pieces [
+      [name, value, ...rest] -> [Http.entry (Bytes.toStringLossy name) (Bytes.toStringLossy value)] ++ received rest;
+      _ -> []
+    ];
+
+  test "a url is split into a scheme, an authority and a path with its query" =
+    target "https://example.com:8443/users/1?full=yes#top" == Just ["https", "example.com:8443", "/users/1?full=yes"];
+
+  test "a url without a path asks for the root" =
+    target "http://example.com" == Just ["http", "example.com", "/"]
+      && target "http://example.com?a=1" == Just ["http", "example.com", "/?a=1"];
+
+  test "a url without a host or with another scheme is not sent" =
+    target "http:///x" == Nothing && target "/relative" == Nothing
+]

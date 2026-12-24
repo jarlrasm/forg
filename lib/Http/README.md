@@ -312,7 +312,7 @@ socket is closed when the session effect is done. A request that is not an upgra
 The README first sketched incoming messages as a lazy list. That needs a lazy list that effects fill (see
 "Streaming"), so `receive` is an effect, like `Console.readLine`.
 
-**HTTP client:** `import Http.Client` sends requests from forg on .NET, on Node and in the browser, with the same
+**HTTP client:** `import Http.Client` sends requests from forg on .NET, on Node, on wasmtime and in the browser, with the same
 `Header`, `Body` and `Response` as the server.
 
 ```
@@ -328,6 +328,7 @@ Client.start Client.defaults (client ->
 |---|---|
 | `dotnet` | one `System.Net.Http.HttpClient` per `Client.start`, from a `Forg.Runtime` helper (`HttpExchange`) |
 | `wasi` on Node | Node's `fetch` |
+| `wasi` on wasmtime | `wasi:http`'s client (WASI 0.3); see "On wasmtime" |
 | `browser` | the page's `fetch`; redirects are always followed, because a page cannot see a 3xx |
 
 - `Client.start config k` makes one client. `Client.defaults` has `maxBytes = 0` (no limit) and
@@ -533,7 +534,11 @@ the other two, and the rule that every layer-2 field works on every host has thi
   a slow client takes one. `FromFile` and `FilePart` read the file into memory.
 - **Files:** `Http.Static` works for the folders wasmtime was given with `--dir`. A header the host forbids in a
   response (`Connection`, `Transfer-Encoding`, `Keep-Alive` and the like) is left out; the others are sent.
-- **Not there:** WebSockets (`wasi:http` has no upgrade; `Http.webSocket` answers 426), `Http.Client` and `Crypto`.
+- **`Http.Client`** sends through `wasi:http`, also from a program that is not a server
+  (`wasmtime run -S p3,http`). The url has to be absolute, redirects are not followed, and while a request is out
+  nothing else of the incoming request runs, so its `timeout` cannot fire. A failure is a `ConnectError` with the
+  host's name for it, such as `connection-refused` or `DNS-error`.
+- **Not there:** WebSockets (`wasi:http` has no upgrade; `Http.webSocket` answers 426) and `Crypto`.
 
 ### Rules that keep the API stable
 
@@ -547,5 +552,5 @@ the other two, and the rule that every layer-2 field works on every host has thi
 ## Open questions
 
 - The syntax `import js "…" as Name`.
-- On wasmtime: `Http.Client` through `wasi:http`'s client, writes that do not
-  hold up a request's timers, and several requests at once in one instance.
+- On wasmtime: writes and outgoing requests that do not hold up a request's timers, and several requests at once
+  in one instance.

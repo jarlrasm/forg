@@ -3,8 +3,9 @@ WasiServer = module where [
   import HttpJson;
   import Http.Sessions;
   import Http.Static;
+  import Http.Client;
 
-  handle store visits req::Http.Request respond =
+  handle client store visits req::Http.Request respond =
     match List.cons req.method req.path [
       ["GET"] -> respond (Http.text 200 "Hei fra forg");
       ["GET", "visits"] -> Ref.modify visits (n -> n + 1) (n -> respond (Http.text 200 "visitor {n}"));
@@ -49,6 +50,25 @@ WasiServer = module where [
               wait Http.writeText write "3"));
       ["GET", "file"] -> respond { Http.text 200 "" | body = Http.FromFile "hello.txt" };
       ["GET", "part"] -> respond { Http.text 206 "" | body = Http.FilePart "hello.txt" 1 2 };
+      ["GET", "proxy"] ->
+        Client.send client (Client.post "http://127.0.0.1:18768/echo" "via the client") (r ->
+          match r [
+            Ok resp -> respond (Http.text 200 "proxied {resp.status}: {Client.readText resp}");
+            Err e -> respond (Http.text 502 (Client.describe e))
+          ]);
+      ["GET", "proxy-header"] ->
+        Client.send client (Client.get "http://127.0.0.1:18768/header" |> Client.withHeader "X-Name" "client") (r ->
+          match r [
+            Ok resp ->
+              respond (Http.text 200 "header {Client.readText resp}, type {Client.header "content-type" resp}");
+            Err e -> respond (Http.text 502 (Client.describe e))
+          ]);
+      ["GET", "refused"] ->
+        Client.send client (Client.get "http://127.0.0.1:1/") (r ->
+          match r [
+            Ok resp -> respond (Http.text 200 "answered {resp.status}");
+            Err e -> respond (Http.text 502 (Client.describe e))
+          ]);
       ["GET", "ws"] -> Http.webSocket (socket -> socket.close) req respond;
       ["GET", "silent"] -> w -> w;
       ["GET", "slow"] ->
@@ -63,7 +83,8 @@ WasiServer = module where [
     world
       |> Ref.new 0 (visits ->
         Sessions.start Http.randomToken 0 0 (store ->
-          Http.serveWith
-            { Http.defaults | timeout = 1500, maxBodyBytes = 1000 }
-            (Static.filesAt "static" "public" (handle store visits))))
+          Client.start Client.defaults (client ->
+            Http.serveWith
+              { Http.defaults | timeout = 1500, maxBodyBytes = 1000 }
+              (Static.filesAt "static" "public" (handle client store visits)))))
 ]

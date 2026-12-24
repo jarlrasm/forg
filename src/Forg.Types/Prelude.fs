@@ -122,6 +122,7 @@ let targetOnly =
       "Serve.finish", "Int -> World -> World", served
       "Serve.token", "(String -> World -> World) -> World -> World", served
       "Serve.stat", "String -> (Maybe<List<Int>> -> World -> World) -> World -> World", served
+      "Serve.send", "List<String> -> Bytes -> (Result<List<Bytes>, String> -> World -> World) -> World -> World", served
       "Dom.app", "String -> (List<msg> -> App<msg>) -> World -> World", dom
       "Dom.appWith", "String -> (List<msg> -> App<msg>) -> (msg -> (msg -> World -> World) -> World -> World) -> World -> World", dom
       "Dom.render", "List<Html<msg>> -> App<msg>", dom

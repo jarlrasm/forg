@@ -2022,6 +2022,7 @@ WasiP3 = module where [
   private servedToken = 4;
   private servedWrite = 5;
   private servedFinish = 6;
+  private servedSend = 7;
 
   private steps w0::Writer fs =
     List.foldl
@@ -2069,38 +2070,27 @@ WasiP3 = module where [
 
   private listOf t::Builder = join (byte 112) t;
 
-  private httpErrors =
-    plain ["DNS-timeout"]
-      ++ [with "DNS-error" 6]
-      ++ plain [
-        "destination-not-found", "destination-unavailable", "destination-IP-prohibited", "destination-IP-unroutable",
-        "connection-refused", "connection-terminated", "connection-timeout", "connection-read-timeout",
-        "connection-write-timeout", "connection-limit-reached", "TLS-protocol-error", "TLS-certificate-error"
-      ]
-      ++ [with "TLS-alert-received" 9]
-      ++ plain ["HTTP-request-denied", "HTTP-request-length-required"]
-      ++ [with "HTTP-request-body-size" 13]
-      ++ plain ["HTTP-request-method-invalid", "HTTP-request-URI-invalid", "HTTP-request-URI-too-long"]
-      ++ [
-        with "HTTP-request-header-section-size" 10,
-        with "HTTP-request-header-size" 14,
-        with "HTTP-request-trailer-section-size" 10,
-        with "HTTP-request-trailer-size" 12
-      ]
-      ++ plain ["HTTP-response-incomplete"]
-      ++ [
-        with "HTTP-response-header-section-size" 10,
-        with "HTTP-response-header-size" 12,
-        with "HTTP-response-body-size" 13,
-        with "HTTP-response-trailer-section-size" 10,
-        with "HTTP-response-trailer-size" 12,
-        with "HTTP-response-transfer-coding" 3,
-        with "HTTP-response-content-coding" 3
-      ]
-      ++ plain [
-        "HTTP-response-timeout", "HTTP-upgrade-failed", "HTTP-protocol-error", "loop-detected", "configuration-error"
-      ]
-      ++ [with "internal-error" 3];
+  private errorPayload n::String =
+    match n [
+      "DNS-error" -> Just (ref 6);
+      "TLS-alert-received" -> Just (ref 9);
+      "HTTP-request-body-size" -> Just (ref 13);
+      "HTTP-request-header-section-size" -> Just (ref 10);
+      "HTTP-request-header-size" -> Just (ref 14);
+      "HTTP-request-trailer-section-size" -> Just (ref 10);
+      "HTTP-request-trailer-size" -> Just (ref 12);
+      "HTTP-response-header-section-size" -> Just (ref 10);
+      "HTTP-response-header-size" -> Just (ref 12);
+      "HTTP-response-body-size" -> Just (ref 13);
+      "HTTP-response-trailer-section-size" -> Just (ref 10);
+      "HTTP-response-trailer-size" -> Just (ref 12);
+      "HTTP-response-transfer-coding" -> Just (ref 3);
+      "HTTP-response-content-coding" -> Just (ref 3);
+      "internal-error" -> Just (ref 3);
+      _ -> Nothing
+    ];
+
+  private httpErrors = List.map (n::String -> Util.pair n (errorPayload n)) WasmLib.httpErrorNames;
 
   private internalError = List.length httpErrors - 1;
 
@@ -2176,7 +2166,54 @@ WasiP3 = module where [
       exportFunc "[method]response.set-status-code" 49,
       defined (resultOf Nothing (Just (ref 18))),
       defined (funcType False [param "self" (ref 22), param "name" stringT, param "value" (ref 27)] (Just (ref 50))),
-      exportFunc "[method]fields.append" 51
+      exportFunc "[method]fields.append" 51,
+      defined (variantWith (plain ["HTTP", "HTTPS"] ++ [Util.pair "other" (Just stringT)])),
+      exportType "scheme" 52,
+      resourceExport "request-options",
+      defined (own 54),
+      defined (optionOf (ref 55)),
+      defined (tupleOf [ref 24, ref 39]),
+      defined
+        (funcType
+          False
+          [
+            param "headers" (ref 21),
+            param "contents" (ref 45),
+            param "trailers" (ref 42),
+            param "options" (ref 56)
+          ]
+          (Just (ref 57))),
+      exportFunc "[static]request.new" 58,
+      defined (optionOf (ref 53)),
+      defined (funcType False [param "self" (ref 23), param "scheme" (ref 59)] (Just (ref 48))),
+      exportFunc "[method]request.set-scheme" 60,
+      defined (funcType False [param "self" (ref 23), param "authority" (ref 3)] (Just (ref 48))),
+      exportFunc "[method]request.set-authority" 61,
+      defined (funcType False [param "self" (ref 23), param "path-with-query" (ref 3)] (Just (ref 48))),
+      exportFunc "[method]request.set-path-with-query" 62,
+      defined (funcType False [param "self" (ref 23), param "method" (ref 20)] (Just (ref 48))),
+      exportFunc "[method]request.set-method" 63,
+      defined (funcType False [param "self" (ref 26)] (Just u16T)),
+      exportFunc "[method]response.get-status-code" 64,
+      defined (funcType False [param "self" (ref 26)] (Just (ref 21))),
+      exportFunc "[method]response.get-headers" 65,
+      defined (funcType False [param "this" (ref 25), param "res" (ref 39)] (Just (ref 43))),
+      exportFunc "[static]response.consume-body" 66
+    ];
+
+  private clientInstance request::Int response::Int error::Int =
+    instanceType [
+      aliasOuter request,
+      exportType "request" 0,
+      aliasOuter response,
+      exportType "response" 2,
+      aliasOuter error,
+      exportType "error-code" 4,
+      defined (own 1),
+      defined (own 3),
+      defined (resultOf (Just (ref 7)) (Just (ref 5))),
+      defined (funcType True [param "request" (ref 6)] (Just (ref 8))),
+      exportFunc "send" 9
     ];
 
   HttpTypes = type
@@ -2186,7 +2223,8 @@ WasiP3 = module where [
     doneFutureT::Int,
     trailersFutureT::Int,
     handleT::Int,
-    randomI::Int;
+    randomI::Int,
+    clientI::Int;
 
   WithHttpTypes = type | WithHttpTypes Writer HttpTypes;
 
@@ -2211,7 +2249,9 @@ WasiP3 = module where [
         _ ->
           Component.importInstanceType
             (interfaceName "random/random")
-            (instanceType [defined (funcType False [] (Just u64T)), exportFunc "get-random-u64" 0])
+            (instanceType [defined (funcType False [] (Just u64T)), exportFunc "get-random-u64" 0]),
+        ids ->
+          Component.importInstanceType (interfaceName "http/client") (clientInstance (at ids 2) (at ids 3) (at ids 4))
       ] in
     let ids = made.second in
     WithHttpTypes made.first {
@@ -2221,7 +2261,8 @@ WasiP3 = module where [
       doneFutureT = at ids 8,
       trailersFutureT = at ids 12,
       handleT = at ids 14,
-      randomI = at ids 15
+      randomI = at ids 15,
+      clientI = at ids 16
     };
 
   HttpContext = type
@@ -2283,8 +2324,23 @@ WasiP3 = module where [
     builtIn "trailers-write" [I32, I32] [I32] (c ->
       all [byte 23, u32 c.httpTypes.trailersFutureT, Component.vec [memoryOption c.httpMemory]]),
     builtIn "drop-done" [I32] [] (c -> all [byte 26, u32 c.httpTypes.doneFutureT]),
-    served "random" [] [I64] (c w -> lowered c.httpTypes.randomI "get-random-u64" [] w)
+    served "random" [] [I64] (c w -> lowered c.httpTypes.randomI "get-random-u64" [] w),
+    fromHost "request-new" [I32, I32, I32, I32, I32, I32, I32] [] "[static]request.new" True,
+    fromHost "set-method" [I32, I32, I32, I32] [I32] "[method]request.set-method" True,
+    fromHost "set-scheme" [I32, I32, I32, I32, I32] [I32] "[method]request.set-scheme" True,
+    fromHost "set-authority" [I32, I32, I32, I32] [I32] "[method]request.set-authority" True,
+    fromHost "set-path" [I32, I32, I32, I32] [I32] "[method]request.set-path-with-query" True,
+    served "client-send" [I32, I32] [I32] (c w -> lowered c.httpTypes.clientI "send" ([byte 6] ++ inMemory c) w),
+    fromHost "response-status" [I32] [I32] "[method]response.get-status-code" False,
+    fromHost "response-headers" [I32] [I32] "[method]response.get-headers" False,
+    fromHost "response-body" [I32, I32, I32] [] "[static]response.consume-body" True,
+    builtIn "set-new" [] [I32] (_ -> byte 31),
+    builtIn "set-wait" [I32, I32] [I32] (c -> all [byte 32, byte 0, u32 c.httpMemory]),
+    builtIn "join" [I32, I32] [] (_ -> byte 35),
+    builtIn "subtask-drop" [I32] [] (_ -> byte 13)
   ];
+
+  private sendFunction = List.length httpImports + 3;
 
   private hcall n::String = Call (positionOf n (List.map (i::HttpImport -> i.httpName) httpImports) 0);
 
@@ -2299,6 +2355,7 @@ WasiP3 = module where [
   private writerGlobal = doneGlobal + 1;
   private trailersGlobal = doneGlobal + 2;
   private sentGlobal = doneGlobal + 3;
+  private clientSetGlobal = doneGlobal + 4;
   private started = 1;
   private finished = 2;
 
@@ -2307,6 +2364,65 @@ WasiP3 = module where [
   private cleared local::Int = [L local, I64Const 0, I64Store 0, L local, I64Const 0, I64Store 8];
 
   private upper local::Int = [L local, I64Const 32, I64ShrU, I32WrapI64];
+
+  private readWhole stream::Int buffer::Int size::Int capacity::Int got::Int = [
+    I32Const bufferSize,
+    S capacity,
+    I32Const 0,
+    I32Const 0,
+    I32Const 1,
+    L capacity,
+    hcall "realloc",
+    S buffer,
+    I32Const 0,
+    S size,
+    Block NoResult [
+      Loop NoResult [
+        L stream,
+        L buffer,
+        L size,
+        I32Add,
+        L capacity,
+        L size,
+        I32Sub,
+        hcall "stream-read",
+        S got,
+        L size,
+        L got,
+        I32Const 4,
+        I32ShrU,
+        I32Add,
+        S size,
+        L got,
+        I32Const 15,
+        I32And,
+        BrIf 1,
+        L capacity,
+        L size,
+        I32Sub,
+        I32Const 4096,
+        I32LtU,
+        If
+          NoResult
+          [
+            L buffer,
+            L capacity,
+            I32Const 1,
+            L capacity,
+            I32Const 2,
+            I32Mul,
+            hcall "realloc",
+            S buffer,
+            L capacity,
+            I32Const 2,
+            I32Mul,
+            S capacity
+          ]
+          [],
+        Br 0
+      ]
+    ]
+  ];
 
   private beginRequest =
     [
@@ -2373,62 +2489,11 @@ WasiP3 = module where [
         L 1,
         I32Load 4,
         S 4,
-        I32Const bufferSize,
-        S 5,
-        I32Const 0,
-        I32Const 0,
-        I32Const 1,
-        L 5,
-        hcall "realloc",
+        Seq (readWhole 3 8 9 5 6),
+        L 8,
         GlobalSet bodyGlobal,
-        I32Const 0,
+        L 9,
         GlobalSet bodySizeGlobal,
-        Block NoResult [
-          Loop NoResult [
-            L 3,
-            GlobalGet bodyGlobal,
-            GlobalGet bodySizeGlobal,
-            I32Add,
-            L 5,
-            GlobalGet bodySizeGlobal,
-            I32Sub,
-            hcall "stream-read",
-            S 6,
-            GlobalGet bodySizeGlobal,
-            L 6,
-            I32Const 4,
-            I32ShrU,
-            I32Add,
-            GlobalSet bodySizeGlobal,
-            L 6,
-            I32Const 15,
-            I32And,
-            BrIf 1,
-            L 5,
-            GlobalGet bodySizeGlobal,
-            I32Sub,
-            I32Const 4096,
-            I32LtU,
-            If
-              NoResult
-              [
-                GlobalGet bodyGlobal,
-                L 5,
-                I32Const 1,
-                L 5,
-                I32Const 2,
-                I32Mul,
-                hcall "realloc",
-                GlobalSet bodyGlobal,
-                L 5,
-                I32Const 2,
-                I32Mul,
-                S 5
-              ]
-              [],
-            Br 0
-          ]
-        ],
         L 3,
         hcall "drop-readable",
         L 4,
@@ -2555,8 +2620,235 @@ WasiP3 = module where [
     L fields
   ];
 
+  private writable local::Int = upper local;
+
+  private sendRequest =
+    scratch 3
+      ++ [
+        L 1,
+        I32Load 4,
+        L 1,
+        I32Load 8,
+        L 3,
+        hcall "from-list",
+        L 3,
+        I32Load8U 0,
+        If (Result I32) (headersOneByOne 4 5 6) [L 3, I32Load 4],
+        S 4,
+        hcall "trailers-new",
+        S 16,
+        L 1,
+        I32Load 40,
+        If NoResult [hcall "stream-new", S 15] [],
+        L 4,
+        L 1,
+        I32Load 40,
+        I32Const 0,
+        I32Ne,
+        L 15,
+        I32WrapI64,
+        L 16,
+        I32WrapI64,
+        I32Const 0,
+        I32Const 0,
+        L 3,
+        hcall "request-new",
+        L 3,
+        I32Load 0,
+        S 7,
+        L 3,
+        I32Load 4,
+        S 8,
+        L 7,
+        I32Const (List.length httpMethods),
+        L 1,
+        I32Load 12,
+        L 1,
+        I32Load 16,
+        hcall "set-method",
+        Drop,
+        L 7,
+        I32Const 1,
+        L 1,
+        I32Load 0,
+        I32Const 0,
+        I32Const 0,
+        hcall "set-scheme",
+        Drop,
+        L 7,
+        I32Const 1,
+        L 1,
+        I32Load 20,
+        L 1,
+        I32Load 24,
+        hcall "set-authority",
+        Drop,
+        L 7,
+        I32Const 1,
+        L 1,
+        I32Load 28,
+        L 1,
+        I32Load 32,
+        hcall "set-path",
+        Drop,
+        I32Const 0,
+        I32Const 0,
+        I32Const 8,
+        I32Const 64,
+        hcall "realloc",
+        S 11,
+        L 7,
+        L 11,
+        hcall "client-send",
+        S 9,
+        L 1,
+        I32Load 40,
+        If
+          NoResult
+          ([
+            Block NoResult [
+              Loop
+                NoResult
+                ([L 10, L 1, I32Load 40, I32GeU, BrIf 1]
+                  ++ writable 15
+                  ++ [
+                    L 1,
+                    I32Load 36,
+                    L 10,
+                    I32Add,
+                    L 1,
+                    I32Load 40,
+                    L 10,
+                    I32Sub,
+                    hcall "stream-write",
+                    S 19,
+                    L 10,
+                    L 19,
+                    I32Const 4,
+                    I32ShrU,
+                    I32Add,
+                    S 10,
+                    L 19,
+                    I32Const 15,
+                    I32And,
+                    BrIf 1,
+                    Br 0
+                  ])
+            ]
+          ]
+            ++ writable 15
+            ++ [hcall "drop-writable"])
+          []
+      ]
+      ++ cleared 3
+      ++ writable 16
+      ++ [
+        L 3,
+        hcall "trailers-write",
+        Drop,
+        L 9,
+        I32Const 15,
+        I32And,
+        I32Const 2,
+        I32Ne,
+        If
+          NoResult
+          [
+            L 9,
+            I32Const 4,
+            I32ShrU,
+            S 9,
+            GlobalGet clientSetGlobal,
+            I32Eqz,
+            If NoResult [hcall "set-new", GlobalSet clientSetGlobal] [],
+            L 9,
+            GlobalGet clientSetGlobal,
+            hcall "join",
+            Block NoResult [
+              Loop NoResult [
+                GlobalGet clientSetGlobal,
+                L 3,
+                hcall "set-wait",
+                I32Const 1,
+                I32Eq,
+                L 3,
+                I32Load 0,
+                L 9,
+                I32Eq,
+                I32And,
+                L 3,
+                I32Load 4,
+                I32Const 2,
+                I32Eq,
+                I32And,
+                BrIf 1,
+                Br 0
+              ]
+            ],
+            L 9,
+            I32Const 0,
+            hcall "join",
+            L 9,
+            hcall "subtask-drop"
+          ]
+          [],
+        L 8,
+        hcall "drop-done",
+        L 11,
+        I32Load8U 0,
+        If NoResult [L 2, I32Const 1, I32Store 0, L 2, L 11, I32Load8U 8, I32Store 4, I32Const 0, Return] [],
+        L 11,
+        I32Load 8,
+        S 12,
+        L 2,
+        I32Const 0,
+        I32Store 0,
+        L 2,
+        L 12,
+        hcall "response-status",
+        I32Store 4,
+        L 12,
+        hcall "response-headers",
+        S 4,
+        L 4,
+        L 3,
+        hcall "copy-all",
+        L 2,
+        L 3,
+        I32Load 0,
+        I32Store 8,
+        L 2,
+        L 3,
+        I32Load 4,
+        I32Store 12,
+        L 4,
+        hcall "drop-fields",
+        hcall "done-new",
+        S 17,
+        L 12,
+        L 17,
+        I32WrapI64,
+        L 3,
+        hcall "response-body",
+        L 3,
+        I32Load 0,
+        S 20,
+        L 3,
+        I32Load 4,
+        S 21
+      ]
+      ++ readWhole 20 13 14 18 19
+      ++ [L 20, hcall "drop-readable", L 21, hcall "drop-trailers"]
+      ++ cleared 3
+      ++ writable 17
+      ++ [L 3, hcall "done-write", Drop, L 2, L 13, I32Store 16, L 2, L 14, I32Store 20, I32Const 0];
+
   private servedOperation =
     [
+      L 0,
+      I32Const servedSend,
+      I32Eq,
+      If NoResult [L 0, L 1, L 2, Call sendFunction, Return] [],
       L 0,
       I32Const servedKeep,
       I32Eq,
@@ -2646,13 +2938,16 @@ WasiP3 = module where [
           ({ importModule = "host", importName = ip.second.httpName, importType = ip.first } :: Wasm.Import))
         (Util.indexed httpImports))
       [
-        Component.fn "begin" count [I32, I32, I32, I32, I32, I32, I64] beginRequest,
+        Component.fn "begin" count [I32, I32, I32, I32, I32, I32, I64, I32, I32] beginRequest,
         Component.fn "end" (count + 1) [I32] endRequest,
-        Component.fn "http-dispatch" (count + 2) [I32, I32, I32, I32, I32, I32, I32, I64, I64] servedOperation
+        Component.fn "http-dispatch" (count + 2) [I32, I32, I32, I32, I32, I32, I32, I64, I64] servedOperation,
+        Component.fn "send" (count + 2) [
+          I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I64, I64, I64, I32, I32, I32, I32
+        ] sendRequest
       ]
       (List.map
         (_ -> ({ globalType = I32, globalMutable = True, init = [I32Const 0] } :: Wasm.Global))
-        (List.range 0 sentGlobal))
+        (List.range 0 clientSetGlobal))
       0
       True
       [Util.pair "begin" count, Util.pair "end" (count + 1), Util.pair "http-dispatch" (count + 2)];
@@ -2791,7 +3086,7 @@ WasiP3 = module where [
       ++ List.map (p::Util.Pair<String, Int> -> Component.coreItem p.first Component.CoreFunc p.second) l.files
       ++ extra;
 
-  command usage::Wit.Usage hasRun::Bool serves::Bool core::List<Int> =
+  command usage::Wit.Usage hasRun::Bool serves::Bool requests::Bool core::List<Int> =
     match importAll Component.empty [
       With w0a i ->
         match Component.importInterfaces usage.usageImports w0a ([]) [
@@ -2842,7 +3137,7 @@ WasiP3 = module where [
                                                                       Component.CoreFunc
                                                                       w9c [
                                                                       Made w9e dispatchF ->
-                                                                        match (if serves then
+                                                                        match (if requests then
                                                                           servedBy
                                                                             i
                                                                             memory

@@ -1728,7 +1728,8 @@ Forgc = module where [
         let witFile = o.outDir ++ "/" ++ program.programName ++ ".wit" in
         let built =
           if Util.contains "--p3" o.flags then
-            WasiP3.command usage hasRun (Core.usesBuiltin "Serve.requests" program) core
+            let serves = Core.usesBuiltin "Serve.requests" program in
+            WasiP3.command usage hasRun serves (serves || Core.usesBuiltin "Serve.send" program) core
           else Component.command usage hasRun core in
         let imported = Util.distinct (List.map (i::Wit.Imported -> i.importedInterface.fullName) usage.usageImports) in
         File.createFolder o.outDir
