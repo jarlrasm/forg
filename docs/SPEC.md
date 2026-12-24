@@ -1901,7 +1901,7 @@ The tests run with `dotnet test tests/Forg.Tests`. The golden files are updated 
   `wasmtime run --invoke 'describe("a square", 4)' Geometry.wasm`.
 - **WASI 0.2 inside components:** The runtime still calls WASI preview 1 functions. In a component they are small
   functions that call WASI 0.2 instead (`wasi:cli/stdout`, `stderr`, `stdin`, `exit`, `wasi:io/streams`,
-  `wasi:clocks/monotonic-clock`, `wasi:io/poll`).
+  `wasi:clocks/monotonic-clock`, `wasi:clocks/wall-clock`, `wasi:io/poll`).
 - **Importing:** `import wit "forg:geometry/geometry-api" from "Geometry.wit" where [ pure area; report ]`. `from`
   gives a .wit file or a folder of them, relative to the source file. The records, variants and enums the imported
   functions use become forg types, so `Square 3.0` builds a WIT `shape`. A function is called as `<Interface>.<name>`
@@ -2556,8 +2556,8 @@ Still different from §9.7 and §9.2:
   that forgc builds overlap too.
 - **In components:** the `poll_oneoff` shim subscribes one `wasi:io` pollable per subscription
   (`subscribe-duration` for the clock, `input-stream.subscribe` for stdin) and waits with `wasi:io/poll.poll`;
-  `clock_time_get` is `wasi:clocks/monotonic-clock.now` for both clocks, so `Time.now` is not the wall clock in a
-  component on WASI 0.2 (on WASI 0.3 the realtime clock is `wasi:clocks/system-clock.now`). Effects from WIT imports are nodes like JS imports, and the
+  `clock_time_get` is `wasi:clocks/wall-clock.now` for the realtime clock and `wasi:clocks/monotonic-clock.now` for
+  the monotonic one (on WASI 0.3 the realtime clock is `wasi:clocks/system-clock.now`). Effects from WIT imports are nodes like JS imports, and the
   exports run their effect through the same loop.
 - **WASI 0.3:** `forgc build --target wasm --component --p3` (`compiler/WasiP3.forg`) gives a component on WASI 0.3
   (`@0.3.0`). It runs with `wasmtime run -S p3 -W component-model-async=y,component-model-async-stackful=y,component-model-more-async-builtins=y`
