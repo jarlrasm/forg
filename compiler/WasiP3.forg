@@ -151,7 +151,27 @@ WasiP3 = module where [
             param "flags" (ref 13)
           ]
           (Just (ref 26))),
-      exportFunc (method "open-at") 27
+      exportFunc (method "open-at") 27,
+      defined (all [byte 114, Component.vec [param "seconds" (byte 120), param "nanoseconds" (byte 121)]]),
+      exportType "instant" 28,
+      defined (all [byte 107, ref 29]),
+      defined
+        (all [
+          byte 114,
+          Component.vec [
+            param "type" (ref 5),
+            param "link-count" u64T,
+            param "size" u64T,
+            param "data-access-timestamp" (ref 30),
+            param "data-modification-timestamp" (ref 30),
+            param "status-change-timestamp" (ref 30)
+          ]
+        ]),
+      exportType "descriptor-stat" 31,
+      defined (all [byte 106, byte 1, ref 32, byte 1, ref 3]),
+      defined
+        (funcType True [param "self" (ref 19), param "path-flags" (ref 9), param "path" (byte 115)] (Just (ref 33))),
+      exportFunc (method "stat-at") 34
     ];
 
   private preopensInstance descriptor::Int =
@@ -434,47 +454,53 @@ WasiP3 = module where [
                     match lowered i.filesI (method "create-directory-at") opts w4 [
                       Made w5 createDirectory ->
                         match lowered i.filesI (method "open-at") opts w5 [
-                          Made w6 openAt ->
-                            match Component.canon (all ([byte 3, u32 i.descriptorT])) w6 [
-                              Made w7 dropDescriptor ->
-                                match Component.canon
-                                  (all ([
-                                    byte 22,
-                                    u32 i.fileFutureT,
-                                    Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
-                                  ]))
-                                  w7 [
-                                  Made w8 futureRead ->
-                                    match Component.canon (all ([byte 26, u32 i.fileFutureT])) w8 [
-                                      Made w9 dropFuture ->
-                                        match Component.canon (all ([byte 17, u32 i.streamT, byte 0])) w9 [
-                                          Made w10 cancelRead ->
-                                            match Component.canon (all ([byte 19, u32 i.streamT])) w10 [
-                                              Made w11 dropReadable ->
-                                                match Component.canon
-                                                  (all ([
-                                                    byte 15,
-                                                    u32 i.entryStreamT,
-                                                    Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
-                                                  ]))
-                                                  w11 [
-                                                  Made w12 readEntries ->
-                                                    match Component.canon (all ([byte 19, u32 i.entryStreamT])) w12 [
-                                                      Made w13 dropEntries ->
-                                                        LoweredFiles w13 [
-                                                          Util.pair "get-directories" directories,
-                                                          Util.pair "read-via-stream" readVia,
-                                                          Util.pair "write-via-stream" writeVia,
-                                                          Util.pair "read-directory" readDirectory,
-                                                          Util.pair "create-directory-at" createDirectory,
-                                                          Util.pair "open-at" openAt,
-                                                          Util.pair "drop-descriptor" dropDescriptor,
-                                                          Util.pair "future-read" futureRead,
-                                                          Util.pair "drop-future" dropFuture,
-                                                          Util.pair "stream-cancel-read" cancelRead,
-                                                          Util.pair "drop-readable" dropReadable,
-                                                          Util.pair "read-entries" readEntries,
-                                                          Util.pair "drop-entries" dropEntries
+                          Made w6a openAt ->
+                            match lowered i.filesI (method "stat-at") opts w6a [
+                              Made w6 statAt ->
+                                match Component.canon (all ([byte 3, u32 i.descriptorT])) w6 [
+                                  Made w7 dropDescriptor ->
+                                    match Component.canon
+                                      (all ([
+                                        byte 22,
+                                        u32 i.fileFutureT,
+                                        Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
+                                      ]))
+                                      w7 [
+                                      Made w8 futureRead ->
+                                        match Component.canon (all ([byte 26, u32 i.fileFutureT])) w8 [
+                                          Made w9 dropFuture ->
+                                            match Component.canon (all ([byte 17, u32 i.streamT, byte 0])) w9 [
+                                              Made w10 cancelRead ->
+                                                match Component.canon (all ([byte 19, u32 i.streamT])) w10 [
+                                                  Made w11 dropReadable ->
+                                                    match Component.canon
+                                                      (all ([
+                                                        byte 15,
+                                                        u32 i.entryStreamT,
+                                                        Component.vec [memoryOption memory, all [byte 4, u32 realloc]]
+                                                      ]))
+                                                      w11 [
+                                                      Made w12 readEntries ->
+                                                        match Component.canon
+                                                          (all ([byte 19, u32 i.entryStreamT]))
+                                                          w12 [
+                                                          Made w13 dropEntries ->
+                                                            LoweredFiles w13 [
+                                                              Util.pair "get-directories" directories,
+                                                              Util.pair "read-via-stream" readVia,
+                                                              Util.pair "write-via-stream" writeVia,
+                                                              Util.pair "read-directory" readDirectory,
+                                                              Util.pair "create-directory-at" createDirectory,
+                                                              Util.pair "open-at" openAt,
+                                                              Util.pair "stat-at" statAt,
+                                                              Util.pair "drop-descriptor" dropDescriptor,
+                                                              Util.pair "future-read" futureRead,
+                                                              Util.pair "drop-future" dropFuture,
+                                                              Util.pair "stream-cancel-read" cancelRead,
+                                                              Util.pair "drop-readable" dropReadable,
+                                                              Util.pair "read-entries" readEntries,
+                                                              Util.pair "drop-entries" dropEntries
+                                                            ]
                                                         ]
                                                     ]
                                                 ]
@@ -518,6 +544,7 @@ WasiP3 = module where [
     imp "read-directory" [I32, I32] [],
     imp "create-directory-at" [I32, I32, I32, I32] [],
     imp "open-at" [I32, I32, I32, I32, I32, I32, I32] [],
+    imp "stat-at" [I32, I32, I32, I32, I32] [],
     imp "drop-descriptor" [I32] [],
     imp "future-read" [I32, I32] [I32],
     imp "drop-future" [I32] [],
@@ -1499,6 +1526,72 @@ WasiP3 = module where [
     I32Const 0
   ];
 
+  private statResult = retPtr + 8;
+
+  private fileStat = [
+    L 0,
+    helper "slot",
+    S 5,
+    L 5,
+    I32Eqz,
+    If NoResult [I32Const 8, Return] [],
+    L 5,
+    I32Load 0,
+    L 1,
+    I32Const 1,
+    I32And,
+    L 2,
+    L 3,
+    I32Const retPtr,
+    callImport "stat-at",
+    I32Const retPtr,
+    I32Load8U 0,
+    If NoResult [I32Const statResult, I32Load8U 0, helper "errno", Return] [],
+    L 4,
+    I64Const 0,
+    I64Store 16,
+    L 4,
+    I32Const 4,
+    I32Const 3,
+    I32Const 0,
+    I32Const statResult,
+    I32Load8U 0,
+    I32Const 2,
+    I32Eq,
+    Select,
+    I32Const statResult,
+    I32Load8U 0,
+    I32Const 5,
+    I32Eq,
+    Select,
+    I32Store8 16,
+    L 4,
+    I32Const statResult,
+    I64Load 24,
+    I64Store 32,
+    L 4,
+    I64Const 0,
+    I64Store 48,
+    I32Const statResult,
+    I32Load8U 56,
+    If
+      NoResult
+      [
+        L 4,
+        I32Const statResult,
+        I64Load 64,
+        I64Const 1000000000,
+        I64Mul,
+        I32Const statResult,
+        I32Load 72,
+        I64ExtendI32U,
+        I64Add,
+        I64Store 48
+      ]
+      [],
+    I32Const 0
+  ];
+
   private ready = [GlobalGet bufferedGlobal, GlobalGet eofGlobal, I32Or];
 
   private ensureSet = [
@@ -1855,6 +1948,7 @@ WasiP3 = module where [
       "fd_read" -> Util.pair [I32, I32, I32] fdRead;
       "path_open" -> Util.pair [I32, I32, I32, I32, I32] pathOpen;
       "path_create_directory" -> Util.pair [I32] createDirectory;
+      "path_filestat_get" -> Util.pair [I32] fileStat;
       "fd_close" -> Util.pair [I32] fdClose;
       "fd_readdir" -> Util.pair [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32] readDirectory;
       "fd_prestat_get" -> Util.pair [] prestatGet;
@@ -2079,7 +2173,10 @@ WasiP3 = module where [
       exportFunc "[static]response.new" 47,
       defined (resultOf Nothing Nothing),
       defined (funcType False [param "self" (ref 26), param "status-code" u16T] (Just (ref 48))),
-      exportFunc "[method]response.set-status-code" 49
+      exportFunc "[method]response.set-status-code" 49,
+      defined (resultOf Nothing (Just (ref 18))),
+      defined (funcType False [param "self" (ref 22), param "name" stringT, param "value" (ref 27)] (Just (ref 50))),
+      exportFunc "[method]fields.append" 51
     ];
 
   HttpTypes = type
@@ -2173,6 +2270,7 @@ WasiP3 = module where [
     builtIn "drop-trailers" [I32] [] (c -> all [byte 26, u32 c.httpTypes.trailersFutureT]),
     fromHost "from-list" [I32, I32, I32] [] "[static]fields.from-list" True,
     fromHost "new-fields" [] [I32] "[constructor]fields" False,
+    fromHost "append" [I32, I32, I32, I32, I32, I32] [] "[method]fields.append" True,
     builtIn "stream-new" [] [I64] (c -> all [byte 14, u32 c.byteStreamT]),
     builtIn "trailers-new" [] [I64] (c -> all [byte 21, u32 c.httpTypes.trailersFutureT]),
     fromHost "response-new" [I32, I32, I32, I32, I32] [] "[static]response.new" True,
@@ -2204,7 +2302,7 @@ WasiP3 = module where [
   private started = 1;
   private finished = 2;
 
-  private scratch local::Int = [I32Const 0, I32Const 0, I32Const 8, I32Const 16, hcall "realloc", S local];
+  private scratch local::Int = [I32Const 0, I32Const 0, I32Const 8, I32Const 32, hcall "realloc", S local];
 
   private cleared local::Int = [L local, I64Const 0, I64Store 0, L local, I64Const 0, I64Store 8];
 
@@ -2425,6 +2523,38 @@ WasiP3 = module where [
 
   private infoWord k::Int = [L 2, GlobalGet (infoGlobal + k), I32Store (4 * k)];
 
+  private headersOneByOne fields::Int index::Int entry::Int = [
+    hcall "new-fields",
+    S fields,
+    I32Const 0,
+    S index,
+    whileLoop [L index, L 1, I32Load 8, I32LtU] [
+      L 1,
+      I32Load 4,
+      L index,
+      I32Const 16,
+      I32Mul,
+      I32Add,
+      S entry,
+      L fields,
+      L entry,
+      I32Load 0,
+      L entry,
+      I32Load 4,
+      L entry,
+      I32Load 8,
+      L entry,
+      I32Load 12,
+      L 3,
+      hcall "append",
+      L index,
+      I32Const 1,
+      I32Add,
+      S index
+    ],
+    L fields
+  ];
+
   private servedOperation =
     [
       L 0,
@@ -2466,7 +2596,7 @@ WasiP3 = module where [
         hcall "from-list",
         L 3,
         I32Load8U 0,
-        If (Result I32) [hcall "new-fields"] [L 3, I32Load 4],
+        If (Result I32) (headersOneByOne 4 7 8) [L 3, I32Load 4],
         S 4,
         hcall "stream-new",
         S 10,

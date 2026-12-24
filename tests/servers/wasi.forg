@@ -2,6 +2,7 @@ WasiServer = module where [
   import Http;
   import HttpJson;
   import Http.Sessions;
+  import Http.Static;
 
   handle store visits req::Http.Request respond =
     match List.cons req.method req.path [
@@ -10,6 +11,8 @@ WasiServer = module where [
       ["GET", "users", id] ->
         respond
           (Http.text 200 "user {id}" |> Http.withContentType "application/json" |> Http.withHeader "X-Forg" "yes");
+      ["GET", "forbidden"] ->
+        respond (Http.text 200 "kept" |> Http.withHeader "Connection" "close" |> Http.withHeader "X-Kept" "yes");
       ["GET", "query"] ->
         respond (Http.text 200 (String.join "," (List.map (h::Http.Header -> "{h.name}={h.value}") req.query)));
       ["GET", "header"] -> respond (Http.text 200 (match Http.header "x-name" req [ Just v -> v; Nothing -> "none" ]));
@@ -60,5 +63,7 @@ WasiServer = module where [
     world
       |> Ref.new 0 (visits ->
         Sessions.start Http.randomToken 0 0 (store ->
-          Http.serveWith { Http.defaults | timeout = 1500, maxBodyBytes = 1000 } (handle store visits)))
+          Http.serveWith
+            { Http.defaults | timeout = 1500, maxBodyBytes = 1000 }
+            (Static.filesAt "static" "public" (handle store visits))))
 ]

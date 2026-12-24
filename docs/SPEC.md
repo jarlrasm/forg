@@ -961,7 +961,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 | `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
 | `Process.run` | ✓ | – | – | ✓ |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
-| `Serve.requests`, `Serve.body`, `Serve.start`, `Serve.write`, `Serve.finish`, `Serve.token` (requests from the host, for `lib/Http`) | – | ✓ | – | – |
+| `Serve.requests`, `Serve.body`, `Serve.start`, `Serve.write`, `Serve.finish`, `Serve.token`, `Serve.stat` (requests from the host, for `lib/Http`) | – | ✓ | – | – |
 | `Dom.app`, `Dom.render`, `Dom.query`, `Node.setAttribute`, `Html.*` | – | – | ✓ | – |
 
 A web page has no stdin, file system, command line or exit code, and cannot listen on a port.
@@ -970,8 +970,11 @@ A web page has no stdin, file system, command line or exit code, and cannot list
 gets an id, the method, the path with its query, and the headers as a list of names and values in turn.
 `Serve.body id` gives the request's body. `Serve.start id status headers` begins the answer, `Serve.write id bytes`
 sends a piece of its body, and `Serve.finish id` ends it. `Serve.token` gives 32 hex digits of random numbers from
-the host. They only do something
-in a component on WASI 0.3; on other wasm hosts `Serve.requests` says on stderr that the host cannot serve. The F#
+the host. Those six only do something
+in a component on WASI 0.3; on other wasm hosts `Serve.requests` says on stderr that the host cannot serve.
+`Serve.stat path` gives `Just [size, modified]` for a file, the time in Unix milliseconds, and `Nothing` for a
+folder or a missing file; it works on every wasm host with files, and is a list because there is no built-in
+record. The F#
 wasm backend gives `NOT AVAILABLE ON WASM`, and the compile-time evaluator cannot run them.
 `Console.readBytes n` gives the next `n` bytes of stdin, fewer at the end of the input and none after it. It reads
 from the same input as `Console.readLine`, so the two can be mixed: a line read after some bytes starts where the bytes
@@ -2641,13 +2644,23 @@ file system). `wasmtime serve` owns the listener, TLS and HTTP/2.
   `wasi:random` as hex. Since the file is `wasi.forg`, a hostless wasm build of a program with `Http` is no longer
   `NOT ON THIS TARGET`; outside a served component `Serve.requests` says on stderr that the host cannot serve.
   What differs from the other hosts is in `lib/Http/README.md`, "On wasmtime": the `Config` fields the host owns,
-  state per instance, no WebSockets, no `fileStat`.
-- **Not yet:** the request's body is read whole before the handler runs. `Http.Static`, `Http.Client` and `Crypto`
-  have no hostless wasi file. Several requests at once in one instance.
+  state per instance, no WebSockets.
+- **File information:** `Http.fileStat` is `Serve.stat`, so `Http.Static` serves a folder with its validators and
+  ranges. The runtime asks through preview 1 (`path_filestat_get`, following links), one more import that every
+  wasm host has to answer: wasmtime and Node's WASI do, the page's `wasi` object answers "no such file", the
+  WASI 0.2 adapter, which has no files, answers "not supported", and the WASI 0.3 adapter calls
+  `descriptor.stat-at` and fills in the three fields the runtime reads (the type, the size and the time of change).
+- **Headers the host refuses:** `fields.from-list` refuses the whole list when one header is forbidden
+  (`Connection`, for one). `Serve.start` then adds the headers one at a time with `fields.append` and leaves out
+  only the refused ones.
+- **Not yet:** the request's body is read whole before the handler runs. `Http.Client` and `Crypto` have no hostless
+  wasi file. Several requests at once in one instance.
 - **Tests:** `ServedByWasmtime` builds `tests/servers/wasi.forg` and sends it the plain requests of the other server
   test under `wasmtime serve`: routes, the query and its decoding, a header, bodies as text, bytes and JSON, the
   body limit, a session with its cookie, a stream, events that arrive apart, a file and a part of one, 426, 404,
-  the handler that does not answer, and the timeout. `tests/errors/serve-on-dotnet` has the error on a target without the builtins.
+  the handler that does not answer, and the timeout. From `Http.Static` it asks for a file (type, length,
+  `Last-Modified`, `Accept-Ranges`), the same with a matching `If-None-Match`, bytes, `HEAD`, a path out of the
+  folder, a range and a range past the end; and a response with a forbidden header keeps its other headers. `tests/errors/serve-on-dotnet` has the error on a target without the builtins.
   `tests/errors-wasm/http-not-on-wasi` is gone, since `Http` now has a file for wasi.
 
 ### `before` and evaluating with `!`

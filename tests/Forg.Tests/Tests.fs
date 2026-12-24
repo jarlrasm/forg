@@ -1532,6 +1532,10 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
         Assert.True((code = 0), err)
         let wasm = Directory.GetFiles(out, "*.wasm") |> Array.exactlyOne |> Path.GetFullPath
         File.WriteAllText(Path.Combine(out, "hello.txt"), "hello from a file")
+        Directory.CreateDirectory(Path.Combine(out, "public")) |> ignore
+
+        for f in Directory.GetFiles(Path.Combine(dir "servers", "public")) do
+            File.Copy(f, Path.Combine(out, "public", Path.GetFileName f), true)
 
         match findExe "wasmtime" with
         | None -> output.WriteLine "wasmtime is not installed; skipped."
@@ -1598,6 +1602,20 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
                     response.Content.Headers.ContentType.MediaType, first, firstAt, rest, started.ElapsedMilliseconds
 
                 let others = [ "/count"; "/file"; "/part"; "/ws"; "/nothing"; "/silent" ] |> List.map (get >> answer)
+                let _, forbiddenBody, forbidden = get "/forbidden"
+                let _, staticBody, staticFile = get "/static/hello.txt"
+
+                let withHeader (name: string) (value: string) =
+                    let r = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/static/hello.txt")
+                    r.Headers.TryAddWithoutValidation(name, value) |> ignore
+                    send r
+
+                let notModified, _, _ = withHeader "If-None-Match" staticFile.Headers.ETag.Tag
+                let binaryFile = client.GetByteArrayAsync(url "/static/data.bin").Result
+                let headStatus, headBody, headResponse = send (new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, url "/static/hello.txt"))
+                let outside, _, _ = get "/static/..%2Fhello.txt"
+                let partStatus, partBody, part = withHeader "Range" "bytes=1-2"
+                let pastEndStatus, _, pastEnd = withHeader "Range" "bytes=100-"
                 let clock = Stopwatch.StartNew()
                 let slow = get "/slow"
                 let slowTook = clock.Elapsed
@@ -1621,6 +1639,19 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
                     [ 200, "1 2 3"; 200, "hello from a file"; 206, "el"; 426, "Upgrade Required"; 404, "Not Found"; 500, "The handler did not respond." ],
                     others
                 )
+
+                Assert.Equal(("kept", "yes"), (forbiddenBody, forbidden.Headers.GetValues "X-Kept" |> Seq.head))
+                Assert.Equal("Hello from a file ✓\n", staticBody)
+                Assert.Equal("text/plain", staticFile.Content.Headers.ContentType.MediaType)
+                Assert.Equal(Nullable 22L, staticFile.Content.Headers.ContentLength)
+                Assert.True(staticFile.Content.Headers.LastModified.HasValue, "a file should have Last-Modified")
+                Assert.Equal<string seq>([ "bytes" ], staticFile.Headers.GetValues "Accept-Ranges")
+                Assert.Equal(304, notModified)
+                Assert.Equal<byte[]>([| 0uy; 255uy; 16uy; 128uy |], binaryFile)
+                Assert.Equal((200, "", Nullable 22L), (headStatus, headBody, headResponse.Content.Headers.ContentLength))
+                Assert.Equal(404, outside)
+                Assert.Equal((206, "el", "bytes 1-2/22"), (partStatus, partBody, part.Content.Headers.ContentRange.ToString()))
+                Assert.Equal((416, "bytes */22"), (pastEndStatus, pastEnd.Content.Headers.ContentRange.ToString()))
 
                 let eventType, firstEvent, firstAt, restOfEvents, eventsDone = events
                 Assert.Equal(("text/event-stream", "data: one"), (eventType, firstEvent))

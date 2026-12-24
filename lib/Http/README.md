@@ -232,7 +232,7 @@ body. Both count against `maxBodyBytes`. At the host boundary `Bytes` becomes a 
 (Node) with one copy (SPEC §9.2).
 
 **Files:** `Http.fileStat path k` gives `Just { size, modified }` for a file and `Nothing` for a folder or a missing
-file, on both hosts. `modified` is in Unix milliseconds. A response with the body `FromFile path`, or `FilePart path
+file, on .NET, Node and wasmtime. `modified` is in Unix milliseconds. A response with the body `FromFile path`, or `FilePart path
 start length` for a part, is sent by the host without reading the file into forg. `Http.httpDate ms` writes an HTTP
 date (`Sun, 06 Nov 1994 08:49:37 GMT`), and `Http.parseHttpDate` reads one back as `Maybe<Int>`.
 
@@ -531,8 +531,9 @@ the other two, and the rule that every layer-2 field works on every host has thi
 - **Bodies:** a request's body is read whole before the handler runs. A `Stream` and server-sent events go out
   chunk by chunk, but a write waits until the host has taken the chunk, so the request's timeout cannot fire while
   a slow client takes one. `FromFile` and `FilePart` read the file into memory.
-- **Not there:** WebSockets (`wasi:http` has no upgrade; `Http.webSocket` answers 426), `fileStat` (it gives
-  `Nothing`, so `Http.Static` finds no files), `Http.Client` and `Crypto`.
+- **Files:** `Http.Static` works for the folders wasmtime was given with `--dir`. A header the host forbids in a
+  response (`Connection`, `Transfer-Encoding`, `Keep-Alive` and the like) is left out; the others are sent.
+- **Not there:** WebSockets (`wasi:http` has no upgrade; `Http.webSocket` answers 426), `Http.Client` and `Crypto`.
 
 ### Rules that keep the API stable
 
@@ -546,5 +547,5 @@ the other two, and the rule that every layer-2 field works on every host has thi
 ## Open questions
 
 - The syntax `import js "…" as Name`.
-- On wasmtime: `Http.Static` (it needs `fileStat`), `Http.Client` through `wasi:http`'s client, writes that do not
+- On wasmtime: `Http.Client` through `wasi:http`'s client, writes that do not
   hold up a request's timers, and several requests at once in one instance.

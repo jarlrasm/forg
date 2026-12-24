@@ -3,7 +3,10 @@ Http = module where [
 
   randomToken k world::World = Serve.token k world;
 
-  fileStat path::String k world::World = k Nothing world;
+  fileStat path::String k world::World = Serve.stat path (found -> k (statOf found)) world;
+
+  private statOf found::Maybe<List<Int>> =
+    match found [ Just [size, modified] -> Just ({ size = size, modified = modified } :: FileStat); _ -> Nothing ];
 
   private onRequest cfg::Config handler::Handler id::Int method::String target::String headers::List<String> world::World =
     let request = limited cfg (toRequest id method target headers) in

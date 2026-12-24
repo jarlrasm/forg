@@ -23,7 +23,8 @@ WasmRuntime = module where [
   actionNames = [
     "print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "writeText", "refNew", "refRead",
     "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith", "domSend", "timeNow",
-    "timeMonotonic", "write", "serveRequests", "serveBody", "serveStart", "serveWrite", "serveFinish", "serveToken"
+    "timeMonotonic", "write", "serveRequests", "serveBody", "serveStart", "serveWrite", "serveFinish", "serveToken",
+    "serveStat"
   ];
 
   action name::String = fnIndex ("action:" ++ name);
@@ -166,6 +167,7 @@ WasmRuntime = module where [
       Util.pair "Serve.write" 3,
       Util.pair "Serve.finish" 2,
       Util.pair "Serve.token" 2,
+      Util.pair "Serve.stat" 3,
       Util.pair "File.readText" 3,
       Util.pair "File.readBytes" 3,
       Util.pair "Bytes.length" 1,
@@ -282,6 +284,7 @@ WasmRuntime = module where [
     importDecl "fdPrestatGet" "wasi_snapshot_preview1" "fd_prestat_get" [I32, I32] [I32],
     importDecl "fdPrestatDirName" "wasi_snapshot_preview1" "fd_prestat_dir_name" [I32, I32, I32] [I32],
     importDecl "clockTimeGet" "wasi_snapshot_preview1" "clock_time_get" [I32, I64, I32] [I32],
+    importDecl "pathFilestatGet" "wasi_snapshot_preview1" "path_filestat_get" [I32, I32, I32, I32, I32] [I32],
     pageDecl "hostCall" "forg" "call" [I32, a, a] [a],
     pageDecl "hostPanic" "forg" "panic" [a] [],
     pageDecl "pageQuery" "dom" "query" [I32, I32] [externref],
@@ -625,6 +628,7 @@ WasmRuntime = module where [
   panic = fnIndex "panic";
   parseFloat = fnIndex "parseFloat";
   pathOpen = fnIndex "pathOpen";
+  pathFilestatGet = fnIndex "pathFilestatGet";
   pollOneoff = fnIndex "pollOneoff";
   procExit = fnIndex "procExit";
   rangeList = fnIndex "rangeList";
@@ -1151,7 +1155,8 @@ WasmRuntime = module where [
     Util.pair "serveStart" "Serve.start",
     Util.pair "serveWrite" "Serve.write",
     Util.pair "serveFinish" "Serve.finish",
-    Util.pair "serveToken" "Serve.token"
+    Util.pair "serveToken" "Serve.token",
+    Util.pair "serveStat" "Serve.stat"
   ];
 
   private actionCode name::String =
@@ -7088,6 +7093,41 @@ WasmRuntime = module where [
       ],
       L 1
     ],
+    def (impl "Serve.stat") [] (withCall 2 1 "serveStat"),
+    def
+      (action "serveStat")
+      []
+      (arg 0
+        ++ [
+          Call strOf,
+          Call resolvePath,
+          I32Const 24,
+          I32Load 0,
+          I32Const 1,
+          I32Const outBuf,
+          I32Const 28,
+          I32Load 0,
+          I32Const fileBuf,
+          Call pathFilestatGet,
+          If NoResult [Call nothing, Return] [],
+          I32Const fileBuf,
+          I32Load8U 16,
+          I32Const 4,
+          I32Ne,
+          If NoResult [Call nothing, Return] [],
+          I32Const fileBuf,
+          I64Load 32,
+          Call mkInt,
+          I32Const fileBuf,
+          I64Load 48,
+          I64Const 1000000,
+          I64DivU,
+          Call mkInt,
+          Call nil,
+          Call cons,
+          Call cons,
+          Call just
+        ]),
     def (impl "Serve.start") [] (doCall 3 "serveStart"),
     def
       (action "serveStart")
