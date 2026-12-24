@@ -1042,7 +1042,7 @@ WasmCodegen = module where [
 
   private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);
 
-  Compiled = type | Compiled List<Int> List<String> | NotOnWasm String String;
+  Compiled = type | Compiled Bytes List<String> | NotOnWasm String String;
 
   Host = type | Blocking | Page | Node;
 
@@ -1302,7 +1302,7 @@ WasmCodegen = module where [
               } :: Wasm.Function))
             (Util.indexed (List.reverse s3.programFns)) in
         Compiled
-          (Wasm.encode
+          (Wasm.encoded
             ({
               types = s3.types,
               recGroupSize = List.length WasmLib.baseTypes,

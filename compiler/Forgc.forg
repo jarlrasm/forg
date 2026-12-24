@@ -1674,7 +1674,8 @@ Forgc = module where [
   private emitComponent o::Options loaded::Modules.Loaded program::Core.Program =
     let usage = usageOf loaded in
     match WasmCodegen.compileModule (graphSetting o) True usage program [
-      WasmCodegen.Compiled core _ ->
+      WasmCodegen.Compiled packed _ ->
+        let core = Bytes.toList packed in
         let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
         let hasRun = Util.any (g::Core.Global -> g.globalName == "main") program.globals in
         let witFile = o.outDir ++ "/" ++ program.programName ++ ".wit" in
@@ -1741,7 +1742,7 @@ Forgc = module where [
         let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
         let wasmFile = program.programName ++ ".wasm" in
         File.createFolder o.outDir
-          wait File.writeBytes wasm bytes
+          wait File.write wasm bytes
           wait File.writeText
             (o.outDir ++ "/" ++ program.programName ++ ".mjs")
             (if onNode then WasmHost.nodeRunner wasmFile specs else WasmCodegen.nodeRunner wasmFile)
@@ -1827,7 +1828,7 @@ Forgc = module where [
         let wasm = o.outDir ++ "/" ++ program.programName ++ ".wasm" in
         let script = program.programName ++ ".mjs" in
         File.createFolder o.outDir
-          wait File.writeBytes wasm bytes
+          wait File.write wasm bytes
           wait File.writeText (o.outDir ++ "/" ++ script) (WasmDom.pageRunner (program.programName ++ ".wasm") specs)
           wait File.writeText (o.outDir ++ "/index.html") (WasmDom.indexPage program.programName script)
           wait built o wasm;

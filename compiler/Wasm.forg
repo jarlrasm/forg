@@ -414,8 +414,15 @@ Wasm = module where [
 
   private catchClause c::Catch = match c [ CatchTag t l -> all [byte 0, u32 t, u32 l] ];
 
-  private section id::Int content::Builder =
-    let bytes = toList content in all [byte id, len (List.length bytes), raw bytes];
+  private packed b::Builder = Bytes.fromList (toList b);
+
+  private sized bytes::Bytes = Bytes.concat [packed (len (Bytes.length bytes)), bytes];
+
+  private section id::Int content::Builder = sectionOf id (packed content);
+
+  private sectionOf id::Int content::Bytes = Bytes.concat [Bytes.fromList [id], sized content];
+
+  private absent = Bytes.fromList [];
 
   private compType t::CompType =
     match t [
@@ -426,83 +433,85 @@ Wasm = module where [
     ];
 
   private functionBody f::Function =
-    let body =
-      toList
+    sized
+      (packed
         (all [
           len (List.length f.locals),
           all (List.map (l -> join (len 1) (valType l)) f.locals),
           instrs f.body,
           byte 11
-        ]) in
-    join (len (List.length body)) (raw body);
+        ]));
 
-  encode m::Module =
+  encode m::Module = Bytes.toList (encoded m);
+
+  encoded m::Module =
     let rest = Util.drop m.recGroupSize m.types in
     let allNames =
       List.map (i::Import -> i.importName) m.imports ++ List.map (f::Function -> f.functionName) m.functions in
     let names =
-      toList
+      packed
         (all [
           len (List.length allNames),
           all (List.map (p::Util.Pair<Int, String> -> join (u32 p.first) (name p.second)) (Util.indexed allNames))
         ]) in
-    toList
-      (all [
-        raw [0, 97, 115, 109, 1, 0, 0, 0],
-        section
-          1
-          (if m.recGroupSize == 0 then all [len (List.length rest), all (List.map compType rest)]
-          else all [
-            len (1 + List.length rest),
-            byte 78,
-            len m.recGroupSize,
-            all (List.map compType (List.take m.recGroupSize m.types)),
-            all (List.map compType rest)
-          ]),
-        section
-          2
-          (all [
-            len (List.length m.imports + (if m.memoryImport then 1 else 0)),
-            all
-              (List.map
-                (i::Import -> all [name i.importModule, name i.importName, byte 0, u32 i.importType])
-                m.imports),
-            if m.memoryImport then all [name "env", name "memory", byte 2, byte 0, u32 m.memoryPages] else none
-          ]),
-        section 3 (all [len (List.length m.functions), all (List.map (f::Function -> u32 f.functionType) m.functions)]),
-        if m.memoryImport then none else section 5 (all [len 1, byte 0, u32 m.memoryPages]),
-        match m.tags [
-          [] -> none;
-          ts -> section 13 (all [len (List.length ts), all (List.map (t -> join (byte 0) (u32 t)) ts)])
-        ],
-        section
-          6
-          (all [
-            len (List.length m.globals),
-            all
-              (List.map
-                (g::Global ->
-                  all [valType g.globalType, byte (if g.globalMutable then 1 else 0), instrs g.init, byte 11])
-                m.globals)
-          ]),
-        section
-          7
-          (all [
-            len (List.length m.exports + 1),
-            name "memory",
-            byte 2,
-            u32 0,
-            all (List.map (e::Util.Pair<String, Int> -> all [name e.first, byte 0, u32 e.second]) m.exports)
-          ]),
-        match m.declared [
-          [] -> none;
-          ds -> section 9 (all [len 1, byte 3, byte 0, len (List.length ds), all (List.map u32 ds)])
-        ],
-        section 12 (len (List.length m.data)),
-        section 10 (all [len (List.length m.functions), all (List.map functionBody m.functions)]),
-        section
-          11
-          (all [len (List.length m.data), all (List.map (d -> all [byte 1, len (List.length d), raw d]) m.data)]),
-        section 0 (all [name "name", byte 1, len (List.length names), raw names])
-      ])
+    Bytes.concat [
+      Bytes.fromList [0, 97, 115, 109, 1, 0, 0, 0],
+      section
+        1
+        (if m.recGroupSize == 0 then all [len (List.length rest), all (List.map compType rest)]
+        else all [
+          len (1 + List.length rest),
+          byte 78,
+          len m.recGroupSize,
+          all (List.map compType (List.take m.recGroupSize m.types)),
+          all (List.map compType rest)
+        ]),
+      section
+        2
+        (all [
+          len (List.length m.imports + (if m.memoryImport then 1 else 0)),
+          all
+            (List.map (i::Import -> all [name i.importModule, name i.importName, byte 0, u32 i.importType]) m.imports),
+          if m.memoryImport then all [name "env", name "memory", byte 2, byte 0, u32 m.memoryPages] else none
+        ]),
+      section 3 (all [len (List.length m.functions), all (List.map (f::Function -> u32 f.functionType) m.functions)]),
+      if m.memoryImport then absent else section 5 (all [len 1, byte 0, u32 m.memoryPages]),
+      match m.tags [
+        [] -> absent;
+        ts -> section 13 (all [len (List.length ts), all (List.map (t -> join (byte 0) (u32 t)) ts)])
+      ],
+      section
+        6
+        (all [
+          len (List.length m.globals),
+          all
+            (List.map
+              (g::Global -> all [valType g.globalType, byte (if g.globalMutable then 1 else 0), instrs g.init, byte 11])
+              m.globals)
+        ]),
+      section
+        7
+        (all [
+          len (List.length m.exports + 1),
+          name "memory",
+          byte 2,
+          u32 0,
+          all (List.map (e::Util.Pair<String, Int> -> all [name e.first, byte 0, u32 e.second]) m.exports)
+        ]),
+      match m.declared [
+        [] -> absent;
+        ds -> section 9 (all [len 1, byte 3, byte 0, len (List.length ds), all (List.map u32 ds)])
+      ],
+      section 12 (len (List.length m.data)),
+      sectionOf
+        10
+        (Bytes.concat (List.cons (packed (len (List.length m.functions))) (List.map functionBody m.functions))),
+      sectionOf
+        11
+        (Bytes.concat
+          (List.cons
+            (packed (len (List.length m.data)))
+            (List.map (d::List<Int> -> Bytes.concat [Bytes.fromList [1], sized (Bytes.fromList d)]) m.data))),
+      sectionOf 0 (Bytes.concat [packed (all [name "name", byte 1]), sized names])
+    ]
 ]
