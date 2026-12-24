@@ -7,6 +7,10 @@ Binary = module where [
 
   toList b::Builder = emit b [];
 
+  packed b::Builder = Bytes.fromList (toList b);
+
+  blank n::Int = Bytes.fromList (List.repeat (Util.max 0 n) 0);
+
   none = Builder (rest -> rest);
   byte x::Int = Builder (rest -> List.cons x rest);
   raw xs::List<Int> = Builder (rest -> xs ++ rest);

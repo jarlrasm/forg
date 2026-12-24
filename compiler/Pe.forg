@@ -171,18 +171,16 @@ Pe = module where [
       Binary.all (List.map (r::ResolvedTable -> Binary.all (List.map (rowBytes s r.table.columns) r.values)) present)
     ];
 
-  private chunks cs::List<List<Int>> = Binary.all (List.map Binary.raw (List.reverse cs));
+  private chunks cs::List<List<Int>> = Bytes.concat (List.map Bytes.fromList (List.reverse cs));
 
-  private padded b::Builder =
-    let bytes = Binary.toList b in
-    Util.pair
-      (List.length bytes + Binary.padding (List.length bytes) 4)
-      (Binary.join (Binary.raw bytes) (Binary.zeros (Binary.padding (List.length bytes) 4)));
+  private padded bytes::Bytes =
+    let size = Bytes.length bytes in
+    Util.pair (size + Binary.padding size 4) (Bytes.concat [bytes, Binary.blank (Binary.padding size 4)]);
 
-  StreamData = type streamName::String, streamSize::Int, streamBytes::Builder;
+  StreamData = type streamName::String, streamSize::Int, streamBytes::Bytes;
 
-  private stream n::String b::Builder =
-    let p = padded b in ({ streamName = n, streamSize = p.first, streamBytes = p.second } :: StreamData);
+  private stream n::String bytes::Bytes =
+    let p = padded bytes in ({ streamName = n, streamSize = p.first, streamBytes = p.second } :: StreamData);
 
   private streamHeaderSize st::StreamData = 8 + Binary.align 4 (String.length st.streamName + 1);
 
@@ -197,9 +195,9 @@ Pe = module where [
         wideBlobs = h.blobHeap.size >= 65536
       } :: Sizes) in
     let streams = [
-      stream "#~" (tablesStream sizes r.first),
+      stream "#~" (Binary.packed (tablesStream sizes r.first)),
       stream "#Strings" (chunks h.stringHeap.chunks),
-      stream "#US" (Binary.raw userStrings),
+      stream "#US" (Bytes.fromList userStrings),
       stream "#GUID" (chunks h.guidHeap.chunks),
       stream "#Blob" (chunks h.blobHeap.chunks)
     ] in
@@ -212,41 +210,44 @@ Pe = module where [
           Util.pair (acc.first + st.streamSize) (List.cons acc.first acc.second))
         (Util.pair headerSize [])
         streams in
-    Binary.toList
-      (Binary.all [
-        Binary.u32 1112167234,
-        Binary.u16 1,
-        Binary.u16 1,
-        Binary.u32 0,
-        Binary.u32 versionLength,
-        Binary.raw version,
-        Binary.zeros (versionLength - List.length version),
-        Binary.u16 0,
-        Binary.u16 (List.length streams),
-        Binary.all
-          (List.map
-            (p::Util.Pair<Int, StreamData> ->
-              let nameBytes = Binary.utf8 p.second.streamName in
-              Binary.all [
-                Binary.u32 p.first,
-                Binary.u32 p.second.streamSize,
-                Binary.raw nameBytes,
-                Binary.zeros (Binary.align 4 (List.length nameBytes + 1) - List.length nameBytes)
-              ])
-            (Util.zip (List.reverse offsets.second) streams)),
-        Binary.all (List.map (st::StreamData -> st.streamBytes) streams)
-      ]);
+    Bytes.concat
+      (List.cons
+        (Binary.packed
+          (Binary.all [
+            Binary.u32 1112167234,
+            Binary.u16 1,
+            Binary.u16 1,
+            Binary.u32 0,
+            Binary.u32 versionLength,
+            Binary.raw version,
+            Binary.zeros (versionLength - List.length version),
+            Binary.u16 0,
+            Binary.u16 (List.length streams),
+            Binary.all
+              (List.map
+                (p::Util.Pair<Int, StreamData> ->
+                  let nameBytes = Binary.utf8 p.second.streamName in
+                  Binary.all [
+                    Binary.u32 p.first,
+                    Binary.u32 p.second.streamSize,
+                    Binary.raw nameBytes,
+                    Binary.zeros (Binary.align 4 (List.length nameBytes + 1) - List.length nameBytes)
+                  ])
+                (Util.zip (List.reverse offsets.second) streams))
+          ]))
+        (List.map (st::StreamData -> st.streamBytes) streams));
 
   private textRva = 8192;
   private fileAlignment = 512;
   private sectionAlignment = 8192;
   private cliHeaderSize = 72;
 
-  BodyLayout = type bodyOffsets::Map<Int, Int>, nextOffset::Int, bodyBytes::Builder;
+  BodyLayout = type bodyOffsets::Map<Int, Int>, nextOffset::Int, bodyBytes::Bytes;
 
-  private layoutBodies bodies::List<List<Int>> offset::Int index::Int offsets::Map<Int, Int> parts::List<Builder> =
+  private layoutBodies bodies::List<List<Int>> offset::Int index::Int offsets::Map<Int, Int> parts::List<Bytes> =
     match bodies [
-      [] -> ({ bodyOffsets = offsets, nextOffset = offset, bodyBytes = Binary.all (List.reverse parts) } :: BodyLayout);
+      [] ->
+        ({ bodyOffsets = offsets, nextOffset = offset, bodyBytes = Bytes.concat (List.reverse parts) } :: BodyLayout);
       [b, ...rest] ->
         match Binary.align 4 offset [
           start ->
@@ -257,7 +258,7 @@ Pe = module where [
                   (start + List.length b)
                   (index + 1)
                   marked
-                  (List.cons (Binary.raw b) (List.cons (Binary.zeros (start - offset)) parts))
+                  (List.cons (Bytes.fromList b) (List.cons (Binary.blank (start - offset)) parts))
             ]
         ]
     ];
@@ -267,7 +268,7 @@ Pe = module where [
     let ilSize = Binary.align 4 il.nextOffset in
     let meta = metadata il.bodyOffsets image.tables image.userStrings in
     let metaRva = textRva + cliHeaderSize + ilSize in
-    let textSize = cliHeaderSize + ilSize + List.length meta in
+    let textSize = cliHeaderSize + ilSize + Bytes.length meta in
     let rawSize = Binary.align fileAlignment textSize in
     let cliHeader =
       Binary.all [
@@ -275,7 +276,7 @@ Pe = module where [
         Binary.u16 2,
         Binary.u16 5,
         Binary.u32 metaRva,
-        Binary.u32 (List.length meta),
+        Binary.u32 (Bytes.length meta),
         Binary.u32 1,
         Binary.u32 image.entryPoint,
         Binary.zeros 48
@@ -347,15 +348,15 @@ Pe = module where [
         optionalHeader,
         sectionHeader
       ] in
-    let headerBytes = Binary.toList headers in
-    Binary.toList
-      (Binary.all [
-        Binary.raw headerBytes,
-        Binary.zeros (fileAlignment - List.length headerBytes),
-        cliHeader,
+    let headerBytes = Binary.packed headers in
+    Bytes.toList
+      (Bytes.concat [
+        headerBytes,
+        Binary.blank (fileAlignment - Bytes.length headerBytes),
+        Binary.packed cliHeader,
         il.bodyBytes,
-        Binary.zeros (ilSize - il.nextOffset),
-        Binary.raw meta,
-        Binary.zeros (rawSize - textSize)
+        Binary.blank (ilSize - il.nextOffset),
+        meta,
+        Binary.blank (rawSize - textSize)
       ])
 ]
