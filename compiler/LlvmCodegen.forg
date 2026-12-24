@@ -915,6 +915,7 @@ LlvmCodegen = module where [
     Util.pair "Bytes.get" 2,
     Util.pair "Bytes.toList" 1,
     Util.pair "Bytes.fromList" 1,
+    Util.pair "Bytes.concat" 1,
     Util.pair "List.length" 1,
     Util.pair "List.head" 1,
     Util.pair "List.map" 2,

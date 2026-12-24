@@ -1768,6 +1768,26 @@ static Bytes *byteArray(V xs) {
 
 V forg_b_Bytes_fromList(V xs) { return byteArray(xs); }
 
+V forg_b_Bytes_concat(V parts) {
+  Vec v = {0};
+  int64_t total = 0;
+  Data *d = dataOf(parts);
+  while (d->tag == 1) {
+    Bytes *part = bytesOf(d->fields[0]);
+    vecAdd(&v, part);
+    total += part->length;
+    d = dataOf(d->fields[1]);
+  }
+  Bytes *b = newBytes(total);
+  int64_t at = 0;
+  for (int64_t i = 0; i < v.len; i++) {
+    Bytes *part = v.items[i];
+    memcpy(b->data + at, part->data, (size_t)part->length);
+    at += part->length;
+  }
+  return b;
+}
+
 V forg_b_List_length(V xs) {
   int64_t n = 0;
   Data *d = dataOf(xs);
