@@ -254,33 +254,52 @@ Inline = module where [
       _ -> Nothing
     ];
 
-  private partOf binds::List<Core.Bind> v::Int =
-    Util.any (b::Core.Bind ->
+  private held binds::List<Core.Bind> =
+    List.foldl (b::Core.Bind acc ->
       match b.bindValue [
-        Core.CCon _ _ _ args -> Util.any (a -> match a [ Core.CLocal x -> x == v; _ -> False ]) args;
-        _ -> False
-      ]) binds;
+        Core.CCon _ _ _ args ->
+          List.foldl (a found -> match a [ Core.CLocal x -> Set.insert x found; _ -> found ]) acc args;
+        _ -> acc
+      ]) Set.empty binds;
+
+  private bound binds::List<Core.Bind> = List.foldl (b::Core.Bind acc -> Set.insert b.bindVar acc) Set.empty binds;
+
+  private tally wanted::Set<Int> weight::Int e::CExpr acc::Map<Int, Int> =
+    match e [
+      Core.CLocal x ->
+        if Set.member x wanted then Map.insert x (weight + Util.withDefault 0 (Map.get x acc)) acc else acc;
+      Core.CLam _ body -> tally wanted 2 body acc;
+      _ -> List.foldl (x found -> tally wanted weight x found) acc (Core.children e)
+    ];
 
   private usedOnce binds::List<Core.Bind> body::CExpr =
-    Util.find (b::Core.Bind ->
-      partOf binds b.bindVar == False
-        && uses b.bindVar body
-          + List.foldl
-            (x::Core.Bind acc -> acc + (if x.bindVar == b.bindVar then 2 else 1) * uses b.bindVar x.bindValue)
-            0
-            binds
-          == 1) binds;
+    let wanted = bound binds in
+    let counts =
+      List.foldl (b::Core.Bind acc -> tally wanted 1 b.bindValue acc) (tally wanted 1 body Map.empty) binds in
+    let parts = held binds in
+    List.filter (b::Core.Bind ->
+      Util.withDefault 0 (Map.get b.bindVar counts) == 1
+        && Set.member b.bindVar parts == False
+        && uses b.bindVar b.bindValue == 0) binds;
+
+  private without once::List<Core.Bind> binds::List<Core.Bind> body::CExpr =
+    let gone = bound once in
+    let values =
+      List.foldl (b::Core.Bind acc -> Map.insert b.bindVar (Core.substitute values b.bindValue) acc) Map.empty once in
+    letOf
+      (List.map
+        (x::Core.Bind -> { x | bindValue = Core.substitute values x.bindValue })
+        (List.filter (x::Core.Bind -> Set.member x.bindVar gone == False) binds))
+      (Core.substitute values body);
 
   private settled binds::List<Core.Bind> body::CExpr =
     match usedOnce binds body [
-      Just b ->
-        let moved = Core.substitute (Map.insert b.bindVar b.bindValue Map.empty) in
-        settled
-          (List.map
-            (x::Core.Bind -> { x | bindValue = moved x.bindValue })
-            (List.filter (x::Core.Bind -> x.bindVar != b.bindVar) binds))
-          (moved body);
-      Nothing -> letOf binds body
+      [] -> letOf binds body;
+      once ->
+        match without once binds body [
+          Core.CLet rest inner -> settled rest inner;
+          other -> other
+        ]
     ];
 
   private letOf binds::List<Core.Bind> body::CExpr = match binds [ [] -> body; _ -> Core.CLet binds body ];
@@ -326,24 +345,15 @@ Inline = module where [
       parted ->
         let known = learned env parted.first in
         match usedOnce parted.first body [
-          Just b ->
-            let moved = Core.substitute (Map.insert b.bindVar b.bindValue Map.empty) in
-            tidy
-              env
-              (letOf
-                (List.map
-                  (x::Core.Bind -> { x | bindValue = moved x.bindValue })
-                  (List.filter (x::Core.Bind -> x.bindVar != b.bindVar) parted.first))
-                (moved body))
-              parted.second;
-          Nothing ->
+          [] ->
             match each (tidy known) (List.map (b::Core.Bind -> b.bindValue) parted.first ++ ([body])) parted.second [
               r ->
                 match Core.rebuild (Core.CLet parted.first body) r.first [
                   Core.CLet after rest -> Util.pair (settled after rest) r.second;
                   other -> Util.pair other r.second
                 ]
-            ]
+            ];
+          once -> tidy env (without once parted.first body) parted.second
         ]
     ];
 
