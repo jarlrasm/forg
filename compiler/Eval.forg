@@ -1668,6 +1668,11 @@ Eval = module where [
             |> andThen (path ->
               toList b
                 |> map (bytes -> Util.pair (Just (event 8 "WriteBytes" [VStr path, VInt (List.length bytes)])) sim)));
+      "File.write" ->
+        effect name c (sim::Sim ->
+          str a
+            |> andThen (path ->
+              bytes b |> map (ns -> Util.pair (Just (event 8 "WriteBytes" [VStr path, VInt (List.length ns)])) sim)));
       "File.list" ->
         withResult name c b (sim::Sim ->
           str a

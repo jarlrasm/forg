@@ -1366,11 +1366,11 @@ CilCodegen = module where [
 
   compile p::Core.Program = compileFrom start0 p;
 
-  compileCounted p::Core.Program = compileFrom { start0 | countsSteps = True } p;
+  compileCounted p::Core.Program = Bytes.toList (compileFrom { start0 | countsSteps = True } p);
 
   private compileFrom start::Cg p::Core.Program =
     match run (program p) start [
-      Out _ s -> Pe.write (image p.programName s)
+      Out _ s -> Pe.packed (image p.programName s)
     ];
 
   private nums xs::List<Int> = List.map Pe.Num xs;

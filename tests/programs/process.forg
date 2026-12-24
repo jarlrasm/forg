@@ -1,28 +1,39 @@
 Process = module where [
   main world::World =
-    Process.args (args -> w ->
-      Console.print "arguments: {args}" w
-        wait Console.printError "this goes to stderr"
-        wait Console.print "bytes of 1.5: {Float.toBytes 1.5}"
-        wait File.writeBytes "bytes.txt" [104, 105, 33]
-        wait File.readText "bytes.txt" (r -> Console.print "read back: {r}")
-        wait File.writeBytes "high.bin" [0, 128, 200, 255]
-        wait File.readBytes "high.bin" (r -> Console.print "bytes back: {r}")
-        wait File.readBytes "no-such-file.bin" (r -> Console.print "missing file: {isErr r}")
-        wait File.writeText "two.lst" "2"
-        wait File.writeText "one.lst" "1"
-        wait File.list "." (r -> Console.print "listed: {sorted r}")
-        wait File.list "no-such-folder" (r -> Console.print "missing folder: {isErr r}")
-        wait Process.exit 0
-        wait Console.print "never printed") world;
+    Process.args (args ->
+      w ->
+        Console.print "arguments: {args}" w
+          wait Console.printError "this goes to stderr"
+          wait Console.print "bytes of 1.5: {Float.toBytes 1.5}"
+          wait File.writeBytes "bytes.txt" [104, 105, 33]
+          wait File.readText "bytes.txt" (r -> Console.print "read back: {r}")
+          wait File.writeBytes "high.bin" [0, 128, 200, 255]
+          wait File.readBytes "high.bin" (r -> Console.print "bytes back: {r}")
+          wait File.write "chunk.bin" (Bytes.fromList [1, 2, 255])
+          wait File.readBytes "chunk.bin" (r -> Console.print "chunk back: {r}")
+          wait File.readBytes "no-such-file.bin" (r -> Console.print "missing file: {isErr r}")
+          wait File.writeText "two.lst" "2"
+          wait File.writeText "one.lst" "1"
+          wait File.list "." (r -> Console.print "listed: {sorted r}")
+          wait File.list "no-such-folder" (r -> Console.print "missing folder: {isErr r}")
+          wait Process.exit 0
+          wait Console.print "never printed") world;
 
-  sorted r = match r [ Ok names -> Set.toList (Set.fromList (List.filter (String.endsWith ".lst") names)); Err e -> [e] ];
+  sorted r =
+    match r [ Ok names -> Set.toList (Set.fromList (List.filter (String.endsWith ".lst") names)); Err e -> [e] ];
 
   isErr r = match r [ Ok _ -> False; Err _ -> True ];
 
-  test "bytes" = Bytes.length (Bytes.fromList [1, 2, 300]) == 3 && Bytes.get 2 (Bytes.fromList [1, 2, 300]) == 44 && Bytes.toList (Bytes.fromList [7, -1]) == [7, 255];
+  test "bytes" =
+    Bytes.length (Bytes.fromList [1, 2, 300]) == 3
+      && Bytes.get 2 (Bytes.fromList [1, 2, 300]) == 44
+      && Bytes.toList (Bytes.fromList [7, -1]) == [7, 255];
 
-  test "float bytes" = Float.toBytes 0.0 == [0, 0, 0, 0, 0, 0, 0, 0] && Float.toBytes (-2.0) == [0, 0, 0, 0, 0, 0, 0, 192];
+  test "float bytes" =
+    Float.toBytes 0.0 == [0, 0, 0, 0, 0, 0, 0, 0] && Float.toBytes (-2.0) == [0, 0, 0, 0, 0, 0, 0, 192];
 
-  test "exit is an event" = simulate [] (w -> Console.printError "e" w wait Process.exit 2) == [PrintError "e", Barrier, Exit 2]
+  test "writing bytes is an event" = simulate [] (File.write "a.bin" (Bytes.fromList [1, 2])) == [WriteBytes "a.bin" 2];
+
+  test "exit is an event" =
+    simulate [] (w -> Console.printError "e" w wait Process.exit 2) == [PrintError "e", Barrier, Exit 2]
 ]

@@ -22,7 +22,7 @@ WasmRuntime = module where [
   actionNames = [
     "print", "printError", "writeBytes", "list", "createFolder", "args", "exit", "readText", "readBytes", "writeText",
     "refNew", "refRead", "refWrite", "refModify", "lines", "domApp", "domQuery", "nodeSetAttribute", "domAppWith",
-    "domSend", "timeNow", "timeMonotonic", "write"
+    "domSend", "timeNow", "timeMonotonic", "write", "writeData"
   ];
 
   action name::String = fnIndex ("action:" ++ name);
@@ -144,6 +144,7 @@ WasmRuntime = module where [
       Util.pair "Console.print" 2,
       Util.pair "Console.printError" 2,
       Util.pair "File.writeBytes" 3,
+      Util.pair "File.write" 3,
       Util.pair "File.list" 3,
       Util.pair "File.createFolder" 2,
       Util.pair "Process.args" 2,
@@ -1089,7 +1090,8 @@ WasmRuntime = module where [
     Util.pair "domSend" "send",
     Util.pair "timeNow" "Time.now",
     Util.pair "timeMonotonic" "Time.monotonic",
-    Util.pair "write" "Console.write"
+    Util.pair "write" "Console.write",
+    Util.pair "writeData" "File.write"
   ];
 
   private actionCode name::String =
@@ -6689,6 +6691,8 @@ WasmRuntime = module where [
     def (action "printError") [] (printTo 2),
     def (impl "File.writeBytes") [] (doCall 2 "writeBytes"),
     def (action "writeBytes") [] (arg 0 ++ arg 1 ++ [Call writeBytes] ++ none),
+    def (impl "File.write") [] (doCall 2 "writeData"),
+    def (action "writeData") [] (arg 0 ++ arg 1 ++ [Call bytesData, Call writeFile] ++ none),
     def (impl "File.list") [] (withCall 2 1 "list"),
     def (action "list") [] (arg 0 ++ [Call listFiles]),
     def (impl "File.createFolder") [] (doCall 1 "createFolder"),

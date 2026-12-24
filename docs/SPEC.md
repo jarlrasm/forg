@@ -947,7 +947,7 @@ The built-in functions are split into two clear groups (`Prelude.core` and `Prel
 |---|---|---|---|---|
 | `Console.readLine`, `Console.lines` | ✓ | ✓ | – | ✓ |
 | `Console.readBytes`, `Console.write` | ✓ | ✓ | – | – |
-| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.list`, `File.createFolder` | ✓ | ✓ | – | ✓ |
+| `File.readText`, `File.readBytes`, `File.writeText`, `File.writeBytes`, `File.write`, `File.list`, `File.createFolder` | ✓ | ✓ | – | ✓ |
 | `Process.args`, `Process.exit` | ✓ | ✓ | – | ✓ |
 | `Process.run` | ✓ | – | – | ✓ |
 | `Compiled.call` (runs code that `forgc` has compiled, §8.3) | ✓ | – | – | – |
@@ -959,6 +959,9 @@ from the same input as `Console.readLine`, so the two can be mixed: a line read 
 stopped. `Console.write` writes text to stdout without a newline. In a simulation `readBytes` takes the input lines
 with a newline after each, and `write` gives a `Print` event. On wasm only `forgc` has the two; the F# wasm backend
 gives `NOT AVAILABLE ON WASM`.
+`File.write path bytes` writes a `Bytes` value to a file in one step, where `File.writeBytes` takes a list with one
+number per byte. In a simulation both give a `WriteBytes` event. On wasm only `forgc` has `File.write`; the F# wasm
+backend gives `NOT AVAILABLE ON WASM`.
 `File.list dir` gives the names of the files in a directory (not subdirectories), in no particular order.
 `Process.args` gives the arguments without the program name. `Process.exit` exits at once, so it should come after
 a `wait`. `Process.run program args` starts a program, found on the `PATH`, with the same stdout and stderr, waits for

@@ -1429,7 +1429,11 @@ Forgc = module where [
   private compileChecked c::Check.Checked u::DotNet.Universe loaded::Modules.Loaded =
     let optimized = PartialEval.optimize (Extend.compileTime c) (Core.lower c) in
     match optimized.errors ++ Extend.leftToRun optimized.program [
-      [] -> Compiled (Simplify.program (Strictness.annotate (Lift.program (Inline.program optimized.program)))) optimized.warnings (frameworksFor u c.imports);
+      [] ->
+        Compiled
+          (Simplify.program (Strictness.annotate (Lift.program (Inline.program optimized.program))))
+          optimized.warnings
+          (frameworksFor u c.imports);
       errors -> Failed (errors ++ optimized.warnings)
     ];
 
@@ -1610,7 +1614,8 @@ Forgc = module where [
     else emitDotnet o live frameworks;
 
   private exportedNames o::Options loaded::Modules.Loaded =
-    if Util.contains "--component" o.flags then List.map (e::Wit.Exported -> e.exportedName) (usageOf loaded).usageExports
+    if Util.contains "--component" o.flags then
+      List.map (e::Wit.Exported -> e.exportedName) (usageOf loaded).usageExports
     else [];
 
   private built o::Options file::String = if o.command == "run" then w -> w else Console.print "Built {file}";
@@ -1642,11 +1647,11 @@ Forgc = module where [
         Ok runtime ->
           let dll = o.outDir ++ "/" ++ program.programName ++ ".dll" in
           File.createFolder o.outDir
-            wait File.writeBytes dll (CilCodegen.compile program)
+            wait File.write dll (CilCodegen.compile program)
             wait File.writeText
               (o.outDir ++ "/" ++ program.programName ++ ".runtimeconfig.json")
               (CilCodegen.runtimeConfig frameworks)
-            wait File.writeBytes (o.outDir ++ "/Forg.Runtime.dll") (Bytes.toList runtime)
+            wait File.write (o.outDir ++ "/Forg.Runtime.dll") runtime
             wait built o dll;
         Err _ ->
           w ->

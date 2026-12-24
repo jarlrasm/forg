@@ -2,6 +2,7 @@ arguments: []
 bytes of 1.5: [0, 0, 0, 0, 0, 0, 248, 63]
 read back: Ok "hi!"
 bytes back: Ok (Bytes.fromList [0, 128, 200, 255])
+chunk back: Ok (Bytes.fromList [1, 2, 255])
 missing file: True
 listed: ["one.lst", "two.lst"]
 missing folder: True

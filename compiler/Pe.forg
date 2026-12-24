@@ -263,7 +263,9 @@ Pe = module where [
         ]
     ];
 
-  write image::Image =
+  write image::Image = Bytes.toList (packed image);
+
+  packed image::Image =
     let il = layoutBodies image.bodies 0 0 Map.empty [] in
     let ilSize = Binary.align 4 il.nextOffset in
     let meta = metadata il.bodyOffsets image.tables image.userStrings in
@@ -349,14 +351,13 @@ Pe = module where [
         sectionHeader
       ] in
     let headerBytes = Binary.packed headers in
-    Bytes.toList
-      (Bytes.concat [
-        headerBytes,
-        Binary.blank (fileAlignment - Bytes.length headerBytes),
-        Binary.packed cliHeader,
-        il.bodyBytes,
-        Binary.blank (ilSize - il.nextOffset),
-        meta,
-        Binary.blank (rawSize - textSize)
-      ])
+    Bytes.concat [
+      headerBytes,
+      Binary.blank (fileAlignment - Bytes.length headerBytes),
+      Binary.packed cliHeader,
+      il.bodyBytes,
+      Binary.blank (ilSize - il.nextOffset),
+      meta,
+      Binary.blank (rawSize - textSize)
+    ]
 ]

@@ -125,6 +125,11 @@ Prelude = module where [
       targets = ["dotnet", "wasi", "llvm"]
     } :: Builtin),
     ({
+      name = "File.write",
+      signature = "String -> Bytes -> World -> World",
+      targets = ["dotnet", "wasi", "llvm"]
+    } :: Builtin),
+    ({
       name = "File.createFolder",
       signature = "String -> World -> World",
       targets = ["dotnet", "wasi", "llvm"]

@@ -931,6 +931,7 @@ LlvmCodegen = module where [
     Util.pair "File.readBytes" 3,
     Util.pair "File.writeText" 3,
     Util.pair "File.writeBytes" 3,
+    Util.pair "File.write" 3,
     Util.pair "File.createFolder" 2,
     Util.pair "File.list" 3,
     Util.pair "Process.args" 2,

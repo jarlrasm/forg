@@ -2001,6 +2001,12 @@ static V writeBytesAction(V *args) {
   return NULL;
 }
 
+static V writeAction(V *args) {
+  Bytes *b = bytesOf(args[1]);
+  writeAll(args[0], b->data, b->length);
+  return NULL;
+}
+
 static V createFolderAction(V *args) {
   char *path = cPath(args[0]);
   for (char *c = path + 1; *c; c++)
@@ -2079,6 +2085,7 @@ V forg_b_File_readText(V path, V k, V w) { return withCall(w, k, "File.readText"
 V forg_b_File_readBytes(V path, V k, V w) { return withCall(w, k, "File.readBytes", readBytesAction, 1, path); }
 V forg_b_File_writeText(V path, V text, V w) { return doCall(w, "File.writeText", writeTextAction, 2, path, text); }
 V forg_b_File_writeBytes(V path, V bytes, V w) { return doCall(w, "File.writeBytes", writeBytesAction, 2, path, bytes); }
+V forg_b_File_write(V path, V bytes, V w) { return doCall(w, "File.write", writeAction, 2, path, bytes); }
 V forg_b_File_createFolder(V path, V w) { return doCall(w, "File.createFolder", createFolderAction, 1, path); }
 V forg_b_File_list(V path, V k, V w) { return withCall(w, k, "File.list", listAction, 1, path); }
 V forg_b_Process_args(V k, V w) { return withCall(w, k, "Process.args", argsAction, 0); }
