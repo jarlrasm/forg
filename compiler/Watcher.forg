@@ -1,0 +1,176 @@
+Watcher = module where [
+  import Util;
+  import Watch;
+  import Host;
+  import Supervisor;
+
+  Job = type arguments::List<String>, itself::List<String>, port::Int, base::String;
+
+  State = type
+    number::Int,
+    roots::List<Watch.Root>,
+    program::Maybe<Supervisor.Program>,
+    programFolder::String,
+    worked::Bool,
+    serving::Bool;
+
+  targets = ["dotnet", "wasi", "browser", "llvm"];
+
+  reportFile folder::String kind::String = "{folder}/report-{kind}";
+
+  pageFolder folder::String = "{Watch.folderOf folder}/page";
+
+  start arguments::List<String> port::Int roots::List<Watch.Root> world::World =
+    Supervisor.itself (itself ->
+      Supervisor.ownNumber (own ->
+        Host.tempFolder (temp ->
+          let job =
+            ({ arguments = arguments, itself = itself, port = port, base = "{temp}forgc-watch/{own}" } :: Job) in
+          build
+            job
+            ({
+              number = 1,
+              roots = roots,
+              program = Nothing,
+              programFolder = "",
+              worked = False,
+              serving = False
+            } :: State)))) world;
+
+  private say text::String = Console.printError "[watch] {text}";
+
+  private first world::World = world;
+
+  private build job::Job s::State world::World =
+    let folder = "{job.base}/{s.number}" in
+    snapshot s.roots (before ->
+      first
+        wait File.createFolder folder
+        wait Host.run
+          (Util.withDefault "" (List.head job.itself))
+          (Util.drop 1 job.itself ++ Watch.buildArguments folder job.arguments)
+          (code ->
+            report folder (found::Watch.Report ->
+              let roots = Watch.needed (if code == 0 then found.roots else s.roots ++ found.roots) in
+              let next = { s | number = s.number + 1, roots = roots } in
+              snapshot roots (seen ->
+                first
+                  wait snapshot s.roots (after ->
+                    if before != after then Host.removeFolder folder wait settled job next after
+                    else if code == 0 then replace job next folder found seen
+                    else Host.removeFolder folder wait say (failure s) wait idle job next seen))))) world;
+
+  private failure s::State =
+    if Util.isJust s.program || s.serving then "Not restarted: fix the error above. The old version is still running."
+    else "Waiting for changes.";
+
+  private report folder::String k = reports folder (["project"] ++ targets) Watch.nothing k;
+
+  private reports folder::String kinds::List<String> found::Watch.Report k world::World =
+    match kinds [
+      [] -> k found world;
+      [kind, ...rest] ->
+        File.readText (reportFile folder kind) (r ->
+          match r [
+            Ok text -> reports folder rest (Watch.joined found (Watch.read text)) k;
+            Err _ -> reports folder rest found k
+          ]) world
+    ];
+
+  private replace job::Job s::State folder::String found::Watch.Report seen::List<Watch.Entry> world::World =
+    stopProgram s.program world
+      wait (if s.programFolder == "" then w -> w else Host.removeFolder s.programFolder)
+      wait startProgram found.command (program::Maybe<Supervisor.Program> ->
+        let next = { s | program = program, programFolder = folder, worked = True } in
+        first
+          wait writeVersions found.versions "{job.base}/{s.number}"
+          wait say (success s found (List.length seen))
+          wait (if found.served != "" && s.serving == False then
+            w -> Host.serve found.served job.port w also idle job { next | serving = True } seen w
+          else idle job next seen));
+
+  private success s::State found::Watch.Report count::Int =
+    if s.worked == False then "Watching {count} {if count == 1 then "file" else "files"}."
+    else if found.command != [] then "Restarted."
+    else if found.served != "" then "Reloaded."
+    else "Waiting for changes.";
+
+  private startProgram command::List<String> k world::World =
+    match command [
+      [] -> k Nothing world;
+      [program, ...args] ->
+        Supervisor.start program args (r ->
+          match r [
+            Ok p -> k (Just p);
+            Err e -> Console.printError "forgc: {e}" wait k Nothing
+          ]) world
+    ];
+
+  private stopProgram program::Maybe<Supervisor.Program> world::World =
+    match program [
+      Nothing -> world;
+      Just p ->
+        p.askToStop world
+          wait endsWithin 40 p (p.askToStop wait endsWithin 20 p (p.forceStop wait endsWithin 20 p (w -> w)))
+    ];
+
+  private endsWithin tries::Int p::Supervisor.Program otherwise world::World =
+    p.ended (code ->
+      if Util.isJust code then w -> w
+      else if tries == 0 then otherwise
+      else Time.sleep 50 wait endsWithin (tries - 1) p otherwise) world;
+
+  private writeVersions files::List<String> version::String world::World =
+    match files [
+      [] -> world;
+      [f, ...rest] -> File.writeText f version world wait writeVersions rest version
+    ];
+
+  private pause = 200;
+
+  private idle job::Job s::State seen::List<Watch.Entry> world::World =
+    Time.sleep pause world
+      wait noticeEnd s (now::State ->
+        snapshot now.roots (entries -> if entries == seen then idle job now seen else settled job now entries));
+
+  private noticeEnd s::State k world::World =
+    match s.program [
+      Nothing -> k s world;
+      Just p ->
+        p.ended (code ->
+          match code [
+            Nothing -> k s;
+            Just n -> say "Ended with exit code {n}. Waiting for changes." wait k { s | program = Nothing }
+          ]) world
+    ];
+
+  private settled job::Job s::State entries::List<Watch.Entry> world::World =
+    Time.sleep pause world
+      wait snapshot s.roots (again -> if again == entries then build job s else settled job s again);
+
+  private snapshot roots::List<Watch.Root> k world::World =
+    filesIn roots [] (paths -> stamped paths [] (entries -> k (Watch.sorted entries))) world;
+
+  private filesIn roots::List<Watch.Root> found::List<String> k world::World =
+    match roots [
+      [] -> k found world;
+      [Watch.Flat folder, ...rest] -> filesOf folder (names -> filesIn rest (names ++ found) k) world;
+      [Watch.Deep folder, ...rest] ->
+        filesOf folder (names ->
+          Supervisor.folders (place folder) (inner ->
+            let deeper = List.filter (f -> Watch.isLookedInto (Watch.nameOf f)) inner in
+            filesIn (List.map Watch.Deep deeper ++ rest) (names ++ found) k)) world
+    ];
+
+  private filesOf folder::String k world::World =
+    Supervisor.files (place folder) (names -> k (List.filter (f -> Watch.isSource (Watch.nameOf f)) names)) world;
+
+  private place folder::String = if folder == "" then "." else folder;
+
+  private stamped paths::List<String> done::List<Watch.Entry> k world::World =
+    match paths [
+      [] -> k done world;
+      [p, ...rest] ->
+        Supervisor.stamp p (t -> stamped rest (List.cons ({ path = p, stamp = t } :: Watch.Entry) done) k) world
+    ]
+]

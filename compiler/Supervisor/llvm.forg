@@ -1,0 +1,15 @@
+Supervisor = module where [
+  available = False;
+
+  itself k = k [];
+
+  ownNumber k = k 0;
+
+  folders _ k = k [];
+
+  files _ k = k [];
+
+  stamp _ k = k "";
+
+  start program::String _ k = k (Err "{program} cannot be started from here.")
+]

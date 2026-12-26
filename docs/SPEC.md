@@ -2939,6 +2939,30 @@ the build is a program as before.
   .NET. `lib/Http` is not used here, since its bodies are text and a page needs to send `.wasm` files.
 - **Tests:** `ForgcRun` checks the arguments and the exit code of a program, and that a page is served.
 
+### `forgc run --watch` and `forgc check --watch` (milestone 6)
+- When a source file is saved, the program is checked, tested, built and started again. A page reloads by itself. After
+  an error the old version keeps running, and the error is shown.
+- **One process per build:** the `forgc` that watches starts `forgc` again for each build, with the same arguments and
+  the internal option `--watch-into <folder>`. So an error can still end the process, and all memory is given back. The
+  build writes `report-<target>` files in the folder: the folders to watch, the command to start, the folder to serve
+  and the version files of pages. `compiler/Watch.forg` reads and writes them.
+- **What is watched:** in a project, its folder and those of its packages outside the cache, with everything below except
+  `out`, `bin`, `obj`, `node_modules` and names that start with a dot. Without a project, the folders of the loaded files,
+  not the ones below. Files that end in `.forg`, `.c`, `.h`, `.wit`, `.js`, `.mjs` or `.json` count, so a new file or one
+  that an import asked for starts a build. After an error, the folders from before are kept as well.
+- **Changes** are found by reading the modification times every 200 ms. A build starts when two readings are equal. If
+  something changed during a build, the result is thrown away and it is built again.
+- **Order of effects:** a continuation inside another does not wait for the effects around it, so `compiler/Watcher.forg`
+  puts `first wait` where a reading has to come before or after a build.
+- **Stopping the old program:** SIGTERM, again after 2 seconds, and SIGKILL after 1 more. The new one starts when the old
+  one has ended, since both may want the same port. A program that ends by itself is started again at the next save.
+- **Pages:** in watch mode the script of a page asks for `<Name>.version` in its own folder twice a second and reloads
+  when it changes. It does so only on `localhost`, `127.0.0.1` and `[::1]`, since a project with a server has its page in
+  `out/browser`, which `forgc build` also uses.
+- **`compiler/Supervisor`** starts and stops processes and reads folders. It is only implemented on .NET.
+- **Not yet:** `--watch` in the native `forgc`. If the watcher itself is killed with SIGKILL, the program it started goes
+  on running. The last build stays in `<temp>/forgc-watch/`.
+
 ### `lib/HttpClient` (milestone 6)
 `lib/HttpClient` is an HTTP client for pages, .NET and Node, written in forg on top of JS import and .NET import (§9.2). Its API is in
 [lib/HttpClient/README.md](../lib/HttpClient/README.md).

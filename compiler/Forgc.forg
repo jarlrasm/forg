@@ -46,6 +46,9 @@ Forgc = module where [
   import Stdio;
   import Spawn;
   import Host;
+  import Watch;
+  import Watcher;
+  import Supervisor;
   import Diagnostics exposing [ Diagnostic ];
 
   SourceFile = type | SourceFile String String;
@@ -77,9 +80,37 @@ Forgc = module where [
     trusted::List<String>,
     keyFile::String,
     releaseVersion::String,
-    newKeyFile::String;
+    newKeyFile::String,
+    watchInto::String;
 
-  main world::World = Process.args (args -> w -> start (options args) w) world;
+  main world::World =
+    Process.args (args ->
+      let o = options args in if Util.contains Watch.flag o.flags then watch o args else start o) world;
+
+  private watch o::Options args::List<String> world::World =
+    if Supervisor.available == False then stop "`{Watch.flag}` only works when forgc runs on .NET." world
+    else if Util.contains o.command Watch.commands == False then
+      stop "`{Watch.flag}` works with `forgc check` and `forgc run`." world
+    else File.readText Packages.projectFile (r ->
+      match r [
+        Err _ ->
+          if o.file == "" then
+            stop
+              "There is no {Packages.projectFile} in this folder. Pass a file, like `forgc {o.command} Main.forg {Watch.flag}`."
+          else Watcher.start args o.port (Watch.needed (Watch.foldersOf [o.file]));
+        Ok _ ->
+          if o.file == "" || Packages.isInside o.file then Watcher.start args o.port [Watch.Deep ""]
+          else Watcher.start args o.port (Watch.needed (Watch.foldersOf [o.file]))
+      ]) world;
+
+  private isWatched o::Options = o.watchInto != "";
+
+  private reported o::Options kind::String lines::List<String> world::World =
+    if isWatched o == False then world
+    else File.readText (Watcher.reportFile o.watchInto kind) (before ->
+      File.writeText
+        (Watcher.reportFile o.watchInto kind)
+        (String.join "\n" ((match before [ Ok text -> [text]; Err _ -> [] ]) ++ lines))) world;
 
   private options args::List<String> =
     optionsFrom
@@ -111,7 +142,8 @@ Forgc = module where [
         trusted = [],
         keyFile = "",
         releaseVersion = "",
-        newKeyFile = ""
+        newKeyFile = "",
+        watchInto = ""
       } :: Options);
 
   private optionsFrom args::List<String> o::Options =
@@ -129,6 +161,7 @@ Forgc = module where [
       ["--key", file, ...rest] -> optionsFrom rest { o | keyFile = file };
       ["--new-key", file, ...rest] -> optionsFrom rest { o | newKeyFile = file };
       ["--version", v, ...rest] -> optionsFrom rest { o | releaseVersion = v };
+      ["--watch-into", folder, ...rest] -> optionsFrom rest { o | watchInto = folder };
       ["--host", h, ...rest] -> optionsFrom rest { o | host = Just h };
       ["--port", p, ...rest] -> optionsFrom rest { o | port = Util.withDefault o.port (String.toInt p) };
       [a, ...rest] ->
@@ -140,7 +173,7 @@ Forgc = module where [
     ];
 
   private usage =
-    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new [<skeleton>] <name>           make a folder with a new project; the skeletons are\n                                          console (the default), server, browser, web and library\n  forgc check [<file.forg>]               type-check a program and run its tests\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|browser|llvm] [--runtime <Forg.Runtime.dll|forg_runtime.c>]\n                                          compile a program for .NET, for WebAssembly with --target wasm,\n                                          for a web page with --target browser, or a native program with\n                                          --target llvm (linked with clang; --emit-ll stops at the .ll, and --lto lets clang\n                                          optimize the program and the runtime together: slower to link, faster to run);\n                                          with --dump-graph a wasm or llvm program prints its effect graph on stderr,\n                                          with --dump-graph=<file>.json it writes it with times to that file\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc run [<file.forg>] [--target wasm|browser|llvm] [--host node] [--port <port>] [<argument>...]\n                                          build a program and run it; a page is served on localhost (.NET only)\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--input <line>]... [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc graph [<file.forg>] [--input <line>]... [--json]\n                                          run main at compile time in a simulated World and print\n                                          its effect graph, as --dump-graph would\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (not on llvm)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (not on llvm)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nPackages:\n  forgc fetch                             get the packages from git and from urls into the cache, check them\n                                          and their release lists, and write forg.lock\n  forgc why [<package>]                   say which packages are effectful, why, and who uses them\n  forgc key new <file> | key public <file> make a secret key, or print the public key of one\n  forgc trust <public key>                approve a key for effectful packages\n  forgc publish --key <file> [--version <v>]\n                                          sign the package in forg.sig; with --version, also add it to releases.forg\n  forgc withdraw <version> yanked|compromised <reason> --key <file>\n                                          mark a version in releases.forg\n  forgc handover --key <old> --new-key <new>\n                                          let the old key hand releases.forg over to a new one\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module\n\n  --lib <folder>                          where `forgLib` in a project file points; the folder `lib` next to\n                                          the runtime if it is left out";
+    "forgc - the forg compiler, written in forg\n\nUsage:\n  forgc new [<skeleton>] <name>           make a folder with a new project; the skeletons are\n                                          console (the default), server, browser, web and library\n  forgc check [<file.forg>] [--watch]     type-check a program and run its tests, with --watch on every save\n  forgc build [<file.forg>] [-o <folder>] [--target wasm|browser|llvm] [--runtime <Forg.Runtime.dll|forg_runtime.c>]\n                                          compile a program for .NET, for WebAssembly with --target wasm,\n                                          for a web page with --target browser, or a native program with\n                                          --target llvm (linked with clang; --emit-ll stops at the .ll, and --lto lets clang\n                                          optimize the program and the runtime together: slower to link, faster to run);\n                                          with --dump-graph a wasm or llvm program prints its effect graph on stderr,\n                                          with --dump-graph=<file>.json it writes it with times to that file\n                                          with --component a wasm program becomes a component for wasmtime, on WASI 0.3 with --p3\n  forgc run [<file.forg>] [--target wasm|browser|llvm] [--host node] [--port <port>] [--watch] [<argument>...]\n                                          build a program and run it; a page is served on localhost (.NET only);\n                                          with --watch it is built and started again when a file is saved\n  forgc expand [<file.forg>]              print a module with its custom syntax expanded to standard forg\n  forgc parse <file.forg>                 print the syntax tree of a file and the files it imports\n  forgc type <file.forg>:<line>:<column> [--json]\n                                          print the type of the expression at that place\n  forgc def <file.forg>:<line>:<column> [--json]\n                                          print where the name at that place is defined\n  forgc symbols <file.forg> [--json]      list the definitions of a file\n  forgc eval '<expression>' [--load <file.forg>] [--input <line>]... [--json]\n                                          print the value and type of an expression; an effect runs\n                                          in a simulated World and prints its events\n  forgc graph [<file.forg>] [--input <line>]... [--json]\n                                          run main at compile time in a simulated World and print\n                                          its effect graph, as --dump-graph would\n  forgc repl [--load <file.forg>]         read expressions and definitions, and print their values (not on llvm)\n  forgc lsp [-I <folder>]                 run a language server on stdin and stdout (not on llvm)\n  forgc fmt [--check | --stdout] [<file.forg>...]\n                                          format files in place, list the ones that would change with --check,\n                                          or print them with --stdout; without files, every module of the project\n\nPackages:\n  forgc fetch                             get the packages from git and from urls into the cache, check them\n                                          and their release lists, and write forg.lock\n  forgc why [<package>]                   say which packages are effectful, why, and who uses them\n  forgc key new <file> | key public <file> make a secret key, or print the public key of one\n  forgc trust <public key>                approve a key for effectful packages\n  forgc publish --key <file> [--version <v>]\n                                          sign the package in forg.sig; with --version, also add it to releases.forg\n  forgc withdraw <version> yanked|compromised <reason> --key <file>\n                                          mark a version in releases.forg\n  forgc handover --key <old> --new-key <new>\n                                          let the old key hand releases.forg over to a new one\n\nIn a folder with a Project.forg, that file decides the targets, the packages and the grammar, and\n`check` and `build` need no file. Without one, use these:\n\n  -I <folder>                             also look for imported modules in this folder\n  --grammar <file.forg>                   read all modules of the project with the grammar in this module\n\n  --lib <folder>                          where `forgLib` in a project file points; the folder `lib` next to\n                                          the runtime if it is left out";
 
   private projectCommands = [
     "check", "build", "run", "expand", "types", "core", "resolve", "type", "def", "fmt", "why", "publish", "graph"
@@ -1037,9 +1070,16 @@ Forgc = module where [
             codeFolder = Packages.codeFolderOf settings (Packages.mainOf settings t)
           } :: Modules.Workspace)
         } in
-    inOrder
-      (List.map (t -> runCommand { forTarget t | command = "build" }) (pagesBeforeRun o settings)
-        ++ List.map (t -> runCommand (forTarget t)) targets);
+    let local =
+      List.filter
+        (p::Modules.Package -> settings.cache == "" || String.startsWith settings.cache p.folder == False)
+        project.packages in
+    let roots = List.map (p::Modules.Package -> Watch.Deep p.folder) local in
+    w ->
+      reported o "project" (List.map Watch.rootLine roots) w
+        wait inOrder
+          (List.map (t -> runCommand { forTarget t | command = "build" }) (pagesBeforeRun o settings)
+            ++ List.map (t -> runCommand (forTarget t)) targets);
 
   private isLibrary settings::Packages.Settings = match settings.kind [ Packages.Library -> True; _ -> False ];
 
@@ -1071,8 +1111,8 @@ Forgc = module where [
     let loaded =
       result ->
         match result [
-          Ok program -> withWit o program k;
-          Err p -> report o p.second p.first
+          Ok program -> w -> reportedFiles o (sourcesOf program) w wait withWit o program k;
+          Err p -> w -> reportedFiles o p.second w wait report o p.second p.first
         ] in
     match o.library [
       Just m ->
@@ -1093,6 +1133,16 @@ Forgc = module where [
             Err _ -> cannotFind o.file
           ]) world
     ];
+
+  private sourcesOf loaded::Modules.Loaded = loaded.sources;
+
+  private reportedFiles o::Options sources::Map<String, String> =
+    reported
+      o
+      o.target
+      (List.map
+        Watch.rootLine
+        (Watch.foldersOf (List.map (e::Map.Entry<String, String> -> e.key) (Map.toList sources))));
 
   private withWit o::Options loaded::Modules.Loaded k world::World =
     if WitImports.hasWit loaded.program == False then k loaded world
@@ -1666,23 +1716,39 @@ Forgc = module where [
   private runOf o::Options u::DotNet.Universe loaded::Modules.Loaded =
     if Host.available == False then
       stop "`forgc run` only runs on .NET for now. Build with `forgc build`, and run the result."
+    else if isWatched o then
+      buildOf { o | outDir = if o.target == "browser" then Watcher.pageFolder o.watchInto else o.watchInto } u loaded
     else Host.tempFolder (temp -> buildOf { o | outDir = temp ++ "forgc-run/" ++ runName o } u loaded);
 
   private runName o::Options =
     String.replace ".forg" "" (Util.withDefault "program" (Util.last (String.split "/" o.file))) ++ "-" ++ o.target;
 
   private launch o::Options program::Core.Program =
+    let command = commandOf o program in
+    if isWatched o then
+      reported o o.target (if command == [] then [Watch.servedLine o.outDir] else Watch.commandLines command)
+    else match command [
+      [] -> Host.serve o.outDir o.port;
+      [name, ...args] -> Host.run name args Process.exit
+    ];
+
+  private commandOf o::Options program::Core.Program =
     let base = o.outDir ++ "/" ++ program.programName in
-    if o.target == "browser" then Host.serve o.outDir o.port
-    else if o.target == "llvm" then Host.run base o.moreFiles Process.exit
+    if o.target == "browser" then []
+    else (if o.target == "llvm" then [base]
     else if o.target == "wasi" then
-      if o.host == Just "node" then Host.run "node" (["--no-warnings", base ++ ".mjs"] ++ o.moreFiles) Process.exit
-      else Host.run
-        "wasmtime"
-        (["run", "-W", "gc=y,function-references=y,tail-call=y,exceptions=y", "--dir", ".", base ++ ".wasm"]
-          ++ o.moreFiles)
-        Process.exit
-    else Host.run "dotnet" ([base ++ ".dll"] ++ o.moreFiles) Process.exit;
+      if o.host == Just "node" then ["node", "--no-warnings", base ++ ".mjs"]
+      else [
+        "wasmtime",
+        "run",
+        "-W",
+        "gc=y,function-references=y,tail-call=y,exceptions=y",
+        "--dir",
+        ".",
+        base ++ ".wasm"
+      ]
+    else ["dotnet", base ++ ".dll"])
+      ++ o.moreFiles;
 
   private emitDotnet o::Options program::Core.Program exports::List<Wit.Exported> frameworks::List<String> =
     File.readBytes o.runtime (r ->
@@ -1886,7 +1952,11 @@ Forgc = module where [
         let script = program.programName ++ ".mjs" in
         File.createFolder o.outDir
           wait File.write wasm bytes
-          wait File.writeText (o.outDir ++ "/" ++ script) (WasmDom.pageRunner (program.programName ++ ".wasm") specs)
+          wait File.writeText
+            (o.outDir ++ "/" ++ script)
+            ((if isWatched o then WasmDom.reloader (program.programName ++ ".version") else "")
+              ++ WasmDom.pageRunner (program.programName ++ ".wasm") specs)
+          wait reported o o.target [Watch.versionLine (o.outDir ++ "/" ++ program.programName ++ ".version")]
           wait File.writeText (o.outDir ++ "/index.html") (WasmDom.indexPage program.programName script)
           wait built o wasm;
       WasmCodegen.NotOnWasm message name ->

@@ -1,0 +1,79 @@
+Supervisor = module where [
+  import dotnet "System.IO" where [
+    Directory.GetFiles :: String -> String -> SearchOption -> List<String>;
+    pure SearchOption.TopDirectoryOnly :: SearchOption;
+    Directory.GetDirectories :: String -> List<String>;
+    File.GetLastWriteTimeUtc :: String -> DateTime
+  ];
+  import dotnet "System.Diagnostics" where [
+    ProcessStartInfo.new :: String -> List<String> -> ProcessStartInfo;
+    Process.Start :: ProcessStartInfo -> Maybe<Process>;
+    Process.get_Id :: Process -> Int;
+    Process.get_HasExited :: Process -> Bool;
+    Process.get_ExitCode :: Process -> Int;
+    Process.Kill :: Process -> World
+  ];
+  import dotnet "System" where [
+    Environment.get_ProcessPath :: Maybe<String>;
+    Environment.get_ProcessId :: Int;
+    Environment.GetCommandLineArgs :: List<String>;
+    DateTime.get_Ticks :: DateTime -> Int
+  ];
+
+  available = True;
+
+  itself k world::World =
+    Environment.get_ProcessPath (path ->
+      Environment.GetCommandLineArgs (args ->
+        match path [
+          Ok (Just program) ->
+            if isDotnet program then k ([program] ++ (match args [ Ok [dll, ..._] -> [dll]; _ -> [] ]))
+            else k [program];
+          _ -> k []
+        ])) world;
+
+  private isDotnet program::String = String.endsWith "/dotnet" program || String.endsWith "\\dotnet.exe" program;
+
+  ownNumber k world::World = Environment.get_ProcessId (r -> match r [ Ok n -> k n; Err _ -> k 0 ]) world;
+
+  folders folder::String k world::World =
+    Directory.GetDirectories folder (r -> match r [ Ok found -> k found; Err _ -> k [] ]) world;
+
+  files folder::String k world::World =
+    Directory.GetFiles folder "*" SearchOption.TopDirectoryOnly (r ->
+      match r [ Ok found -> k found; Err _ -> k [] ]) world;
+
+  stamp path::String k world::World =
+    File.GetLastWriteTimeUtc path (written ->
+      match written [
+        Ok time -> DateTime.get_Ticks time (ticks -> match ticks [ Ok t -> k "{t}"; Err _ -> k "" ]);
+        Err _ -> k ""
+      ]) world;
+
+  start program::String args::List<String> k world::World =
+    ProcessStartInfo.new program args (made ->
+      match made [
+        Err e -> k (Err e);
+        Ok info ->
+          Process.Start info (started ->
+            match started [
+              Ok (Just p) -> Process.get_Id p (id -> k (Ok (running p (match id [ Ok n -> n; Err _ -> 0 ]))));
+              Ok Nothing -> k (Err "{program} did not start.");
+              Err e -> k (Err e)
+            ])
+      ]) world;
+
+  private running p::Process id::Int =
+    ({
+      ended = k ->
+        Process.get_HasExited p (r ->
+          match r [
+            Ok False -> k Nothing;
+            _ -> Process.get_ExitCode p (code -> match code [ Ok n -> k (Just n); Err _ -> k (Just 1) ])
+          ]),
+      askToStop = terminate id,
+      forceStop = Process.Kill p
+    } :: Program);
+
+  private terminate id::Int world::World = Process.run "kill" ["-TERM", "{id}"] (_ -> w -> w) world
+]

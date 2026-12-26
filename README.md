@@ -125,6 +125,8 @@ forgc new library me/shapes   # a library with one module, for `path` in the dep
 ### Tools
 
 ```bash
+forgc run --watch                       # build and start again on every save; pages reload by themselves
+forgc check --watch                     # check and run the tests on every save
 forgc fmt src/Main.forg                 # format in place; --check lists files that would change
 forgc type src/Main.forg:12:8           # the type at line 12, column 8; --json for scripts
 forgc def src/Main.forg:12:8            # where the name there is defined

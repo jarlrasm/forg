@@ -1,0 +1,16 @@
+Supervisor = module where [
+  SupervisorSig = sig where [
+    available :: Bool;
+    itself :: (List<String> -> World -> World) -> World -> World;
+    ownNumber :: (Int -> World -> World) -> World -> World;
+    folders :: String -> (List<String> -> World -> World) -> World -> World;
+    files :: String -> (List<String> -> World -> World) -> World -> World;
+    stamp :: String -> (String -> World -> World) -> World -> World;
+    start :: String -> List<String> -> (Result<Program, String> -> World -> World) -> World -> World
+  ];
+
+  Program = type
+    ended::(Maybe<Int> -> World -> World) -> World -> World,
+    askToStop::World -> World,
+    forceStop::World -> World
+]

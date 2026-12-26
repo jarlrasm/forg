@@ -1,0 +1,123 @@
+Watch = module where [
+  import Util;
+
+  Root = type | Deep String | Flat String;
+
+  Report = type roots::List<Root>, command::List<String>, served::String, versions::List<String>;
+
+  Entry = type path::String, stamp::String;
+
+  flag = "--watch";
+
+  folderOption = "--watch-into";
+
+  commands = ["check", "run"];
+
+  buildArguments folder::String args::List<String> = [folderOption, folder] ++ List.filter (a -> a != flag) args;
+
+  nothing = ({ roots = [], command = [], served = "", versions = [] } :: Report);
+
+  rootLine root::Root = match root [ Deep folder -> line "deep" folder; Flat folder -> line "flat" folder ];
+
+  commandLines command::List<String> = List.map (line "command") command;
+
+  servedLine folder::String = line "served" folder;
+
+  versionLine file::String = line "version" file;
+
+  private line kind::String text::String = "{kind} {String.replace "\n" "\\n" (String.replace "\\" "\\\\" text)}";
+
+  private unescaped text::String = String.join "\\" (List.map (String.replace "\\n" "\n") (String.split "\\\\" text));
+
+  read text::String = List.foldl (l r -> withLine r l) nothing (Util.lines text);
+
+  private withLine r::Report l::String =
+    match String.indexOf " " l [
+      Nothing -> r;
+      Just at ->
+        let text = unescaped (String.slice (at + 1) (String.length l) l) in
+        match String.slice 0 at l [
+          "deep" -> { r | roots = r.roots ++ [Deep text] };
+          "flat" -> { r | roots = r.roots ++ [Flat text] };
+          "command" -> { r | command = r.command ++ [text] };
+          "served" -> { r | served = text };
+          "version" -> { r | versions = r.versions ++ [text] };
+          _ -> r
+        ]
+    ];
+
+  joined a::Report b::Report =
+    ({
+      roots = a.roots ++ b.roots,
+      command = a.command ++ b.command,
+      served = if b.served == "" then a.served else b.served,
+      versions = a.versions ++ b.versions
+    } :: Report);
+
+  needed roots::List<Root> =
+    let all = Util.distinct roots in
+    let deep = Util.concatMap (r::Root -> match r [ Deep folder -> [folder]; Flat _ -> [] ]) all in
+    List.filter (r::Root ->
+      match r [
+        Deep _ -> True;
+        Flat folder -> Util.any (d -> isInside d folder) deep == False
+      ]) all;
+
+  private isInside outer::String folder::String =
+    if outer == "" then String.startsWith "/" folder == False && String.startsWith ".." folder == False
+    else folder == outer || String.startsWith (outer ++ "/") folder;
+
+  foldersOf files::List<String> =
+    List.map Flat (Util.distinct (List.map folderOf (List.filter (f -> String.startsWith "<" f == False) files)));
+
+  folderOf path::String = String.join "/" (Util.dropLast (String.split "/" path));
+
+  nameOf path::String = Util.withDefault path (Util.last (String.split "/" path));
+
+  isSource name::String =
+    Util.any (ending -> String.endsWith ending name) [".forg", ".c", ".h", ".wit", ".js", ".mjs", ".json"];
+
+  isLookedInto name::String =
+    String.startsWith "." name == False && Util.contains name ["out", "bin", "obj", "node_modules"] == False;
+
+  sorted entries::List<Entry> = Util.sortBy (a::Entry b::Entry -> compare a.path b.path < 0) entries;
+
+  changed before::List<Entry> after::List<Entry> =
+    let stamps =
+      entries -> List.foldl (e::Entry m -> Map.insert e.path e.stamp m) (Map.empty :: Map<String, String>) entries in
+    let old = stamps before in
+    let new = stamps after in
+    Util.distinct
+      (List.map (e::Entry -> e.path) (List.filter (e::Entry -> Map.get e.path new != Just e.stamp) before)
+        ++ List.map (e::Entry -> e.path) (List.filter (e::Entry -> Map.get e.path old != Just e.stamp) after));
+
+  private entry path::String stamp::String = ({ path = path, stamp = stamp } :: Entry);
+
+  test "a report can be read back" =
+    let written =
+      [rootLine (Deep ""), rootLine (Flat "../lib")]
+        ++ commandLines ["dotnet", "a \\n\nb"]
+        ++ [servedLine "p", versionLine "v"] in
+    read (String.join "\n" written)
+      == ({
+        roots = [Deep "", Flat "../lib"],
+        command = ["dotnet", "a \\n\nb"],
+        served = "p",
+        versions = ["v"]
+      } :: Report);
+
+  test "a folder inside the project is not looked at twice" =
+    needed [Deep "", Flat "src", Flat "../lib", Flat "../lib", Flat "/x"] == [Deep "", Flat "../lib", Flat "/x"];
+
+  test "a folder with a similar name is kept" = needed [Deep "../a", Flat "../ab"] == [Deep "../a", Flat "../ab"];
+
+  test "changed, new and removed files are found" =
+    changed [entry "a" "1", entry "b" "1", entry "c" "1"] [entry "a" "1", entry "b" "2", entry "d" "1"]
+      == ["b", "c", "d"];
+
+  test "the prelude is not on the disk" =
+    foldersOf ["<prelude>/List.forg", "src/A.forg", "B.forg"] == [Flat "src", Flat ""];
+
+  test "a build gets the arguments of the watcher" =
+    buildArguments "/t/1" ["run", "--watch", "A.forg"] == ["--watch-into", "/t/1", "run", "A.forg"]
+]
