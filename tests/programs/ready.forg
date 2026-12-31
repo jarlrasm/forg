@@ -1,0 +1,61 @@
+Ready = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  run n =
+    Console.print "called both ways {choose 1 n 2} {choose 0 (forever n) 2} {choose 1 n (forever n)}"
+      wait Console.print "as a value {show (List.map (addTo n) [1, 2])} {addTo n 3}"
+      wait Console.print "stored {width (Crate n 2)} {width (Crate n (forever n))} {volume (Crate n 3)}"
+      wait Console.print "record {(kept n).left}"
+      wait Console.print "looped {looped n 0 1}"
+      wait Console.print "tree {total (grow 12 n)}"
+      wait Console.print "remembered {remembered n (n - 3)} {remembered 0 (forever n)}"
+      wait Console.print "matched {named 0 n} {named 1 n} {named 7 n}"
+      wait Console.print "equal {same (Crate n 1) (Crate n 1)} {same [n] [n + 1]}"
+      wait Console.print "unused {unused n (forever n)}"
+      wait Console.print "words {longest "abc" (show n) 2}";
+
+  forever n::Int = forever (n + 1);
+
+  choose k::Int a::Int b::Int = if k == 0 then b else choose2 k a b;
+
+  choose2 k::Int a::Int b::Int = if k > 5 then b + k else if k > 0 then a * 2 + k * 3 else choose (k + 1) b a;
+
+  addTo a::Int b::Int = if b > 1 then a + b * 2 else a - b;
+
+  Crate = type | Crate Int Int;
+
+  width c = match c [ Crate w _ -> w + 1 ];
+
+  volume c = match c [ Crate w h -> if h > 2 then w * h + h else w ];
+
+  Sides = type left::Int, right::Int;
+
+  kept n::Int = let s = ({ left = n, right = forever n } :: Sides) in { s | left = s.left + 1 };
+
+  looped n::Int low::Int high::Int =
+    if n <= 0 then low
+    else let next = low + high in looped (n - 1) high (if next > 1000003 then next - 1000003 else next);
+
+  Tree = type | Leaf | Fork Tree Int Tree Int;
+
+  weight t = match t [ Leaf -> 0; Fork _ _ _ w -> w ];
+
+  fork l x::Int r = let a = weight l in let b = weight r in Fork l x r (a + b + 1);
+
+  grow depth::Int x::Int = if depth == 0 then Leaf else fork (grow (depth - 1) (x + 1)) x (grow (depth - 1) (x + 2));
+
+  total t = match t [ Leaf -> 0; Fork l x r w -> total l + total r + x * w ];
+
+  remembered a::Int b::Int = if a > 0 then let c = a * b in let d = c - b in if d > c then d + a else c + b + d else a;
+
+  named k::Int n::Int = let label = match k [ 0 -> "none"; 1 -> "one"; other -> "{other + n}" ] in label ++ "!";
+
+  same a b = if a == b then "yes" else "no";
+
+  unused a::Int b::Int = let c = b + a in let d = if a > c then c else b in let e = Crate a d in width e;
+
+  longest a::String b::String n::Int =
+    let x = String.length a in let y = String.length b in if x * n > y then a ++ b else if x == y then b else b ++ a
+]

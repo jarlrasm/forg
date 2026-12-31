@@ -12,6 +12,7 @@ Forgc = module where [
   import Lift;
   import Inline;
   import Simplify;
+  import Ready;
   import WasmCodegen;
   import Component;
   import WasiP3;
@@ -1696,7 +1697,10 @@ Forgc = module where [
     else w -> emitFor o loaded program frameworks w wait (if o.command == "run" then launch o program else x -> x);
 
   private emitFor o::Options loaded::Modules.Loaded program::Core.Program frameworks::List<String> =
-    let live = Core.withoutDeadCode (List.cons "main" (exportedNames o loaded)) program in
+    let exported = exportedNames o loaded in
+    let roots = List.cons "main" exported in
+    let makesItsOwnValues = exported == [] && (o.target == "dotnet" || Core.usesForeign program == False) in
+    let live = Ready.program roots makesItsOwnValues (Core.withoutDeadCode roots program) in
     if o.target == "wasi" then emitWasm o loaded live
     else if o.target == "browser" then emitPage o loaded live
     else if o.target == "llvm" then emitLlvm o loaded live

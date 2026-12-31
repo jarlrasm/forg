@@ -1,0 +1,442 @@
+Ready = module where [
+  import Util;
+  import Core exposing [ CExpr; CPat ];
+  import Strictness;
+  import Cost;
+
+  State = type | Scalar | Evaluated | Unknown;
+
+  Facts = type
+    parameters::Map<String, List<State>>,
+    fields::Map<String, List<State>>,
+    results::Map<String, State>;
+
+  Knowledge = type facts::Facts, renamed::Map<Int, Int>;
+
+  Part = type original::Core.Global, uses::Set<String>, opens::Set<String>;
+
+  Round = type found::Facts, bodies::Map<String, CExpr>;
+
+  program roots::List<String> tracksFields::Bool p::Core.Program =
+    let made =
+      if tracksFields then constructed (List.map (g::Core.Global -> g.globalExpr) p.globals) Map.empty else Map.empty in
+    let results = List.foldl (g::Core.Global acc -> Map.insert g.globalName Scalar acc) Map.empty p.globals in
+    let guess = ({ parameters = parametersOf roots p, fields = made, results = results } :: Facts) in
+    let start = { guess | results = possibleResults p.globals guess } in
+    let parts = List.map (partOf made) p.globals in
+    let bodies = settled parts parts ({ found = start, bodies = Map.empty } :: Round) in
+    {
+      p | globals = List.map
+        (g::Core.Global -> { g | globalExpr = Util.withDefault g.globalExpr (Map.get g.globalName bodies) })
+        p.globals
+    };
+
+  private possibleResults globals::List<Core.Global> facts::Facts =
+    let next =
+      List.foldl (g::Core.Global acc ->
+        Map.insert g.globalName (forced (_ -> Scalar) facts (lambdas g.globalExpr).second)! acc) Map.empty globals in
+    if next == facts.results then next else possibleResults globals { facts | results = next };
+
+  private partOf made::Map<String, List<State>> g::Core.Global =
+    ({
+      original = g,
+      uses = Core.globalsIn g.globalExpr,
+      opens = if made == Map.empty then Set.empty else opened [g.globalExpr] Set.empty
+    } :: Part);
+
+  private opened pending::List<CExpr> found::Set<String> =
+    match pending [
+      [] -> found;
+      [e, ...rest] ->
+        opened
+          (Core.children e ++ rest)
+          (match e [
+            Core.CMatch _ cases -> List.foldl (c::Core.Case acc -> patternKeys c.casePattern acc) found cases;
+            _ -> found
+          ])!
+    ];
+
+  private patternKeys p::CPat found::Set<String> =
+    match p [
+      Core.CPCon _ _ [] -> found;
+      Core.CPCon _ name args -> List.foldl patternKeys (Set.insert (fieldsKey name (List.length args)) found) args;
+      _ -> found
+    ];
+
+  private settled parts::List<Part> pending::List<Part> before::Round =
+    match pending [
+      [] -> before.bodies;
+      _ ->
+        let after = List.foldl studied before pending in
+        let changedParameters = changed before.found.parameters after.found.parameters in
+        let changedFields = changed before.found.fields after.found.fields in
+        let changedResults = changed before.found.results after.found.results in
+        settled
+          parts
+          (List.filter (p::Part ->
+            Set.member p.original.globalName changedParameters
+              || Util.any (n -> Set.member n p.uses) (Set.toList changedResults)
+              || Util.any (n -> Set.member n p.opens) (Set.toList changedFields)) parts)
+          after
+    ];
+
+  private changed before after =
+    Map.toList after
+      |> List.filter (e -> Map.get e.key before != Just e.value)
+      |> List.map (e -> e.key)
+      |> Set.fromList;
+
+  private studied part::Part round::Round =
+    let g = rewrittenGlobal round.found part.original in
+    let used = observed round.found g.globalExpr round.found in
+    let result = whenForced used (lambdas g.globalExpr).second in
+    let old = Util.withDefault Scalar (Map.get g.globalName used.results) in
+    let results =
+      if weaker old result == old then used.results else Map.insert g.globalName (weaker old result) used.results in
+    ({
+      found = { used | results = results! }!,
+      bodies = (Map.insert g.globalName g.globalExpr round.bodies)!
+    } :: Round);
+
+  private constructed pending::List<CExpr> found::Map<String, List<State>> =
+    match pending [
+      [] -> found;
+      [e, ...rest] ->
+        constructed
+          (Core.children e ++ rest)
+          (match e [
+            Core.CCon _ name Nothing args ->
+              if args == [] || Set.member name madeByRuntime then found
+              else Map.insert (fieldsKey name (List.length args)) (List.map (_ -> Scalar) args) found;
+            _ -> found
+          ])!
+    ];
+
+  private parametersOf roots::List<String> p::Core.Program =
+    List.foldl
+      (g::Core.Global acc ->
+        match lambdas g.globalExpr [
+          lam ->
+            let state = if Util.contains g.globalName roots then Unknown else Scalar in
+            if lam.first == [] then acc else Map.insert g.globalName (List.map (_ -> state) lam.first) acc
+        ])
+      Map.empty
+      p.globals;
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private weaker a::State b::State =
+    match a [
+      Unknown -> Unknown;
+      Evaluated -> if b == Unknown then Unknown else Evaluated;
+      Scalar -> b
+    ];
+
+  private weakest states::List<State> = List.foldl weaker Scalar states;
+
+  private meet old::List<State> new::List<State> =
+    match old [
+      [] -> [];
+      [a, ...olds] -> match new [ [] -> []; [b, ...news] -> List.cons (weaker a b)! (meet olds news)! ]
+    ];
+
+  private madeByRuntime =
+    Set.fromList [
+      "Cons", "Just", "Ok", "Err", "Entry", "Element", "Text", "Attr", "On", "OnValue", "OnChecked", "Key", "App",
+      "Print", "ReadFile", "WriteFile", "Sleep", "DotNet", "PrintError", "WriteBytes", "Exit", "ListFiles",
+      "CreateFolder", "Render", "Dom", "RunProcess"
+    ];
+
+  private fieldsKey name::String count::Int = "{count} {name}";
+
+  private observed facts::Facts e::CExpr acc::Facts =
+    let each = List.foldl (x::CExpr seen -> observed facts x seen) in
+    match e [
+      Core.CGlobal n ->
+        match Map.get n acc.parameters [
+          Just states -> { acc | parameters = (Map.insert n (List.map (_ -> Unknown) states)! acc.parameters)! };
+          Nothing -> acc
+        ];
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        match sp.first [
+          Core.CGlobal n ->
+            match Map.get n acc.parameters [
+              Just states ->
+                if List.length sp.second >= List.length states then
+                  each
+                    {
+                      acc | parameters = (Map.insert
+                        n
+                        (meet states (List.map (whenGiven facts) sp.second))!
+                        acc.parameters)!
+                    }
+                    sp.second
+                else each (observed facts sp.first acc) sp.second;
+              Nothing -> each acc sp.second
+            ];
+          head -> each (observed facts head acc) sp.second
+        ];
+      Core.CCon _ name names args ->
+        let key = fieldsKey name (List.length args) in
+        match Map.get key acc.fields [
+          Just old ->
+            let states = if names == Nothing then List.map (whenGiven facts) args else List.map (_ -> Unknown) args in
+            each { acc | fields = (Map.insert key (meet old states)! acc.fields)! } args;
+          Nothing -> each acc args
+        ];
+      _ -> each acc (Core.children e)
+    ];
+
+  private whenForced = forced (v -> if Core.isScalarVar v then Scalar else Evaluated);
+
+  private forced ofLocal facts::Facts e::CExpr =
+    match e [
+      Core.CLocal v -> ofLocal v;
+      Core.CInt _ -> Scalar;
+      Core.CFloat _ -> Scalar;
+      Core.CString _ -> Scalar;
+      Core.CBool _ -> Scalar;
+      Core.CConcat _ -> Scalar;
+      Core.CPrim op _ -> if Cost.neverFails op then Scalar else Evaluated;
+      Core.CForce x -> forced ofLocal facts x;
+      Core.CIf _ t f -> weaker (forced ofLocal facts t) (forced ofLocal facts f);
+      Core.CMatch _ cases -> weakest (List.map (c::Core.Case -> forced ofLocal facts c.caseBody) cases);
+      Core.CLet _ body -> forced ofLocal facts body;
+      Core.CGlobal n -> if Map.member n facts.parameters then Evaluated else resultOf facts n;
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        match sp.first [
+          Core.CGlobal n ->
+            match Map.get n facts.parameters [
+              Just states -> if List.length states == List.length sp.second then resultOf facts n else Evaluated;
+              Nothing -> Evaluated
+            ];
+          _ -> Evaluated
+        ];
+      _ -> Evaluated
+    ];
+
+  private resultOf facts::Facts n::String = Util.withDefault Scalar (Map.get n facts.results);
+
+  private whenGiven facts::Facts e::CExpr =
+    match e [
+      Core.CLocal v -> if Core.isScalarVar v then Scalar else if Core.isReadyVar v then Evaluated else Unknown;
+      Core.CForce x -> whenForced facts x;
+      Core.CLam _ _ -> Evaluated;
+      Core.CCon _ _ _ _ -> Evaluated;
+      Core.CInt _ -> Scalar;
+      Core.CFloat _ -> Scalar;
+      Core.CString _ -> Scalar;
+      Core.CBool _ -> Scalar;
+      Core.CField _ _ -> Unknown;
+      _ ->
+        match Cost.early e [
+          Just plan -> if plan.leaves == [] then whenComputed facts plan.value else Unknown;
+          Nothing -> Unknown
+        ]
+    ];
+
+  private whenComputed facts::Facts e::CExpr =
+    match e [
+      Core.CIf _ t f -> weaker (whenGiven facts t) (whenGiven facts f);
+      Core.CMatch _ cases -> weakest (List.map (c::Core.Case -> whenGiven facts c.caseBody) cases);
+      Core.CLet _ body -> whenGiven facts body;
+      Core.CPrim _ _ -> Scalar;
+      _ -> Unknown
+    ];
+
+  private nameFor state::State v::Int =
+    match state [ Scalar -> Core.scalarVar v; Evaluated -> Core.evaluatedVar v; Unknown -> v ];
+
+  private nameOf known::Knowledge v::Int = Util.withDefault v (Map.get v known.renamed);
+
+  private learn v::Int state::State known::Knowledge =
+    if state == Unknown then known else { known | renamed = Map.insert v (nameFor state v) known.renamed };
+
+  private rewrittenGlobal facts::Facts g::Core.Global =
+    let lam = lambdas g.globalExpr in
+    let states = Util.withDefault [] (Map.get g.globalName facts.parameters) in
+    let known =
+      List.foldl
+        (vs::Util.Pair<Int, State> acc -> learn vs.first vs.second acc)
+        ({ facts = facts, renamed = Map.empty } :: Knowledge)
+        (Util.zip lam.first states) in
+    {
+      g | globalExpr = List.foldl
+        (v acc -> Core.CLam (nameOf known v) acc)
+        (now known lam.second)
+        (List.reverse lam.first)
+    };
+
+  private later known::Knowledge e::CExpr = if Util.isJust (Cost.early e) then inPlace later known e else now known e;
+
+  private now known::Knowledge e::CExpr =
+    match e [
+      Core.CIf c t f -> remembering known (usedAgain [t, f] (certain True c)) e;
+      Core.CMatch s cases ->
+        remembering known (usedAgain (List.map (c::Core.Case -> c.caseBody) cases) (certain (hasLiteral cases) s)) e;
+      Core.CLet binds body -> remembering known (usedAgain [body] (certainOutside binds)) e;
+      _ -> inPlace now known e
+    ];
+
+  Certain = type certainVar::Int, certainState::State;
+
+  private certainOutside binds::List<Core.Bind> =
+    let bound = Set.fromList (List.map (b::Core.Bind -> b.bindVar) binds) in
+    List.filter
+      (r::Certain -> Set.member r.certainVar bound == False)
+      (Util.concatMap (b::Core.Bind -> match b.bindValue [ Core.CForce x -> certain False x; _ -> [] ]) binds);
+
+  private stateMap found::List<Certain> =
+    List.foldl (r::Certain acc ->
+      if Map.get r.certainVar acc == Just Scalar then acc
+      else Map.insert r.certainVar r.certainState acc) Map.empty found;
+
+  private usedAgain places::List<CExpr> found::List<Certain> =
+    match found [
+      [] -> [];
+      _ ->
+        Map.toList (stateMap found)
+          |> List.filter (x::Map.Entry<Int, State> -> Util.any (mentions x.key) places)
+          |> List.map (x::Map.Entry<Int, State> -> ({ certainVar = x.key, certainState = x.value } :: Certain))
+    ];
+
+  private mentions v::Int e::CExpr = match e [ Core.CLocal w -> v == w; _ -> Util.any (mentions v) (Core.children e) ];
+
+  private remembering known::Knowledge found::List<Certain> e::CExpr =
+    match found [
+      [] -> inPlace now known e;
+      [r, ...rest] ->
+        let current = nameOf known r.certainVar in
+        if Core.isScalarVar current || r.certainState == Evaluated && Core.isReadyVar current then
+          remembering known rest e
+        else Core.CLet
+          [Core.bind (nameFor r.certainState r.certainVar) (Core.CForce (Core.CLocal current))]
+          (remembering (learn r.certainVar r.certainState known) rest e)
+    ];
+
+  private hasLiteral cases::List<Core.Case> =
+    Util.any (c::Core.Case ->
+      match c.casePattern [ Core.CPInt _ -> True; Core.CPString _ -> True; Core.CPBool _ -> True; _ -> False ]) cases;
+
+  private certain isPlain::Bool e::CExpr =
+    match e [
+      Core.CLocal v -> [({ certainVar = v, certainState = if isPlain then Scalar else Evaluated } :: Certain)];
+      Core.CForce x -> certain isPlain x;
+      Core.CPrim op [a, b] ->
+        if takesNumbers op then certain True a ++ certain True b
+        else if Cost.neverFails op then let plain = Cost.comparesPlain a b in certain plain a ++ certain plain b
+        else [];
+      Core.CIf c _ _ -> certain True c;
+      Core.CMatch s cases -> certain (hasLiteral cases) s;
+      Core.CField r _ -> certain False r;
+      Core.CUpdate r _ -> certain False r;
+      Core.CLet binds _ -> certainOutside binds;
+      Core.CApp _ _ -> Util.concatMap (a -> match a [ Core.CForce x -> certain False x; _ -> [] ]) (spine e []).second;
+      _ -> []
+    ];
+
+  private takesNumbers op = match op [ Core.Div -> True; Core.Mod -> True; _ -> Cost.isArithmetic op ];
+
+  private inPlace go known::Knowledge e::CExpr =
+    match e [
+      Core.CLocal v -> Core.CLocal (nameOf known v);
+      Core.CApp f a -> Core.CApp (now known f) (later known a);
+      Core.CLam v body -> Core.CLam v (now known body);
+      Core.CCon t n names args -> Core.CCon t n names (List.map (later known) args);
+      Core.CPrim op args ->
+        Core.CPrim op (if Cost.neverFails op then List.map (go known) args else List.map (later known) args);
+      Core.CUpdate r sets ->
+        Core.CUpdate (now known r) (List.map (s::Core.FieldSet -> { s | setValue = later known s.setValue }) sets);
+      Core.CMatch s cases ->
+        let scrutinee = go known s in
+        Core.CMatch scrutinee (List.map (inCase go known (whenForced known.facts scrutinee)) cases);
+      Core.CLet binds body -> letOf go known binds body;
+      _ ->
+        match Core.children e [
+          [] -> e;
+          children -> Core.rebuild e (List.map (go known) children)
+        ]
+    ];
+
+  private inCase go known::Knowledge matched::State c::Core.Case =
+    match inPattern known matched c.casePattern [
+      p -> Core.case p.first (go p.second c.caseBody)
+    ];
+
+  private inPattern known::Knowledge state::State p::CPat =
+    match p [
+      Core.CPBind v -> let next = learn v state known in Util.pair (Core.CPBind (nameOf next v)) next;
+      Core.CPCon tag name args ->
+        let states =
+          Util.withDefault
+            (List.map (_ -> Unknown) args)
+            (Map.get (fieldsKey name (List.length args)) known.facts.fields) in
+        match inPatterns known (Util.zip states args) [
+          [] -> Util.pair p known;
+          inner ->
+            Util.pair
+              (Core.CPCon tag name (List.map (r -> r.first) inner))
+              (match Util.last inner [ Just r -> r.second; Nothing -> known ])
+        ];
+      _ -> Util.pair p known
+    ];
+
+  private inPatterns known::Knowledge args::List<Util.Pair<State, CPat>> =
+    match args [
+      [] -> [];
+      [a, ...rest] -> match inPattern known a.first a.second [ r -> List.cons r (inPatterns r.second rest) ]
+    ];
+
+  private letOf go known::Knowledge binds::List<Core.Bind> body::CExpr =
+    let values =
+      List.map (b::Core.Bind ->
+        {
+          b | bindValue = match b.bindValue [ Core.CForce x -> Core.CForce (go known x); x -> later known x ]
+        }) binds in
+    let alone = Cost.settlesAlone values in
+    let used = Set.fromList (Util.concatMap (b::Core.Bind -> Strictness.freeVars b.bindValue) values) in
+    let stateOf =
+      b::Core.Bind ->
+        if Set.member b.bindVar used then Unknown
+        else match b.bindValue [
+          Core.CForce x -> whenForced known.facts x;
+          x -> if alone then whenGiven known.facts x else Unknown
+        ] in
+    let inner = List.foldl (b::Core.Bind acc -> learn b.bindVar (stateOf b) acc) known values in
+    Core.CLet (List.map (b::Core.Bind -> { b | bindVar = nameOf inner b.bindVar }) values) (go inner body);
+
+  private x = Core.CLocal 1;
+  private sum a::CExpr b::CExpr = Core.CPrim Core.Add [a, b];
+
+  private bodyAfter argument::CExpr =
+    let f = ({ globalName = "f", globalExpr = Core.CLam 1 (sum x (Core.CInt 1)) } :: Core.Global) in
+    let g =
+      ({ globalName = "main", globalExpr = Core.CLam 2 (Core.CApp (Core.CGlobal "f") argument) } :: Core.Global) in
+    let p = ({ programName = "P", globals = [f, g], spans = Map.empty, tests = [] } :: Core.Program) in
+    List.map (h::Core.Global -> h.globalExpr) (List.take 1 (program ["main"] True p).globals);
+
+  private known v::Int = [Core.CLam v (sum (Core.CLocal v) (Core.CInt 1))];
+
+  test "a parameter that is always given a number is a ready number" =
+    bodyAfter (Core.CInt 3) == known (Core.scalarVar 1);
+
+  test "a parameter that is given a pending value is not ready" = bodyAfter (Core.CLocal 2) == known 1;
+
+  test "a parameter that is given a forced value is ready" =
+    bodyAfter (Core.CForce (Core.CLocal 2)) == known (Core.evaluatedVar 1);
+
+  test "a function that is passed on as a value has parameters that are not ready" =
+    bodyAfter (Core.CGlobal "f") == known 1
+]

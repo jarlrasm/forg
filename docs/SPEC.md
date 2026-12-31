@@ -3539,7 +3539,7 @@ result is computed on the spot and no thunk is made. Otherwise the thunk is made
   own, and that one is computed at once too. Bindings that refer to each other stay together as thunks.
 - **How the backends share it:** `Cost.early` gives the values to check and the expression with those values replaced by
   new local variables. Their numbers are negative, and a negative variable is known to be ready, so a value is checked
-  once. The checks are `Prims.Settled` and `Prims.Evaluated` on .NET, `settled` and `evaluated` on wasm, and
+  once (see "Knowing which values are ready" below). The checks are `Prims.Settled` and `Prims.Evaluated` on .NET, `settled` and `evaluated` on wasm, and
   `forg_settled` and `forg_evaluated` on LLVM.
 - **Limits:** a multiplication of very large integers counts as cheap, as it did before. The F# compiler does not have
   this pass.
@@ -3556,6 +3556,47 @@ result is computed on the spot and no thunk is made. Otherwise the thunk is made
   `loops.forg` is unchanged, since its arguments were strict already. On LLVM `cheap.forg` spends its time in the garbage
   collector, on a field that is never ready and so builds a long chain; without that field it went from 1.8 s to 0.65 s.
   `forgc` checking itself on .NET went from 33 s to 31 s, and `forgc` is 0.5 % larger.
+
+### Knowing which values are ready (milestone 7)
+`compiler/Ready.forg` works out which variables always hold an evaluated value, so that the program neither checks nor
+forces them. It runs last, on the whole program after dead code is removed.
+
+- **Three states:** *scalar* (an evaluated number, string or boolean), *evaluated* (not a thunk) and *unknown*.
+- **Where the knowledge comes from:**
+  - a parameter is as ready as the least ready argument at any call. A function that is passed on as a value, `main`
+    and everything that is exported can be called with anything, so their parameters are unknown;
+  - a variable in a pattern is as ready as that field is wherever the constructor is built. Constructors that the
+    runtime builds too (`Just`, `Cons`, …) and records are unknown. No fields are tracked in a program with exports, or
+    with foreign imports on another target than .NET;
+  - what a function returns, once it is forced;
+  - what has just been forced: after `if x > 0` or `match x`, or a `let` whose value is computed at once, the variable
+    is ready in the code that follows. That code uses a new variable for the forced value.
+- **How it is solved:** it starts by assuming that everything is ready and weakens that until nothing changes. A function
+  is looked at again only when something it depends on has changed.
+- **How it is written down:** variable `v` becomes `-2v - 1` when it is scalar and `-2v - 2` when it is evaluated
+  (`Core.scalarVar`, `Core.evaluatedVar`), so the code generators need no table.
+- **Types help:** an operand of `+`, `-` or `*`, or of a comparison with a literal, is a number or string by its type, so
+  `Cost.forg` only asks whether it is evaluated. For `==` between two variables it must still see that they are scalar.
+- **No double forcing on .NET:** the generated code forced the operands of `+`, `==` and so on, and then `Prims.Add` and
+  the others forced them again. Now only `Prims` does.
+- **Counted** (December 2026, `forgc` on .NET checking itself, with counters in a copy of the runtime):
+
+  | | Before | Without double forcing | With the analysis |
+  |---|---|---|---|
+  | Checks whether a value is ready | 95 million | 96 million | 37 million |
+  | Forcing a value that is no thunk | 1273 million | 895 million | 866 million |
+  | Forcing a thunk that is done | 187 million | 188 million | 158 million |
+  | Thunks made | 74 million | 74 million | 75 million |
+
+- **Measured:** `forgc` checking itself went from about 23 s to 21 s. Nearly all of that is the double forcing. The
+  analysis itself gives between 0 and 3 %, which is close to the noise, since a check that succeeds costs very little.
+  It takes 2 to 3 s of the 34 s it takes to build `forgc`. `chains.forg`, `cheap.forg` and `loops.forg` take the same
+  time on wasmtime, Node and LLVM as before.
+- **What the count says:** the checks were never the expensive part. The 75 million thunks are, and four of five are
+  evaluated in the end. Making fewer of them needs strictness inside records and constructors, and numbers without
+  objects need to know what is a number, which this analysis tells.
+- **Test:** `tests/programs/ready.forg` calls the same functions and builds the same constructors with ready values and
+  with values that loop forever. `Ready.forg` has tests for parameters.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds

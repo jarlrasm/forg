@@ -596,13 +596,13 @@ CilCodegen = module where [
             ]);
       Core.CPrim op args ->
         each
-          (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second)
+          (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then expr ia.second else lazy ia.second)
           (Util.indexed args)
           |> next (emit (call (primName op) (1 - List.length args)));
       Core.CIf c t f -> ifWith expr c t f;
       Core.CMatch s cases -> matchWith expr s cases;
       Core.CField r i -> expr r |> next (emitAll [Cil.LdcI4 i, call "Field" (-1)]);
-      Core.CForce x -> expr x |> next (emit force);
+      Core.CForce x -> strict x;
       Core.CUpdate r sets ->
         expr r
           |> next (emit (call "Copy" 0))
@@ -654,7 +654,7 @@ CilCodegen = module where [
       Core.CBool False -> emit (Cil.br fail);
       Core.CPrim op [a, b] ->
         match testName op [
-          Just name -> strict a |> next (strict b) |> next (emitAll [call name (-1), Cil.brfalse fail]);
+          Just name -> expr a |> next (expr b) |> next (emitAll [call name (-1), Cil.brfalse fail]);
           Nothing -> expr e |> next (emitAll [call "IsTrue" 0, Cil.brfalse fail])
         ];
       Core.CIf c t f ->
@@ -698,14 +698,7 @@ CilCodegen = module where [
       _ -> False
     ];
 
-  private strict e::CExpr =
-    match e [
-      Core.CInt _ -> expr e;
-      Core.CFloat _ -> expr e;
-      Core.CString _ -> expr e;
-      Core.CBool _ -> expr e;
-      _ -> expr e |> next (emit force)
-    ];
+  private strict e::CExpr = if Cost.yieldsValue e then expr e else expr e |> next (emit force);
 
   private lambdas e::CExpr =
     match e [
@@ -887,7 +880,7 @@ CilCodegen = module where [
         ]);
 
   private scrutinee s::CExpr =
-    newLocal |> andThen (value -> expr s |> next (emitAll [force, Cil.Stloc value]) |> next (ret value));
+    newLocal |> andThen (value -> strict s |> next (emit (Cil.Stloc value)) |> next (ret value));
 
   BindSlot = type slotLocal::Int, slotFree::List<Int>;
 

@@ -312,7 +312,7 @@ LlvmCodegen = module where [
       Core.CIf c t f -> ifValue c t f;
       Core.CMatch s cases -> matchValue expr s cases;
       Core.CField r i -> expr r |> andThen (cr -> assign "call ptr @forg_field(ptr {cr}, i64 {i})");
-      Core.CForce x -> expr x |> andThen force;
+      Core.CForce x -> strict x;
       Core.CUpdate r sets -> expr r |> andThen (cr -> foldUpdates cr sets);
       Core.CConcat parts -> mapC piece parts |> andThen concatOps
     ];
@@ -349,14 +349,7 @@ LlvmCodegen = module where [
 
   private returnOp op::String = emit "ret ptr {op}" |> next (ret "");
 
-  private strict e::CExpr =
-    match e [
-      Core.CInt _ -> expr e;
-      Core.CFloat _ -> expr e;
-      Core.CString _ -> expr e;
-      Core.CBool _ -> expr e;
-      _ -> expr e |> andThen force
-    ];
+  private strict e::CExpr = if Cost.yieldsValue e then expr e else expr e |> andThen force;
 
   private lazy e::CExpr =
     match e [
@@ -459,7 +452,7 @@ LlvmCodegen = module where [
       _ -> truth e
     ];
 
-  private truth e::CExpr = expr e |> andThen force |> andThen (v -> assign "icmp eq ptr {v}, {trueOp}");
+  private truth e::CExpr = strict e |> andThen (v -> assign "icmp eq ptr {v}, {trueOp}");
 
   CmpCheck = type checkFn::String, checkCmp::String;
 
@@ -656,8 +649,7 @@ LlvmCodegen = module where [
   Arm = type armValue::String, armBlock::String;
 
   private matchValue branch s::CExpr cases::List<Core.Case> =
-    expr s
-      |> andThen force
+    strict s
       |> andThen (v ->
         newLabel
           |> andThen (join ->
@@ -681,8 +673,7 @@ LlvmCodegen = module where [
                       "phi ptr {String.join ", " (List.map (a::Arm -> "[ {a.armValue}, %{a.armBlock} ]") arms)}"))));
 
   private matchTail s::CExpr cases::List<Core.Case> =
-    expr s
-      |> andThen force
+    strict s
       |> andThen (v ->
         eachC (c::Core.Case ->
           newLabel

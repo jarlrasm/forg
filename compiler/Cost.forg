@@ -52,7 +52,7 @@ Cost = module where [
 
   private isPeekable e::CExpr = match e [ Core.CField r _ -> isVariable r; _ -> isVariable e ];
 
-  private neverFails op =
+  neverFails op =
     match op [
       Core.Add -> True;
       Core.Sub -> True;
@@ -65,6 +65,18 @@ Cost = module where [
       Core.Ge -> True;
       _ -> False
     ];
+
+  isArithmetic op = match op [ Core.Add -> True; Core.Sub -> True; Core.Mul -> True; _ -> False ];
+
+  private isPlain e::CExpr =
+    match e [
+      Core.CLocal v -> Core.isScalarVar v;
+      Core.CForce x -> isPlain x;
+      Core.CPrim op _ -> isArithmetic op;
+      _ -> isLiteral e
+    ];
+
+  comparesPlain a::CExpr b::CExpr = isPlain a || isPlain b;
 
   private total e::CExpr =
     match e [
@@ -91,16 +103,16 @@ Cost = module where [
 
   private planned e::CExpr =
     match e [
-      Core.CPrim _ _ -> demanding e e;
+      Core.CPrim _ _ -> demanding False e e;
       Core.CField r i -> opening r (x -> Core.CField x i) e;
-      Core.CIf c _ _ -> demanding c e;
-      Core.CMatch s cases -> if isPeekable s then opening s (x -> Core.CMatch x cases) e else demanding s e;
+      Core.CIf c _ _ -> demanding True c e;
+      Core.CMatch s cases -> if isPeekable s then opening s (x -> Core.CMatch x cases) e else demanding False s e;
       Core.CLet [b] body ->
         match b.bindValue [
           Core.CForce v ->
             if isBuilt v && isVariable v == False then unguarded e
             else if isPeekable v then opening v (x -> Core.CLet [{ b | bindValue = x }] body) e
-            else demanding v e;
+            else demanding False v e;
           _ -> unguarded e
         ];
       _ -> unguarded e
@@ -108,35 +120,73 @@ Cost = module where [
 
   private unguarded e::CExpr = ({ leaves = [], value = e } :: Early);
 
-  private isSettled e::CExpr = match e [ Core.CLocal v -> v < 0; _ -> False ];
+  yieldsValue e::CExpr =
+    match e [
+      Core.CLocal v -> Core.isReadyVar v;
+      Core.CForce _ -> True;
+      Core.CLam _ _ -> True;
+      Core.CCon _ _ _ _ -> True;
+      Core.CConcat _ -> True;
+      Core.CPrim op _ -> neverFails op;
+      _ -> isLiteral e
+    ];
 
-  private fresh e::CExpr = lowest 0 e - 1;
+  private isScalar e::CExpr = match e [ Core.CLocal v -> Core.isScalarVar v; _ -> False ];
+
+  private isReady e::CExpr = match e [ Core.CLocal v -> Core.isReadyVar v; _ -> False ];
+
+  private unused e::CExpr = Util.floorDiv (0 - lowest 0 e) 2 + 1;
 
   private lowest least::Int e::CExpr =
+    let below = List.foldl (x acc -> lowest acc x) least (Core.children e) in
     match e [
-      Core.CLocal v -> if v < least then v else least;
-      _ -> List.foldl (x acc -> lowest acc x) least (Core.children e)
+      Core.CLocal v -> Util.min v below;
+      Core.CLam v _ -> Util.min v below;
+      Core.CLet binds _ -> List.foldl (b::Core.Bind acc -> Util.min b.bindVar acc) below binds;
+      Core.CMatch _ cases ->
+        List.foldl (c::Core.Case acc -> List.foldl Util.min acc (Strictness.patBinds c.casePattern)) below cases;
+      _ -> below
     ];
 
   private opening opened::CExpr rebuilt e::CExpr =
-    if isSettled opened then unguarded e
-    else let v = fresh e in
+    if isReady opened then unguarded e
+    else let v = Core.evaluatedVar (unused e) in
     ({
       leaves = [({ leafVar = v, leafValue = opened, leafNeed = Evaluated } :: Leaf)],
       value = rebuilt (Core.CLocal v)
     } :: Early);
 
-  private demanding demanded::CExpr e::CExpr =
-    let first = fresh e in
+  private demanding isCondition::Bool demanded::CExpr e::CExpr =
+    let first = unused e in
+    let all = demandedBy isCondition demanded in
+    let typed = Set.fromList (List.map (d::Demand -> d.wanted) (List.filter (d::Demand -> d.hasPlainType) all)) in
+    let missing =
+      List.filter
+        (x -> isKnown (Set.member x typed) x == False)
+        (Util.distinct (List.map (d::Demand -> d.wanted) all)) in
     let found =
       List.map
         (ix::Util.Pair<Int, CExpr> ->
-          ({ leafVar = first - ix.first, leafValue = ix.second, leafNeed = Scalar } :: Leaf))
-        (Util.indexed (Util.distinct (demandedBy demanded))) in
+          ({
+            leafVar = Core.scalarVar (first + ix.first),
+            leafValue = ix.second,
+            leafNeed = if Set.member ix.second typed then Evaluated else Scalar
+          } :: Leaf))
+        (Util.indexed missing) in
     ({ leaves = found, value = replaced found e } :: Early);
 
-  private demandedBy e::CExpr =
-    if isPeekable e then if isSettled e then [] else [e] else Util.concatMap demandedBy (Core.children e);
+  Demand = type wanted::CExpr, hasPlainType::Bool;
+
+  private isKnown hasPlainType::Bool e::CExpr = isScalar e || hasPlainType && isReady e;
+
+  private demandedBy hasPlainType::Bool e::CExpr =
+    if isPeekable e then [({ wanted = e, hasPlainType = hasPlainType } :: Demand)]
+    else match e [
+      Core.CPrim op [a, b] ->
+        let known = isArithmetic op || comparesPlain a b in demandedBy known a ++ demandedBy known b;
+      Core.CIf c t f -> demandedBy True c ++ demandedBy hasPlainType t ++ demandedBy hasPlainType f;
+      _ -> []
+    ];
 
   private replaced found::List<Leaf> e::CExpr =
     if isPeekable e then
@@ -172,7 +222,7 @@ Cost = module where [
 
   test "a demanded variable is read once" =
     match early (Core.CIf (positive x) (plusOne x) (Core.CLocal 2)) [
-      Just p -> p.value == Core.CIf (positive (Core.CLocal (-1))) (plusOne (Core.CLocal (-1))) (Core.CLocal 2);
+      Just p -> p.value == Core.CIf (positive (Core.CLocal (-3))) (plusOne (Core.CLocal (-3))) (Core.CLocal 2);
       Nothing -> False
     ];
 

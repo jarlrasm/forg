@@ -398,7 +398,7 @@ WasmCodegen = module where [
         condition c |> andThen (cc -> expr t |> andThen (ct -> expr f |> map (cf -> cc ++ [If (Result a) ct cf])));
       Core.CMatch s cases -> matchCode s cases expr;
       Core.CField r i -> expr r |> map (cr -> cr ++ [I32Const i, Call WasmRuntime.field]);
-      Core.CForce x -> expr x |> map (cx -> cx ++ [Call WasmRuntime.force]);
+      Core.CForce x -> strict x;
       Core.CUpdate r sets ->
         expr r
           |> andThen (cr ->
@@ -431,14 +431,7 @@ WasmCodegen = module where [
       _ -> False
     ];
 
-  private strict e::CExpr =
-    match e [
-      Core.CInt _ -> expr e;
-      Core.CFloat _ -> expr e;
-      Core.CString _ -> expr e;
-      Core.CBool _ -> expr e;
-      _ -> expr e |> map (c -> c ++ [Call WasmRuntime.force])
-    ];
+  private strict e::CExpr = if Cost.yieldsValue e then expr e else expr e |> map (c -> c ++ [Call WasmRuntime.force]);
 
   private condition e::CExpr =
     match e [
@@ -643,13 +636,12 @@ WasmCodegen = module where [
               (if rebuildsScrutinee c.casePattern c.caseBody then ret [LocalGet value] else body c.caseBody)
                 |> map (b -> [Block NoResult (t ++ b ++ [Br 1])]))) cases
           |> andThen (armCode ->
-            expr s
+            strict s
               |> andThen (cs ->
                 str "Internal error: no branch of a match applied."
                   |> map (msg ->
                     cs
                       ++ [
-                        Call WasmRuntime.force,
                         LocalSet value,
                         Block (Result a) (armCode ++ msg ++ [Call WasmRuntime.panic, Unreachable])
                       ]))));

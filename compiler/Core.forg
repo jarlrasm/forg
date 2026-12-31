@@ -48,6 +48,14 @@ Core = module where [
 
   case p::CPat b::CExpr = ({ casePattern = p, caseBody = b } :: Case);
 
+  scalarVar v::Int = 0 - 2 * v - 1;
+
+  evaluatedVar v::Int = 0 - 2 * v - 2;
+
+  isReadyVar v::Int = v < 0;
+
+  isScalarVar v::Int = v < 0 && Util.floorMod v 2 == 1;
+
   children e::CExpr =
     match e [
       CApp f x -> [f, x];
@@ -128,6 +136,15 @@ Core = module where [
       [] -> found;
       [CGlobal n, ...rest] -> globalsFrom rest (Set.insert n found)!;
       [e, ...rest] -> globalsFrom (children e ++ rest) found
+    ];
+
+  usesForeign p::Program = isForeign (List.map (g::Global -> g.globalExpr) p.globals);
+
+  private isForeign pending::List<CExpr> =
+    match pending [
+      [] -> False;
+      [CBuiltin n, ...rest] -> String.contains ":" n || isForeign rest;
+      [e, ...rest] -> isForeign (children e ++ rest)
     ];
 
   usesBuiltin name::String p::Program = mentions name (List.map (g::Global -> g.globalExpr) p.globals);
