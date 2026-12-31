@@ -2,6 +2,7 @@ CilCodegen = module where [
   import Util;
   import Core exposing [ CExpr; CPat ];
   import Strictness;
+  import Cost;
   import Binary;
   import Cil exposing [ Instr ];
   import Pe exposing [ Column; Cell ];
@@ -261,15 +262,8 @@ CilCodegen = module where [
     binaryPrim "Gt",
     binaryPrim "Ge",
     binaryPrim "Append",
-    binaryPrim "AddIfReady",
-    binaryPrim "SubIfReady",
-    binaryPrim "MulIfReady",
-    binaryPrim "EqIfReady",
-    binaryPrim "NeqIfReady",
-    binaryPrim "LtIfReady",
-    binaryPrim "LeIfReady",
-    binaryPrim "GtIfReady",
-    binaryPrim "GeIfReady",
+    MemberRow "Settled" (OnType "Prims") "Settled" (staticSig [object] [[object]]),
+    MemberRow "Evaluated" (OnType "Prims") "Evaluated" (staticSig [object] [[object]]),
     MemberRow "FieldIfReady" (OnType "Prims") "FieldIfReady" (staticSig [object] [[object], [int32]]),
     binaryEffect "Merge",
     binaryEffect "Then",
@@ -605,31 +599,8 @@ CilCodegen = module where [
           (ia::Util.Pair<Int, CExpr> -> if forcesArgument op ia.first then strict ia.second else lazy ia.second)
           (Util.indexed args)
           |> next (emit (call (primName op) (1 - List.length args)));
-      Core.CIf c t f ->
-        newLabel
-          |> andThen (elseLabel ->
-            newLabel
-              |> andThen (endLabel ->
-                condition c elseLabel
-                  |> next (expr t)
-                  |> next (emitAll [Cil.br endLabel, Cil.Label elseLabel])
-                  |> next (expr f)
-                  |> next (emit (Cil.Label endLabel))));
-      Core.CMatch s cases ->
-        newLabel
-          |> andThen (endLabel ->
-            scrutinee s
-              |> andThen (value ->
-                each (c::Core.Case ->
-                  newLabel
-                    |> andThen (nextLabel ->
-                      testPattern value c.casePattern nextLabel
-                        |> next
-                          (if rebuildsScrutinee c.casePattern c.caseBody then emit (Cil.Ldloc value)
-                          else expr c.caseBody)
-                        |> next (emitAll [Cil.br endLabel, Cil.Label nextLabel]))) cases
-                  |> next noBranch
-                  |> next (emit (Cil.Label endLabel))));
+      Core.CIf c t f -> ifWith expr c t f;
+      Core.CMatch s cases -> matchWith expr s cases;
       Core.CField r i -> expr r |> next (emitAll [Cil.LdcI4 i, call "Field" (-1)]);
       Core.CForce x -> expr x |> next (emit force);
       Core.CUpdate r sets ->
@@ -650,6 +621,32 @@ CilCodegen = module where [
               ]) parts)
           |> next (emit (call "Concat" 0))
     ];
+
+  private ifWith branch c::CExpr t::CExpr f::CExpr =
+    newLabel
+      |> andThen (elseLabel ->
+        newLabel
+          |> andThen (endLabel ->
+            condition c elseLabel
+              |> next (branch t)
+              |> next (emitAll [Cil.br endLabel, Cil.Label elseLabel])
+              |> next (branch f)
+              |> next (emit (Cil.Label endLabel))));
+
+  private matchWith branch s::CExpr cases::List<Core.Case> =
+    newLabel
+      |> andThen (endLabel ->
+        scrutinee s
+          |> andThen (value ->
+            each (c::Core.Case ->
+              newLabel
+                |> andThen (nextLabel ->
+                  testPattern value c.casePattern nextLabel
+                    |> next
+                      (if rebuildsScrutinee c.casePattern c.caseBody then emit (Cil.Ldloc value) else branch c.caseBody)
+                    |> next (emitAll [Cil.br endLabel, Cil.Label nextLabel]))) cases
+              |> next noBranch
+              |> next (emit (Cil.Label endLabel))));
 
   private condition e::CExpr fail::Int =
     match e [
@@ -897,13 +894,15 @@ CilCodegen = module where [
   private isForced e::CExpr = match e [ Core.CForce _ -> True; _ -> False ];
 
   private letBinds binds::List<Core.Bind> =
-    lazyBinds (List.filter (b::Core.Bind -> isForced b.bindValue == False) binds)
+    if Cost.settlesAlone binds then each (b::Core.Bind -> bindTo b.bindVar (lazy b.bindValue)) binds
+    else lazyBinds (List.filter (b::Core.Bind -> isForced b.bindValue == False) binds)
       |> next
         (each
-          (b::Core.Bind ->
-            newLocal
-              |> andThen (l -> expr b.bindValue |> next (emit (Cil.Stloc l)) |> next (setVar b.bindVar (Local l))))
+          (b::Core.Bind -> bindTo b.bindVar (expr b.bindValue))
           (List.filter (b::Core.Bind -> isForced b.bindValue) binds));
+
+  private bindTo v::Int code::C<Bool> =
+    newLocal |> andThen (l -> code |> next (emit (Cil.Stloc l)) |> next (setVar v (Local l)));
 
   private lazyBinds binds::List<Core.Bind> =
     each (b::Core.Bind ->
@@ -1001,40 +1000,42 @@ CilCodegen = module where [
       Core.CForce _ -> expr e;
       Core.CField (Core.CLocal _) i -> lazyField e i;
       Core.CField (Core.CGlobal _) i -> lazyField e i;
-      Core.CPrim op [x, y] -> if cheap op && peekable x && peekable y then early op x y e else thunked e;
-      _ -> thunked e
+      _ -> match Cost.early e [ Just plan -> early plan e; Nothing -> thunked e ]
     ];
 
   private thunked e::CExpr =
     let free = Strictness.freeVars e in
     thunkMethod free e |> andThen (row -> delegate row "Func2.new" |> next (newThunk free));
 
-  private cheap op =
-    match op [
-      Core.Add -> True;
-      Core.Sub -> True;
-      Core.Mul -> True;
-      Core.Eq -> True;
-      Core.Neq -> True;
-      Core.Lt -> True;
-      Core.Le -> True;
-      Core.Gt -> True;
-      Core.Ge -> True;
-      _ -> False
+  private early plan::Cost.Early e::CExpr =
+    match plan.leaves [
+      [] -> soon plan.value;
+      _ ->
+        newLabel
+          |> andThen (later ->
+            newLabel
+              |> andThen (done ->
+                keepingVars (each (leaf later) plan.leaves |> next (soon plan.value))
+                  |> next (emitAll [Cil.br done, Cil.Label later])
+                  |> next (thunked e)
+                  |> next (emit (Cil.Label done))))
     ];
 
-  private peekable e::CExpr =
-    match e [
-      Core.CLocal _ -> True;
-      Core.CGlobal _ -> True;
-      Core.CInt _ -> True;
-      Core.CFloat _ -> True;
-      Core.CString _ -> True;
-      Core.CBool _ -> True;
-      Core.CField (Core.CLocal _) _ -> True;
-      Core.CField (Core.CGlobal _) _ -> True;
-      _ -> False
-    ];
+  private keepingVars m::C<Bool> =
+    get |> andThen (before::Cg -> m |> next (modify (s::Cg -> { s | vars = before.vars })));
+
+  private leaf later::Int l::Cost.Leaf =
+    newLocal
+      |> andThen (ready ->
+        peek l.leafValue
+          |> next
+            (emitAll [
+              call (match l.leafNeed [ Cost.Scalar -> "Settled"; Cost.Evaluated -> "Evaluated" ]) 0,
+              Cil.Stloc ready,
+              Cil.Ldloc ready,
+              Cil.brfalse later
+            ])
+          |> next (setVar l.leafVar (Local ready)));
 
   private peek e::CExpr =
     match e [
@@ -1042,14 +1043,13 @@ CilCodegen = module where [
       _ -> expr e
     ];
 
-  private early op x::CExpr y::CExpr e::CExpr =
-    newLabel
-      |> andThen (ready ->
-        peek x
-          |> next (peek y)
-          |> next (emitAll [call (primName op ++ "IfReady") (-1), Cil.dup, Cil.brtrue ready, Cil.pop])
-          |> next (thunked e)
-          |> next (emit (Cil.Label ready)));
+  private soon e::CExpr =
+    match e [
+      Core.CIf c t f -> ifWith lazy c t f;
+      Core.CMatch s cases -> matchWith lazy s cases;
+      Core.CLet binds body -> letBinds binds |> next (lazy body);
+      _ -> expr e
+    ];
 
   private lazyField e::CExpr i::Int =
     match e [

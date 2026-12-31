@@ -1,0 +1,196 @@
+Cost = module where [
+  import Util;
+  import Core exposing [ CExpr; CPat ];
+  import Strictness;
+
+  largest = 32;
+
+  Need = type | Scalar | Evaluated;
+
+  Leaf = type leafVar::Int, leafValue::CExpr, leafNeed::Need;
+
+  Early = type leaves::List<Leaf>, value::CExpr;
+
+  early e::CExpr = if small e && cheap e then Just (planned e) else Nothing;
+
+  settles e::CExpr =
+    match e [
+      Core.CForce _ -> False;
+      Core.CField r _ -> isVariable r;
+      _ -> isBuilt e || small e && cheap e
+    ];
+
+  settlesAlone binds::List<Core.Bind> =
+    match binds [ [b] -> isRecursive b == False && settles b.bindValue; _ -> False ];
+
+  isolates b::Core.Bind =
+    isRecursive b == False
+      && (match b.bindValue [ Core.CForce v -> isBuilt v || isPeekable v || total v; v -> settles v ]);
+
+  private isRecursive b::Core.Bind = Util.contains b.bindVar (Strictness.freeVars b.bindValue);
+
+  private small e::CExpr = remaining largest e >= 0;
+
+  private remaining left::Int e::CExpr =
+    if left < 0 then left else List.foldl (x acc -> remaining acc x) (left - 1) (Core.children e);
+
+  private isBuilt e::CExpr =
+    match e [
+      Core.CLam _ _ -> True;
+      Core.CBuiltin _ -> True;
+      Core.CCon _ _ _ args -> Util.all isQuiet args;
+      _ -> isLiteral e || isVariable e
+    ];
+
+  private isQuiet e::CExpr =
+    match e [ Core.CForce _ -> False; Core.CCon _ _ _ args -> Util.all isQuiet args; _ -> True ];
+
+  private isLiteral e::CExpr =
+    match e [ Core.CInt _ -> True; Core.CFloat _ -> True; Core.CString _ -> True; Core.CBool _ -> True; _ -> False ];
+
+  private isVariable e::CExpr = match e [ Core.CLocal _ -> True; Core.CGlobal _ -> True; _ -> False ];
+
+  private isPeekable e::CExpr = match e [ Core.CField r _ -> isVariable r; _ -> isVariable e ];
+
+  private neverFails op =
+    match op [
+      Core.Add -> True;
+      Core.Sub -> True;
+      Core.Mul -> True;
+      Core.Eq -> True;
+      Core.Neq -> True;
+      Core.Lt -> True;
+      Core.Le -> True;
+      Core.Gt -> True;
+      Core.Ge -> True;
+      _ -> False
+    ];
+
+  private total e::CExpr =
+    match e [
+      Core.CPrim op args -> neverFails op && Util.all total args;
+      Core.CIf c t f -> total c && total t && total f;
+      _ -> isLiteral e || isPeekable e
+    ];
+
+  private cheap e::CExpr =
+    match e [
+      Core.CPrim _ _ -> total e;
+      Core.CField r _ -> isVariable r;
+      Core.CIf c t f -> total c && settles t && settles f;
+      Core.CMatch s cases -> total s && Util.all (c::Core.Case -> isFlat c.casePattern && settles c.caseBody) cases;
+      Core.CLet [b] body -> isolates b && settles body;
+      _ -> False
+    ];
+
+  private isFlat p::CPat =
+    match p [
+      Core.CPCon _ _ args -> Util.all (a -> match a [ Core.CPAny -> True; Core.CPBind _ -> True; _ -> False ]) args;
+      _ -> True
+    ];
+
+  private planned e::CExpr =
+    match e [
+      Core.CPrim _ _ -> demanding e e;
+      Core.CField r i -> opening r (x -> Core.CField x i) e;
+      Core.CIf c _ _ -> demanding c e;
+      Core.CMatch s cases -> if isPeekable s then opening s (x -> Core.CMatch x cases) e else demanding s e;
+      Core.CLet [b] body ->
+        match b.bindValue [
+          Core.CForce v ->
+            if isBuilt v && isVariable v == False then unguarded e
+            else if isPeekable v then opening v (x -> Core.CLet [{ b | bindValue = x }] body) e
+            else demanding v e;
+          _ -> unguarded e
+        ];
+      _ -> unguarded e
+    ];
+
+  private unguarded e::CExpr = ({ leaves = [], value = e } :: Early);
+
+  private isSettled e::CExpr = match e [ Core.CLocal v -> v < 0; _ -> False ];
+
+  private fresh e::CExpr = lowest 0 e - 1;
+
+  private lowest least::Int e::CExpr =
+    match e [
+      Core.CLocal v -> if v < least then v else least;
+      _ -> List.foldl (x acc -> lowest acc x) least (Core.children e)
+    ];
+
+  private opening opened::CExpr rebuilt e::CExpr =
+    if isSettled opened then unguarded e
+    else let v = fresh e in
+    ({
+      leaves = [({ leafVar = v, leafValue = opened, leafNeed = Evaluated } :: Leaf)],
+      value = rebuilt (Core.CLocal v)
+    } :: Early);
+
+  private demanding demanded::CExpr e::CExpr =
+    let first = fresh e in
+    let found =
+      List.map
+        (ix::Util.Pair<Int, CExpr> ->
+          ({ leafVar = first - ix.first, leafValue = ix.second, leafNeed = Scalar } :: Leaf))
+        (Util.indexed (Util.distinct (demandedBy demanded))) in
+    ({ leaves = found, value = replaced found e } :: Early);
+
+  private demandedBy e::CExpr =
+    if isPeekable e then if isSettled e then [] else [e] else Util.concatMap demandedBy (Core.children e);
+
+  private replaced found::List<Leaf> e::CExpr =
+    if isPeekable e then
+      match Util.find (l::Leaf -> l.leafValue == e) found [ Just l -> Core.CLocal l.leafVar; Nothing -> e ]
+    else match Core.children e [ [] -> e; children -> Core.rebuild e (List.map (replaced found) children) ];
+
+  private x = Core.CLocal 1;
+  private call = Core.CApp (Core.CGlobal "f") x;
+  private plusOne a::CExpr = Core.CPrim Core.Add [a, Core.CInt 1];
+  private positive a::CExpr = Core.CPrim Core.Gt [a, Core.CInt 0];
+  private isEarly e::CExpr = Util.isJust (early e);
+  private matching body::CExpr p::CPat = Core.CMatch x [Core.case p body];
+
+  test "nested arithmetic is early" = isEarly (plusOne (Core.CPrim Core.Mul [x, Core.CField x 0]));
+
+  test "a call is never early" =
+    [
+      isEarly call,
+      isEarly (plusOne call),
+      isEarly (Core.CIf (positive call) x x),
+      isEarly (Core.CIf (positive x) call x)
+    ]
+      == [False, False, False, False];
+
+  test "division is never early" =
+    [isEarly (Core.CPrim Core.Div [x, x]), isEarly (Core.CPrim Core.Mod [x, x])] == [False, False];
+
+  test "only the condition of an if is demanded" =
+    match early (Core.CIf (positive x) (plusOne (Core.CLocal 2)) x) [
+      Just p -> List.map (l::Leaf -> l.leafValue) p.leaves == [x];
+      Nothing -> False
+    ];
+
+  test "a demanded variable is read once" =
+    match early (Core.CIf (positive x) (plusOne x) (Core.CLocal 2)) [
+      Just p -> p.value == Core.CIf (positive (Core.CLocal (-1))) (plusOne (Core.CLocal (-1))) (Core.CLocal 2);
+      Nothing -> False
+    ];
+
+  test "a value known to be ready is not checked again" =
+    match early (plusOne (Core.CLocal (-3))) [ Just p -> p.leaves == []; Nothing -> False ];
+
+  test "a pattern inside a pattern is not early" =
+    [
+      isEarly (matching x (Core.CPCon 0 "Just" [Core.CPBind 2])),
+      isEarly (matching x (Core.CPCon 0 "Just" [Core.CPInt 2]))
+    ]
+      == [True, False];
+
+  test "a constructor that forces a field is not early" =
+    isEarly (Core.CIf (positive x) (Core.CCon 0 "Just" Nothing [Core.CForce call]) x) == False;
+
+  test "a binding that refers to itself is not early" =
+    isEarly (Core.CLet [Core.bind 5 (plusOne (Core.CLocal 5))] (Core.CLocal 5)) == False;
+
+  test "a large expression is not early" = isEarly (List.foldl (n acc -> plusOne acc) x (List.range 1 largest)) == False
+]

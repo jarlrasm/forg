@@ -884,6 +884,12 @@ V forg_settled(V v) {
   return k == K_STR || k == K_FLOAT || k == K_BIG ? v : NULL;
 }
 
+V forg_evaluated(V v) {
+  v = doneValue(v);
+  if (v == NULL || IS_INT(v) || IS_BOOL(v)) return v;
+  return KIND(v) == K_THUNK ? NULL : v;
+}
+
 V forg_field_if_ready(V record, int64_t index) {
   V r = doneValue(record);
   return r != NULL && KIND(r) == K_DATA ? ((Data *)r)->fields[index] : NULL;

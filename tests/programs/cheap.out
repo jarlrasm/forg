@@ -1,0 +1,9 @@
+nested 45000150000 chosen 33749925000 largest 300000
+matched 45000050000
+bound Pair 600000 800001
+skipped 300000
+opened [300001, 600002, 900003] [0, 0, 0]
+pending 135000450002
+words ["a", "b"] ["same", "b"]
+halves [2.25, 2.0]
+cycle [300000, 300001, 300000, 300001, 300000]

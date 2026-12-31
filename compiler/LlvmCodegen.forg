@@ -2,6 +2,7 @@ LlvmCodegen = module where [
   import Util;
   import Core exposing [ CExpr; CPat ];
   import Strictness;
+  import Cost;
   import Wasm;
   import UnicodeTables;
 
@@ -309,7 +310,7 @@ LlvmCodegen = module where [
           (Util.indexed args)
           |> andThen (ops -> callPtr (primFn op) ops);
       Core.CIf c t f -> ifValue c t f;
-      Core.CMatch s cases -> matchValue s cases;
+      Core.CMatch s cases -> matchValue expr s cases;
       Core.CField r i -> expr r |> andThen (cr -> assign "call ptr @forg_field(ptr {cr}, i64 {i})");
       Core.CForce x -> expr x |> andThen force;
       Core.CUpdate r sets -> expr r |> andThen (cr -> foldUpdates cr sets);
@@ -369,57 +370,57 @@ LlvmCodegen = module where [
       Core.CLam _ _ -> expr e;
       Core.CCon _ _ _ _ -> expr e;
       Core.CForce _ -> expr e;
-      Core.CPrim op [x, y] -> if cheap op && peekable x && peekable y then early op x y e else delayed e;
-      _ -> delayed e
+      _ -> match Cost.early e [ Just plan -> early plan e; Nothing -> delayed e ]
     ];
 
-  private cheap op =
-    match op [
-      Core.Add -> True;
-      Core.Sub -> True;
-      Core.Mul -> True;
-      Core.Eq -> True;
-      Core.Neq -> True;
-      Core.Lt -> True;
-      Core.Le -> True;
-      Core.Gt -> True;
-      Core.Ge -> True;
-      _ -> False
+  private early plan::Cost.Early e::CExpr =
+    match plan.leaves [
+      [] -> soon plan.value;
+      _ ->
+        newLabel
+          |> andThen (later ->
+            newLabel
+              |> andThen (done ->
+                keepingVars (eachC (leaf later) plan.leaves |> next (soon plan.value))
+                  |> andThen (now ->
+                    currentBlock
+                      |> andThen (nowBlock ->
+                        emit "br label %{done}"
+                          |> next (startBlock later)
+                          |> next (delayed e)
+                          |> andThen (thunk ->
+                            currentBlock
+                              |> andThen (thunkBlock ->
+                                emit "br label %{done}"
+                                  |> next (startBlock done)
+                                  |> next (assign "phi ptr [ {now}, %{nowBlock} ], [ {thunk}, %{thunkBlock} ]")))))))
     ];
 
-  private peekable e::CExpr =
-    match e [
-      Core.CLocal _ -> True;
-      Core.CGlobal _ -> True;
-      Core.CInt _ -> True;
-      Core.CFloat _ -> True;
-      Core.CString _ -> True;
-      Core.CBool _ -> True;
-      Core.CField (Core.CLocal _) _ -> True;
-      Core.CField (Core.CGlobal _) _ -> True;
-      _ -> False
-    ];
+  private keepingVars m::C<String> =
+    get
+      |> andThen (before::Cg ->
+        m |> andThen (op -> modify (s::Cg -> { s | fn = { s.fn | vars = before.fn.vars } }) |> next (ret op)));
+
+  private leaf later::String l::Cost.Leaf =
+    peek l.leafValue
+      |> andThen (v ->
+        callPtr (match l.leafNeed [ Cost.Scalar -> "@forg_settled"; Cost.Evaluated -> "@forg_evaluated" ]) [v])
+      |> andThen (ready ->
+        assign "icmp ne ptr {ready}, null" |> andThen (c -> branchIf c later) |> next (setVar l.leafVar (Value ready)));
 
   private peek e::CExpr =
     match e [
-      Core.CField r i ->
-        expr r
-          |> andThen (cr -> assign "call ptr @forg_field_if_ready(ptr {cr}, i64 {i})")
-          |> andThen (f -> callPtr "@forg_settled" [f]);
-      _ -> expr e |> andThen (v -> callPtr "@forg_settled" [v])
+      Core.CField r i -> expr r |> andThen (cr -> assign "call ptr @forg_field_if_ready(ptr {cr}, i64 {i})");
+      _ -> expr e
     ];
 
-  private early op x::CExpr y::CExpr e::CExpr =
-    peek x
-      |> andThen (l ->
-        peek y
-          |> andThen (r ->
-            assign "icmp ne ptr {l}, null"
-              |> andThen (lr ->
-                assign "icmp ne ptr {r}, null"
-                  |> andThen (rr ->
-                    assign "and i1 {lr}, {rr}"
-                      |> andThen (both -> branches both (callPtr (primFn op) [l, r]) (delayed e) "ptr")))));
+  private soon e::CExpr =
+    match e [
+      Core.CIf c t f -> condition c |> andThen (cc -> branches cc (lazy t) (lazy f) "ptr");
+      Core.CMatch s cases -> matchValue lazy s cases;
+      Core.CLet binds body -> letCode binds |> next (lazy body);
+      _ -> expr e
+    ];
 
   private delayed e::CExpr = let free = Strictness.freeVars e in thunkFn free e |> andThen (code -> newThunk code free);
 
@@ -583,7 +584,9 @@ LlvmCodegen = module where [
   LetSlot = type slotThunk::String, slotFree::List<Int>;
 
   private letCode binds::List<Core.Bind> =
-    mapC
+    if Cost.settlesAlone binds then
+      eachC (b::Core.Bind -> lazy b.bindValue |> andThen (v -> setVar b.bindVar (Value v))) binds
+    else mapC
       (b::Core.Bind ->
         let free = Strictness.freeVars b.bindValue in
         thunkFn free b.bindValue
@@ -652,7 +655,7 @@ LlvmCodegen = module where [
 
   Arm = type armValue::String, armBlock::String;
 
-  private matchValue s::CExpr cases::List<Core.Case> =
+  private matchValue branch s::CExpr cases::List<Core.Case> =
     expr s
       |> andThen force
       |> andThen (v ->
@@ -663,7 +666,7 @@ LlvmCodegen = module where [
                 |> andThen (failed ->
                   testPattern v c.casePattern failed
                     |> next
-                      ((if rebuildsScrutinee c.casePattern c.caseBody then ret v else expr c.caseBody)
+                      ((if rebuildsScrutinee c.casePattern c.caseBody then ret v else branch c.caseBody)
                         |> andThen (r ->
                           currentBlock
                             |> andThen (b ->
@@ -1052,8 +1055,8 @@ LlvmCodegen = module where [
       "declare ptr @forg_big_lit(ptr)", "declare void @forg_panic_str(ptr) noreturn", "declare ptr @forg_fresh_world()",
       "declare void @forg_enable_graph()", "declare i32 @forg_equal(ptr, ptr)", "declare i32 @forg_compare(ptr, ptr)",
       "declare ptr @forg_field(ptr, i64)", "declare ptr @forg_field_if_ready(ptr, i64)",
-      "declare ptr @forg_settled(ptr)", "declare ptr @forg_update(ptr, i64, ptr)", "declare ptr @forg_show_interp(ptr)",
-      "declare ptr @forg_concat2(ptr, ptr)", "declare ptr @forg_barrier(ptr)"
+      "declare ptr @forg_settled(ptr)", "declare ptr @forg_evaluated(ptr)", "declare ptr @forg_update(ptr, i64, ptr)",
+      "declare ptr @forg_show_interp(ptr)", "declare ptr @forg_concat2(ptr, ptr)", "declare ptr @forg_barrier(ptr)"
     ]
       ++ List.map (op -> "declare ptr {op}(ptr, ptr)") [
         "@forg_add", "@forg_sub", "@forg_mul", "@forg_div", "@forg_mod", "@forg_eq", "@forg_neq", "@forg_lt",

@@ -352,6 +352,7 @@ WasmRuntime = module where [
     fnDecl "field" "field" [a, I32] [a],
     fnDecl "doneValue" "doneValue" [a] [a],
     fnDecl "settled" "settled" [a] [a],
+    fnDecl "evaluated" "evaluated" [a] [a],
     fnDecl "fieldIfReady" "fieldIfReady" [a, I32] [a],
     fnDecl "update" "update" [a, I32, a] [a],
     fnDecl "showInt" "showInt" [I64] [refOf tStr],
@@ -586,6 +587,7 @@ WasmRuntime = module where [
   field = fnIndex "field";
   doneValue = fnIndex "doneValue";
   settled = fnIndex "settled";
+  evaluated = fnIndex "evaluated";
   fieldIfReady = fnIndex "fieldIfReady";
   filterList = fnIndex "filterList";
   filterT = fnIndex "filterT";
@@ -2358,6 +2360,14 @@ WasmRuntime = module where [
       RefTest I31,
       I32Or,
       If (Result anyref) [L 0] [RefNull Any]
+    ],
+    def evaluated [] [
+      L 0,
+      Call doneValue,
+      S 0,
+      L 0,
+      RefTest (Idx tThunk),
+      If (Result anyref) [RefNull Any] [L 0]
     ],
     def fieldIfReady [] [
       L 0,

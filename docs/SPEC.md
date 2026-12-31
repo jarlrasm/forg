@@ -3348,14 +3348,7 @@ A value updated lazily at every step builds one pending computation per step, as
 pending too. Forcing the last one used to recurse once per step and ran out of stack: after a few thousand steps on
 wasmtime, and after about a million on .NET. Two mechanisms now handle it, without changing what a program computes.
 
-- **Cheap values are computed at once** (`compiler/CilCodegen.forg`, `WasmCodegen.forg`, `LlvmCodegen.forg`): where
-  the code generator would make a thunk for `+`, `-`, `*`, `==`, `!=`, `<`, `<=`, `>` or `>=` whose two sides are a
-  variable, a literal or a field of a variable, it first looks at the sides when the program runs. If both are already
-  evaluated numbers, strings or booleans, the result is computed right there and no thunk is made. Otherwise the thunk
-  is made as before. `/` and `%` are not included, so an error such as division by zero never shows up earlier than
-  before. Structured values are not compared early either.
-  - Runtime helpers: `Prims.AddIfReady` … `GeIfReady` and `FieldIfReady` on .NET, `settled` and `fieldIfReady` on wasm,
-    `forg_settled` and `forg_field_if_ready` on LLVM.
+- **Cheap values are computed at once**, so many chains are never built: see "Computing cheap values at once" below.
   - A lazy record counter `{ s | count = s.count + 1 }` over a million steps went from a stack overflow (5.4 s and
     610 MB until the crash on .NET) to 0.5 s and 200 MB, and runs on wasmtime and Node too.
 - **Deep forcing restarts closer to the top** (`Thunk` in `src/Forg.Runtime/Values.cs`, `thunkEval`, `thunkRun` and
@@ -3520,6 +3513,49 @@ strictness pass and rewrites each `let`:
   a `Maybe` on the way, went from 1.72 s to 1.14 s on .NET, 2.92 s to 2.01 s on wasmtime, 0.78 s to 0.51 s on Node and
   2.30 s to 0.49 s on LLVM. The loop with five `let` bindings above went on to 0.48 s, 0.56 s, 0.28 s and 0.02 s.
   `forgc` built with it is 1 % larger and checks itself in the same time.
+
+### Computing cheap values at once (milestone 7)
+Where the code generators would make a thunk, they first ask `compiler/Cost.forg` whether the expression is cheap. If
+it is, the program looks at the values the expression needs when it gets there. If they are all evaluated already, the
+result is computed on the spot and no thunk is made. Otherwise the thunk is made as before.
+
+- **The rule:** this never changes what a program computes. A cheap expression cannot fail, cannot loop and never
+  evaluates a pending value. The answer comes from the shape of the expression alone, not from running or timing
+  anything, so a build always gives the same bytes.
+- **What is cheap**, up to 32 nodes in all:
+  - `+`, `-`, `*`, `==`, `!=`, `<`, `<=`, `>` and `>=`, also inside each other, on variables, literals and fields of
+    variables. The variables and fields must be evaluated numbers, strings or booleans.
+  - `if` with such a condition. Only what the condition needs must be ready. Each branch must be cheap itself, or a
+    value that is already there or only has to be built: a variable, a field, a literal, a function or a constructor.
+  - `match` on a variable, a field or a cheap expression, with branches as for `if`. The patterns may not look inside
+    a field, since that would evaluate the field.
+  - `let` with cheap bindings and a cheap body, and a field of a variable.
+- **What is never cheap:** a function call, a built-in function, `/` and `%` (an error would show up too early), string
+  interpolation, record update, and anything on `World`. Small functions are covered anyway, because
+  `compiler/Inline.forg` has put their bodies in place first. So is a `!` inside a branch: it would run too early.
+- **Branches** are asked about again where they stand. When the condition is ready but a branch is not, only the branch
+  becomes a thunk.
+- **`let`:** `compiler/Simplify.forg` moves a cheap binding that no other binding of its `let` uses into a `let` of its
+  own, and that one is computed at once too. Bindings that refer to each other stay together as thunks.
+- **How the backends share it:** `Cost.early` gives the values to check and the expression with those values replaced by
+  new local variables. Their numbers are negative, and a negative variable is known to be ready, so a value is checked
+  once. The checks are `Prims.Settled` and `Prims.Evaluated` on .NET, `settled` and `evaluated` on wasm, and
+  `forg_settled` and `forg_evaluated` on LLVM.
+- **Limits:** a multiplication of very large integers counts as cheap, as it did before. The F# compiler does not have
+  this pass.
+- **Test:** `tests/programs/cheap.forg` has a loop for each form, and values that loop forever if they are evaluated too
+  early. The rules themselves have tests in `Cost.forg`.
+- **Measured** (December 2026, compared with only single operations being cheap):
+
+  | Program | .NET | wasmtime | Node | LLVM |
+  |---|---|---|---|---|
+  | `chains.forg` | 2.5 s → 0.8 s | 1.7 s → 1.0 s | 2.1 s → 1.2 s | 1.6 s → 1.3 s |
+  | `cheap.forg` | 4.9 s → 1.9 s | 3.1 s → 1.9 s | 4.2 s → 2.0 s | 1.8 s → 1.8 s |
+  | `loops.forg` | 0.5 s | 0.4 s | 0.2 s | 0.1 s |
+
+  `loops.forg` is unchanged, since its arguments were strict already. On LLVM `cheap.forg` spends its time in the garbage
+  collector, on a field that is never ready and so builds a long chain; without that field it went from 1.8 s to 0.65 s.
+  `forgc` checking itself on .NET went from 33 s to 31 s, and `forgc` is 0.5 % larger.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds

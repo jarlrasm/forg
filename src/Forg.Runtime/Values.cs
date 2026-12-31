@@ -811,24 +811,13 @@ public static class Prims
         return r is Data d ? d[index] : null;
     }
 
-    private static object? Scalar(object? o)
+    public static object? Evaluated(object? o) => o is Thunk t ? t.IsDone ? t.Value : null : o;
+
+    public static object? Settled(object? o)
     {
-        var v = o is Thunk t ? t.IsDone ? t.Value : null : o;
+        var v = Evaluated(o);
         return v is long or double or BigInteger or string or bool ? v : null;
     }
-
-    private static object? IfReady(object? a, object? b, Func<object, object, object> op) =>
-        Scalar(a) is { } x && Scalar(b) is { } y ? op(x, y) : null;
-
-    public static object? AddIfReady(object? a, object? b) => IfReady(a, b, Add);
-    public static object? SubIfReady(object? a, object? b) => IfReady(a, b, Sub);
-    public static object? MulIfReady(object? a, object? b) => IfReady(a, b, Mul);
-    public static object? EqIfReady(object? a, object? b) => IfReady(a, b, Eq);
-    public static object? NeqIfReady(object? a, object? b) => IfReady(a, b, Neq);
-    public static object? LtIfReady(object? a, object? b) => IfReady(a, b, Lt);
-    public static object? LeIfReady(object? a, object? b) => IfReady(a, b, Le);
-    public static object? GtIfReady(object? a, object? b) => IfReady(a, b, Gt);
-    public static object? GeIfReady(object? a, object? b) => IfReady(a, b, Ge);
 
     public static object Copy(object record)
     {

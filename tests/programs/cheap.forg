@@ -1,0 +1,90 @@
+Cheap = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  run n =
+    let stats = summary n in
+    Console.print "nested {stats.nested} chosen {stats.chosen} largest {stats.largest}"
+      wait Console.print "matched {matched n}"
+      wait Console.print "bound {bound n}"
+      wait Console.print "skipped {skipped n}"
+      wait Console.print "opened {opened (Just n) (Just 2)} {opened Nothing (Just 2)}"
+      wait Console.print "pending {pending n}"
+      wait Console.print "words {describe "a" "b"} {describe "b" "b"}"
+      wait Console.print "halves {halves 1.5 n}"
+      wait Console.print "cycle {show (List.take 5 (cycle n))}";
+
+  forever n::Int = forever (n + 1);
+
+  Stats = type nested::Int, chosen::Int, largest::Int, unused::Int;
+
+  start = { nested = 0, chosen = 0, largest = 0, unused = forever 0 };
+
+  summary n::Int =
+    List.foldl
+      (x s::Stats ->
+        {
+          s | nested = (s.nested + 2 * x) * 3 - s.nested * 2 - 5 * x,
+          chosen = if x * 2 > n then s.chosen + x else s.chosen - 1,
+          largest = if s.largest > x then s.largest else x,
+          unused = if s.unused > x then s.unused + 1 else x
+        })
+      start
+      (List.range 1 n);
+
+  Shape = type | Dot | Line Int | Box Int Int;
+
+  shapeOf n::Int = if n % 3 == Ok 0 then Dot else if n % 3 == Ok 1 then Line n else Box n 2;
+
+  Total = type area::Int, last::Shape;
+
+  matched n::Int =
+    (List.foldl
+      (x t::Total ->
+        {
+          t | area = match t.last [ Dot -> t.area; Line a -> t.area + a; Box a b -> t.area + a * b ],
+          last = shapeOf x
+        })
+      ({ area = 0, last = Dot } :: Total)
+      (List.range 1 n)).area;
+
+  Pair = type | Pair Int Int;
+
+  bound n::Int = go n (Pair 0 1) where [
+    go k p =
+      if k == 0 then show p
+      else go
+        (k - 1)
+        (match p [
+          Pair a b ->
+            let next = a + b in let wrapped = if next > 1000000 then next - 1000000 else next in Pair b wrapped
+        ])
+  ];
+
+  skipped n::Int =
+    let never = forever n in
+    let sum = never + n in
+    let picked = if n > 0 then n else never in
+    let guarded = if never > 0 then 1 else 2 in let box = Pair sum guarded in match box [ Pair _ _ -> picked ];
+
+  opened a::Maybe<Int> b::Maybe<Int> =
+    let first = match a [ Just x -> x + 1; Nothing -> 0 ] in
+    let second = match b [ Just y -> first * y; Nothing -> first ] in [first, second, first + second];
+
+  slow n::Int = List.sum (List.range 1 n);
+
+  pending n::Int =
+    let late = slow n in
+    let more = late + 1 in
+    let either = if n > 0 then more else late in let list = [late, more, either] in if n > 5 then List.sum list else 0;
+
+  describe a::String b::String = let word = if a == b then "same" else a in [word, b];
+
+  halves x::Float n::Int = let y = x * 0.5 + x in let z = if y > x then y - 0.25 else x in [y, z];
+
+  cycle n::Int = xs where [
+    xs = List.cons n ys;
+    ys = List.cons (n + 1) xs
+  ]
+]
