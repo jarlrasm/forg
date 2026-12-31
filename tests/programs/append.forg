@@ -1,0 +1,39 @@
+Append = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  run n =
+    let built = settled (List.range 1 n) in
+    Console.print "sum {List.sum (built ++ built)} of {List.length (built ++ [1] ++ built)}"
+      wait Console.print "short {show ([] ++ [1, 2])} {show ([1, 2] ++ [])} {show ([1] ++ [2] ++ [3])}"
+      wait Console.print "sizes {show (List.map sizeOf [1, 3, 4, 5, 11, 12, 13, 27, 28, 29, 59, 60, 61, 92, 93])}"
+      wait Console.print
+        "endless right {show (List.take 3 ([1, 2] ++ from 3))} {show (List.take 2 ([1, 2] ++ forever n))}"
+      wait Console.print "endless left {show (List.take 3 (from n ++ [1]))} {show (List.take 5 (around ++ [9]))}"
+      wait Console.print "pending tail {show (List.take 2 (List.cons 1 (List.cons 2 (forever n)) ++ [3]))}"
+      wait Console.print "elements {List.length (settled [forever n, 2] ++ [forever n])}"
+      wait Console.print "one by one {List.sum (oneByOne n [])}"
+      wait Console.print "left nested {List.sum (leftNested 2000 [])}"
+      wait Console.print "to itself {show (List.take 7 (looped n))}"
+      wait Console.print "pieces {List.length (pieces n)}"
+      wait Console.print "text {"a" ++ "b"}";
+
+  forever n = forever (n + 1);
+
+  settled xs = if List.length xs >= 0 then xs else [];
+
+  from n::Int = List.cons n (from (n + 1));
+
+  around = let xs = List.cons 1 (List.cons 2 xs) in xs;
+
+  sizeOf n::Int = let xs = settled (List.range 1 n) in List.sum (xs ++ [100]) - List.sum xs + List.length (xs ++ xs);
+
+  oneByOne n::Int found = if n == 0 then found else oneByOne (n - 1) ([n] ++ found);
+
+  leftNested n::Int found = if n == 0 then found else leftNested (n - 1) (found ++ [n]);
+
+  looped n::Int = let xs = [n, 2, 3] ++ xs in xs;
+
+  pieces n::Int = if n == 0 then [] else [n, n + 1, n + 2] ++ pieces (n - 1)
+]

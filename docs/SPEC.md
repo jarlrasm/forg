@@ -3628,9 +3628,34 @@ Three changes follow from it:
   `chains.forg` take the same time as before.
 - **Strictness inside constructors** was considered and not built. After these changes, fields that were evaluated at
   least 99 % of the time are about 8 % of the thunks, and that is an upper bound. Most other fields must be lazy: the
-  parser builds many error messages that nobody reads. Elements of `++` are now the largest single source.
+  parser builds many error messages that nobody reads. Elements of `++` were then the largest single source, see below.
 - **Test:** `tests/programs/built.forg` has each of the three forms, with values that loop forever where they must not be
   evaluated, and a list that contains itself. `Strictness.forg` and `Cost.forg` have tests for the rules.
+
+### Copying more of a list at once in `++` (milestone 7)
+`xs ++ ys` on lists built one cell and a thunk for the rest, so every element of `xs` cost a thunk. Now it copies several
+cells at once, in `Prims.AppendList` on .NET, `appendList` and `appendCells` in `compiler/WasmRuntime.forg`, and
+`appendList` in `src/Forg.Runtime.Llvm/forg_runtime.c`:
+
+- **It never evaluates more than before.** It only goes on while the rest of `xs` is already evaluated. When it is not,
+  the rest becomes a thunk. When `xs` ends, `ys` is put last as it is, evaluated or not. So `[1, 2] ++ forever n` still
+  gives its first two elements.
+- **The size grows.** The first piece is at most 4 cells, and each piece after that at most twice as large as the one
+  before, up to 32. Lists of up to 4 elements need no thunk at all.
+  - **Why not 32 at once:** a loop that only looks at the first element of `xs ++ [n]`, where `xs` has 100 elements, was
+    then 5 to 11 times slower.
+- **Limits:** that loop is still 1.4 to 2 times slower than with one cell at a time. The F# compiler's wasm runtime still
+  copies one cell at a time.
+- **Measured** (December 2026): `forgc` checking itself makes 45 million thunks instead of 52 million, and takes 18.1 s
+  instead of 19.0 s. Appends are 1 % of the thunks, not 14 %.
+
+  | Program | .NET | wasmtime | Node | LLVM |
+  |---|---|---|---|---|
+  | `append.forg` | 0.59 s → 0.35 s | 0.76 s → 0.33 s | 0.85 s → 0.38 s | 0.48 s → 0.19 s |
+  | Only the first element, 3 million times | 0.39 s → 0.56 s | 0.45 s → 0.70 s | 0.16 s → 0.22 s | 0.74 s → 1.49 s |
+
+- **Test:** `tests/programs/append.forg` has lists around each size where a piece ends, lists without an end on both
+  sides, a rest that loops forever and a list appended to itself.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds

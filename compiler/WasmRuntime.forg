@@ -347,7 +347,8 @@ WasmRuntime = module where [
     fnDecl "gt" "prim.gt" [a, a] [a],
     fnDecl "ge" "prim.ge" [a, a] [a],
     fnDecl "append" "prim.append" [a, a] [a],
-    fnDecl "appendList" "appendList" [a, a] [a],
+    fnDecl "appendList" "appendList" [a, a, I32] [a],
+    fnDecl "appendCells" "appendCells" [a, a, I32, I32] [a],
     typedDecl "appendT" "appendT" tThunkCode,
     fnDecl "field" "field" [a, I32] [a],
     fnDecl "doneValue" "doneValue" [a] [a],
@@ -540,7 +541,10 @@ WasmRuntime = module where [
   add = fnIndex "add";
   append = fnIndex "append";
   appendList = fnIndex "appendList";
+  appendCells = fnIndex "appendCells";
   appendT = fnIndex "appendT";
+  private fewestCopied = 4;
+  private mostCopied = 32;
   apply = fnIndex "apply";
   applyT = fnIndex "applyT";
   argsGet = fnIndex "argsGet";
@@ -2307,24 +2311,86 @@ WasmRuntime = module where [
       S 0,
       L 0,
       RefTest (Idx tStr),
-      If (Result anyref) [L 0, RefCast (Idx tStr), L 1, Call strOf, Call concat2] [L 0, L 1, Call appendList]
+      If (Result anyref) [L 0, RefCast (Idx tStr), L 1, Call strOf, Call concat2] [
+        L 0,
+        L 1,
+        I32Const fewestCopied,
+        Call appendList
+      ]
     ],
-    def appendList [anyref] [
+    def appendList [anyref, I32] [
       L 0,
       forceI,
-      S 2,
+      S 3,
       L 2,
+      I32Const 2,
+      I32Mul,
+      S 4,
+      L 3,
       tagOf0,
       tagOf1,
       I32Eqz,
-      If
-        (Result anyref)
-        [L 1, forceI]
-        ([L 2, fieldsOf0, fieldsOf1, I32Const 0, ArrayGet tEnv]
-          ++ thunk appendT [L 2, fieldsOf0, fieldsOf1, I32Const 1, ArrayGet tEnv, L 1, Call env2]
-          ++ [Call cons])
+      If (Result anyref) [L 1, forceI] [
+        L 3,
+        L 1,
+        L 2,
+        L 4,
+        I32Const mostCopied,
+        L 4,
+        I32Const mostCopied,
+        I32LtS,
+        Select,
+        Call appendCells
+      ]
     ],
-    def appendT [] [L 0, I32Const 0, ArrayGet tEnv, L 0, I32Const 1, ArrayGet tEnv, Call appendList],
+    def appendCells [anyref, anyref] [
+      L 0,
+      tagOf0,
+      tagOf1,
+      I32Eqz,
+      If NoResult [L 1, Return] [],
+      L 0,
+      fieldsOf0,
+      fieldsOf1,
+      I32Const 1,
+      ArrayGet tEnv,
+      S 4,
+      L 2,
+      I32Const 1,
+      I32GtS,
+      If NoResult [L 4, Call evaluated, S 5] [],
+      L 0,
+      fieldsOf0,
+      fieldsOf1,
+      I32Const 0,
+      ArrayGet tEnv,
+      L 5,
+      RefIsNull,
+      If (Result anyref) (thunk appendT [L 4, L 1, L 3, RefI31, ArrayNewFixed tEnv 3]) [
+        L 5,
+        L 1,
+        L 2,
+        I32Const 1,
+        I32Sub,
+        L 3,
+        Call appendCells
+      ],
+      Call cons
+    ],
+    def appendT [] [
+      L 0,
+      I32Const 0,
+      ArrayGet tEnv,
+      L 0,
+      I32Const 1,
+      ArrayGet tEnv,
+      L 0,
+      I32Const 2,
+      ArrayGet tEnv,
+      RefCast I31,
+      I31GetU,
+      Call appendList
+    ],
     def field [] [L 0, forceI, fieldsOf0, fieldsOf1, L 1, ArrayGet tEnv],
     def doneValue [] [
       L 0,

@@ -848,25 +848,46 @@ V forg_ge(V a, V b) { return boolOf(compareValues(a, b) >= 0); }
 V forg_b_compare(V a, V b) { return MK_INT(compareValues(a, b)); }
 int32_t forg_is_true(V v) { return isTrue(v); }
 
+#define FEWEST_COPIED 4
+#define MOST_COPIED 32
+
+V forg_evaluated(V v);
+static V appendCode(V self);
+
+static V appendLater(V xs, V ys, int64_t atOnce) {
+  Thunk *rest = cthunk(appendCode, 3);
+  rest->env[1] = xs;
+  rest->env[2] = ys;
+  rest->env[3] = MK_INT(atOnce);
+  return rest;
+}
+
+static V appendList(Data *xs, V ys, int64_t atOnce) {
+  if (xs->tag == 0) return forg_force(ys);
+  Data *first = cons(xs->fields[0], ys);
+  Data *last = first;
+  for (int64_t copied = 1; copied < atOnce; copied++) {
+    Data *rest = forg_evaluated(xs->fields[1]);
+    if (rest == NULL) break;
+    if (rest->tag == 0) return first;
+    Data *next = cons(rest->fields[0], ys);
+    last->fields[1] = next;
+    last = next;
+    xs = rest;
+  }
+  last->fields[1] = appendLater(xs->fields[1], ys, 2 * atOnce < MOST_COPIED ? 2 * atOnce : MOST_COPIED);
+  return first;
+}
+
 static V appendCode(V self) {
   Thunk *t = self;
-  Data *xs = dataOf(t->env[1]);
-  if (xs->tag == 0) return forg_force(t->env[2]);
-  Thunk *rest = cthunk(appendCode, 2);
-  rest->env[1] = xs->fields[1];
-  rest->env[2] = t->env[2];
-  return cons(xs->fields[0], rest);
+  return appendList(dataOf(t->env[1]), t->env[2], INT_OF(t->env[3]));
 }
 
 V forg_append(V a, V b) {
   V x = forg_force(a);
   if (KIND(x) == K_STR) return forg_concat2(x, b);
-  Data *xs = x;
-  if (xs->tag == 0) return forg_force(b);
-  Thunk *rest = cthunk(appendCode, 2);
-  rest->env[1] = xs->fields[1];
-  rest->env[2] = b;
-  return cons(xs->fields[0], rest);
+  return appendList(x, b, FEWEST_COPIED);
 }
 
 V forg_field(V record, int64_t index) { return dataOf(record)->fields[index]; }

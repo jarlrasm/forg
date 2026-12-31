@@ -631,15 +631,32 @@ public static class Prims
     {
         var x = F(a);
         if (x is string s) return s + (string)F(b);
-        return AppendList((Data)x, b);
+        return AppendList((Data)x, b, FewestCopied);
     }
 
-    private static object AppendList(Data xs, object ys)
+    private static object AppendList(Data xs, object ys, int atOnce)
     {
         if (xs.Tag == 0) return F(ys);
-        var tail = xs[1];
-        return Data.Cons(xs[0], new Thunk(_ => AppendList((Data)F(tail), ys)));
+        var first = Data.Cons(xs[0], ys);
+        var last = first;
+        for (var copied = 1; copied < atOnce && Evaluated(xs[1]) is Data rest; copied++)
+        {
+            if (rest.Tag == 0) return first;
+            var next = Data.Cons(rest[0], ys);
+            last[1] = next;
+            last = next;
+            xs = rest;
+        }
+
+        last[1] = AppendLater(xs[1], ys, Math.Min(2 * atOnce, MostCopied));
+        return first;
     }
+
+    private const int FewestCopied = 4;
+    private const int MostCopied = 32;
+
+    private static Thunk AppendLater(object xs, object ys, int atOnce) =>
+        new(_ => AppendList((Data)F(xs), ys, atOnce));
 
     private enum Tree { None, Map, Set, Vector }
 
