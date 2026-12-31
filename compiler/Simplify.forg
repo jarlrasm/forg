@@ -11,6 +11,8 @@ Simplify = module where [
   private simplified e::CExpr =
     match e [
       Core.CLet binds body -> letOf binds body;
+      Core.CApp (Core.CApp (Core.CBuiltin "List.cons") first) rest ->
+        Core.CCon 1 "Cons" Nothing [simplified first, simplified rest];
       _ ->
         match Core.children e [
           [] -> e;

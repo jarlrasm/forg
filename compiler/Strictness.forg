@@ -150,7 +150,13 @@ Strictness = module where [
           (go s)
           (intersectAll
             (List.map (c::Core.Case -> Set.diff (go c.caseBody) (Set.fromList (patBinds c.casePattern))) cases));
-      Core.CLet binds body -> Set.diff (go body) (Set.fromList (List.map (b::Core.Bind -> b.bindVar) binds));
+      Core.CLet binds body ->
+        Set.diff
+          (List.foldl
+            (b::Core.Bind needed -> if Set.member b.bindVar needed then Set.union needed (go b.bindValue) else needed)
+            (go body)
+            (List.reverse binds))
+          (Set.fromList (List.map (b::Core.Bind -> b.bindVar) binds));
       Core.CField r _ -> go r;
       Core.CUpdate r _ -> go r;
       Core.CConcat parts -> unions (Util.concatMap (p -> match p [ Core.PExpr x -> [go x]; _ -> [] ]) parts);
@@ -240,5 +246,19 @@ Strictness = module where [
         Core.CConcat (List.map (p -> match p [ Core.PExpr x -> Core.PExpr (go x); other -> other ]) parts);
       Core.CForce x -> Core.CForce (go x);
       _ -> e
-    ]
+    ];
+
+  private neededBy body::CExpr = evaluated Map.empty Map.empty body;
+  private isPositive v::Int = Core.CPrim Core.Gt [Core.CLocal v, Core.CInt 0];
+
+  test "what a needed binding needs is needed too" =
+    neededBy
+      (Core.CLet
+        [Core.bind 2 (Core.CField (Core.CLocal 1) 0)]
+        (Core.CLet [Core.bind 3 (isPositive 2)] (Core.CIf (Core.CLocal 3) (Core.CInt 1) (Core.CInt 2))))
+      == Set.singleton 1;
+
+  test "a binding that only one branch needs is not needed" =
+    neededBy (Core.CLet [Core.bind 2 (isPositive 1)] (Core.CIf (Core.CLocal 4) (Core.CLocal 2) (Core.CInt 0)))
+      == Set.singleton 4
 ]

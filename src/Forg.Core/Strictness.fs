@@ -95,7 +95,9 @@ let rec private evaluated (strict: Dictionary<FnKey, Set<int>>) (arity: FnKey ->
                 | first :: rest -> List.fold Set.intersect first rest
 
         Set.union (go s) inArms
-    | CLet(binds, body) -> Set.difference (go body) (binds |> List.map fst |> Set.ofList)
+    | CLet(binds, body) ->
+        let withNeedsOf (v, x) needed = if Set.contains v needed then Set.union needed (go x) else needed
+        Set.difference (List.foldBack withNeedsOf binds (go body)) (binds |> List.map fst |> Set.ofList)
     | CField(r, _)
     | CUpdate(r, _) -> go r
     | CConcat parts ->

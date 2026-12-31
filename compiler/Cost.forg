@@ -92,6 +92,7 @@ Cost = module where [
       Core.CIf c t f -> total c && settles t && settles f;
       Core.CMatch s cases -> total s && Util.all (c::Core.Case -> isFlat c.casePattern && settles c.caseBody) cases;
       Core.CLet [b] body -> isolates b && settles body;
+      Core.CUpdate r sets -> isPeekable r && Util.all (s::Core.FieldSet -> isQuiet s.setValue) sets;
       _ -> False
     ];
 
@@ -105,6 +106,7 @@ Cost = module where [
     match e [
       Core.CPrim _ _ -> demanding False e e;
       Core.CField r i -> opening r (x -> Core.CField x i) e;
+      Core.CUpdate r sets -> opening r (x -> Core.CUpdate x sets) e;
       Core.CIf c _ _ -> demanding True c e;
       Core.CMatch s cases -> if isPeekable s then opening s (x -> Core.CMatch x cases) e else demanding False s e;
       Core.CLet [b] body ->
@@ -242,5 +244,13 @@ Cost = module where [
   test "a binding that refers to itself is not early" =
     isEarly (Core.CLet [Core.bind 5 (plusOne (Core.CLocal 5))] (Core.CLocal 5)) == False;
 
-  test "a large expression is not early" = isEarly (List.foldl (n acc -> plusOne acc) x (List.range 1 largest)) == False
+  test "a large expression is not early" =
+    isEarly (List.foldl (n acc -> plusOne acc) x (List.range 1 largest)) == False;
+
+  private updated value::CExpr = Core.CUpdate x [({ setIndex = 0, setValue = value } :: Core.FieldSet)];
+
+  test "a record update only demands the record" =
+    match early (updated call) [ Just p -> List.map (l::Leaf -> l.leafValue) p.leaves == [x]; Nothing -> False ];
+
+  test "a record update that forces a field is not early" = isEarly (updated (Core.CForce call)) == False
 ]

@@ -1,0 +1,12 @@
+through a let 400002 0
+chained 200008 0
+one branch 10 1
+recursive [200000, 200000, 200000, 200000]
+total 20000100000
+endless [200000, 200001, 200002]
+never looked at 2
+partial [[200000, 1], [200000]]
+walked 399997
+inner 200000
+pending record 200000 0
+set to a loop 3

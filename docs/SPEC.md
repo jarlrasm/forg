@@ -3530,8 +3530,10 @@ result is computed on the spot and no thunk is made. Otherwise the thunk is made
   - `match` on a variable, a field or a cheap expression, with branches as for `if`. The patterns may not look inside
     a field, since that would evaluate the field.
   - `let` with cheap bindings and a cheap body, and a field of a variable.
+  - A record update of a variable or a field, `{ s | … }`. Only the record itself must be evaluated. The new fields are
+    asked about on their own, and become thunks if they are not cheap.
 - **What is never cheap:** a function call, a built-in function, `/` and `%` (an error would show up too early), string
-  interpolation, record update, and anything on `World`. Small functions are covered anyway, because
+  interpolation, and anything on `World`. Small functions are covered anyway, because
   `compiler/Inline.forg` has put their bodies in place first. So is a `!` inside a branch: it would run too early.
 - **Branches** are asked about again where they stand. When the condition is ready but a branch is not, only the branch
   becomes a thunk.
@@ -3539,8 +3541,8 @@ result is computed on the spot and no thunk is made. Otherwise the thunk is made
   own, and that one is computed at once too. Bindings that refer to each other stay together as thunks.
 - **How the backends share it:** `Cost.early` gives the values to check and the expression with those values replaced by
   new local variables. Their numbers are negative, and a negative variable is known to be ready, so a value is checked
-  once (see "Knowing which values are ready" below). The checks are `Prims.Settled` and `Prims.Evaluated` on .NET, `settled` and `evaluated` on wasm, and
-  `forg_settled` and `forg_evaluated` on LLVM.
+  once (see "Knowing which values are ready" below). The checks are `Prims.Settled` and `Prims.Evaluated` on .NET,
+  `settled` and `evaluated` on wasm, and `forg_settled` and `forg_evaluated` on LLVM.
 - **Limits:** a multiplication of very large integers counts as cheap, as it did before. The F# compiler does not have
   this pass.
 - **Test:** `tests/programs/cheap.forg` has a loop for each form, and values that loop forever if they are evaluated too
@@ -3597,6 +3599,38 @@ forces them. It runs last, on the whole program after dead code is removed.
   objects need to know what is a number, which this analysis tells.
 - **Test:** `tests/programs/ready.forg` calls the same functions and builds the same constructors with ready values and
   with values that loop forever. `Ready.forg` has tests for parameters.
+
+### Making fewer thunks (milestone 7)
+The thunks were counted by the place that makes them (December 2026, `forgc` on .NET checking itself, one thunk in 97
+sampled). Of 75 million:
+
+| What is delayed | Share | Evaluated in the end |
+|---|---|---|
+| A call to a known function | 47 % | 71 % |
+| A record update | 14 % | 96 % |
+| An element of `++` on lists, made by the runtime | 10 % | 99 % |
+| `List.cons` | 7 % | 95 % |
+| A field that was not ready | 5 % | 61 % |
+
+Three changes follow from it:
+
+- **What a needed binding needs is needed too** (`compiler/Strictness.forg` and `src/Forg.Core/Strictness.fs`). In
+  `let c = double b in if c > a then c else a` the pass saw that `c` is needed, but not that `b` is, so `b` was passed as
+  a thunk. It goes through the bindings from the last to the first. A binding that is needed by an earlier one in the
+  same `let` can be missed, which only costs a thunk.
+- **`List.cons a b` builds a cell** (`compiler/Simplify.forg`). It becomes the same constructor as in `[a, ...b]`, which
+  needs no thunk. A `List.cons` with one argument is still a function.
+- **A record update is cheap** when the record is evaluated (see "Computing cheap values at once").
+
+- **Measured:** `forgc` checking itself makes 52 million thunks instead of 75 million, and takes 18.3 s instead of
+  19.9 s. `forgc` builds itself in 28.8 s instead of 30.8 s and is 0.2 % larger. `built.forg` went from 1.05 s to 0.54 s
+  on .NET, 1.05 s to 0.81 s on wasmtime, 1.35 s to 1.11 s on Node and 0.89 s to 0.49 s on LLVM. `cheap.forg` and
+  `chains.forg` take the same time as before.
+- **Strictness inside constructors** was considered and not built. After these changes, fields that were evaluated at
+  least 99 % of the time are about 8 % of the thunks, and that is an upper bound. Most other fields must be lazy: the
+  parser builds many error messages that nobody reads. Elements of `++` are now the largest single source.
+- **Test:** `tests/programs/built.forg` has each of the three forms, with values that loop forever where they must not be
+  evaluated, and a list that contains itself. `Strictness.forg` and `Cost.forg` have tests for the rules.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds

@@ -1,0 +1,54 @@
+Built = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  run n =
+    Console.print "through a let {taller n (n + 1)} {taller 0 (forever n)}"
+      wait Console.print "chained {chained n 2} {chained 0 (forever n)}"
+      wait Console.print "one branch {oneBranch n 5} {oneBranch 0 (forever n)}"
+      wait Console.print "recursive {show (List.take 4 (repeated n))}"
+      wait Console.print "total {List.sum (countdown n [])}"
+      wait Console.print "endless {show (List.take 3 (from n))}"
+      wait Console.print "never looked at {List.length (List.cons (forever n) [n])}"
+      wait Console.print "partial {show (List.map (List.cons n) [[1], []])}"
+      wait Console.print "walked {(walk n start).steps}"
+      wait Console.print "inner {(deeper n { name = "outer", inner = start }).inner.steps}"
+      wait Console.print "pending record {pendingRecord n} {pendingRecord 0}"
+      wait Console.print "set to a loop {(walk 3 { start | unused = forever n }).steps}";
+
+  forever n::Int = forever (n + 1);
+
+  double x::Int = if x > 1000000 then double (x - 1000000) else x * 2;
+
+  taller a::Int b::Int = if a == 0 then 0 else let c = double b in if c > a then c else a;
+
+  chained a::Int b::Int = if a == 0 then 0 else let c = double b in let d = double c in let unused = forever d in d + a;
+
+  oneBranch a::Int b::Int = let c = double b in if a == 0 then 1 else c;
+
+  repeated n::Int = let xs = List.cons n xs in xs;
+
+  countdown n::Int found = if n == 0 then found else countdown (n - 1) (List.cons n found);
+
+  from n::Int = List.cons n (from (n + 1));
+
+  Walk = type steps::Int, seen::List<Int>, unused::Int;
+
+  start = ({ steps = 0, seen = [], unused = forever 0 } :: Walk);
+
+  walk n::Int w::Walk =
+    if n == 0 then w
+    else walk (n - 1) { w | steps = w.steps + List.length (List.take 2 w.seen), seen = List.cons (double n) w.seen };
+
+  Outer = type name::String, inner::Walk;
+
+  deeper n::Int o::Outer =
+    if n == 0 then o else deeper (n - 1) { o | inner = { o.inner | steps = o.inner.steps + 1, unused = forever n } };
+
+  missing n::Int = if n < 0 then start else missing n;
+
+  pendingRecord n::Int =
+    let w = { if n == 0 then missing n else start | steps = n } in
+    let moved = { w | seen = [n] } in if n == 0 then 0 else moved.steps
+]
