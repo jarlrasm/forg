@@ -3761,6 +3761,21 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
 - **Test:** `lists.forg` has the ends of `List.range` around the largest 64-bit integer, lists that are only partly used,
   and folds with functions that are captured, named, partly given, or give a function back.
 
+### Closures in one object on .NET (milestone 7)
+- **One object:** a closure was a `Closure` and an array with the values it captured. Now `Closure1` to `Closure3` have the
+  values in fields, as thunks do, and only `ClosureN` has an array. Of the closures `forgc` makes when it checks itself,
+  97 % capture at most three values.
+- **Calling:** every `Fn` has its code in `Code`, which takes the function itself and the argument. The delegates are
+  closed over an unused string, because .NET calls a static method faster that way than through an open delegate.
+- **Code that doubled:** a call in tail position had one path for closures and one for functions from the library, and both
+  paths contained the argument. When the argument was a function with such a call inside, the code doubled for each level:
+  12 nested functions gave a file of 8.5 MB. Now there is one path, and the same program is 11 kB.
+- **Measured** (January 2027): `forgc` allocates 12.3 GB instead of 13.3 GB when it checks itself, takes about 7 % less time,
+  and its file is 5 % smaller. A program that mostly makes and calls closures allocates 16 % less and takes about 7 % less
+  time. `loops`, `cheap`, `chains`, `append`, `built` and `needed` make few closures and take the same time.
+- **Tests:** `closures.forg` captures up to six values and gives functions some of their arguments, and `nested.forg` has
+  24 nested functions.
+
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
   the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with

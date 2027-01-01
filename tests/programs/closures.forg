@@ -1,0 +1,53 @@
+Closures = module where [
+  Out = type value::Int, next::Int;
+
+  main world::World = Console.readLine (line -> run (match String.toInt line [ Just n -> n; Nothing -> 0 ])) world;
+
+  ret v::Int = s::Int -> ({ value = v, next = s } :: Out);
+  bind m f = s::Int -> given2 f (m s);
+  given2 f o::Out = f o.value o.next;
+
+  draw limit::Int = s::Int -> ({ value = orZero (s % limit), next = orZero ((s * 1103 + 12345) % 65536) } :: Out);
+  orZero r = match r [ Ok v -> v; Err _ -> 0 ];
+
+  walk n::Int acc::Int =
+    if n == 0 then ret acc
+    else bind (draw 10) (a -> bind (draw (a + 2)) (b -> bind (ret (a * b)) (c -> walk (n - 1) (acc + c - b))));
+
+  fold f acc xs = match xs [ [] -> acc; [x, ...rest] -> fold f (f acc x) rest ];
+  compose f g = x -> f (g x);
+  twice f = compose f f;
+
+  capture a b c d e f = [
+    x -> x,
+    x -> x + a,
+    x -> x * a - b,
+    x -> x * a - b * c,
+    x -> x * a - b * c + d,
+    x -> x * a - b * c + d * e,
+    x -> x * a - b * c + d * e - f
+  ];
+
+  five a b c d e = a + 10 * (b + 10 * (c + 10 * (d + 10 * e)));
+  given f xs = match xs [ [] -> []; [x, ...rest] -> List.cons (f x) (given f rest) ];
+
+  later a::Int b::Int c::Int d::Int =
+    more::Int -> if more > a + b + c + d then later b c d a (more - 1) else more * a + b * c - d;
+
+  shown o::Out = "{o.value} {o.next}";
+
+  run n =
+    let one = five 1 in
+    let two = one 2 in
+    let three = two 3 in
+    let four = three 4 in
+    Console.print "walk {shown (walk n 0 7)}"
+      wait Console.print "capture {show (given (f -> f 100) (capture 2 3 5 7 11 13))}"
+      wait Console.print "partly given {show [four 5, three 5 6, two 5 6 7, one 5 6 7 8, four 9]}"
+      wait Console.print "from a fold {show (given (f -> f 1 2) (given five [1, 2, 3] |> given (f -> f 7 8)))}"
+      wait Console.print "fold {fold (acc x -> orZero (acc * 3 % 1000) + x) 1 (List.range 1 20)}"
+      wait Console.print "compose {twice (twice (twice (x -> x * 2 + n))) 1}"
+      wait Console.print "chain {fold (f x -> y -> f (y + x)) (y -> y) (List.range 1 1000) n}"
+      wait Console.print "unused {(x y -> x) 5 (fold (acc x -> walk (0 - 1) 0) (ret 0) [1])}"
+      wait Console.print "later {later 1 2 3 4 n}"
+]

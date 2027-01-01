@@ -351,9 +351,17 @@ public static class Budget
     }
 }
 
-public abstract class Fn
+public abstract class Fn(Func<Fn, object, object> code)
 {
-    public abstract object Apply(object arg);
+    private static readonly Func<Fn, object, object> ApplyCode = (f, arg) => f.Apply(arg);
+
+    public readonly Func<Fn, object, object> Code = code;
+
+    protected Fn() : this(ApplyCode)
+    {
+    }
+
+    public virtual object Apply(object arg) => Code(this, arg);
 
     public virtual object Apply2(object a, object b) => Call(Apply(a), b);
 
@@ -396,15 +404,32 @@ public sealed class Native3(Func<object, object, object, object> f) : Fn
     public override object Apply3(object a, object b, object c) => f(a, b, c);
 }
 
-public sealed class Closure(object[] env, Func<object[], object, object> code) : Fn
-{
-    public readonly object[] Env = env;
-    public readonly Func<object[], object, object> Code = code;
+public class Closure(Func<Fn, object, object> code) : Fn(code);
 
-    public override object Apply(object arg) => Code(Env, arg);
+public sealed class Closure1(Func<Fn, object, object> code, object e0) : Closure(code)
+{
+    public readonly object E0 = e0;
 }
 
-public sealed class Closure2(object[] env, Func<object[], object, object, object> code) : Fn
+public sealed class Closure2(Func<Fn, object, object> code, object e0, object e1) : Closure(code)
+{
+    public readonly object E0 = e0;
+    public readonly object E1 = e1;
+}
+
+public sealed class Closure3(Func<Fn, object, object> code, object e0, object e1, object e2) : Closure(code)
+{
+    public readonly object E0 = e0;
+    public readonly object E1 = e1;
+    public readonly object E2 = e2;
+}
+
+public sealed class ClosureN(Func<Fn, object, object> code, object[] env) : Closure(code)
+{
+    public readonly object[] Env = env;
+}
+
+public sealed class PairClosure(object[] env, Func<object[], object, object, object> code) : Fn
 {
     public override object Apply(object a) => new Native(b => code(env, a, b));
 

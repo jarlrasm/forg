@@ -9,7 +9,7 @@ CilCodegen = module where [
   import Pe exposing [ Column; Cell ];
   import Wit exposing [ WType ];
 
-  Location = type | Arg | Param Int | EnvSlot Int | ThunkSlot Int Int | Local Int;
+  Location = type | Arg | Param Int | EnvSlot Int | ClosureSlot Int Int | ThunkSlot Int Int | Local Int;
 
   Job = type
     | LambdaJob String Int List<Int> Int CExpr
@@ -144,7 +144,11 @@ CilCodegen = module where [
     TypeRefRow "Budget" 3 "Forg.Runtime" "Budget",
     TypeRefRow "Exports" 3 "Forg.Runtime" "Exports",
     TypeRefRow "Func4" 1 "System" "Func`4",
-    TypeRefRow "Closure2" 3 "Forg.Runtime" "Closure2"
+    TypeRefRow "PairClosure" 3 "Forg.Runtime" "PairClosure",
+    TypeRefRow "Closure1" 3 "Forg.Runtime" "Closure1",
+    TypeRefRow "Closure2" 3 "Forg.Runtime" "Closure2",
+    TypeRefRow "Closure3" 3 "Forg.Runtime" "Closure3",
+    TypeRefRow "ClosureN" 3 "Forg.Runtime" "ClosureN"
   ];
 
   private rowIn key::String keys::List<String> = rowFrom key keys 1;
@@ -167,9 +171,11 @@ CilCodegen = module where [
 
   private shapeType = List.cons 18 (encodedType "Shape");
 
+  private fnType = List.cons 18 (encodedType "Fn");
+
   private func2 = [21, 18] ++ encodedType "Func2" ++ [2] ++ thunkType ++ [object];
 
-  private func3 = [21, 18] ++ encodedType "Func3" ++ [3] ++ objects ++ [object, object];
+  private func3 = [21, 18] ++ encodedType "Func3" ++ [3] ++ fnType ++ [object, object];
 
   private func4 = [21, 18] ++ encodedType "Func4" ++ [4] ++ objects ++ [object, object, object];
 
@@ -209,16 +215,26 @@ CilCodegen = module where [
     MemberRow "Thunk3.E2" (OnType "Thunk3") "E2" (fieldSig [object]),
     MemberRow "ThunkN.Env" (OnType "ThunkN") "Env" (fieldSig objects),
     MemberRow "Thunk.Force" (OnType "Thunk") "Force" (staticSig [object] [[object]]),
-    MemberRow "Closure.new" (OnType "Closure") ".ctor" (instanceSig [1] [objects, func3]),
-    MemberRow "Closure.Code" (OnType "Closure") "Code" (fieldSig func3),
-    MemberRow "Closure.Env" (OnType "Closure") "Env" (fieldSig objects),
+    MemberRow "Closure.new" (OnType "Closure") ".ctor" (instanceSig [1] [func3]),
+    MemberRow "Closure1.new" (OnType "Closure1") ".ctor" (instanceSig [1] [func3, [object]]),
+    MemberRow "Closure2.new" (OnType "Closure2") ".ctor" (instanceSig [1] [func3, [object], [object]]),
+    MemberRow "Closure3.new" (OnType "Closure3") ".ctor" (instanceSig [1] [func3, [object], [object], [object]]),
+    MemberRow "ClosureN.new" (OnType "ClosureN") ".ctor" (instanceSig [1] [func3, objects]),
+    MemberRow "Closure1.E0" (OnType "Closure1") "E0" (fieldSig [object]),
+    MemberRow "Closure2.E0" (OnType "Closure2") "E0" (fieldSig [object]),
+    MemberRow "Closure2.E1" (OnType "Closure2") "E1" (fieldSig [object]),
+    MemberRow "Closure3.E0" (OnType "Closure3") "E0" (fieldSig [object]),
+    MemberRow "Closure3.E1" (OnType "Closure3") "E1" (fieldSig [object]),
+    MemberRow "Closure3.E2" (OnType "Closure3") "E2" (fieldSig [object]),
+    MemberRow "ClosureN.Env" (OnType "ClosureN") "Env" (fieldSig objects),
+    MemberRow "Fn.Code" (OnType "Fn") "Code" (fieldSig func3),
     MemberRow "Fn.Call" (OnType "Fn") "Call" (staticSig [object] [[object], [object]]),
     MemberRow "Fn.Call2" (OnType "Fn") "Call2" (staticSig [object] [[object], [object], [object]]),
     MemberRow "Fn.Call3" (OnType "Fn") "Call3" (staticSig [object] [[object], [object], [object], [object]]),
     MemberRow "Func2.new" (OnSpec 1) ".ctor" (instanceSig [1] [[object], [24]]),
     MemberRow "Func3.new" (OnSpec 2) ".ctor" (instanceSig [1] [[object], [24]]),
     MemberRow "Func4.new" (OnSpec 3) ".ctor" (instanceSig [1] [[object], [24]]),
-    MemberRow "Closure2.new" (OnType "Closure2") ".ctor" (instanceSig [1] [objects, func4]),
+    MemberRow "PairClosure.new" (OnType "PairClosure") ".ctor" (instanceSig [1] [objects, func4]),
     MemberRow "Func3.Invoke" (OnSpec 2) "Invoke" (instanceSig [19, 2] [[19, 0], [19, 1]]),
     MemberRow "Shape.new" (OnType "Shape") ".ctor" (instanceSig [1] [[int32], [stringType], strings]),
     MemberRow "Data0.new" (OnType "Data0") ".ctor" (instanceSig [1] [shapeType]),
@@ -455,6 +471,7 @@ CilCodegen = module where [
           Just Arg -> emit Cil.ldarg1;
           Just (Param i) -> emit (Cil.Ldarg i);
           Just (EnvSlot i) -> emitAll [Cil.ldarg0, Cil.LdcI4 i, Cil.ldelemRef];
+          Just (ClosureSlot size i) -> emitAll (List.cons Cil.ldarg1 (loadSlot "Closure" size i));
           Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg1 (loadSlot "Thunk" size i));
           Just (Local l) -> emit (Cil.Ldloc l);
           Nothing -> emit Cil.ldnull
@@ -473,17 +490,17 @@ CilCodegen = module where [
       _ -> newArray (List.length vars) "Object" |> next (storeEach loadVar vars)
     ];
 
-  private inlineSlots prefix::String = if prefix == "Thunk" then 3 else 5;
+  private inlineSlots prefix::String = if prefix == "Data" then 5 else 3;
 
   private sized prefix::String size::Int =
     if size > inlineSlots prefix then "{prefix}N"
-    else if size == 0 && prefix == "Thunk" then "Thunk"
+    else if size == 0 && prefix != "Data" then prefix
     else "{prefix}{size}";
 
   private slotName prefix::String size::Int i::Int =
-    if size > inlineSlots prefix then if prefix == "Thunk" then "ThunkN.Env" else "DataN.Fields"
-    else if prefix == "Thunk" then "Thunk{size}.E{i}"
-    else "Data{size}.F{i}";
+    if size > inlineSlots prefix then if prefix == "Data" then "DataN.Fields" else "{prefix}N.Env"
+    else if prefix == "Data" then "Data{size}.F{i}"
+    else "{prefix}{size}.E{i}";
 
   private loadSlot prefix::String size::Int i::Int =
     [Cil.castclass (typeToken (sized prefix size)), Cil.ldfld (member (slotName prefix size i))]
@@ -491,11 +508,16 @@ CilCodegen = module where [
 
   private ctorArgs prefix::String size::Int = if size > inlineSlots prefix then 1 else size;
 
-  private thunkArgs vars::List<Int> =
+  private newClosure row::Int vars::List<Int> =
+    let size = List.length vars in closureDelegate row |> next (capturedArgs vars) |> next (closureCtor size);
+
+  private closureCtor size::Int = emit (newobj (sized "Closure" size ++ ".new") (0 - ctorArgs "Closure" size));
+
+  private capturedArgs vars::List<Int> =
     if List.length vars > inlineSlots "Thunk" then emitEnv vars else each loadVar vars;
 
   private newThunk vars::List<Int> =
-    thunkArgs vars
+    capturedArgs vars
       |> next (emit (newobj (sized "Thunk" (List.length vars) ++ ".new") (0 - ctorArgs "Thunk" (List.length vars))));
 
   private newEmptyThunk size::Int =
@@ -517,6 +539,12 @@ CilCodegen = module where [
   private thunkVars vars::List<Int> =
     List.foldl
       (p::Util.Pair<Int, Int> acc -> Map.insert p.second (ThunkSlot (List.length vars) p.first) acc)
+      Map.empty
+      (Util.indexed vars);
+
+  private closureVars vars::List<Int> =
+    List.foldl
+      (p::Util.Pair<Int, Int> acc -> Map.insert p.second (ClosureSlot (List.length vars) p.first) acc)
       Map.empty
       (Util.indexed vars);
 
@@ -545,7 +573,7 @@ CilCodegen = module where [
       Core.Fence -> "Barrier"
     ];
 
-  private closureDelegate row::Int = delegate row "Func3.new" (emit Cil.ldnull);
+  private closureDelegate row::Int = delegate row "Func3.new" (ldstr "");
 
   private thunkDelegate row::Int needs::String = delegate row "Func2.new" (ldstr needs);
 
@@ -598,9 +626,7 @@ CilCodegen = module where [
       Core.CBool v -> emit (Cil.ldsfld (member (if v then "Prims.True" else "Prims.False")));
       Core.CApp f x -> application False e (expr f |> next (lazy x) |> next (emit (call "Fn.Call" (-1))));
       Core.CLam v body ->
-        let free = Strictness.freeVars e in
-        lambdaMethod free v body
-          |> andThen (row -> emitEnv free |> next (closureDelegate row) |> next (emit (newobj "Closure.new" (-1))));
+        let free = Strictness.freeVars e in lambdaMethod free v body |> andThen (row -> newClosure row free);
       Core.CLet binds body -> letBinds binds |> next (expr body);
       Core.CCon tag n names [] -> nullaryField tag n names |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CCon tag n names args ->
@@ -782,7 +808,9 @@ CilCodegen = module where [
     let free = Strictness.freeVars e in
     pairLambdaMethod free a b body
       |> andThen (row ->
-        emitEnv free |> next (delegate row "Func4.new" (emit Cil.ldnull)) |> next (emit (newobj "Closure2.new" (-1))));
+        emitEnv free
+          |> next (delegate row "Func4.new" (emit Cil.ldnull))
+          |> next (emit (newobj "PairClosure.new" (-1))));
 
   private directCall inTail::Bool d::Direct args::List<CExpr> =
     let rest = Util.drop d.directArity args in
@@ -978,37 +1006,22 @@ CilCodegen = module where [
         application
           True
           e
-          (newLabel
-            |> andThen (native ->
-              newLocal
-                |> andThen (fn ->
-                  let closure = typeToken "Closure" in
-                  expr f
-                    |> next
-                      (emitAll [
-                        force,
-                        Cil.Stloc fn,
-                        Cil.Ldloc fn,
-                        Cil.isinst closure,
-                        Cil.brfalse native,
-                        Cil.Ldloc fn,
-                        Cil.castclass closure,
-                        Cil.ldfld (member "Closure.Code"),
-                        Cil.Ldloc fn,
-                        Cil.castclass closure,
-                        Cil.ldfld (member "Closure.Env")
-                      ])
-                    |> next (lazy x)
-                    |> next
-                      (emitAll [
-                        Cil.TailPrefix,
-                        Cil.callvirt (member "Func3.Invoke") (-2),
-                        Cil.Ret,
-                        Cil.Label native,
-                        Cil.Ldloc fn
-                      ])
-                    |> next (lazy x)
-                    |> next (emitAll [call "Fn.Call" (-1), Cil.Ret]))));
+          (newLocal
+            |> andThen (fn ->
+              let fnClass = typeToken "Fn" in
+              expr f
+                |> next
+                  (emitAll [
+                    force,
+                    Cil.Stloc fn,
+                    Cil.Ldloc fn,
+                    Cil.castclass fnClass,
+                    Cil.ldfld (member "Fn.Code"),
+                    Cil.Ldloc fn,
+                    Cil.castclass fnClass
+                  ])
+                |> next (lazy x)
+                |> next (emitAll [Cil.TailPrefix, Cil.callvirt (member "Func3.Invoke") (-2), Cil.Ret])));
       Core.CIf c t f ->
         newLabel
           |> andThen (elseLabel ->
@@ -1139,7 +1152,7 @@ CilCodegen = module where [
     ];
 
   private thunkSig = staticSig [object] [[object], thunkType];
-  private lambdaSig = staticSig [object] [objects, [object]];
+  private lambdaSig = staticSig [object] [[object], fnType, [object]];
 
   private pairLambdaSig = staticSig [object] [objects, [object], [object]];
 
@@ -1195,7 +1208,7 @@ CilCodegen = module where [
     match job [
       LambdaJob owner row free param body ->
         ownedBy owner
-          |> next (startMethod (Map.insert param Arg (envVars free)))
+          |> next (startMethod (Map.insert param (Param 2) (closureVars free)))
           |> next countStep
           |> next (tail body)
           |> next (endMethod row "{owner}$l{row}" 147 lambdaSig);
@@ -1231,16 +1244,24 @@ CilCodegen = module where [
 
   private curriedStep first::Int direct::Int arity::Int i::Int =
     if i == arity then
-      each (j -> emitAll [Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef]) (List.range 0 (arity - 2))
-        |> next (emitAll [Cil.ldarg1, Cil.TailPrefix, Cil.call (methodToken direct) (1 - arity), Cil.Ret])
-    else newArray i "Object"
+      givenSoFar (arity - 1)
+        |> next (emitAll [Cil.Ldarg 2, Cil.TailPrefix, Cil.call (methodToken direct) (1 - arity), Cil.Ret])
+    else closureDelegate (first + i)
       |> next
-        (each
-          (j -> emitAll [Cil.dup, Cil.LdcI4 j, Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef, Cil.stelemRef])
-          (List.range 0 (i - 2)))
-      |> next (emitAll [Cil.dup, Cil.LdcI4 (i - 1), Cil.ldarg1, Cil.stelemRef])
-      |> next (closureDelegate (first + i))
-      |> next (emitAll [newobj "Closure.new" (-1), Cil.Ret]);
+        (if i > inlineSlots "Closure" then
+          newArray i "Object"
+            |> next
+              (each
+                (j -> emitAll [Cil.dup, Cil.LdcI4 j] |> next (given (i - 1) j) |> next (emit Cil.stelemRef))
+                (List.range 0 (i - 2)))
+            |> next (emitAll [Cil.dup, Cil.LdcI4 (i - 1), Cil.Ldarg 2, Cil.stelemRef])
+        else givenSoFar (i - 1) |> next (emit (Cil.Ldarg 2)))
+      |> next (closureCtor i)
+      |> next (emit Cil.Ret);
+
+  private givenSoFar size::Int = each (given size) (List.range 0 (size - 1));
+
+  private given size::Int i::Int = emitAll (List.cons Cil.ldarg1 (loadSlot "Closure" size i));
 
   private drain =
     get
@@ -1300,10 +1321,7 @@ CilCodegen = module where [
             match g [
               ThunkInit n row ->
                 thunkDelegate row "" |> next (emitAll [newobj "Thunk.new" 0, Cil.stsfld (globalField s n)]);
-              ClosureInit n row ->
-                emit Cil.ldnull
-                  |> next (closureDelegate row)
-                  |> next (emitAll [newobj "Closure.new" (-1), Cil.stsfld (globalField s n)])
+              ClosureInit n row -> newClosure row [] |> next (emit (Cil.stsfld (globalField s n)))
             ]) globals in
         initMethods (chunksOf 64 (ints ++ builtins ++ shapes ++ nullaries ++ inits)) []
           |> andThen (rows ->
