@@ -1,0 +1,234 @@
+Integers = module where [
+  import Util;
+  import Core exposing [ CExpr; CPat ];
+  import Prelude;
+
+  Kind = type | Whole | Other | Same Int | Open;
+
+  Shape = type takes::List<Bool>, gives::Bool;
+
+  Found = type variables::Map<String, Set<Int>>, shapes::Map<String, Shape>;
+
+  Typed = type kind::Kind, kinds::Map<Int, Kind>;
+
+  inProgram p::Core.Program =
+    let shapes =
+      settled
+        p.globals
+        (List.foldl (g::Core.Global acc -> Map.insert g.globalName (blank g) acc) fromBuiltins p.globals) in
+    ({
+      variables = List.foldl
+        (g::Core.Global acc -> Map.insert g.globalName (wholeVariables (studied shapes g)) acc)
+        Map.empty
+        p.globals,
+      shapes = shapes
+    } :: Found);
+
+  private blank g::Core.Global =
+    ({ takes = List.map (_ -> False) (lambdas g.globalExpr).first, gives = False } :: Shape);
+
+  private settled globals::List<Core.Global> shapes::Map<String, Shape> =
+    let after = List.foldl learned shapes globals in if after == shapes then shapes else settled globals after;
+
+  private learned g::Core.Global shapes::Map<String, Shape> =
+    let t = studied shapes g in
+    let shape =
+      ({
+        takes = List.map (v -> isWhole t.kinds (Same v)) (lambdas g.globalExpr).first,
+        gives = isWhole t.kinds t.kind
+      } :: Shape) in
+    if Map.get g.globalName shapes == Just shape then shapes else Map.insert g.globalName shape shapes;
+
+  private studied shapes::Map<String, Shape> g::Core.Global = typed shapes (lambdas g.globalExpr).second Map.empty;
+
+  private wholeVariables t::Typed = Set.fromList (List.filter (v -> isWhole t.kinds (Same v)) (Map.keys t.kinds));
+
+  private fromBuiltins =
+    List.foldl (b::Prelude.Builtin acc ->
+      let parts = String.split " -> " b.signature in
+      if String.contains "(" b.signature then acc
+      else Map.insert
+        b.name
+        ({
+          takes = List.map (x -> x == "Int") (List.take (List.length parts - 1) parts),
+          gives = Util.last parts == Just "Int"
+        } :: Shape)
+        acc) Map.empty Prelude.builtins;
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private found kinds::Map<Int, Kind> k::Kind =
+    match k [
+      Same v -> match Map.get v kinds [ Just next -> found kinds next; Nothing -> k ];
+      _ -> k
+    ];
+
+  private isWhole kinds::Map<Int, Kind> k::Kind = found kinds k == Whole;
+
+  private alike a::Kind b::Kind kinds::Map<Int, Kind> =
+    let x = found kinds a in
+    let y = found kinds b in
+    if x == y then kinds
+    else match x [
+      Open -> kinds;
+      Same v -> if y == Open then kinds else Map.insert v y kinds;
+      _ -> match y [ Same w -> Map.insert w x kinds; _ -> kinds ]
+    ];
+
+  private is kind::Kind t::Typed = { t | kind = kind };
+
+  private must kind::Kind t::Typed = ({ kind = kind, kinds = alike t.kind kind t.kinds } :: Typed);
+
+  private joined a::Typed b::Typed =
+    ({ kind = if a.kind == Open then b.kind else a.kind, kinds = alike a.kind b.kind b.kinds } :: Typed);
+
+  private every shapes::Map<String, Shape> es::List<CExpr> kinds::Map<Int, Kind> =
+    List.foldl (e acc -> (typed shapes e acc).kinds) kinds es;
+
+  private typed shapes::Map<String, Shape> e::CExpr kinds::Map<Int, Kind> =
+    let go = typed shapes in
+    let known = kind::Kind inside::List<CExpr> -> ({ kind = kind, kinds = every shapes inside kinds } :: Typed) in
+    match e [
+      Core.CInt _ -> known Whole [];
+      Core.CFloat _ -> known Other [];
+      Core.CString _ -> known Other [];
+      Core.CBool _ -> known Other [];
+      Core.CLocal v -> known (Same v) [];
+      Core.CLam _ body -> known Other [body];
+      Core.CCon _ _ _ args -> known Other args;
+      Core.CConcat _ -> known Other (Core.children e);
+      Core.CUpdate _ _ -> known Other (Core.children e);
+      Core.CForce x -> go x kinds;
+      Core.CQuick _ x -> go x kinds;
+      Core.CPrim op [a, b] ->
+        let left = go a kinds in
+        let right = go b left.kinds in
+        let both = joined left right in
+        match op [
+          Core.Add -> both;
+          Core.Sub -> both;
+          Core.Mul -> both;
+          Core.Merge -> is Other right;
+          Core.Then -> is Other right;
+          Core.Append -> is Other both;
+          _ -> is Other both
+        ];
+      Core.CIf c t f -> let first = go t (go c kinds).kinds in joined first (go f first.kinds);
+      Core.CMatch s cases ->
+        let scrutinee = go s kinds in
+        List.foldl
+          (c::Core.Case acc::Typed ->
+            let arm = go c.caseBody (opened scrutinee.kind c.casePattern acc.kinds) in
+            joined { acc | kinds = arm.kinds } arm)
+          (is Open scrutinee)
+          cases;
+      Core.CLet binds body ->
+        go
+          body
+          (List.foldl (b::Core.Bind acc ->
+            let value = go b.bindValue acc in alike (Same b.bindVar) value.kind value.kinds) kinds binds);
+      Core.CApp _ _ -> called shapes (spine e []) kinds;
+      Core.CGlobal n ->
+        known
+          (match Map.get n shapes [ Just s -> if s.takes == [] && s.gives then Whole else Open; Nothing -> Open ])
+          [];
+      _ -> known Open (Core.children e)
+    ];
+
+  private called shapes::Map<String, Shape> sp::Util.Pair<CExpr, List<CExpr>> kinds::Map<Int, Kind> =
+    match shapeOf shapes sp.first [
+      Just s ->
+        let after =
+          List.foldl
+            (wa::Util.Pair<Bool, CExpr> acc ->
+              let t = typed shapes wa.second acc in if wa.first then (must Whole t).kinds else t.kinds)
+            kinds
+            (Util.zip s.takes sp.second) in
+        ({
+          kind = if s.gives && List.length s.takes == List.length sp.second then Whole else Open,
+          kinds = every shapes (Util.drop (List.length s.takes) sp.second) after
+        } :: Typed);
+      Nothing -> ({ kind = Open, kinds = every shapes (List.cons sp.first sp.second) kinds } :: Typed)
+    ];
+
+  private shapeOf shapes::Map<String, Shape> head::CExpr =
+    match head [
+      Core.CGlobal n -> Map.get n shapes;
+      Core.CBuiltin n -> Map.get n shapes;
+      _ -> Nothing
+    ];
+
+  private opened scrutinee::Kind p::CPat kinds::Map<Int, Kind> =
+    match p [
+      Core.CPInt _ -> alike scrutinee Whole kinds;
+      Core.CPBind v -> alike (Same v) scrutinee kinds;
+      _ -> kinds
+    ];
+
+  isWholeIn found::Found owner::String e::CExpr =
+    let go = isWholeIn found owner in
+    match e [
+      Core.CInt _ -> True;
+      Core.CLocal v -> match Map.get owner found.variables [ Just vs -> Set.member v vs; Nothing -> False ];
+      Core.CForce x -> go x;
+      Core.CQuick _ x -> go x;
+      Core.CPrim op [a, b] -> (op == Core.Add || op == Core.Sub || op == Core.Mul) && (go a || go b);
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        match shapeOf found.shapes sp.first [
+          Just s -> s.gives && List.length s.takes == List.length sp.second;
+          Nothing -> False
+        ];
+      _ -> False
+    ];
+
+  private x = Core.CLocal 1;
+  private y = Core.CLocal 2;
+  private plus a::CExpr b::CExpr = Core.CPrim Core.Add [a, b];
+  private global name::String e::CExpr = ({ globalName = name, globalExpr = e } :: Core.Global);
+  private callOf name::String a::CExpr = Core.CApp (Core.CGlobal name) a;
+
+  private wholeIn name::String globals::List<Core.Global> =
+    let p = ({ programName = "P", globals = globals, spans = Map.empty, tests = [] } :: Core.Program) in
+    Util.withDefault [] (Map.get name (Map.map Set.toList (inProgram p).variables));
+
+  test "a variable that is added to a literal is an integer" =
+    wholeIn "f" [global "f" (Core.CLam 1 (plus x (Core.CInt 1)))] == [1];
+
+  test "a variable that is added to a float is not an integer" =
+    wholeIn "f" [global "f" (Core.CLam 1 (plus x (Core.CFloat 1.5)))] == [];
+
+  test "two variables of an unknown type are not integers" =
+    wholeIn "f" [global "f" (Core.CLam 1 (Core.CLam 2 (plus x y)))] == [];
+
+  test "variables that are added to each other have the same type" =
+    wholeIn "f" [global "f" (Core.CLam 1 (Core.CLam 2 (Core.CIf (Core.CPrim Core.Eq [y, Core.CInt 0]) x (plus x y))))]
+      == [1, 2];
+
+  test "an argument is an integer when the function needs one" =
+    wholeIn "f" [global "f" (Core.CLam 1 (callOf "g" x)), global "g" (Core.CLam 3 (plus (Core.CLocal 3) (Core.CInt 1)))]
+      == [1];
+
+  test "a function that takes any type says nothing about its argument" =
+    wholeIn "f" [global "f" (Core.CLam 1 (callOf "g" x)), global "g" (Core.CLam 3 (Core.CLocal 3))] == [];
+
+  test "the result of a built-in function is an integer when its type says so" =
+    wholeIn "f" [global "f" (Core.CLam 1 (Core.CLet [Core.bind 2 (Core.CApp (Core.CBuiltin "List.length") x)] y))]
+      == [2];
+
+  test "what is inside a constructor can have any type" =
+    wholeIn "f" [global "f" (Core.CLam 1 (Core.CMatch x [Core.case (Core.CPCon 0 "Just" [Core.CPBind 2]) y]))] == [];
+
+  test "a literal pattern makes the value an integer" =
+    wholeIn "f" [global "f" (Core.CLam 1 (Core.CMatch x [Core.case (Core.CPInt 3) y, Core.case Core.CPAny y]))] == [1]
+]

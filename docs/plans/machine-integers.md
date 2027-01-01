@@ -1,6 +1,6 @@
 # Machine integers in loops
 
-Status: design, 2027-01-01. Nothing is built.
+Status: design, 2027-01-01. Step 1 is built.
 
 ## What you get
 
@@ -50,19 +50,38 @@ this round. Code without `World` is pure, so computing part of a round twice giv
 
 Each step is built, tested and committed on its own.
 
-### 1. Find the integers
+### 1. Find the integers (done)
 
-`compiler/Ready.forg` already follows which variables are evaluated numbers, strings or booleans, through the whole
-program. It gets one more state, *integer*, above *scalar*.
+`compiler/Integers.forg` finds the variables, parameters and results that are integers. Nothing uses it yet.
 
-- A literal is an integer. So is the other side of `+`, `-`, `*` and comparisons with one, because forg never converts
-  numbers: `x + 1` only type checks when `x` is an `Int`.
-- The result of arithmetic on an integer is an integer.
-- Parameters, results and constructor fields follow as today. So the type checker does not have to change.
-- Variables need a third kind of negative number, next to `Core.scalarVar` and `Core.evaluatedVar`.
+- **It is about types, not about what is evaluated**, so it is a pass of its own and not a new state in `Ready.forg`. It
+  can also say that a value that is still pending will be an integer.
+- **Evidence:** a literal is an integer, and so is everything that must have the same type: the other side of `+`, `-`,
+  `*` or a comparison, the branches of an `if` or `match`, and what a `let` or a pattern names. Forg never converts
+  numbers, so one piece of evidence is enough.
+- **Between functions:** a parameter or result that is an integer inside its function is one at every call. It goes on
+  until nothing changes. The signatures of the built-in functions are used too.
+- **Not found:** what is inside constructors and records, results that depend on the type of an argument, and local
+  functions.
 
-Then count how many of the 282 million operations work only on such variables. **Stop here if it is under a tenth**, since
-then only small test programs would get faster.
+**Counted** (January 2027), the share of arithmetic and comparisons with operands that are known to be integers:
+
+| | Known integers | Known and already evaluated | On an integer parameter of a loop |
+|---|---|---|---|
+| `forgc` checking itself, 282 million | 97 % | 83 % | 16 % |
+| `loops.forg` | 100 % | 100 % | 87 % |
+| `cheap.forg` | 74 % | 74 % | 9 % |
+| `chains.forg` | 71 % | 71 % | 18 % |
+
+- The shares are of all operations. A loop is a function that calls itself in tail position.
+- The runtime checked every operand that was said to be an integer in these programs, and all of them were.
+- The pass takes about 0.8 s of the 35 s it takes to build `forgc`.
+- **So:** loops (step 3) help programs that count a lot, but reach only a sixth of the operations in `forgc`. Most of its
+  numbers come from constructors and go back into them.
+
+**Tried at the same time:** letting .NET put the check for two 64-bit numbers and the operation itself in place, with a
+call only for the rest. This needs no analysis, only a change in `Prims`. `forgc` checks itself in 21.7 s instead of
+22.5 s. That should be done first, and step 2 measured against it.
 
 ### 2. Compute without objects inside an expression (.NET)
 
