@@ -88,6 +88,22 @@ against that.
 `(a + b) * 2 > c` reads `a`, `b` and `c` once, computes on the stack and makes no object for what is in between.
 On overflow it starts the expression again with the ordinary operations. No function changes its signature.
 
+**Counted, and not worth building for `forgc`** (January 2027):
+
+| | Operations | Results used directly in another operation | Operations with a literal on one side |
+|---|---|---|---|
+| `forgc` checking itself | 282 million | 44 million | 179 million |
+| `cheap.forg` | 6.9 million | 2.1 million | 3.2 million |
+| `chains.forg` | 5.0 million | 0.6 million | 3.0 million |
+| `loops.forg` | 8.2 million | 41 | 7.2 million |
+
+- Most of those in `forgc` are in `Cells.find`, `Map.balance`, `Cells.put` and `Eval.tick`.
+- **One result without an object saves 4 to 9 ns**, measured in C# with the code this step would make. For `forgc` that is
+  0.2 to 0.4 s of 21 s, so 1 to 2 %, for a second copy of the code of each such expression.
+- **Literals as plain numbers** (`n + 1` without reading the `1` from an object) were built as a trial. The time `forgc`
+  takes to check itself did not change more than the measurements vary.
+- Step 3 does not need this step, but it needs the same code for computing on the stack.
+
 ### 3. Loops (.NET)
 
 - A function gets a fast version when it calls itself in tail position and has at least one parameter that is always an
