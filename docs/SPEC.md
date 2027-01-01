@@ -3770,6 +3770,7 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
 - **Code that doubled:** a call in tail position had one path for closures and one for functions from the library, and both
   paths contained the argument. When the argument was a function with such a call inside, the code doubled for each level:
   12 nested functions gave a file of 8.5 MB. Now there is one path, and the same program is 11 kB.
+- **Both compilers:** the F# compiler makes the same closures, since the first `forgc` runs on the same runtime.
 - **Measured** (January 2027): `forgc` allocates 12.3 GB instead of 13.3 GB when it checks itself, takes about 7 % less time,
   and its file is 5 % smaller. A program that mostly makes and calls closures allocates 16 % less and takes about 7 % less
   time. `loops`, `cheap`, `chains`, `append`, `built` and `needed` make few closures and take the same time.

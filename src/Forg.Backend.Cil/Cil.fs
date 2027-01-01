@@ -12,7 +12,7 @@ open System.Collections.Generic
 open Forg.Core
 open Forg.Runtime
 
-let private inlineThunkSlots = 3
+let private inlineSlots = 3
 
 let private thunkType (size: int) =
     match size with
@@ -24,20 +24,48 @@ let private thunkType (size: int) =
 
 let private thunkCtor (size: int) =
     let slots =
-        if size <= inlineThunkSlots then List.replicate size typeof<obj> else [ typeof<obj[]> ]
+        if size <= inlineSlots then List.replicate size typeof<obj> else [ typeof<obj[]> ]
 
     (thunkType size).GetConstructor(Array.ofList (typeof<Func<Thunk, obj>> :: slots))
 
 let private thunkSlot (size: int) (i: int) =
-    if size <= inlineThunkSlots then (thunkType size).GetField(sprintf "E%d" i) else typeof<ThunkN>.GetField("Env")
+    if size <= inlineSlots then (thunkType size).GetField(sprintf "E%d" i) else typeof<ThunkN>.GetField("Env")
 let private force = typeof<Thunk>.GetMethod("Force")
-let private closureCtor = typeof<Closure>.GetConstructor([| typeof<obj[]>; typeof<Func<obj[], obj, obj>> |])
+
+let private closureType (size: int) =
+    match size with
+    | 0 -> typeof<Closure>
+    | 1 -> typeof<Closure1>
+    | 2 -> typeof<Closure2>
+    | 3 -> typeof<Closure3>
+    | _ -> typeof<ClosureN>
+
+let private closureCtor (size: int) =
+    let slots =
+        if size <= inlineSlots then List.replicate size typeof<obj> else [ typeof<obj[]> ]
+
+    (closureType size).GetConstructor(Array.ofList (typeof<Func<Fn, obj, obj>> :: slots))
+
+let private closureSlot (size: int) (i: int) =
+    if size <= inlineSlots then (closureType size).GetField(sprintf "E%d" i) else typeof<ClosureN>.GetField("Env")
+
+let private loadSlot (il: ILGenerator) (holder: Type) (slot: FieldInfo) (size: int) (i: int) =
+    il.Emit(OpCodes.Ldarg_0)
+    il.Emit(OpCodes.Castclass, holder)
+    il.Emit(OpCodes.Ldfld, slot)
+
+    if size > inlineSlots then
+        il.Emit(OpCodes.Ldc_I4, i)
+        il.Emit(OpCodes.Ldelem_Ref)
+
+let private loadClosureSlot (il: ILGenerator) (size: int) (i: int) =
+    loadSlot il (closureType size) (closureSlot size i) size i
+
 let private fnCall = typeof<Fn>.GetMethod("Call")
 let private fnCall2 = typeof<Fn>.GetMethod("Call2")
 let private fnCall3 = typeof<Fn>.GetMethod("Call3")
-let private closureCode = typeof<Closure>.GetField("Code")
-let private closureEnv = typeof<Closure>.GetField("Env")
-let private func2Invoke = typeof<Func<obj[], obj, obj>>.GetMethod("Invoke")
+let private fnCode = typeof<Fn>.GetField("Code")
+let private func2Invoke = typeof<Func<Fn, obj, obj>>.GetMethod("Invoke")
 let private inlineDataFields = 5
 
 let private dataType (arity: int) =
@@ -71,7 +99,7 @@ let private loadDataField (il: ILGenerator) (arity: int) (i: int) =
         il.Emit(OpCodes.Ldc_I4, i)
         il.Emit(OpCodes.Ldelem_Ref)
 let private func1Ctor = typeof<Func<Thunk, obj>>.GetConstructors()[0]
-let private func2Ctor = typeof<Func<obj[], obj, obj>>.GetConstructors()[0]
+let private func2Ctor = typeof<Func<Fn, obj, obj>>.GetConstructors()[0]
 let private parseInt = typeof<Builtins>.GetMethod("ParseInt")
 let private builtinGet = typeof<Builtins>.GetMethod("Get")
 let private prim name = typeof<Prims>.GetMethod(name: string)
@@ -141,7 +169,7 @@ let private runtimeError = typeof<ForgRuntimeException>.GetConstructor([| typeof
 type private Location =
     | Arg
     | Param of int
-    | EnvSlot of int
+    | ClosureSlot of size: int * index: int
     | ThunkSlot of size: int * index: int
     | IlLocal of LocalBuilder
 
@@ -278,18 +306,8 @@ type private Compiler(name: string) =
         match ctx.Vars[v] with
         | Arg -> ctx.IL.Emit(OpCodes.Ldarg_1)
         | Param i -> ctx.IL.Emit(OpCodes.Ldarg, int16 i)
-        | EnvSlot i ->
-            ctx.IL.Emit(OpCodes.Ldarg_0)
-            ctx.IL.Emit(OpCodes.Ldc_I4, i)
-            ctx.IL.Emit(OpCodes.Ldelem_Ref)
-        | ThunkSlot(size, i) ->
-            ctx.IL.Emit(OpCodes.Ldarg_0)
-            ctx.IL.Emit(OpCodes.Castclass, thunkType size)
-            ctx.IL.Emit(OpCodes.Ldfld, thunkSlot size i)
-
-            if size > inlineThunkSlots then
-                ctx.IL.Emit(OpCodes.Ldc_I4, i)
-                ctx.IL.Emit(OpCodes.Ldelem_Ref)
+        | ClosureSlot(size, i) -> loadClosureSlot ctx.IL size i
+        | ThunkSlot(size, i) -> loadSlot ctx.IL (thunkType size) (thunkSlot size i) size i
         | IlLocal l -> ctx.IL.Emit(OpCodes.Ldloc, l)
 
     let emitEnv (ctx: MethodCtx) (vars: VarId list) =
@@ -306,16 +324,18 @@ type private Compiler(name: string) =
                 loadVar ctx v
                 ctx.IL.Emit(OpCodes.Stelem_Ref))
 
-    let newThunk (ctx: MethodCtx) (vars: VarId list) =
-        if vars.Length <= inlineThunkSlots then
+    let emitCaptured (ctx: MethodCtx) (vars: VarId list) =
+        if vars.Length <= inlineSlots then
             vars |> List.iter (loadVar ctx)
         else
             emitEnv ctx vars
 
+    let newThunk (ctx: MethodCtx) (vars: VarId list) =
+        emitCaptured ctx vars
         ctx.IL.Emit(OpCodes.Newobj, thunkCtor vars.Length)
 
     let newEmptyThunk (il: ILGenerator) (size: int) =
-        for _ in 1 .. (if size <= inlineThunkSlots then size else 1) do
+        for _ in 1 .. (if size <= inlineSlots then size else 1) do
             il.Emit(OpCodes.Ldnull)
 
         il.Emit(OpCodes.Newobj, thunkCtor size)
@@ -328,7 +348,7 @@ type private Compiler(name: string) =
             load ()
             ctx.IL.Emit(OpCodes.Stfld, thunkSlot size i)
 
-        if size <= inlineThunkSlots then
+        if size <= inlineSlots then
             vars |> List.iteri (fun i v -> store i (fun () -> loadVar ctx v))
         else
             store 0 (fun () -> emitEnv ctx vars)
@@ -338,9 +358,9 @@ type private Compiler(name: string) =
         vars |> List.iteri (fun i v -> d[v] <- ThunkSlot(vars.Length, i))
         d
 
-    let envVars (vars: VarId list) =
+    let closureVars (vars: VarId list) =
         let d = Dictionary<VarId, Location>()
-        vars |> List.iteri (fun i v -> d[v] <- EnvSlot i)
+        vars |> List.iteri (fun i v -> d[v] <- ClosureSlot(vars.Length, i))
         d
 
     member this.Emit(ctx: MethodCtx, e: CExpr) : unit =
@@ -366,9 +386,9 @@ type private Compiler(name: string) =
         | CLam(v, body) ->
             let free = freeVars e
             let m = this.Lambda(free, v, body)
-            emitEnv ctx free
             loadDelegate il m func2Ctor
-            il.Emit(OpCodes.Newobj, closureCtor)
+            emitCaptured ctx free
+            il.Emit(OpCodes.Newobj, closureCtor free.Length)
         | CLet(binds, body) ->
             this.EmitBinds(ctx, binds)
             this.Emit(ctx, body)
@@ -553,28 +573,17 @@ type private Compiler(name: string) =
         | CApp _ when this.EmitApplied(ctx, e, true) -> ()
         | CApp _ when this.EmitBuiltinCall(ctx, e, true) -> ()
         | CApp(f, a) ->
-            let native = il.DefineLabel()
-            let fn = il.DeclareLocal(typeof<obj>)
+            let fn = il.DeclareLocal(typeof<Fn>)
             this.Emit(ctx, f)
             il.Emit(OpCodes.Call, force)
+            il.Emit(OpCodes.Castclass, typeof<Fn>)
             il.Emit(OpCodes.Stloc, fn)
             il.Emit(OpCodes.Ldloc, fn)
-            il.Emit(OpCodes.Isinst, typeof<Closure>)
-            il.Emit(OpCodes.Brfalse, native)
+            il.Emit(OpCodes.Ldfld, fnCode)
             il.Emit(OpCodes.Ldloc, fn)
-            il.Emit(OpCodes.Castclass, typeof<Closure>)
-            il.Emit(OpCodes.Ldfld, closureCode)
-            il.Emit(OpCodes.Ldloc, fn)
-            il.Emit(OpCodes.Castclass, typeof<Closure>)
-            il.Emit(OpCodes.Ldfld, closureEnv)
             this.EmitLazy(ctx, a)
             il.Emit(OpCodes.Tailcall)
             il.Emit(OpCodes.Callvirt, func2Invoke)
-            il.Emit(OpCodes.Ret)
-            il.MarkLabel native
-            il.Emit(OpCodes.Ldloc, fn)
-            this.EmitLazy(ctx, a)
-            il.Emit(OpCodes.Call, fnCall)
             il.Emit(OpCodes.Ret)
         | CIf(c, t, f) ->
             let elseLabel = il.DefineLabel()
@@ -681,14 +690,12 @@ type private Compiler(name: string) =
 
     member this.Curried(m: MethodBuilder, arity: int) : MethodBuilder =
         let rec step (i: int) : MethodBuilder =
-            let w = newMethod "curried" [| typeof<obj[]>; typeof<obj> |]
+            let w = newMethod "curried" [| typeof<Fn>; typeof<obj> |]
             let il = w.GetILGenerator()
 
             if i = arity then
                 for j in 0 .. arity - 2 do
-                    il.Emit(OpCodes.Ldarg_0)
-                    il.Emit(OpCodes.Ldc_I4, j)
-                    il.Emit(OpCodes.Ldelem_Ref)
+                    loadClosureSlot il (arity - 1) j
 
                 il.Emit(OpCodes.Ldarg_1)
                 il.Emit(OpCodes.Tailcall)
@@ -696,23 +703,29 @@ type private Compiler(name: string) =
                 il.Emit(OpCodes.Ret)
             else
                 let next = step (i + 1)
-                il.Emit(OpCodes.Ldc_I4, i)
-                il.Emit(OpCodes.Newarr, typeof<obj>)
+                loadDelegate il next func2Ctor
 
-                for j in 0 .. i - 2 do
+                if i <= inlineSlots then
+                    for j in 0 .. i - 2 do
+                        loadClosureSlot il (i - 1) j
+
+                    il.Emit(OpCodes.Ldarg_1)
+                else
+                    il.Emit(OpCodes.Ldc_I4, i)
+                    il.Emit(OpCodes.Newarr, typeof<obj>)
+
+                    for j in 0 .. i - 2 do
+                        il.Emit(OpCodes.Dup)
+                        il.Emit(OpCodes.Ldc_I4, j)
+                        loadClosureSlot il (i - 1) j
+                        il.Emit(OpCodes.Stelem_Ref)
+
                     il.Emit(OpCodes.Dup)
-                    il.Emit(OpCodes.Ldc_I4, j)
-                    il.Emit(OpCodes.Ldarg_0)
-                    il.Emit(OpCodes.Ldc_I4, j)
-                    il.Emit(OpCodes.Ldelem_Ref)
+                    il.Emit(OpCodes.Ldc_I4, i - 1)
+                    il.Emit(OpCodes.Ldarg_1)
                     il.Emit(OpCodes.Stelem_Ref)
 
-                il.Emit(OpCodes.Dup)
-                il.Emit(OpCodes.Ldc_I4, i - 1)
-                il.Emit(OpCodes.Ldarg_1)
-                il.Emit(OpCodes.Stelem_Ref)
-                loadDelegate il next func2Ctor
-                il.Emit(OpCodes.Newobj, closureCtor)
+                il.Emit(OpCodes.Newobj, closureCtor i)
                 il.Emit(OpCodes.Ret)
 
             w
@@ -832,8 +845,8 @@ type private Compiler(name: string) =
         | None -> None
 
     member this.Lambda(free: VarId list, param: VarId, body: CExpr) : MethodInfo =
-        let m = newMethod "lambda" [| typeof<obj[]>; typeof<obj> |]
-        let vars = envVars free
+        let m = newMethod "lambda" [| typeof<Fn>; typeof<obj> |]
+        let vars = closureVars free
         vars[param] <- Arg
         let ctx = { IL = m.GetILGenerator(); Vars = vars }
         this.EmitTail(ctx, body)
@@ -990,9 +1003,8 @@ type private Compiler(name: string) =
                           loadDelegate il m func1Ctor
                           il.Emit(OpCodes.Newobj, thunkCtor 0)
                       | Choice2Of2 curried ->
-                          il.Emit(OpCodes.Ldnull)
                           loadDelegate il curried func2Ctor
-                          il.Emit(OpCodes.Newobj, closureCtor)
+                          il.Emit(OpCodes.Newobj, closureCtor 0)
 
                       il.Emit(OpCodes.Stsfld, globals[n]) ]
 
