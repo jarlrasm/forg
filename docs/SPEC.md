@@ -3712,6 +3712,18 @@ results that do not fit in 64 bits.
 - **Other targets:** LLVM already did this. Wasm is unchanged.
 - **Tests:** `limits.forg` adds, subtracts and compares the numbers around the largest and smallest 64-bit integer.
 
+### A quick check for thunks on .NET (milestone 7)
+`Thunk.Force` is called for nearly every value that is used, and first has to see whether the value is a thunk. `Thunk` has
+subclasses, so `is Thunk` made .NET search through the base classes of the value. This was 16 % of the processor time when
+`forgc` checked itself.
+
+- **Now** `Force` first looks for the two most common values, 64-bit integers and constructors with two fields, and .NET
+  puts that check in place. Otherwise the type is compared with the five thunk types, one by one.
+- **A new kind of thunk** must be added to `Thunk.HasThunkType`. If not, it is treated as a finished value. A test fails
+  when a kind is not tested.
+- **Measured** (January 2027): `forgc` checks itself in 20.1 s instead of 21.6 s. The small test programs are within 0.05 s
+  of before.
+
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
   the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with

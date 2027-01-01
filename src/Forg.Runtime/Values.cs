@@ -35,11 +35,21 @@ public class Thunk
     {
     }
 
-    public static object Force(object o)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object Force(object o) => o is Data2 or long ? o : ForceAny(o);
+
+    private static object ForceAny(object o)
     {
-        while (o is Thunk t) o = t.Eval();
+        while (AsThunk(o) is { } t) o = t.Eval();
         return o;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Thunk? AsThunk(object? o) => HasThunkType(o) ? Unsafe.As<Thunk>(o) : null;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasThunkType(object? o) =>
+        o is Thunk1 or Thunk2 or Thunk3 or ThunkN || o is not null && o.GetType() == typeof(Thunk);
 
     private const int DeepLimit = 10_000;
     private const int CatchDepth = DeepLimit - DeepLimit / 10;
@@ -854,17 +864,17 @@ public static class Prims
 
     public static object LazyField(object record, int index)
     {
-        var r = record is Thunk t && t.IsDone ? t.Value : record;
+        var r = Thunk.AsThunk(record) is { IsDone: true } t ? t.Value : record;
         return r is Data d ? d[index] : new Thunk2(FieldCode, record, index);
     }
 
     public static object? FieldIfReady(object record, int index)
     {
-        var r = record is Thunk t && t.IsDone ? t.Value : record;
+        var r = Thunk.AsThunk(record) is { IsDone: true } t ? t.Value : record;
         return r is Data d ? d[index] : null;
     }
 
-    public static object? Evaluated(object? o) => o is Thunk t ? t.IsDone ? t.Value : null : o;
+    public static object? Evaluated(object? o) => Thunk.AsThunk(o) is { } t ? t.IsDone ? t.Value : null : o;
 
     public static object? Settled(object? o)
     {

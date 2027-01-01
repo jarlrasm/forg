@@ -1004,6 +1004,44 @@ type Servers() =
         // assert
         Assert.Contains("was null", error.InnerException.Message)
 
+type Thunks() =
+    static member Kinds() : seq<obj[]> =
+        let code = Func<Forg.Runtime.Thunk, obj>(fun _ -> box 42L)
+        seq {
+            yield [| box (Forg.Runtime.Thunk code) |]
+            yield [| box (Forg.Runtime.Thunk1(code, box 1L)) |]
+            yield [| box (Forg.Runtime.Thunk2(code, box 1L, box 2L)) |]
+            yield [| box (Forg.Runtime.Thunk3(code, box 1L, box 2L, box 3L)) |]
+            yield [| box (Forg.Runtime.ThunkN(code, [| box 1L |])) |]
+        }
+
+    [<Theory; MemberData("Kinds")>]
+    member _.``every kind of thunk is recognized and forced``(thunk: obj) =
+        // act
+        let before = Forg.Runtime.Prims.Evaluated thunk
+        let value = Forg.Runtime.Thunk.Force thunk
+        let after = Forg.Runtime.Prims.Evaluated thunk
+
+        // assert
+        Assert.Null before
+        Assert.Equal(box 42L, value)
+        Assert.Equal(box 42L, after)
+
+    [<Fact>]
+    member _.``no kind of thunk is missing from the tests``() =
+        // arrange
+        let tested = Thunks.Kinds() |> Seq.map (fun row -> row[0].GetType().Name) |> Set.ofSeq
+
+        // act
+        let existing =
+            typeof<Forg.Runtime.Thunk>.Assembly.GetTypes()
+            |> Seq.filter typeof<Forg.Runtime.Thunk>.IsAssignableFrom
+            |> Seq.map (fun t -> t.Name)
+            |> Set.ofSeq
+
+        // assert
+        Assert.Equal<Set<string>>(existing, tested)
+
 type TestHost() =
     [<Fact>]
     member _.``the test host has a hard limit on its heap``() =
