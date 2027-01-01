@@ -3702,6 +3702,16 @@ last, after `compiler/Ready.forg`.
 - **Wasm keeps the old size:** there a smaller table made some programs faster and others slower.
 - **Next:** `docs/plans/machine-integers.md` has the plan for loops that use no number objects at all.
 
+### Small integers in place on .NET (milestone 7)
+`+`, `-` and the comparisons in `Prims` first check whether both sides are evaluated 64-bit integers, and .NET puts that
+check and the operation in place. Everything else is a call as before: pending values, floats, strings, large integers, and
+results that do not fit in 64 bits.
+
+- **Measured** (January 2027): `forgc` checks itself in 20.8 s instead of 21.9 s, with the same memory. `loops.forg` takes
+  0.30 s instead of 0.35 s. `cheap.forg`, `chains.forg`, `append.forg` and `built.forg` are within 0.03 s of before.
+- **Other targets:** LLVM already did this. Wasm is unchanged.
+- **Tests:** `limits.forg` adds, subtracts and compares the numbers around the largest and smallest 64-bit integer.
+
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
   the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with

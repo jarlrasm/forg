@@ -1,4 +1,5 @@
 ﻿using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Forg.Runtime;
@@ -581,7 +582,19 @@ public static class Prims
 {
     private static object F(object o) => Thunk.Force(o);
 
-    public static object Add(object a, object b) => (F(a), F(b)) switch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object Add(object a, object b)
+    {
+        if (a is long x && b is long y)
+        {
+            var r = x + y;
+            if (((r ^ x) & (r ^ y)) >= 0) return IntOf(r);
+        }
+
+        return AddAny(a, b);
+    }
+
+    private static object AddAny(object a, object b) => (F(a), F(b)) switch
     {
         (long x, long y) => long.IsNegative((x + y ^ x) & (x + y ^ y)) ? Int((BigInteger)x + y) : IntOf(x + y),
         (BigInteger or long, BigInteger or long) => Int(Big(a) + Big(b)),
@@ -589,7 +602,19 @@ public static class Prims
         var (x, y) => throw Bad("+", x, y)
     };
 
-    public static object Sub(object a, object b) => (F(a), F(b)) switch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object Sub(object a, object b)
+    {
+        if (a is long x && b is long y)
+        {
+            var r = x - y;
+            if (((x ^ y) & (x ^ r)) >= 0) return IntOf(r);
+        }
+
+        return SubAny(a, b);
+    }
+
+    private static object SubAny(object a, object b) => (F(a), F(b)) switch
     {
         (long x, long y) => long.IsNegative((x ^ y) & (x - y ^ x)) ? Int((BigInteger)x - y) : IntOf(x - y),
         (BigInteger or long, BigInteger or long) => Int(Big(a) - Big(b)),
@@ -734,9 +759,11 @@ public static class Prims
     public static object Eq(object a, object b) => Bool(Equal(a, b));
     public static object Neq(object a, object b) => Bool(!Equal(a, b));
 
-    public static bool Equal(object a, object b)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool Equal(object a, object b) => a is long x && b is long y ? x == y : EqualAny(a, b);
+
+    private static bool EqualAny(object a, object b)
     {
-        if (a is long l && b is long r) return l == r;
         var x = F(a);
         var y = F(b);
         if (x is long p && y is long q) return p == q;
@@ -804,10 +831,19 @@ public static class Prims
     public static object Gt(object a, object b) => Bool(Greater(a, b));
     public static object Ge(object a, object b) => Bool(GreaterOrEqual(a, b));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool Less(object a, object b) => a is long x && b is long y ? x < y : Compare(a, b) < 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool LessOrEqual(object a, object b) => a is long x && b is long y ? x <= y : Compare(a, b) <= 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool Greater(object a, object b) => a is long x && b is long y ? x > y : Compare(a, b) > 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool GreaterOrEqual(object a, object b) => a is long x && b is long y ? x >= y : Compare(a, b) >= 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool NotEqual(object a, object b) => !Equal(a, b);
 
     public static bool IsTrue(object b) => ReferenceEquals(b, True) || (!ReferenceEquals(b, False) && (bool)F(b));

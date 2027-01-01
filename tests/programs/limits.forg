@@ -1,0 +1,23 @@
+Limits = module where [
+  main world::World = Console.lines (lines -> report (List.map parse lines)) world;
+
+  parse line::String = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  report numbers::List<Int> = Console.print (String.join "\n" (List.map (a -> row a numbers) numbers));
+
+  row a::Int numbers::List<Int> = String.join " | " (List.map (b -> pair a b) numbers);
+
+  pair a::Int b::Int = "{a + b} {a - b} {order a b}";
+
+  order a::Int b::Int =
+    String.join "" [
+      mark (a < b) "<",
+      mark (a <= b) "L",
+      mark (a == b) "=",
+      mark (a != b) "!",
+      mark (a >= b) "G",
+      mark (a > b) ">"
+    ];
+
+  mark holds::Bool sign::String = if holds then sign else "."
+]

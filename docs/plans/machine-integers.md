@@ -79,9 +79,9 @@ Each step is built, tested and committed on its own.
 - **So:** loops (step 3) help programs that count a lot, but reach only a sixth of the operations in `forgc`. Most of its
   numbers come from constructors and go back into them.
 
-**Tried at the same time:** letting .NET put the check for two 64-bit numbers and the operation itself in place, with a
-call only for the rest. This needs no analysis, only a change in `Prims`. `forgc` checks itself in 21.7 s instead of
-22.5 s. That should be done first, and step 2 measured against it.
+**Done after the counting:** .NET now puts the check for two 64-bit numbers and the operation itself in place, with a
+call only for the rest. This needs no analysis. `forgc` checks itself in 20.8 s instead of 21.9 s. Step 2 must be measured
+against that.
 
 ### 2. Compute without objects inside an expression (.NET)
 
