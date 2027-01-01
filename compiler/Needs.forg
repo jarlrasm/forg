@@ -1,0 +1,141 @@
+Needs = module where [
+  import Util;
+  import Core exposing [ CExpr ];
+  import Strictness;
+
+  Need = type root::Int, fields::List<Int>;
+
+  private most = 20;
+
+  always e::CExpr =
+    match e [
+      Core.CLocal v -> [whole v];
+      Core.CField r i -> match path e [ Just p -> [p]; Nothing -> always r ];
+      Core.CForce x -> always x;
+      Core.CQuick _ x -> always x;
+      Core.CApp _ _ ->
+        let sp = spine e [] in both (match sp.first [ Core.CLam _ _ -> []; f -> always f ]) (forced sp.second);
+      Core.CCon _ _ _ args -> forced args;
+      Core.CPrim op args -> if takesValues op then all (List.map always args) else forced args;
+      Core.CIf c t f -> both (always c) (common (always t) (always f));
+      Core.CMatch s cases -> both (if Util.any looks cases then always s else []) (inEvery (List.map inCase cases));
+      Core.CLet binds body -> afterBinds binds (always body);
+      Core.CUpdate r _ -> always r;
+      Core.CConcat parts -> all (Util.concatMap (p -> match p [ Core.PExpr x -> [always x]; _ -> [] ]) parts);
+      _ -> []
+    ];
+
+  private takesValues op =
+    match op [ Core.Append -> False; Core.Merge -> False; Core.Then -> False; Core.Fence -> False; _ -> True ];
+
+  private whole v::Int = ({ root = v, fields = [] } :: Need);
+
+  private path e::CExpr =
+    match e [
+      Core.CLocal v -> Just (whole v);
+      Core.CForce x -> path x;
+      Core.CField r i -> match path r [ Just p -> Just { p | fields = p.fields ++ [i] }; Nothing -> Nothing ];
+      _ -> Nothing
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private forced es::List<CExpr> = all (List.map (e -> match e [ Core.CForce x -> always x; _ -> [] ]) es);
+
+  private both a::List<Need> b::List<Need> = List.take most (Util.distinct (a ++ b));
+
+  private all found::List<List<Need>> = List.foldl (x acc -> both acc x) [] found;
+
+  private inEvery found::List<List<Need>> =
+    match found [
+      [] -> [];
+      [first, ...rest] -> List.foldl (x acc -> common acc x) first rest
+    ];
+
+  private common a::List<Need> b::List<Need> =
+    Util.distinct (Util.concatMap (x::Need -> Util.concatMap (y::Need -> shared x y) b) a) |> List.take most;
+
+  private shared a::Need b::Need = if a.root == b.root then [{ a | fields = samePrefix a.fields b.fields }] else [];
+
+  private samePrefix a::List<Int> b::List<Int> =
+    match a [
+      [] -> [];
+      [x, ...xs] -> match b [ [] -> []; [y, ...ys] -> if x == y then List.cons x (samePrefix xs ys) else [] ]
+    ];
+
+  private looks c::Core.Case = match c.casePattern [ Core.CPAny -> False; Core.CPBind _ -> False; _ -> True ];
+
+  private inCase c::Core.Case = without (Strictness.patBinds c.casePattern) (always c.caseBody);
+
+  private without bound::List<Int> needs::List<Need> =
+    List.filter (n::Need -> Util.contains n.root bound == False) needs;
+
+  private afterBinds binds::List<Core.Bind> body::List<Need> =
+    List.foldl (b::Core.Bind acc -> both acc (ofBind b acc)) body (List.reverse binds)
+      |> without (List.map (b::Core.Bind -> b.bindVar) binds);
+
+  private ofBind b::Core.Bind needs::List<Need> =
+    let used = List.filter (n::Need -> n.root == b.bindVar) needs in
+    let value = match b.bindValue [ Core.CForce x -> always x; x -> if used == [] then [] else always x ] in
+    match path b.bindValue [
+      Just p -> both value (List.map (n::Need -> { p | fields = p.fields ++ n.fields }) used);
+      Nothing -> value
+    ];
+
+  encoded free::List<Int> e::CExpr =
+    String.fromCodePoints
+      (Util.concatMap
+        (n::Need ->
+          match slotOf n.root free 0 [
+            Just slot ->
+              let numbers = List.cons (List.length n.fields) (List.cons slot n.fields) in
+              if Util.any (i -> i >= largest) numbers then [] else numbers;
+            Nothing -> []
+          ])
+        (always e));
+
+  private largest = 55296;
+
+  private slotOf v::Int free::List<Int> at::Int =
+    match free [
+      [] -> Nothing;
+      [x, ...rest] -> if x == v then Just at else slotOf v rest (at + 1)
+    ];
+
+  private x = Core.CLocal 1;
+  private y = Core.CLocal 2;
+  private plus a::CExpr b::CExpr = Core.CPrim Core.Add [a, b];
+
+  test "both sides of a sum are needed" = always (plus x (Core.CField y 3)) == [whole 1, { whole 2 | fields = [3] }];
+
+  test "a branch is needed only when both branches need it" =
+    always (Core.CIf (Core.CPrim Core.Eq [x, Core.CInt 0]) y (Core.CInt 1)) == [whole 1];
+
+  test "branches that need different fields of a record both need the record" =
+    always (Core.CIf (Core.CBool True) (Core.CField x 0) (Core.CField x 1)) == [whole 1];
+
+  test "what is stored in a constructor is not needed" = always (Core.CCon 0 "Just" Nothing [x]) == [];
+
+  test "an argument is needed only when it is forced" =
+    always (Core.CApp (Core.CApp (Core.CGlobal "f") x) (Core.CForce y)) == [whole 2];
+
+  test "a pattern that matches everything does not need the value" =
+    always (Core.CMatch x [Core.case (Core.CPBind 3) (Core.CInt 1)]) == [];
+
+  test "a variable from a pattern is not a need of the thunk" =
+    always (Core.CMatch x [Core.case (Core.CPCon 0 "Just" [Core.CPBind 3]) (plus (Core.CLocal 3) y)])
+      == [whole 1, whole 2];
+
+  test "a field of a local name for a field is a longer path" =
+    always (Core.CLet [Core.bind 3 (Core.CField x 1)] (Core.CField (Core.CLocal 3) 2))
+      == [{ whole 1 | fields = [1] }, { whole 1 | fields = [1, 2] }];
+
+  test "a local value that is not used is not needed" = always (Core.CLet [Core.bind 3 x] y) == [whole 2];
+
+  test "the slots are numbered as the free variables" =
+    encoded [2, 1] (plus x (Core.CField y 3)) == String.fromCodePoints [0, 1, 1, 0, 3]
+]

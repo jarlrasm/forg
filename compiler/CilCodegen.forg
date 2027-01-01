@@ -2,6 +2,7 @@ CilCodegen = module where [
   import Util;
   import Core exposing [ CExpr; CPat ];
   import Strictness;
+  import Needs;
   import Cost;
   import Binary;
   import Cil exposing [ Instr ];
@@ -442,7 +443,7 @@ CilCodegen = module where [
           Just Arg -> emit Cil.ldarg1;
           Just (Param i) -> emit (Cil.Ldarg i);
           Just (EnvSlot i) -> emitAll [Cil.ldarg0, Cil.LdcI4 i, Cil.ldelemRef];
-          Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg0 (loadSlot "Thunk" size i));
+          Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg1 (loadSlot "Thunk" size i));
           Just (Local l) -> emit (Cil.Ldloc l);
           Nothing -> emit Cil.ldnull
         ]);
@@ -532,23 +533,25 @@ CilCodegen = module where [
       Core.Fence -> "Barrier"
     ];
 
-  private delegate row::Int ctor::String =
+  private closureDelegate row::Int = delegate row "Func3.new" (emit Cil.ldnull);
+
+  private thunkDelegate row::Int needs::String = delegate row "Func2.new" (ldstr needs);
+
+  private delegate row::Int ctor::String target =
     delegateField row ctor
       |> andThen (field ->
         newLabel
           |> andThen (ready ->
-            emitAll [
-              Cil.ldsfld (fieldToken field),
-              Cil.dup,
-              Cil.brtrue ready,
-              Cil.pop,
-              Cil.ldnull,
-              Cil.Ldftn (methodToken row),
-              Cil.newobj (member ctor) (-1),
-              Cil.dup,
-              Cil.stsfld (fieldToken field),
-              Cil.Label ready
-            ]));
+            emitAll [Cil.ldsfld (fieldToken field), Cil.dup, Cil.brtrue ready, Cil.pop]
+              |> next target
+              |> next
+                (emitAll [
+                  Cil.Ldftn (methodToken row),
+                  Cil.newobj (member ctor) (-1),
+                  Cil.dup,
+                  Cil.stsfld (fieldToken field),
+                  Cil.Label ready
+                ])));
 
   private delegateField row::Int ctor::String =
     get
@@ -583,8 +586,7 @@ CilCodegen = module where [
       Core.CLam v body ->
         let free = Strictness.freeVars e in
         lambdaMethod free v body
-          |> andThen (row ->
-            emitEnv free |> next (delegate row "Func3.new") |> next (emit (newobj "Closure.new" (-1))));
+          |> andThen (row -> emitEnv free |> next (closureDelegate row) |> next (emit (newobj "Closure.new" (-1))));
       Core.CLet binds body -> letBinds binds |> next (expr body);
       Core.CCon tag n names [] -> nullaryField tag n names |> andThen (row -> emit (Cil.ldsfld (fieldToken row)));
       Core.CCon tag n names args ->
@@ -905,7 +907,7 @@ CilCodegen = module where [
         |> andThen (row ->
           newLocal
             |> andThen (l ->
-              delegate row "Func2.new"
+              thunkDelegate row (Needs.encoded free b.bindValue)
                 |> next (newEmptyThunk (List.length free))
                 |> next (emit (Cil.Stloc l))
                 |> next (setVar b.bindVar (Local l))))) binds
@@ -1000,7 +1002,7 @@ CilCodegen = module where [
 
   private thunked e::CExpr =
     let free = Strictness.freeVars e in
-    thunkMethod free e |> andThen (row -> delegate row "Func2.new" |> next (newThunk free));
+    thunkMethod free e |> andThen (row -> thunkDelegate row (Needs.encoded free e) |> next (newThunk free));
 
   private early plan::Cost.Early e::CExpr =
     match plan.leaves [
@@ -1090,7 +1092,7 @@ CilCodegen = module where [
           |> next (rememberMatch n args value)
     ];
 
-  private thunkSig = staticSig [object] [thunkType];
+  private thunkSig = staticSig [object] [[object], thunkType];
   private lambdaSig = staticSig [object] [objects, [object]];
 
   private startMethod vars::Map<Int, Location> =
@@ -1183,7 +1185,7 @@ CilCodegen = module where [
           (j -> emitAll [Cil.dup, Cil.LdcI4 j, Cil.ldarg0, Cil.LdcI4 j, Cil.ldelemRef, Cil.stelemRef])
           (List.range 0 (i - 2)))
       |> next (emitAll [Cil.dup, Cil.LdcI4 (i - 1), Cil.ldarg1, Cil.stelemRef])
-      |> next (delegate (first + i) "Func3.new")
+      |> next (closureDelegate (first + i))
       |> next (emitAll [newobj "Closure.new" (-1), Cil.Ret]);
 
   private drain =
@@ -1243,10 +1245,10 @@ CilCodegen = module where [
           List.map (g::GlobalInit ->
             match g [
               ThunkInit n row ->
-                delegate row "Func2.new" |> next (emitAll [newobj "Thunk.new" 0, Cil.stsfld (globalField s n)]);
+                thunkDelegate row "" |> next (emitAll [newobj "Thunk.new" 0, Cil.stsfld (globalField s n)]);
               ClosureInit n row ->
                 emit Cil.ldnull
-                  |> next (delegate row "Func3.new")
+                  |> next (closureDelegate row)
                   |> next (emitAll [newobj "Closure.new" (-1), Cil.stsfld (globalField s n)])
             ]) globals in
         initMethods (chunksOf 64 (ints ++ builtins ++ shapes ++ nullaries ++ inits)) []

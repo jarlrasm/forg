@@ -3724,6 +3724,28 @@ subclasses, so `is Thunk` made .NET search through the base classes of the value
 - **Measured** (January 2027): `forgc` checks itself in 20.1 s instead of 21.6 s. The small test programs are within 0.05 s
   of before.
 
+### Long chains of pending values in a loop on .NET (milestone 7)
+A value that waits for another, which waits for a third, and so on, was computed by recursion. At depth 10 000 the runtime
+threw an exception to start again closer to the top (see "Collapsing lazy chains"), and exceptions are slow on .NET: 581 of
+them took 1.2 of the 2.0 seconds of `cheap.forg`.
+
+- **`compiler/Needs.forg`** finds what a thunk always needs: a variable, or a field of one (`c.total`, `o.inner.total`). Both
+  sides of a sum are needed, but a branch counts only when every branch needs the same. Arguments of a function count when
+  strictness analysis has marked them as forced. What is stored in a constructor or a record does not count.
+- **The list follows the code of the thunk**, as a string that is the target of its delegate: for each need, the number of
+  fields, the slot in the thunk, and the fields. So a thunk takes no more memory than before.
+- **From depth 100** `Thunk.Run` first looks for a needed value that is pending, and then for one that it needs, and so on.
+  They wait in a stack on the heap and are computed from the bottom up, each one without going deeper.
+- **Nothing is computed that the program did not need**, since the thunk that waits cannot finish without it. When several
+  needed values fail, another one than before may fail first.
+- **Everything else works as before**, with recursion and restarts: chains where the next value is not always needed, or is
+  behind a function call. Values that depend on themselves give the same error.
+- **Measured** (January 2027): `cheap.forg` 2.2 s to 0.9 s, `built.forg` 1.2 s to 0.4 s, `needed.forg` 5.6 s to 1.6 s.
+  `forgc` checks itself in the same time, and its file is 1 % larger.
+- **Wasm and LLVM** still use recursion and restarts.
+- **Tests:** `needed.forg` has chains through fields, nested fields, names, branches and constructors, and chains where a
+  value that loops forever must not be computed. `Needs.forg` has tests for the rules.
+
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
   the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with

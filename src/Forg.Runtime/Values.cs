@@ -55,6 +55,7 @@ public class Thunk
     private const int CatchDepth = DeepLimit - DeepLimit / 10;
     private const int MostWaiting = 100_000;
     private const int MostStops = 4;
+    private const int WalkDepth = 100;
 
     private sealed class Forcing
     {
@@ -158,6 +159,66 @@ public class Thunk
         if (Volatile.Read(ref _state) == Done) return _codeOrValue!;
         Budget.Tick?.Invoke();
         if (TooDeep(forcing)) throw new DeepForce(this);
+        return forcing.Depth >= WalkDepth && NextNeeded() is { } needed
+            ? RunAfter(needed, forcing)
+            : RunNow(forcing);
+    }
+
+    private object RunAfter(Thunk needed, Forcing forcing)
+    {
+        var waiting = new Stack<Thunk>();
+        waiting.Push(this);
+        waiting.Push(needed);
+        while (waiting.Count > 1)
+        {
+            var next = waiting.Peek();
+            if (waiting.Count < MostWaiting && next.NextNeeded() is { } deeper)
+            {
+                waiting.Push(deeper);
+                continue;
+            }
+
+            next.RunNow(forcing);
+            waiting.Pop();
+            if (waiting.Count == 1 && NextNeeded() is { } another) waiting.Push(another);
+        }
+
+        return RunNow(forcing);
+    }
+
+    protected virtual object? Slot(int index) => null;
+
+    private bool IsPending => Volatile.Read(ref _state) == Pending;
+
+    private Thunk? NextNeeded()
+    {
+        if (!IsPending || Volatile.Read(ref _codeOrValue) is not Func<Thunk, object> code) return null;
+        if (ReferenceEquals(code, Prims.FieldCode)) return PendingAt(Slot(0), Slot(1) is int index ? [(char)index] : []);
+        if (code.Target is not string needs) return null;
+        for (var at = 0; at < needs.Length; at += needs[at] + 2)
+            if (PendingAt(Slot(needs[at + 1]), needs.AsSpan(at + 2, needs[at])) is { } pending)
+                return pending;
+        return null;
+    }
+
+    private static Thunk? PendingAt(object? value, ReadOnlySpan<char> fields)
+    {
+        for (var i = 0;; i++)
+        {
+            while (AsThunk(value) is { } thunk)
+            {
+                if (thunk.IsPending) return thunk;
+                if (!thunk.IsDone) return null;
+                value = thunk.Value;
+            }
+
+            if (i == fields.Length || value is not Data data) return null;
+            value = data[fields[i]];
+        }
+    }
+
+    private object RunNow(Forcing forcing)
+    {
         var me = forcing.Thread;
         while (true)
         {
@@ -200,6 +261,8 @@ public sealed class Thunk1(Func<Thunk, object> code, object e0) : Thunk(code)
     public object? E0 = e0;
 
     protected override void ReleaseEnv() => E0 = null;
+
+    protected override object? Slot(int index) => E0;
 }
 
 public sealed class Thunk2(Func<Thunk, object> code, object e0, object e1) : Thunk(code)
@@ -208,6 +271,8 @@ public sealed class Thunk2(Func<Thunk, object> code, object e0, object e1) : Thu
     public object? E1 = e1;
 
     protected override void ReleaseEnv() => (E0, E1) = (null, null);
+
+    protected override object? Slot(int index) => index == 0 ? E0 : E1;
 }
 
 public sealed class Thunk3(Func<Thunk, object> code, object e0, object e1, object e2) : Thunk(code)
@@ -217,6 +282,8 @@ public sealed class Thunk3(Func<Thunk, object> code, object e0, object e1, objec
     public object? E2 = e2;
 
     protected override void ReleaseEnv() => (E0, E1, E2) = (null, null, null);
+
+    protected override object? Slot(int index) => index == 0 ? E0 : index == 1 ? E1 : E2;
 }
 
 public sealed class ThunkN(Func<Thunk, object> code, object[]? env) : Thunk(code)
@@ -224,6 +291,8 @@ public sealed class ThunkN(Func<Thunk, object> code, object[]? env) : Thunk(code
     public object[]? Env = env;
 
     protected override void ReleaseEnv() => Env = null;
+
+    protected override object? Slot(int index) => Env?[index];
 }
 
 public class ForgRuntimeException(string message) : Exception(message);
@@ -860,7 +929,7 @@ public static class Prims
 
     public static object Field(object record, int index) => ((Data)F(record))[index];
 
-    private static readonly Func<Thunk, object> FieldCode = t => Field(((Thunk2)t).E0!, (int)((Thunk2)t).E1!);
+    internal static readonly Func<Thunk, object> FieldCode = t => Field(((Thunk2)t).E0!, (int)((Thunk2)t).E1!);
 
     public static object LazyField(object record, int index)
     {

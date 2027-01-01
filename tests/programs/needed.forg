@@ -1,0 +1,63 @@
+Needed = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  run n =
+    Console.print "sum {(sums n start).total}"
+      wait Console.print "two chains {(crossed n start).total}"
+      wait Console.print "inner field {(nested n { label = "outer", inner = start }).inner.total}"
+      wait Console.print "through a name {(named n start).total}"
+      wait Console.print "one of two {(chosen n start).total}"
+      wait Console.print "maybe {opened (wrapped n (Just 0))}"
+      wait Console.print "text {String.length (texts 2000 { text = "" }).text}"
+      wait Console.print "stops early {(guarded n start).total}"
+      wait Console.print "never needed {(sums n { start | other = forever n }).total}"
+      wait Console.print "stored loop {(stored n start).total}";
+
+  forever n::Int = forever (n + 1);
+
+  mix a::Int b::Int = if a > 1000000007 then mix (a - 1000000007) b else a * 3 + b;
+
+  Counts = type total::Int, other::Int;
+
+  start = ({ total = 0, other = 1 } :: Counts);
+
+  sums n::Int c::Counts = if n == 0 then c else sums (n - 1) { c | total = mix c.total n };
+
+  crossed n::Int c::Counts =
+    if n == 0 then c
+    else crossed (n - 1) { c | total = mix c.other c.total % 1000 |> orZero, other = mix c.total n % 1000 |> orZero };
+
+  orZero r = match r [ Ok x -> x; Err _ -> 0 ];
+
+  Outer = type label::String, inner::Counts;
+
+  nested n::Int o::Outer =
+    if n == 0 then o else nested (n - 1) { o | inner = { o.inner | total = mix o.inner.total 1 % 1000 |> orZero } };
+
+  named n::Int c::Counts =
+    if n == 0 then c
+    else named (n - 1) { c | total = let before = c.total in let after = mix before n in after % 1000 |> orZero };
+
+  chosen n::Int c::Counts =
+    if n == 0 then c
+    else chosen
+      (n - 1)
+      { c | total = if n > 10 then mix c.total 1 % 1000 |> orZero else mix 2 c.total % 1000 |> orZero };
+
+  wrapped n::Int m::Maybe<Int> = if n == 0 then m else wrapped (n - 1) (Just (mix (opened m) n % 1000 |> orZero));
+
+  opened m::Maybe<Int> = match m [ Just x -> x; Nothing -> 0 ];
+
+  Words = type text::String;
+
+  texts n::Int w::Words = if n == 0 then w else texts (n - 1) { w | text = "{w.text}x" };
+
+  guarded n::Int c::Counts =
+    if n == 0 then c else guarded (n - 1) { c | total = if n < 5 then n else mix c.total (forever n) };
+
+  stored n::Int c::Counts =
+    if n == 0 then c
+    else stored (n - 1) { c | total = mix c.total 1 % 1000 |> orZero, other = if c.other > 0 then forever n else 0 }
+]
