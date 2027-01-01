@@ -1,0 +1,33 @@
+Lists = module where [
+  add a::Int b::Int = a * 2 + b;
+  three a::Int b::Int c::Int = a + b * c;
+  forever n::Int = forever (n + 1);
+  main world::World = Console.readLine (line -> run (match String.toInt line [ Just n -> n; Nothing -> 0 ])) world;
+  run n =
+    let top = 9223372036854775807 in
+    Console.print "range {show (List.range 3 7)} {show (List.range 5 4)} {show (List.range n n)}"
+      wait Console.print
+        "largest {show (List.range (top - 1) top)} {show (List.range (top - 1) (top + 2))} {show (List.range (top + 1) (top + 2))}"
+      wait Console.print "smallest {show (List.range (0 - top - 2) (0 - top))}"
+      wait Console.print
+        "take {show (List.take 2 [1, 2, 3])} {show (List.take 0 [1])} {show (List.take (0 - 1) [1])} {show (List.take top [1, 2])} {show (List.take 2 (List.range 1 (top * 2)))}"
+      wait Console.print "take stops {show (List.take 1 (List.cons 1 (List.range (forever n) 2)))}"
+      wait Console.print "map {show (List.map (x -> x + n) [1, 2])} {List.length (List.map forever [1, 2, 3])}"
+      wait Console.print
+        "filter {show (List.filter (x -> x % 2 == Ok 0) (List.range 1 9))} {show (List.take 2 (List.filter (x -> x > 3) (List.range 1 (top * 2))))}"
+      wait Console.print
+        "scan {show (List.scan add 0 [1, 2, 3])} {show (List.take 2 (List.scan (x acc -> forever x) 7 [1, 2, 3] |> List.take 1))}"
+      wait Console.print "scan captures {show (List.scan (x acc -> x * n + acc) 1 [1, 2, 3])}"
+      wait Console.print "fold a name {List.foldl add 1 [1, 2, 3]}"
+      wait Console.print "fold ignores {List.foldl (x acc -> 5) (forever 1) [1, 2]}"
+      wait Console.print "fold captures {List.foldl (x acc -> x * n + acc) 0 [1, 2, 3]}"
+      wait Console.print "fold partly given {List.foldl (three n) 1 [1, 2, 3]}"
+      wait Console.print "fold functions {List.foldl (x f -> y -> f (x + y)) (z -> z) [1, 2, 3] n}"
+      wait Console.print "fold three {List.foldl (x acc more -> acc (more + x)) (z -> z * 2) [1, 2, 3] n}"
+      wait Console.print
+        "fold inside a fold {List.foldl (x acc -> List.foldl (y inner -> inner + x * y) acc [1, n]) 0 [1, 2]}"
+      wait Console.print
+        "long {List.foldl (x acc -> acc + x) 0 (List.map (x -> x * 2) (List.filter (x -> x > 5) (List.range 1 200000)))}"
+      wait Console.print
+        "two effects {List.length (List.foldl (x acc -> List.cons x acc) [] (List.take 1000 (List.range 1 n)))}"
+]

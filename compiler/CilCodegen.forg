@@ -13,6 +13,7 @@ CilCodegen = module where [
 
   Job = type
     | LambdaJob String Int List<Int> Int CExpr
+    | PairLambdaJob String Int List<Int> Int Int CExpr
     | ThunkJob String Int List<Int> CExpr
     | DirectJob String Int List<Int> CExpr
     | CurriedJob String Int Int Int Int;
@@ -141,7 +142,9 @@ CilCodegen = module where [
     TypeRefRow "Builtins" 3 "Forg.Runtime" "Builtins",
     TypeRefRow "ForgRuntimeException" 3 "Forg.Runtime" "ForgRuntimeException",
     TypeRefRow "Budget" 3 "Forg.Runtime" "Budget",
-    TypeRefRow "Exports" 3 "Forg.Runtime" "Exports"
+    TypeRefRow "Exports" 3 "Forg.Runtime" "Exports",
+    TypeRefRow "Func4" 1 "System" "Func`4",
+    TypeRefRow "Closure2" 3 "Forg.Runtime" "Closure2"
   ];
 
   private rowIn key::String keys::List<String> = rowFrom key keys 1;
@@ -168,7 +171,9 @@ CilCodegen = module where [
 
   private func3 = [21, 18] ++ encodedType "Func3" ++ [3] ++ objects ++ [object, object];
 
-  private typeSpecs = [func2, func3];
+  private func4 = [21, 18] ++ encodedType "Func4" ++ [4] ++ objects ++ [object, object, object];
+
+  private typeSpecs = [func2, func3, func4];
 
   private func2Spec = Pe.token Pe.typeSpec 1;
 
@@ -212,6 +217,8 @@ CilCodegen = module where [
     MemberRow "Fn.Call3" (OnType "Fn") "Call3" (staticSig [object] [[object], [object], [object], [object]]),
     MemberRow "Func2.new" (OnSpec 1) ".ctor" (instanceSig [1] [[object], [24]]),
     MemberRow "Func3.new" (OnSpec 2) ".ctor" (instanceSig [1] [[object], [24]]),
+    MemberRow "Func4.new" (OnSpec 3) ".ctor" (instanceSig [1] [[object], [24]]),
+    MemberRow "Closure2.new" (OnType "Closure2") ".ctor" (instanceSig [1] [objects, func4]),
     MemberRow "Func3.Invoke" (OnSpec 2) "Invoke" (instanceSig [19, 2] [[19, 0], [19, 1]]),
     MemberRow "Shape.new" (OnType "Shape") ".ctor" (instanceSig [1] [[int32], [stringType], strings]),
     MemberRow "Data0.new" (OnType "Data0") ".ctor" (instanceSig [1] [shapeType]),
@@ -431,6 +438,11 @@ CilCodegen = module where [
     newMethod
       |> andThen (row -> C (s::Cg -> run (enqueue (LambdaJob s.owner row free param body)) s) |> next (ret row));
 
+  private pairLambdaMethod free::List<Int> first::Int second::Int body::CExpr =
+    newMethod
+      |> andThen (row ->
+        C (s::Cg -> run (enqueue (PairLambdaJob s.owner row free first second body)) s) |> next (ret row));
+
   private thunkMethod free::List<Int> body::CExpr =
     newMethod |> andThen (row -> C (s::Cg -> run (enqueue (ThunkJob s.owner row free body)) s) |> next (ret row));
 
@@ -553,13 +565,15 @@ CilCodegen = module where [
                   Cil.Label ready
                 ])));
 
+  private delegateType ctor::String = match ctor [ "Func2.new" -> func2; "Func4.new" -> func4; _ -> func3 ];
+
   private delegateField row::Int ctor::String =
     get
       |> andThen (s::Cg ->
         match Map.get row s.delegateFields [
           Just field -> ret field;
           Nothing ->
-            addTypedField ("D_" ++ show row) (if ctor == "Func2.new" then func2 else func3)
+            addTypedField ("D_" ++ show row) (delegateType ctor)
               |> andThen (field ->
                 C (x::Cg ->
                   match Map.insert row field x.delegateFields [ fields -> Out field { x | delegateFields = fields } ]))
@@ -733,10 +747,42 @@ CilCodegen = module where [
   private builtinCall inTail::Bool f::CExpr args::List<CExpr> =
     let now = Util.min 3 (List.length args) in
     expr f
-      |> next (each lazy (List.take now args))
+      |> next (each (givenTo f) (Util.indexed (List.take now args)))
       |> next (emit (if now == 2 then call "Fn.Call2" (-2) else call "Fn.Call3" (-3)))
       |> next (each (a -> lazy a |> next (emit (call "Fn.Call" (-1)))) (Util.drop now args))
       |> next (if inTail then emit Cil.Ret else ret True);
+
+  private givenTo f::CExpr ia::Util.Pair<Int, CExpr> =
+    if ia.first == 0 && givesTwoArguments f then
+      get
+        |> andThen (s::Cg ->
+          match asPairLambda s ia.second [
+            Core.CLam a (Core.CLam b body) -> pairLambda a b body ia.second;
+            e -> lazy e
+          ])
+    else lazy ia.second;
+
+  private givesTwoArguments f::CExpr =
+    match f [ Core.CBuiltin "List.foldl" -> True; Core.CBuiltin "List.scan" -> True; _ -> False ];
+
+  private asPairLambda s::Cg e::CExpr =
+    match e [
+      Core.CGlobal n ->
+        match Map.get n s.directs [
+          Just d ->
+            if d.directArity == 2 then
+              Core.CLam 1 (Core.CLam 2 (Core.CApp (Core.CApp e (Core.CLocal 1)) (Core.CLocal 2)))
+            else e;
+          Nothing -> e
+        ];
+      _ -> e
+    ];
+
+  private pairLambda a::Int b::Int body::CExpr e::CExpr =
+    let free = Strictness.freeVars e in
+    pairLambdaMethod free a b body
+      |> andThen (row ->
+        emitEnv free |> next (delegate row "Func4.new" (emit Cil.ldnull)) |> next (emit (newobj "Closure2.new" (-1))));
 
   private directCall inTail::Bool d::Direct args::List<CExpr> =
     let rest = Util.drop d.directArity args in
@@ -1095,6 +1141,8 @@ CilCodegen = module where [
   private thunkSig = staticSig [object] [[object], thunkType];
   private lambdaSig = staticSig [object] [objects, [object]];
 
+  private pairLambdaSig = staticSig [object] [objects, [object], [object]];
+
   private startMethod vars::Map<Int, Location> =
     modify (s::Cg -> { s | vars = vars, code = [], labelCount = 0, localCount = 0, matched = Map.empty });
 
@@ -1151,6 +1199,12 @@ CilCodegen = module where [
           |> next countStep
           |> next (tail body)
           |> next (endMethod row "{owner}$l{row}" 147 lambdaSig);
+      PairLambdaJob owner row free first second body ->
+        ownedBy owner
+          |> next (startMethod (envVars free |> Map.insert first (Param 1) |> Map.insert second (Param 2)))
+          |> next countStep
+          |> next (tail body)
+          |> next (endMethod row "{owner}$p{row}" 147 pairLambdaSig);
       ThunkJob owner row free body ->
         ownedBy owner
           |> next (startMethod (thunkVars free))

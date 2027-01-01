@@ -3746,6 +3746,21 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
 - **Tests:** `needed.forg` has chains through fields, nested fields, names, branches and constructors, and chains where a
   value that loops forever must not be computed. `Needs.forg` has tests for the rules.
 
+### Fewer objects for lists on .NET (milestone 7)
+- **Lazy lists from the library:** each element of `List.range`, `List.map`, `List.filter`, `List.take` and `List.scan`, and
+  each piece of a chunked `++`, had a thunk with a C# lambda, which is two more objects of about 100 bytes together. Now
+  they use `Thunk2` and `Thunk3` with code that is shared, as compiled programs do. `List.range` counts with 64-bit
+  integers when both ends fit.
+- **Functions of two arguments:** `List.foldl` and `List.scan` give their function two arguments at a time, but a closure
+  takes one, so each element made one more closure. When the function is written in the call, or is the name of a
+  top-level function with two parameters, `compiler/CilCodegen.forg` makes a `Closure2`, whose method takes both.
+- **Not covered:** functions that are given to other functions, such as your own `fold`, still take one argument at a time.
+- **Measured** (January 2027): `cheap.forg` uses 322 MB instead of 449 MB and takes 0.70 s instead of 0.85 s, `chains.forg`
+  330 MB instead of 503 MB and 0.57 s instead of 0.69 s, and `loops.forg` 231 MB instead of 327 MB and 0.31 s instead of
+  0.35 s. `forgc` checks itself in the same time.
+- **Test:** `lists.forg` has the ends of `List.range` around the largest 64-bit integer, lists that are only partly used,
+  and folds with functions that are captured, named, partly given, or give a function back.
+
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
   the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with

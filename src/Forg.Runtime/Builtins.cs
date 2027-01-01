@@ -209,7 +209,7 @@ public static class Builtins
         ["List.range"] = Fn.Of((from, to) => Range(Int(from), Int(to))),
         ["List.repeat"] = Fn.Of((n, x) => Data.FromEnumerable(Enumerable.Repeat(x, (int)Int(n)))),
         ["List.reverse"] = Fn.Of(Data.Reversed),
-        ["List.take"] = Fn.Of((n, xs) => Take(Int(n), xs)),
+        ["List.take"] = Fn.Of((n, xs) => Take(F(n), xs)),
         ["List.cons"] = Fn.Of((x, xs) => Data.Cons(x, xs)),
         ["List.sum"] = Fn.Of(Sum),
         ["List.scan"] = Fn.Of((f, acc, xs) => Scan(f, acc, xs)),
@@ -420,13 +420,20 @@ public static class Builtins
         new($"`{name}` only runs in the browser (build with --target browser).");
 
     private static object Scan(object f, object acc, object xs) =>
-        Data.Cons(acc, new Thunk(_ =>
-        {
-            var d = (Data)F(xs);
-            if (d.Tag == 0) return Data.Nil;
-            var head = d[0];
-            return Scan(f, new Thunk(_ => Fn.Call(Fn.Call(f, head), acc)), d[1]);
-        }));
+        Data.Cons(acc, new Thunk3(ScanCode, f, acc, xs));
+
+    private static readonly Func<Thunk, object> CallCode = t =>
+        t is Thunk2 { E0: { } f, E1: { } a } ? Fn.Call(f, a) : throw Prims.Lost();
+
+    private static readonly Func<Thunk, object> CallCode2 = t =>
+        t is Thunk3 { E0: { } f, E1: { } a, E2: { } b } ? Fn.Call2(f, a, b) : throw Prims.Lost();
+
+    private static readonly Func<Thunk, object> ScanCode = t =>
+    {
+        if (t is not Thunk3 { E0: { } f, E1: { } acc, E2: { } xs }) throw Prims.Lost();
+        var d = (Data)F(xs);
+        return d.Tag == 0 ? Data.Nil : Scan(f, new Thunk3(CallCode2, f, d[0], acc), d[1]);
+    };
 
     private static byte[] SimulatedBytes(Queue<string> input, int count)
     {
@@ -537,11 +544,11 @@ public static class Builtins
     private static object Map(object f, object xs)
     {
         var d = (Data)F(xs);
-        if (d.Tag == 0) return Data.Nil;
-        var head = d[0];
-        var tail = d[1];
-        return Data.Cons(new Thunk(_ => Fn.Call(f, head)), new Thunk(_ => Map(f, tail)));
+        return d.Tag == 0 ? Data.Nil : Data.Cons(new Thunk2(CallCode, f, d[0]), new Thunk2(MapCode, f, d[1]));
     }
+
+    private static readonly Func<Thunk, object> MapCode = t =>
+        t is Thunk2 { E0: { } f, E1: { } xs } ? Map(f, xs) : throw Prims.Lost();
 
     private static object Filter(object p, object xs)
     {
@@ -549,25 +556,41 @@ public static class Builtins
         while (d.Tag == 1)
         {
             var head = d[0];
-            var tail = d[1];
-            if (Prims.IsTrue(Fn.Call(p, head)))
-                return Data.Cons(head, new Thunk(_ => Filter(p, tail)));
-            d = (Data)F(tail);
+            if (Prims.IsTrue(Fn.Call(p, head))) return Data.Cons(head, new Thunk2(FilterCode, p, d[1]));
+            d = (Data)F(d[1]);
         }
+
         return Data.Nil;
     }
 
-    private static object Range(BigInteger from, BigInteger to) =>
-        from > to ? Data.Nil : Data.Cons(Prims.Int(from), new Thunk(_ => Range(from + 1, to)));
+    private static readonly Func<Thunk, object> FilterCode = t =>
+        t is Thunk2 { E0: { } p, E1: { } xs } ? Filter(p, xs) : throw Prims.Lost();
 
-    private static object Take(BigInteger n, object xs)
+    private static object Range(BigInteger from, BigInteger to)
     {
-        if (n <= 0) return Data.Nil;
-        var d = (Data)F(xs);
-        if (d.Tag == 0) return Data.Nil;
-        var tail = d[1];
-        return Data.Cons(d[0], new Thunk(_ => Take(n - 1, tail)));
+        if (from > to) return Data.Nil;
+        return from >= long.MinValue && to <= long.MaxValue
+            ? SmallRange(Prims.IntOf((long)from), (long)to)
+            : Data.Cons(Prims.Int(from), new Thunk(_ => Range(from + 1, to)));
     }
+
+    private static object SmallRange(object from, object to) => Data.Cons(from, new Thunk2(RangeCode, from, to));
+
+    private static readonly Func<Thunk, object> RangeCode = t =>
+    {
+        if (t is not Thunk2 { E0: long previous, E1: long to }) throw Prims.Lost();
+        return previous == to ? Data.Nil : SmallRange(Prims.IntOf(previous + 1), ((Thunk2)t).E1!);
+    };
+
+    private static object Take(object count, object xs)
+    {
+        if (!Prims.Greater(count, 0L)) return Data.Nil;
+        var d = (Data)F(xs);
+        return d.Tag == 0 ? Data.Nil : Data.Cons(d[0], new Thunk2(TakeCode, Prims.Sub(count, 1L), d[1]));
+    }
+
+    private static readonly Func<Thunk, object> TakeCode = t =>
+        t is Thunk2 { E0: { } count, E1: { } xs } ? Take(count, xs) : throw Prims.Lost();
 
     public static object Get(string name)
     {

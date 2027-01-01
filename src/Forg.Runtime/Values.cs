@@ -404,6 +404,13 @@ public sealed class Closure(object[] env, Func<object[], object, object> code) :
     public override object Apply(object arg) => Code(Env, arg);
 }
 
+public sealed class Closure2(object[] env, Func<object[], object, object, object> code) : Fn
+{
+    public override object Apply(object a) => new Native(b => code(env, a, b));
+
+    public override object Apply2(object a, object b) => code(env, a, b);
+}
+
 public sealed class Shape(int tag, string name, string[]? fieldNames)
 {
     public readonly int Tag = tag;
@@ -760,7 +767,12 @@ public static class Prims
     private const int MostCopied = 32;
 
     private static Thunk AppendLater(object xs, object ys, int atOnce) =>
-        new(_ => AppendList((Data)F(xs), ys, atOnce));
+        new Thunk3(AppendCode, xs, ys, IntOf(atOnce));
+
+    private static readonly Func<Thunk, object> AppendCode = t =>
+        t is Thunk3 { E0: { } xs, E1: { } ys, E2: long atOnce } ? AppendList((Data)F(xs), ys, (int)atOnce) : throw Lost();
+
+    public static ForgRuntimeException Lost() => new("Internal error: a pending value has lost its inputs.");
 
     private enum Tree { None, Map, Set, Vector }
 
