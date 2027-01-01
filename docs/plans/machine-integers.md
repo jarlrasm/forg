@@ -140,6 +140,16 @@ The same on wasm, where numbers are objects as well. Measure first, on both wasm
 
 ## Check first
 
-- What a tail call to itself costs on .NET today. Part of the gain in step 3 may come from the jump alone, which would be
-  worth having for every loop, not only those with integers.
+- **A jump instead of a tail call to itself: checked, no gain** (January 2027). It was built as a trial, and `forgc` built
+  itself to the same bytes with it. .NET most likely makes the jump itself.
+
+  | One round of a loop | Tail call | Jump |
+  |---|---|---|
+  | Sum of numbers | 19.3 ns | 20.2 ns |
+  | Counting down, with four more parameters | 10.9 ns | 10.9 ns |
+  | Going through a list | 14.2 ns | 14.1 ns |
+  | Two functions that call each other (no jump) | 11.0 ns | 10.4 ns |
+
+  `forgc` checking itself and the test programs did not get faster either. So all of the gain in step 3 has to come from
+  the numbers.
 - How cancelling a running computation works on .NET, and whether it relies on calls.
