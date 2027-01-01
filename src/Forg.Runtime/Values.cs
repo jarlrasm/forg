@@ -699,7 +699,7 @@ public static class Prims
     }
 
     private const int SmallMin = -1024;
-    private const int SmallMax = 262143;
+    private const int SmallMax = 16383;
     private static readonly object?[] SmallInts = new object?[SmallMax - SmallMin + 1];
 
     public static object Int(BigInteger v) => v >= long.MinValue && v <= long.MaxValue ? IntOf((long)v) : v;

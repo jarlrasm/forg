@@ -2137,7 +2137,7 @@ Still different from §9.7 and §9.2:
     - A lambda applied where it is written binds its parameters to locals; arithmetic, comparison and `let`
       bindings marked with `force` are evaluated in place; `if` conditions that compare are i32 tests.
     - Integer constants and constructors without fields are globals made at start, and `mkInt` shares the boxed
-      integers from -1024 to 262143, as on .NET. Constructor names and field-name arrays are immutable globals with
+      integers from -1024 to 262143. Constructor names and field-name arrays are immutable globals with
       constant initializers; before, every constructed value copied its name out of a data segment into a new array.
     - A field of a local passed lazily is read at once when the record is already evaluated, and a match arm that
       rebuilds the matched constructor gives back the matched value.
@@ -3689,6 +3689,18 @@ last, after `compiler/Ready.forg`.
   changed the number of thunks by more than 0.1 %.
 - **Test:** `tests/programs/quick.forg` has functions that build endless values, call each other, divide and get values
   that loop forever. `Quick.forg` and `Cost.forg` have tests for the rules.
+
+### A smaller table of shared integers on .NET (milestone 7)
+`Prims.IntOf` shares the objects of small integers, so that they are made only once. The table went from -1024 up to
+262143, and now stops at 16383.
+
+- **Why:** a large table does not fit in the processor's cache. A loop on numbers spread up to 200 000 took 92 ns a round
+  with the old table and 26 ns with the new one.
+- **Measured** (December 2026): `loops.forg` 0.42 s to 0.36 s, `cheap.forg` 1.68 s to 1.52 s, `chains.forg` 0.68 s to
+  0.63 s, `append.forg` 0.41 s to 0.38 s and `built.forg` 0.95 s to 0.83 s. `forgc` checking itself takes the same time
+  and memory.
+- **Wasm keeps the old size:** there a smaller table made some programs faster and others slower.
+- **Next:** `docs/plans/machine-integers.md` has the plan for loops that use no number objects at all.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
