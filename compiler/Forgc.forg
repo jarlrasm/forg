@@ -13,6 +13,7 @@ Forgc = module where [
   import Inline;
   import Simplify;
   import Ready;
+  import Quick;
   import WasmCodegen;
   import Component;
   import WasiP3;
@@ -1700,7 +1701,7 @@ Forgc = module where [
     let exported = exportedNames o loaded in
     let roots = List.cons "main" exported in
     let makesItsOwnValues = exported == [] && (o.target == "dotnet" || Core.usesForeign program == False) in
-    let live = Ready.program roots makesItsOwnValues (Core.withoutDeadCode roots program) in
+    let live = Quick.program (Ready.program roots makesItsOwnValues (Core.withoutDeadCode roots program)) in
     if o.target == "wasi" then emitWasm o loaded live
     else if o.target == "browser" then emitPage o loaded live
     else if o.target == "llvm" then emitLlvm o loaded live

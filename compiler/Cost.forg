@@ -11,13 +11,16 @@ Cost = module where [
 
   Early = type leaves::List<Leaf>, value::CExpr;
 
-  early e::CExpr = if small e && cheap e then Just (planned e) else Nothing;
+  early e::CExpr =
+    if cheap e == False then Nothing
+    else if small e then Just (planned e)
+    else match planned e [ plan -> if plan.leaves == [] then Just plan else Nothing ];
 
   settles e::CExpr =
     match e [
       Core.CForce _ -> False;
       Core.CField r _ -> isVariable r;
-      _ -> isBuilt e || small e && cheap e
+      _ -> isBuilt e || cheap e && (small e || (planned e).leaves == [])
     ];
 
   settlesAlone binds::List<Core.Bind> =
@@ -92,11 +95,13 @@ Cost = module where [
       Core.CIf c t f -> total c && settles t && settles f;
       Core.CMatch s cases -> total s && Util.all (c::Core.Case -> isFlat c.casePattern && settles c.caseBody) cases;
       Core.CLet [b] body -> isolates b && settles body;
+      Core.CQuick needs call ->
+        Util.all isDemandable (neededBy needs call) && Util.all isQuietArgument (argumentsOf call);
       Core.CUpdate r sets -> isPeekable r && Util.all (s::Core.FieldSet -> isQuiet s.setValue) sets;
       _ -> False
     ];
 
-  private isFlat p::CPat =
+  isFlat p::CPat =
     match p [
       Core.CPCon _ _ args -> Util.all (a -> match a [ Core.CPAny -> True; Core.CPBind _ -> True; _ -> False ]) args;
       _ -> True
@@ -108,6 +113,7 @@ Cost = module where [
       Core.CField r i -> opening r (x -> Core.CField x i) e;
       Core.CUpdate r sets -> opening r (x -> Core.CUpdate x sets) e;
       Core.CIf c _ _ -> demanding True c e;
+      Core.CQuick needs call -> demandingAll (Util.concatMap (demandedBy True) (neededBy needs call)) e;
       Core.CMatch s cases -> if isPeekable s then opening s (x -> Core.CMatch x cases) e else demanding False s e;
       Core.CLet [b] body ->
         match b.bindValue [
@@ -158,9 +164,29 @@ Cost = module where [
       value = rebuilt (Core.CLocal v)
     } :: Early);
 
-  private demanding isCondition::Bool demanded::CExpr e::CExpr =
+  private argumentsOf call::CExpr = match call [ Core.CApp f a -> argumentsOf f ++ [a]; _ -> [] ];
+
+  private neededBy needs::List<Int> call::CExpr =
+    List.filter
+      (a -> isBuiltHere a == False)
+      (Util.concatMap
+        (ia::Util.Pair<Int, CExpr> ->
+          match ia.second [
+            Core.CForce x -> [x];
+            x -> if Util.contains ia.first needs then [x] else []
+          ])
+        (Util.indexed (argumentsOf call)));
+
+  private isBuiltHere e::CExpr = isBuilt e && isVariable e == False;
+
+  private isDemandable e::CExpr = isPeekable e || total e;
+
+  private isQuietArgument e::CExpr = match e [ Core.CForce _ -> True; _ -> isQuiet e ];
+
+  private demanding isCondition::Bool demanded::CExpr e::CExpr = demandingAll (demandedBy isCondition demanded) e;
+
+  private demandingAll all::List<Demand> e::CExpr =
     let first = unused e in
-    let all = demandedBy isCondition demanded in
     let typed = Set.fromList (List.map (d::Demand -> d.wanted) (List.filter (d::Demand -> d.hasPlainType) all)) in
     let missing =
       List.filter
@@ -252,5 +278,17 @@ Cost = module where [
   test "a record update only demands the record" =
     match early (updated call) [ Just p -> List.map (l::Leaf -> l.leafValue) p.leaves == [x]; Nothing -> False ];
 
-  test "a record update that forces a field is not early" = isEarly (updated (Core.CForce call)) == False
+  test "a record update that forces a field is not early" = isEarly (updated (Core.CForce call)) == False;
+
+  private quickly needs::List<Int> a::CExpr = Core.CQuick needs (Core.CApp (Core.CGlobal "f") a);
+  private leavesOf e::CExpr =
+    match early e [ Just p -> Just (List.map (l::Leaf -> l.leafValue) p.leaves); Nothing -> Nothing ];
+
+  test "a quick call demands the arguments it needs" =
+    [leavesOf (quickly [0] x), leavesOf (quickly [] x), leavesOf (quickly [] (Core.CForce x))]
+      == [Just [x], Just [], Just [x]];
+
+  test "a quick call that needs the result of a call is not early" =
+    [isEarly (quickly [0] call), isEarly (quickly [] call), isEarly (quickly [] (Core.CForce call))]
+      == [False, True, False]
 ]

@@ -1,0 +1,300 @@
+Quick = module where [
+  import Util;
+  import Core exposing [ CExpr ];
+  import Cost;
+  import Strictness;
+
+  mostSteps = 32;
+
+  Summary = type needs::Set<Int>, steps::Int;
+
+  Fact = type needed::Set<Int>, cost::Int, rank::Int;
+
+  Known = type arities::Map<String, Int>, quick::Map<String, Fact>, below::Int;
+
+  Scope = type known::Known, parameters::Set<Int>, ready::Set<Int>;
+
+  program p::Core.Program =
+    let known = learned p.globals ({ arities = aritiesOf p, quick = Map.empty, below = 0 } :: Known) in
+    { p | globals = List.map (g::Core.Global -> { g | globalExpr = markedBody known g }) p.globals };
+
+  private aritiesOf p::Core.Program =
+    List.foldl
+      (g::Core.Global acc -> Map.insert g.globalName (List.length (lambdas g.globalExpr).first) acc)
+      Map.empty
+      p.globals;
+
+  private learned candidates::List<Core.Global> known::Known =
+    let after = List.foldl learnedOne known candidates in
+    let left = List.filter (g::Core.Global -> Map.member g.globalName after.quick == False) candidates in
+    if List.length left == List.length candidates then after else learned left after;
+
+  private learnedOne g::Core.Global known::Known =
+    let lam = lambdas g.globalExpr in
+    if lam.first == [] then known
+    else match summary ({ known = known, parameters = Set.fromList lam.first, ready = Set.empty } :: Scope) lam.second [
+      Just s ->
+        if s.steps > mostSteps then known
+        else let fact =
+          ({
+            needed = Set.fromList (List.filter (i -> Set.member (at i lam.first) s.needs) (indices lam.first)),
+            cost = s.steps,
+            rank = known.below
+          } :: Fact) in
+        { known | quick = Map.insert g.globalName fact known.quick, below = known.below + 1 };
+      Nothing -> known
+    ];
+
+  private markedBody known::Known g::Core.Global =
+    match Map.get g.globalName known.quick [
+      Just own ->
+        let lam = lambdas g.globalExpr in
+        let body = now known { known | below = own.rank } lam.second in
+        List.foldl (v inner -> Core.CLam v inner) body (List.reverse lam.first);
+      Nothing -> now known known g.globalExpr
+    ];
+
+  private quickBelow known::Known name::String =
+    match Map.get name known.quick [
+      Just fact -> if fact.rank < known.below then Just fact else Nothing;
+      Nothing -> Nothing
+    ];
+
+  private indices xs = List.map (ix::Util.Pair<Int, a> -> ix.first) (Util.indexed xs);
+
+  private at i::Int vars::List<Int> = match Util.drop i vars [ [v, ..._] -> v; [] -> 0 ];
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private oneStep = Just ({ needs = Set.empty, steps = 1 } :: Summary);
+
+  private both a::Maybe<Summary> b::Maybe<Summary> =
+    match a [
+      Just x ->
+        match b [
+          Just y -> Just ({ needs = Set.union x.needs y.needs, steps = x.steps + y.steps } :: Summary);
+          Nothing -> Nothing
+        ];
+      Nothing -> Nothing
+    ];
+
+  private together parts::List<Maybe<Summary>> = List.foldl (part all -> both all part) oneStep parts;
+
+  private summary scope::Scope e::CExpr =
+    match e [
+      Core.CLam _ _ -> oneStep;
+      Core.CLocal _ -> oneStep;
+      Core.CGlobal _ -> oneStep;
+      Core.CBuiltin _ -> oneStep;
+      Core.CCon _ _ _ args -> together (List.map (delayed scope) args);
+      Core.CField r _ -> demanded scope r;
+      Core.CUpdate r sets ->
+        together (List.cons (demanded scope r) (List.map (s::Core.FieldSet -> delayed scope s.setValue) sets));
+      Core.CIf c t f -> together [demanded scope c, summary scope t, summary scope f];
+      Core.CMatch s cases ->
+        if Util.all (c::Core.Case -> Cost.isFlat c.casePattern) cases then
+          together (List.cons (demanded scope s) (List.map (c::Core.Case -> summary scope c.caseBody) cases))
+        else Nothing;
+      Core.CLet binds body -> bound scope binds body;
+      Core.CApp _ _ -> called scope e;
+      _ -> demanded scope e
+    ];
+
+  private bound scope::Scope binds::List<Core.Bind> body::CExpr =
+    match binds [
+      [] -> summary scope body;
+      [b, ...rest] ->
+        both
+          (delayed scope b.bindValue)
+          (bound
+            (if Cost.yieldsValue b.bindValue && isPlainOperation b.bindValue == False then
+              { scope | ready = Set.insert b.bindVar scope.ready }
+            else scope)
+            rest
+            body)
+    ];
+
+  private isPlainOperation e::CExpr = match e [ Core.CPrim _ _ -> True; Core.CConcat _ -> True; _ -> False ];
+
+  private called scope::Scope e::CExpr =
+    let sp = spine e [] in
+    match sp.first [
+      Core.CGlobal n ->
+        let count = List.length sp.second in
+        if count < Util.withDefault 0 (Map.get n scope.known.arities) then together (List.map (delayed scope) sp.second)
+        else if count > Util.withDefault count (Map.get n scope.known.arities) then Nothing
+        else match Map.get n scope.known.quick [
+          Just fact ->
+            both
+              (Just ({ needs = Set.empty, steps = fact.cost } :: Summary))
+              (together
+                (List.map
+                  (ia::Util.Pair<Int, CExpr> ->
+                    if Set.member ia.first fact.needed then demanded scope ia.second else delayed scope ia.second)
+                  (Util.indexed sp.second)));
+          Nothing -> Nothing
+        ];
+      _ -> Nothing
+    ];
+
+  private delayed scope::Scope e::CExpr =
+    match e [
+      Core.CForce x -> demanded scope x;
+      Core.CCon _ _ _ args -> together (List.map (delayed scope) args);
+      _ -> Just ({ needs = Set.empty, steps = 1 + costWithin scope.known e } :: Summary)
+    ];
+
+  private costWithin known::Known e::CExpr =
+    match e [
+      Core.CLam _ _ -> 0;
+      Core.CGlobal n -> match Map.get n known.quick [ Just fact -> fact.cost; Nothing -> 0 ];
+      _ -> List.foldl (x acc -> acc + costWithin known x) 0 (Core.children e)
+    ];
+
+  private demanded scope::Scope e::CExpr =
+    match e [
+      Core.CForce x -> demanded scope x;
+      Core.CLocal v ->
+        if Core.isReadyVar v || Set.member v scope.ready then oneStep
+        else if Set.member v scope.parameters then Just ({ needs = Set.singleton v, steps = 1 } :: Summary)
+        else Nothing;
+      Core.CLam _ _ -> oneStep;
+      Core.CCon _ _ _ _ -> delayed scope e;
+      Core.CInt _ -> oneStep;
+      Core.CFloat _ -> oneStep;
+      Core.CString _ -> oneStep;
+      Core.CBool _ -> oneStep;
+      Core.CPrim op [a, b] ->
+        if Cost.isArithmetic op || Cost.neverFails op && Cost.comparesPlain a b then
+          together [demanded scope a, demanded scope b]
+        else Nothing;
+      _ -> Nothing
+    ];
+
+  private now everywhere::Known known::Known e::CExpr =
+    match e [
+      Core.CLam v body -> Core.CLam v (now everywhere everywhere body);
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        List.foldl (a f -> Core.CApp f (later everywhere known a)) (now everywhere known sp.first) sp.second;
+      Core.CCon tag name names args -> Core.CCon tag name names (List.map (later everywhere known) args);
+      Core.CLet binds body ->
+        Core.CLet
+          (List.map (b::Core.Bind -> { b | bindValue = later everywhere known b.bindValue }) binds)
+          (now everywhere known body);
+      Core.CUpdate r sets ->
+        Core.CUpdate
+          (now everywhere known r)
+          (List.map (s::Core.FieldSet -> { s | setValue = later everywhere known s.setValue }) sets);
+      _ -> inPlace (now everywhere known) e
+    ];
+
+  private later everywhere::Known known::Known e::CExpr =
+    match e [
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        match sp.first [
+          Core.CGlobal n ->
+            match quickBelow known n [
+              Just fact ->
+                if Map.get n known.arities == Just (List.length sp.second) then
+                  Core.CQuick (Set.toList fact.needed) (now everywhere known e)
+                else now everywhere known e;
+              Nothing -> now everywhere known e
+            ];
+          _ -> now everywhere known e
+        ];
+      Core.CIf c t f -> Core.CIf (now everywhere known c) (later everywhere known t) (later everywhere known f);
+      Core.CMatch s cases ->
+        Core.CMatch
+          (now everywhere known s)
+          (List.map (c::Core.Case -> { c | caseBody = later everywhere known c.caseBody }) cases);
+      Core.CLet binds body ->
+        Core.CLet
+          (List.map (b::Core.Bind -> { b | bindValue = later everywhere known b.bindValue }) binds)
+          (later everywhere known body);
+      _ -> now everywhere known e
+    ];
+
+  private inPlace f e::CExpr = match Core.children e [ [] -> e; children -> Core.rebuild e (List.map f children) ];
+
+  private x = Core.CLocal 1;
+  private plusOne a::CExpr = Core.CPrim Core.Add [a, Core.CInt 1];
+  private global name::String e::CExpr = ({ globalName = name, globalExpr = e } :: Core.Global);
+  private callOf name::String a::CExpr = Core.CApp (Core.CGlobal name) a;
+
+  private nothingKnown globals::List<Core.Global> =
+    ({ arities = aritiesOf (programOf globals), quick = Map.empty, below = 0 } :: Known);
+
+  private needsOf name::String globals::List<Core.Global> =
+    match Map.get name (learned globals (nothingKnown globals)).quick [
+      Just fact -> Just (Set.toList fact.needed);
+      Nothing -> Nothing
+    ];
+
+  private programOf globals::List<Core.Global> =
+    ({ programName = "P", globals = globals, spans = Map.empty, tests = [] } :: Core.Program);
+
+  private marks e::CExpr =
+    (match e [ Core.CQuick _ _ -> 1; _ -> 0 ]) + List.foldl (x acc -> acc + marks x) 0 (Core.children e);
+
+  private marked globals::List<Core.Global> =
+    List.map (g::Core.Global -> marks g.globalExpr) (program (programOf globals)).globals;
+
+  private building name::String next::String =
+    global name (Core.CLam 1 (Core.CCon 1 "Cons" Nothing [x, callOf next (plusOne x)]));
+
+  test "a function that builds an endless list does not run its own next step" = marked [building "f" "f"] == [0];
+
+  test "functions that build an endless list together stop after each other" =
+    marked [building "f" "g", building "g" "f"] == [0, 1];
+
+  test "a function inside the result runs later, so it may call the function itself" =
+    marked [global "f" (Core.CLam 1 (Core.CLam 2 (Core.CCon 0 "Just" Nothing [callOf "f" x])))] == [0]
+      && marked [
+        global "f" (Core.CLam 1 (Core.CCon 0 "Just" Nothing [Core.CLam 2 (Core.CCon 0 "Just" Nothing [callOf "f" x])]))
+      ]
+        == [1];
+
+  private boxed = global "boxed" (Core.CLam 1 (Core.CCon 0 "Just" Nothing [callOf "slow" x]));
+
+  test "a function that only builds a value needs nothing" = needsOf "boxed" [boxed] == Just [];
+
+  test "a function that computes with its parameter needs it" =
+    needsOf "f" [global "f" (Core.CLam 1 (plusOne x))] == Just [0];
+
+  test "a function that calls a quick function is quick" =
+    needsOf "f" [global "f" (Core.CLam 1 (callOf "g" x)), global "g" (Core.CLam 1 (plusOne x))] == Just [0];
+
+  test "a function that calls itself is not quick" =
+    needsOf "f" [global "f" (Core.CLam 1 (Core.CIf (Core.CPrim Core.Gt [x, Core.CInt 0]) (callOf "f" x) x))] == Nothing;
+
+  test "functions that call each other are not quick" =
+    needsOf "f" [global "f" (Core.CLam 1 (callOf "g" x)), global "g" (Core.CLam 1 (callOf "f" x))] == Nothing;
+
+  test "a function that divides is not quick" =
+    needsOf "f" [global "f" (Core.CLam 1 (Core.CPrim Core.Div [x, x]))] == Nothing;
+
+  test "a function that needs a field of its parameter is not quick" =
+    needsOf "f" [global "f" (Core.CLam 1 (plusOne (Core.CField x 0)))] == Nothing;
+
+  test "a function that compares two unknown values is not quick" =
+    needsOf "f" [global "f" (Core.CLam 1 (Core.CPrim Core.Eq [x, x]))] == Nothing;
+
+  private doubling level::Int =
+    let next = callOf "f{level - 1}" x in
+    global "f{level}" (Core.CLam 1 (Core.CCon 0 "Pair" Nothing [Core.CIf x next next, Core.CIf x next next]));
+
+  test "a function whose work doubles at each level stops being quick" =
+    needsOf "f9" (List.cons (global "f0" (Core.CLam 1 x)) (List.map doubling (List.range 1 9))) == Nothing
+]

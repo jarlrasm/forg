@@ -603,6 +603,7 @@ CilCodegen = module where [
       Core.CMatch s cases -> matchWith expr s cases;
       Core.CField r i -> expr r |> next (emitAll [Cil.LdcI4 i, call "Field" (-1)]);
       Core.CForce x -> strict x;
+      Core.CQuick _ call -> expr call;
       Core.CUpdate r sets ->
         expr r
           |> next (emit (call "Copy" 0))
@@ -924,6 +925,7 @@ CilCodegen = module where [
 
   private tail e::CExpr =
     match e [
+      Core.CQuick _ call -> tail call;
       Core.CApp f x ->
         application
           True

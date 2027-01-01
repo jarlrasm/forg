@@ -3532,9 +3532,10 @@ result is computed on the spot and no thunk is made. Otherwise the thunk is made
   - `let` with cheap bindings and a cheap body, and a field of a variable.
   - A record update of a variable or a field, `{ s | … }`. Only the record itself must be evaluated. The new fields are
     asked about on their own, and become thunks if they are not cheap.
-- **What is never cheap:** a function call, a built-in function, `/` and `%` (an error would show up too early), string
-  interpolation, and anything on `World`. Small functions are covered anyway, because
-  `compiler/Inline.forg` has put their bodies in place first. So is a `!` inside a branch: it would run too early.
+- **What is never cheap:** a function call (except to a quick function, see "Knowing which functions are quick" below),
+  a built-in function, `/` and `%` (an error would show up too early), string interpolation, and anything on `World`.
+  Small functions are covered anyway, because `compiler/Inline.forg` has put their bodies in place first. So is a `!`
+  inside a branch: it would run too early.
 - **Branches** are asked about again where they stand. When the condition is ready but a branch is not, only the branch
   becomes a thunk.
 - **`let`:** `compiler/Simplify.forg` moves a cheap binding that no other binding of its `let` uses into a `let` of its
@@ -3561,7 +3562,7 @@ result is computed on the spot and no thunk is made. Otherwise the thunk is made
 
 ### Knowing which values are ready (milestone 7)
 `compiler/Ready.forg` works out which variables always hold an evaluated value, so that the program neither checks nor
-forces them. It runs last, on the whole program after dead code is removed.
+forces them. It runs on the whole program after dead code is removed.
 
 - **Three states:** *scalar* (an evaluated number, string or boolean), *evaluated* (not a thunk) and *unknown*.
 - **Where the knowledge comes from:**
@@ -3656,6 +3657,38 @@ cells at once, in `Prims.AppendList` on .NET, `appendList` and `appendCells` in 
 
 - **Test:** `tests/programs/append.forg` has lists around each size where a piece ends, lists without an end on both
   sides, a rest that loops forever and a list appended to itself.
+
+### Knowing which functions are quick (milestone 7)
+After the changes above, 68 % of the remaining thunks were calls to known functions. Many of those do almost nothing:
+`ret x = State (s -> …)` and `andThen f c = State (s -> …)` only build a value, so the thunk cost more than the call.
+`compiler/Quick.forg` makes a summary of each global function and marks the calls that can be computed at once. It runs
+last, after `compiler/Ready.forg`.
+
+- **A quick function** is sure to finish in a few steps without failing. Its body only has literals, variables,
+  constructors, functions, record updates, `if`, `match` with flat patterns, `let`, the operations that are cheap in
+  `Cost.forg`, and full calls to functions that are quick already, 32 steps in all. What it delays does not count,
+  except for quick calls inside it.
+- **The summary** also says which parameters must be evaluated first: those that it computes with, chooses on or opens.
+  A function that needs more than that, such as a field of a parameter, is not quick.
+- **How it is used:** a full call to a quick function where a thunk would be made becomes `Core.CQuick needs call`.
+  `Cost.early` treats it as cheap: if the arguments it needs are evaluated when the program gets there, the call is made
+  at once, otherwise the thunk is made as before. The code generators only see an ordinary call.
+- **Recursion:** `from n = List.cons n (from (n + 1))` only builds a cell, but if the call inside it ran at once it
+  would never end. So each quick function gets a number when it is found, and the body of a quick function only marks
+  calls to functions with a lower number. A function inside the body runs later and may mark all of them.
+- **Measured** (December 2026), compared with the version before:
+  - `forgc` checking itself makes 35 million thunks instead of 45 million, and builds itself in 28.3 s instead of 29.6 s,
+    with the new pass included. Checking takes about 1 % less time, which is within the noise. `forgc` is 6 % smaller,
+    because a call that needs nothing has no thunk code.
+  - A state monad written as above: .NET 0.46 s to 0.39 s, wasmtime 0.66 s to 0.51 s, Node 0.19 s to 0.15 s and LLVM
+    1.98 s to 1.71 s.
+- **Limits:** local functions and built-in functions are never quick. Nor are functions that only recurse a little, such
+  as `Map.get`, since how much is not known. Comparing two values of unknown type is not quick either, since they can be
+  large.
+- **Tried and not kept:** taking `let` bindings apart again after this pass, and `&&` and `||` in conditions. Neither
+  changed the number of thunks by more than 0.1 %.
+- **Test:** `tests/programs/quick.forg` has functions that build endless values, call each other, divide and get values
+  that loop forever. `Quick.forg` and `Cost.forg` have tests for the rules.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds

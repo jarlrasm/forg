@@ -28,7 +28,8 @@ Core = module where [
     | CField CExpr Int
     | CUpdate CExpr List<FieldSet>
     | CConcat List<Piece>
-    | CForce CExpr;
+    | CForce CExpr
+    | CQuick List<Int> CExpr;
 
   Bind = type bindVar::Int, bindValue::CExpr;
 
@@ -69,6 +70,7 @@ Core = module where [
       CUpdate r sets -> List.cons r (List.map (u::FieldSet -> u.setValue) sets);
       CConcat parts -> Util.concatMap (p -> match p [ PExpr x -> [x]; PText _ -> [] ]) parts;
       CForce x -> [x];
+      CQuick _ x -> [x];
       _ -> []
     ];
 
@@ -116,6 +118,7 @@ Core = module where [
         ];
       CConcat parts -> CConcat (piecesWith parts xs);
       CForce _ -> match xs [ [x] -> CForce x; _ -> e ];
+      CQuick needs _ -> match xs [ [x] -> CQuick needs x; _ -> e ];
       _ -> e
     ];
 

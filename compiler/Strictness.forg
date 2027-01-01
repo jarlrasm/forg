@@ -86,6 +86,7 @@ Strictness = module where [
           cases;
       Core.CField x _ -> freeIn bound x acc;
       Core.CForce x -> freeIn bound x acc;
+      Core.CQuick _ x -> freeIn bound x acc;
       Core.CUpdate x sets ->
         List.foldl (u::Core.FieldSet acc1 -> freeIn bound u.setValue acc1) (freeIn bound x acc) sets;
       Core.CConcat parts -> all (Util.concatMap (p -> match p [ Core.PExpr x -> [x]; _ -> [] ]) parts) acc;

@@ -1,0 +1,83 @@
+Quick = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  run n =
+    Console.print "boxes {opened (box (n + 1))} {isBox (box (forever n))}"
+      wait Console.print "needs both {largeEnough n 5} {ignored (sized n (forever n))}"
+      wait Console.print "one branch {ignored (oneBranch 0 (forever n))} {oneBranch 1 n}"
+      wait Console.print "deep {ignored (deep (forever n))} {deep n}"
+      wait Console.print "counted {answer (counted n) 0} {answer (counted 3) 10}"
+      wait Console.print "recursive {ignored (grown n)} {show (List.take 3 (grown n))}"
+      wait Console.print "each other {ignored (isEven (forever n))} {isEven n}"
+      wait Console.print "partial {show (List.map (adder n) [1, 2])} {ignored (adder (forever n))}"
+      wait Console.print "divided {ignored (divided n 0)} {show (divided n 0)}"
+      wait Console.print "records {(moved n (at 1 (forever n))).x} {ignored (moved (forever n) (at 1 2))}"
+      wait Console.print "nested {ignored (box (box (sized (forever n) n)))} {opened (opened (box (box n)))}"
+      wait Console.print "equal {ignored (sameList (from n) (from n))} {sameList [n] [n]}"
+      wait Console.print "bound {bound n (forever n)}";
+
+  forever n::Int = forever (n + 1);
+
+  ignored x = "{List.length (List.cons x [])} unseen";
+
+  Box<a> = type | Box a | Empty;
+
+  box x = Box x;
+
+  opened b = match b [ Box x -> x; Empty -> opened b ];
+
+  isBox b = match b [ Box _ -> True; Empty -> False ];
+
+  largeEnough a::Int b::Int = if sized a b > 10 then "yes" else "no";
+
+  sized a::Int b::Int =
+    if a > 1000 then b * 2 + a - 1 else if a > 100 then b * 3 + a - 2 else if a > 10 then b * 4 + a - 3 else a + b;
+
+  oneBranch a::Int b::Int =
+    if a > 1000 then a * 2 + 1
+    else if a > 100 then a * 3 + 2
+    else if a == 1 then b * 4 + a - 3
+    else if a > 5 then a
+    else b + 1;
+
+  deep x::Int = sized (oneBranch x x) (oneBranch x 1);
+
+  Counter<a> = type | Counter (Int -> Step<a>);
+  Step<a> = type | Step a Int;
+
+  runCounter c s::Int = match c [ Counter f -> f s ];
+
+  ret x = Counter (s -> Step x s);
+
+  andThen f c = Counter (s -> match runCounter c s [ Step x t -> runCounter (f x) t ]);
+
+  tick k::Int = Counter (s -> Step k (s + k));
+
+  answer c s::Int = match runCounter c s [ Step x t -> x + t ];
+
+  counted n::Int = if n == 0 then ret 0 else tick 2 |> andThen (a -> counted (n - 1) |> andThen (b -> ret (a + b)));
+
+  grown n::Int = List.cons n (grown (n + 1));
+
+  isEven n::Int = if n == 0 then True else isOdd (n - 1);
+
+  isOdd n::Int = if n == 0 then False else isEven (n - 1);
+
+  adder a::Int b::Int = if b > a then b - a else a + b;
+
+  divided a::Int b::Int = if a > 3 then a / b else a / 2;
+
+  Point = type x::Int, y::Int;
+
+  at x::Int y::Int = ({ x = x, y = y } :: Point);
+
+  moved by::Int p::Point = { p | x = by + 1, y = by };
+
+  from n::Int = List.cons n (from (n + 1));
+
+  sameList a b = a == b;
+
+  bound a::Int b::Int = let c = sized a b in let d = oneBranch a c in let e = box d in if a > 0 && isBox e then a else d
+]

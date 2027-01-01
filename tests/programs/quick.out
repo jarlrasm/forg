@@ -1,0 +1,13 @@
+boxes 2001 True
+needs both yes 1 unseen
+one branch 1 unseen 7998
+deep 1 unseen 12002
+counted 8000 22
+recursive 1 unseen [2000, 2001, 2002]
+each other 1 unseen True
+partial [2001, 2002] 1 unseen
+divided 1 unseen Err "division by zero"
+records 2001 1 unseen
+nested 1 unseen 2000
+equal 1 unseen True
+bound 2000

@@ -399,6 +399,7 @@ WasmCodegen = module where [
       Core.CMatch s cases -> matchCode s cases expr;
       Core.CField r i -> expr r |> map (cr -> cr ++ [I32Const i, Call WasmRuntime.field]);
       Core.CForce x -> strict x;
+      Core.CQuick _ call -> expr call;
       Core.CUpdate r sets ->
         expr r
           |> andThen (cr ->
@@ -648,6 +649,7 @@ WasmCodegen = module where [
 
   private tail e::CExpr =
     match e [
+      Core.CQuick _ call -> tail call;
       Core.CApp f x -> application True e (expr f |> andThen (cf -> tailApply x |> map (ct -> cf ++ ct)));
       Core.CIf c t f ->
         condition c |> andThen (cc -> tail t |> andThen (ct -> tail f |> map (cf -> cc ++ [If (Result a) ct cf])));

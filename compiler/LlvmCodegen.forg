@@ -313,6 +313,7 @@ LlvmCodegen = module where [
       Core.CMatch s cases -> matchValue expr s cases;
       Core.CField r i -> expr r |> andThen (cr -> assign "call ptr @forg_field(ptr {cr}, i64 {i})");
       Core.CForce x -> strict x;
+      Core.CQuick _ call -> expr call;
       Core.CUpdate r sets -> expr r |> andThen (cr -> foldUpdates cr sets);
       Core.CConcat parts -> mapC piece parts |> andThen concatOps
     ];
@@ -724,6 +725,7 @@ LlvmCodegen = module where [
 
   private tail e::CExpr =
     match e [
+      Core.CQuick _ call -> tail call;
       Core.CApp f x -> application True e (expr f |> andThen (cf -> lazy x |> andThen (cx -> tailApplyOp cf cx)));
       Core.CIf c t f -> ifTail c t f;
       Core.CLet binds body -> letCode binds |> next (tail body);
@@ -972,6 +974,7 @@ LlvmCodegen = module where [
       Core.CUpdate r sets -> List.foldl (u::Core.FieldSet a -> refs u.setValue a) (refs r acc) sets;
       Core.CConcat parts -> List.foldl (pc a -> match pc [ Core.PExpr x -> refs x a; Core.PText _ -> a ]) acc parts;
       Core.CForce x -> refs x acc;
+      Core.CQuick _ x -> refs x acc;
       _ -> acc
     ];
 

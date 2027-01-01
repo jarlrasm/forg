@@ -68,7 +68,8 @@ CoreText = module where [
         node "update" (List.cons (expr r) (List.map (s::Core.FieldSet -> node "{s.setIndex}" [expr s.setValue]) sets));
       Core.CConcat parts ->
         node "concat" (List.map (p -> match p [ Core.PText s -> Sexp.quote s; Core.PExpr x -> expr x ]) parts);
-      Core.CForce x -> node "force" [expr x]
+      Core.CForce x -> node "force" [expr x];
+      Core.CQuick _ x -> node "quick" [expr x]
     ];
 
   programText p::Core.Program =
