@@ -159,6 +159,25 @@ hand, with overflow checks. The times include the start, about 0.01 s on wasmtim
 
 **LLVM needs nothing:** small integers have no object there, and additions are already done in place.
 
+### 5. Results as numbers (measured, not built)
+
+A function that calls itself outside tail position, such as `fib`, still makes an object for each large argument and
+result. It could take `i64` parameters and give two results: a number, and an object that is only set when the number does
+not fit. Nothing is computed twice then, also when a function calls itself several times.
+
+Measured in January 2027 against the same functions written by hand in C# and wasm, with overflow checks and two results.
+The times include the start: 0.11 s on .NET for forg and 0.03 s for C#, 0.01 s on wasmtime, and about 0.05 s on Node.
+
+| | .NET today | By hand | wasmtime today | By hand | Node today | By hand |
+|---|---|---|---|---|---|---|
+| `fib 36` | 0.48 s | 0.20 s | 1.91 s | 0.13 s | 1.00 s | 0.17 s |
+| `choose 28 11` | 0.57 s | 0.19 s | 2.65 s | 0.13 s | 1.36 s | 0.15 s |
+| Sum without an accumulator, 20 million calls | 0.77 s | 0.28 s | 1.30 s | 0.25 s | 0.62 s | 0.13 s |
+
+- The wasm version by hand stops when a number does not fit, instead of continuing with an object.
+- **Few functions are like this in `forgc`:** 79 of its 3,003 functions with parameters give an integer, and 49 of those
+  also take one. Most of them are small helpers or searches that are loops already.
+
 ## Traps
 
 - **Lazy arguments:** a parameter can only be a 64-bit number when it is strict. A loop that carries a value it may not
