@@ -3777,6 +3777,26 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
 - **Tests:** `closures.forg` captures up to six values and gives functions some of their arguments, and `nested.forg` has
   24 nested functions.
 
+### Loops on plain numbers on .NET (milestone 7)
+- **What:** a function that calls itself in tail position and computes an integer for the next round gets a second method,
+  where its integer parameters are 64-bit numbers in local variables and the next round is a jump. `compiler/Integers.forg`
+  finds the integers, `compiler/Rounds.forg` plans the rounds, and `compiler/CilCodegen.forg` writes the code.
+- **Numbers that do not fit:** the method starts with objects, and hands over to the ordinary method when an argument is not
+  a 64-bit number. When a result in a round is too large, it gives up and calls the ordinary method with the parameters
+  from the start of the round, which then computes the round with numbers of any size.
+- **Nothing large is computed twice:** giving up is only allowed before the first function call in a round. After that,
+  only the arguments of the next round are computed again, with objects.
+- **Numbers as objects:** where a number is stored, returned or given to another function, the object is made once per
+  round, and only if it is needed.
+- **Meaning:** only `+`, `-`, `*`, comparisons and choices between them are computed before it is known that they are
+  needed. They cannot fail or go on forever, and a value that is still pending is never forced for them.
+- **Not covered:** `/` and `%`, which make a `Result`, functions that call each other, results, and other targets.
+- **Measured** (January 2027, with about 0.1 s to start): 50 million rounds of a sum take 0.18 s instead of 1.33 s, counting
+  down 0.15 s instead of 0.71 s, and two loops inside each other 0.18 s instead of 0.82 s. They make no objects. A loop on
+  numbers that are always too large takes the same time as before. `loops.forg` takes 0.36 s instead of 0.42 s, and `forgc`
+  the same time, with a file that is 2.6 % larger.
+- **Test:** `integers.forg` passes the limits in the first, a middle and the last round, in both directions.
+
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
   the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with

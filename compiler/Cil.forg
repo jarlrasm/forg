@@ -26,6 +26,10 @@ Cil = module where [
   ldelemRef = Simple 154 (-1);
   stelemRef = Simple 162 (-3);
 
+  add = Simple 88 (-1);
+  sub = Simple 89 (-1);
+  mul = Simple 90 (-1);
+
   ldstr token::Int = WithToken 114 token 1;
   call token::Int delta::Int = WithToken 40 token delta;
   callvirt token::Int delta::Int = WithToken 111 token delta;
@@ -43,6 +47,11 @@ Cil = module where [
   br label::Int = Branch 56 label 0;
   brfalse label::Int = Branch 57 label (-1);
   brtrue label::Int = Branch 58 label (-1);
+  beq label::Int = Branch 59 label (-2);
+  bge label::Int = Branch 60 label (-2);
+  bgt label::Int = Branch 61 label (-2);
+  ble label::Int = Branch 62 label (-2);
+  blt label::Int = Branch 63 label (-2);
   bneUn label::Int = Branch 64 label (-2);
 
   private isUnconditional i::Instr =

@@ -845,6 +845,12 @@ public static class Prims
 
     public static object Int(BigInteger v) => v >= long.MinValue && v <= long.MaxValue ? IntOf((long)v) : v;
 
+    public static bool AddFits(long x, long y) => ((x ^ (x + y)) & (y ^ (x + y))) >= 0;
+
+    public static bool SubFits(long x, long y) => ((x ^ y) & (x ^ (x - y))) >= 0;
+
+    public static bool MulFits(long x, long y) => Math.BigMul(x, y, out var low) == low >> 63;
+
     public static object IntOf(long v)
     {
         var i = int.CreateSaturating(v);

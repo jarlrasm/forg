@@ -1,0 +1,274 @@
+Rounds = module where [
+  import Util;
+  import Core exposing [ CExpr; CPat ];
+  import Strictness;
+  import Integers;
+
+  Whole = type
+    | Literal Int
+    | Number Int
+    | Unboxed CExpr Bool
+    | Computed Core.PrimOp Whole Whole
+    | Chosen Question Whole Whole
+    | Naming Int Whole Whole;
+
+  Question = type
+    | Settled Bool
+    | Compared Core.PrimOp Whole Whole
+    | Nested Question Question Question
+    | Asked CExpr;
+
+  Given = type | Kept | Plain Whole | Boxed CExpr;
+
+  Round = type
+    | Finish CExpr
+    | Again Bool List<Given> List<CExpr>
+    | Branch Question Round Round
+    | Switch Whole List<Arm>
+    | Opened CExpr List<Arm>
+    | Named Int Whole Round
+    | Bound List<Core.Bind> Round;
+
+  Arm = type armPattern::CPat, armBody::CExpr, armRound::Round;
+
+  Parameter = type parameter::Int, isNumber::Bool;
+
+  Loop = type parameters::List<Parameter>, round::Round;
+
+  Scope = type owner::String, whole::CExpr -> Bool, parameters::List<Parameter>, numbers::Set<Int>, mayGiveUp::Bool;
+
+  loop found::Integers.Found g::Core.Global =
+    let lam = lambdas g.globalExpr in
+    let arity = List.length lam.first in
+    if Util.any Core.isReadyVar lam.first == False || callsItself g.globalName arity lam.second == False then Nothing
+    else let whole = Integers.isWholeIn found g.globalName in
+    let parameters =
+      List.map
+        (v -> ({ parameter = v, isNumber = Core.isReadyVar v && whole (Core.CLocal v) } :: Parameter))
+        lam.first in
+    let scope =
+      ({
+        owner = g.globalName,
+        whole = whole,
+        parameters = parameters,
+        numbers = Set.fromList
+          (List.map (p::Parameter -> p.parameter) (List.filter (p::Parameter -> p.isNumber) parameters)),
+        mayGiveUp = True
+      } :: Scope) in
+    let round = roundOf scope lam.second in
+    if computes round then Just ({ parameters = parameters, round = round } :: Loop) else Nothing;
+
+  private lambdas e::CExpr =
+    match e [
+      Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
+      _ -> Util.pair [] e
+    ];
+
+  private spine e::CExpr args::List<CExpr> =
+    match e [
+      Core.CApp f a -> spine f (List.cons a args);
+      f -> Util.pair f args
+    ];
+
+  private callsItself name::String arity::Int e::CExpr =
+    let go = callsItself name arity in
+    match e [
+      Core.CQuick _ x -> go x;
+      Core.CForce x -> go x;
+      Core.CIf _ t f -> go t || go f;
+      Core.CLet _ body -> go body;
+      Core.CMatch _ cases -> Util.any (c::Core.Case -> go c.caseBody) cases;
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        match sp.first [
+          Core.CGlobal n -> n == name && List.length sp.second == arity;
+          Core.CLam _ _ -> go (lambdas sp.first).second;
+          _ -> False
+        ];
+      _ -> False
+    ];
+
+  private computes r::Round =
+    match r [
+      Again _ given _ -> Util.any (g -> match g [ Plain w -> hasArithmetic w; _ -> False ]) given;
+      Branch _ a b -> computes a || computes b;
+      Switch _ arms -> Util.any (a::Arm -> computes a.armRound) arms;
+      Opened _ arms -> Util.any (a::Arm -> computes a.armRound) arms;
+      Named _ _ rest -> computes rest;
+      Bound _ rest -> computes rest;
+      Finish _ -> False
+    ];
+
+  private hasArithmetic w::Whole =
+    match w [
+      Computed _ _ _ -> True;
+      Chosen _ a b -> hasArithmetic a || hasArithmetic b;
+      Naming _ a b -> hasArithmetic a || hasArithmetic b;
+      _ -> False
+    ];
+
+  private callsNothing e::CExpr = match e [ Core.CApp _ _ -> False; _ -> Util.all callsNothing (Core.children e) ];
+
+  private after e::CExpr s::Scope = { s | mayGiveUp = s.mayGiveUp && callsNothing e };
+
+  private knowing v::Int s::Scope = { s | numbers = Set.insert v s.numbers };
+
+  private fits i::Int = i >= -9223372036854775808 && i <= 9223372036854775807;
+
+  private wholeOf s::Scope forced::Bool e::CExpr =
+    match e [
+      Core.CInt i -> if fits i then Just (Literal i) else Nothing;
+      Core.CLocal v ->
+        if Set.member v s.numbers then Just (Number v)
+        else if s.mayGiveUp && (forced || Core.isReadyVar v) && s.whole e then Just (Unboxed e forced)
+        else Nothing;
+      Core.CForce x -> wholeOf s True x;
+      Core.CPrim op [a, b] ->
+        if s.mayGiveUp && isArithmetic op then both (Computed op) (wholeOf s forced a) (wholeOf s forced b)
+        else Nothing;
+      Core.CIf c t f ->
+        match questionOf s forced c [
+          Just q -> both (Chosen q) (wholeOf s forced t) (wholeOf s forced f);
+          Nothing -> Nothing
+        ];
+      Core.CLet [b] body ->
+        if isRecursive b then Nothing
+        else both (Naming b.bindVar) (wholeOf s False b.bindValue) (wholeOf (knowing b.bindVar s) forced body);
+      _ -> Nothing
+    ];
+
+  private both make a::Maybe<Whole> b::Maybe<Whole> =
+    match a [ Just x -> match b [ Just y -> Just (make x y); Nothing -> Nothing ]; Nothing -> Nothing ];
+
+  private isArithmetic op = op == Core.Add || op == Core.Sub || op == Core.Mul;
+
+  private isComparison op =
+    op == Core.Eq || op == Core.Neq || op == Core.Lt || op == Core.Le || op == Core.Gt || op == Core.Ge;
+
+  private isRecursive b::Core.Bind = Util.contains b.bindVar (Strictness.freeVars b.bindValue);
+
+  private questionOf s::Scope forced::Bool e::CExpr =
+    match e [
+      Core.CBool b -> Just (Settled b);
+      Core.CForce x -> questionOf s True x;
+      Core.CPrim op [a, b] ->
+        if isComparison op then
+          match wholeOf s forced a [
+            Just x -> match wholeOf s forced b [ Just y -> Just (Compared op x y); Nothing -> Nothing ];
+            Nothing -> Nothing
+          ]
+        else Nothing;
+      Core.CIf c t f ->
+        match questionOf s forced c [
+          Just q ->
+            match questionOf s forced t [
+              Just yes -> match questionOf s forced f [ Just no -> Just (Nested q yes no); Nothing -> Nothing ];
+              Nothing -> Nothing
+            ];
+          Nothing -> Nothing
+        ];
+      _ -> Nothing
+    ];
+
+  private asked s::Scope e::CExpr =
+    match questionOf s True e [
+      Just q -> q;
+      Nothing ->
+        match e [
+          Core.CIf c t f -> let later = after c s in Nested (asked s c) (asked later t) (asked later f);
+          _ -> Asked e
+        ]
+    ];
+
+  private roundOf s::Scope e::CExpr =
+    match e [
+      Core.CQuick _ x -> roundOf s x;
+      Core.CIf c t f -> let later = after c s in Branch (asked s c) (roundOf later t) (roundOf later f);
+      Core.CMatch x cases ->
+        match (if Util.all (c::Core.Case -> isNumberPattern c.casePattern) cases then wholeOf s True x else Nothing) [
+          Just w -> Switch w (List.map (arm s) cases);
+          Nothing -> Opened x (List.map (arm (after x s)) cases)
+        ];
+      Core.CLet [b] body ->
+        match (if isRecursive b then Nothing else wholeOf s False b.bindValue) [
+          Just w -> Named b.bindVar w (roundOf (knowing b.bindVar s) body);
+          Nothing -> bound s [b] body
+        ];
+      Core.CLet binds body -> bound s binds body;
+      Core.CApp _ _ ->
+        let sp = spine e [] in
+        match sp.first [
+          Core.CGlobal n ->
+            if n == s.owner && List.length sp.second == List.length s.parameters then again s sp.second else Finish e;
+          Core.CLam v body ->
+            match sp.second [
+              [a, ...rest] -> roundOf s (Core.CLet [Core.bind v a] (List.foldl (x f -> Core.CApp f x) body rest));
+              [] -> Finish e
+            ];
+          _ -> Finish e
+        ];
+      _ -> Finish e
+    ];
+
+  private bound s::Scope binds::List<Core.Bind> body::CExpr =
+    Bound binds (roundOf (List.foldl (b::Core.Bind acc -> after b.bindValue acc) s binds) body);
+
+  private arm s::Scope c::Core.Case =
+    ({ armPattern = c.casePattern, armBody = c.caseBody, armRound = roundOf s c.caseBody } :: Arm);
+
+  private isNumberPattern p::CPat = match p [ Core.CPInt i -> fits i; Core.CPAny -> True; _ -> False ];
+
+  private again s::Scope args::List<CExpr> =
+    let free = { s | mayGiveUp = True } in
+    Again
+      s.mayGiveUp
+      (List.map (pa::Util.Pair<Parameter, CExpr> -> given free pa.first pa.second) (Util.zip s.parameters args))
+      args;
+
+  private given s::Scope p::Parameter e::CExpr =
+    if isSame p.parameter e then Kept
+    else if p.isNumber then match wholeOf s False e [ Just w -> Plain w; Nothing -> Boxed e ]
+    else Boxed e;
+
+  private isSame v::Int e::CExpr = match e [ Core.CLocal w -> v == w; Core.CForce x -> isSame v x; _ -> False ];
+
+  private n = Core.CLocal (-3);
+  private acc = Core.CLocal (-5);
+  private minusOne e::CExpr = Core.CPrim Core.Sub [e, Core.CInt 1];
+  private plus a::CExpr b::CExpr = Core.CPrim Core.Add [a, b];
+  private f a::CExpr b::CExpr = Core.CApp (Core.CApp (Core.CGlobal "f") a) b;
+  private isZero e::CExpr = Core.CPrim Core.Eq [e, Core.CInt 0];
+
+  private roundIn body::CExpr =
+    let g = ({ globalName = "f", globalExpr = Core.CLam (-3) (Core.CLam (-5) body) } :: Core.Global) in
+    let p = ({ programName = "P", globals = [g], spans = Map.empty, tests = [] } :: Core.Program) in
+    match loop (Integers.inProgram p) g [ Just l -> Just l.round; Nothing -> Nothing ];
+
+  private less = Computed Core.Sub (Number (-3)) (Literal 1);
+
+  test "a loop that counts and sums runs on numbers" =
+    roundIn (Core.CIf (isZero n) acc (f (minusOne n) (plus acc n)))
+      == Just
+        (Branch
+          (Compared Core.Eq (Number (-3)) (Literal 0))
+          (Finish acc)
+          (Again True [Plain less, Plain (Computed Core.Add (Number (-5)) (Number (-3)))] [minusOne n, plus acc n]));
+
+  test "a function that does not call itself is not a loop" = roundIn (plus n acc) == Nothing;
+
+  test "a loop that computes nothing stays as it is" = roundIn (Core.CIf (isZero n) (plus acc n) (f acc n)) == Nothing;
+
+  test "a call in the condition is not made again when a number gets too large" =
+    let called = Core.CPrim Core.Eq [Core.CApp (Core.CGlobal "g") n, Core.CInt 0] in
+    roundIn (Core.CIf called (plus acc n) (f (minusOne n) acc))
+      == Just (Branch (Asked called) (Finish (plus acc n)) (Again False [Plain less, Kept] [minusOne n, acc]));
+
+  test "the result of a call is an object until it is known to fit" =
+    let called = Core.CForce (Core.CApp (Core.CGlobal "g") n) in
+    roundIn (Core.CIf (isZero n) (plus acc n) (f (minusOne n) called))
+      == Just
+        (Branch
+          (Compared Core.Eq (Number (-3)) (Literal 0))
+          (Finish (plus acc n))
+          (Again True [Plain less, Boxed called] [minusOne n, called]))
+]

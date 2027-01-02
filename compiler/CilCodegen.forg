@@ -4,18 +4,28 @@ CilCodegen = module where [
   import Strictness;
   import Needs;
   import Cost;
+  import Integers;
+  import Rounds;
   import Binary;
   import Cil exposing [ Instr ];
   import Pe exposing [ Column; Cell ];
   import Wit exposing [ WType ];
 
-  Location = type | Arg | Param Int | EnvSlot Int | ClosureSlot Int Int | ThunkSlot Int Int | Local Int;
+  Location = type
+    | Arg
+    | Param Int
+    | EnvSlot Int
+    | ClosureSlot Int Int
+    | ThunkSlot Int Int
+    | Local Int
+    | Number Int Int;
 
   Job = type
     | LambdaJob String Int List<Int> Int CExpr
     | PairLambdaJob String Int List<Int> Int Int CExpr
     | ThunkJob String Int List<Int> CExpr
     | DirectJob String Int List<Int> CExpr
+    | LoopJob String Int Int Rounds.Loop
     | CurriedJob String Int Int Int Int;
 
   Direct = type directRow::Int, directArity::Int;
@@ -51,8 +61,10 @@ CilCodegen = module where [
     userStrings::Map<String, Int>,
     usChunks::List<List<Int>>,
     usSize::Int,
-    localSigs::Map<Int, Int>,
-    localSigOrder::List<Int>,
+    numberLocals::Set<Int>,
+    localSigs::Map<String, Int>,
+    localSigOrder::List<List<Int>>,
+    whole::Integers.Found,
     matched::Map<String, Int>,
     front::List<Job>,
     back::List<Job>,
@@ -102,6 +114,7 @@ CilCodegen = module where [
   private strings = [29, 14];
   private int32 = 8;
   private boolean = 2;
+  private int64 = 10;
 
   private assemblyRefs = [
     AssemblyRefRow "System.Runtime" 10 [176, 63, 95, 127, 17, 213, 10, 58],
@@ -143,6 +156,7 @@ CilCodegen = module where [
     TypeRefRow "ForgRuntimeException" 3 "Forg.Runtime" "ForgRuntimeException",
     TypeRefRow "Budget" 3 "Forg.Runtime" "Budget",
     TypeRefRow "Exports" 3 "Forg.Runtime" "Exports",
+    TypeRefRow "Int64" 1 "System" "Int64",
     TypeRefRow "Func4" 1 "System" "Func`4",
     TypeRefRow "PairClosure" 3 "Forg.Runtime" "PairClosure",
     TypeRefRow "Closure1" 3 "Forg.Runtime" "Closure1",
@@ -300,6 +314,9 @@ CilCodegen = module where [
     MemberRow "Greater" (OnType "Prims") "Greater" (staticSig [boolean] [[object], [object]]),
     MemberRow "GreaterOrEqual" (OnType "Prims") "GreaterOrEqual" (staticSig [boolean] [[object], [object]]),
     MemberRow "Prims.True" (OnType "Prims") "True" (fieldSig [object]),
+    MemberRow "AddFits" (OnType "Prims") "AddFits" (staticSig [boolean] [[10], [10]]),
+    MemberRow "SubFits" (OnType "Prims") "SubFits" (staticSig [boolean] [[10], [10]]),
+    MemberRow "MulFits" (OnType "Prims") "MulFits" (staticSig [boolean] [[10], [10]]),
     MemberRow "IntOf" (OnType "Prims") "IntOf" (staticSig [object] [[10]]),
     MemberRow "Prims.False" (OnType "Prims") "False" (fieldSig [object]),
     MemberRow "IsTrue" (OnType "Prims") "IsTrue" (staticSig [boolean] [[object]]),
@@ -474,7 +491,23 @@ CilCodegen = module where [
           Just (ClosureSlot size i) -> emitAll (List.cons Cil.ldarg1 (loadSlot "Closure" size i));
           Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg1 (loadSlot "Thunk" size i));
           Just (Local l) -> emit (Cil.Ldloc l);
+          Just (Number n object) -> numberAsObject n object;
           Nothing -> emit Cil.ldnull
+        ]);
+
+  private numberAsObject n::Int object::Int =
+    newLabel
+      |> andThen (made ->
+        emitAll [
+          Cil.Ldloc object,
+          Cil.dup,
+          Cil.brtrue made,
+          Cil.pop,
+          Cil.Ldloc n,
+          call "IntOf" 0,
+          Cil.dup,
+          Cil.Stloc object,
+          Cil.Label made
         ]);
 
   private newArray n::Int elementType::String = emitAll [Cil.LdcI4 n, Cil.newarr (typeToken elementType)];
@@ -1157,31 +1190,37 @@ CilCodegen = module where [
   private pairLambdaSig = staticSig [object] [objects, [object], [object]];
 
   private startMethod vars::Map<Int, Location> =
-    modify (s::Cg -> { s | vars = vars, code = [], labelCount = 0, localCount = 0, matched = Map.empty });
+    modify (s::Cg ->
+      { s | vars = vars, code = [], labelCount = 0, localCount = 0, numberLocals = Set.empty, matched = Map.empty });
 
-  private localsToken count::Int =
+  private localsToken count::Int numbers::Set<Int> =
     if count == 0 then ret 0
     else get
       |> andThen (s::Cg ->
-        match Map.get count s.localSigs [
+        let key = "{count} {String.join " " (List.map String.fromInt (Set.toList numbers))}" in
+        match Map.get key s.localSigs [
           Just row -> ret (Pe.token Pe.standAloneSig row);
           Nothing ->
             match List.length s.localSigOrder + 1 [
               row ->
                 C (x::Cg ->
-                  match Map.insert count row x.localSigs [
+                  match Map.insert key row x.localSigs [
                     sigs ->
-                      match List.cons count x.localSigOrder [
+                      match List.cons (localTypes count numbers) x.localSigOrder [
                         order -> Out (Pe.token Pe.standAloneSig row) { x | localSigs = sigs, localSigOrder = order }
                       ]
                   ])
             ]
         ]);
 
+  private localTypes count::Int numbers::Set<Int> =
+    if numbers == Set.empty then List.repeat count object
+    else List.map (l -> if Set.member l numbers then int64 else object) (List.range 0 (count - 1));
+
   private endMethod row::Int name::String flags::Int signature::List<Int> =
     get
       |> andThen (s::Cg ->
-        localsToken s.localCount
+        localsToken s.localCount s.numberLocals
           |> andThen (token ->
             C (x::Cg ->
               match Cil.methodBody (List.reverse x.code) token [
@@ -1235,11 +1274,310 @@ CilCodegen = module where [
           |> next countStep
           |> next (tail body)
           |> next (endMethod row "{owner}$d{row}" 147 (staticSig [object] (List.repeat (List.length params) [object])));
+      LoopJob owner row ordinary loop ->
+        ownedBy owner
+          |> next (startMethod Map.empty)
+          |> next (loopMethod row ordinary loop)
+          |> next
+            (endMethod
+              row
+              "{owner}$n{row}"
+              147
+              (staticSig [object] (List.repeat (List.length loop.parameters) [object])));
       CurriedJob owner first direct arity i ->
         ownedBy owner
           |> next (startMethod Map.empty)
           |> next (curriedStep first direct arity i)
           |> next (endMethod (first + i - 1) "{owner}$c{first + i - 1}" 147 lambdaSig)
+    ];
+
+  LoopPlace = type loopParameter::Rounds.Parameter, loopLocation::Location;
+
+  LoopMethod = type places::List<LoopPlace>, itself::Int, top::Int, giveUp::Int;
+
+  private newNumber =
+    newLocal |> andThen (l -> modify (s::Cg -> { s | numberLocals = Set.insert l s.numberLocals }) |> next (ret l));
+
+  private loopMethod row::Int ordinary::Int loop::Rounds.Loop =
+    newLabel
+      |> andThen (notNumbers ->
+        newLabel
+          |> andThen (giveUp ->
+            newLabel
+              |> andThen (top ->
+                collect loopPlace loop.parameters
+                  |> andThen (places ->
+                    let m = ({ places = places, itself = row, top = top, giveUp = giveUp } :: LoopMethod) in
+                    each (enterNumber notNumbers) (Util.indexed places)
+                      |> next (each enterPlace (Util.indexed places))
+                      |> next (emit (Cil.Label top))
+                      |> next countStep
+                      |> next (rounds m loop.round)
+                      |> next (emit (Cil.Label giveUp))
+                      |> next (each (p::LoopPlace -> loadLocation p.loopLocation) places)
+                      |> next (handOver ordinary places)
+                      |> next (emit (Cil.Label notNumbers))
+                      |> next (each (ip::Util.Pair<Int, LoopPlace> -> emit (Cil.Ldarg ip.first)) (Util.indexed places))
+                      |> next (handOver ordinary places)))));
+
+  private handOver row::Int places::List<LoopPlace> =
+    emitAll [Cil.TailPrefix, Cil.call (methodToken row) (1 - List.length places), Cil.Ret];
+
+  private collect f xs =
+    match xs [
+      [] -> ret [];
+      [x, ...rest] -> f x |> andThen (y -> collect f rest |> andThen (ys -> ret (List.cons y ys)))
+    ];
+
+  private loopPlace p::Rounds.Parameter =
+    newLocal
+      |> andThen (object ->
+        (if p.isNumber then newNumber |> andThen (n -> ret (Number n object)) else ret (Local object))
+          |> andThen (location ->
+            setVar p.parameter location |> next (ret ({ loopParameter = p, loopLocation = location } :: LoopPlace))));
+
+  private loadLocation location::Location =
+    match location [
+      Local l -> emit (Cil.Ldloc l);
+      Number n object -> numberAsObject n object;
+      _ -> emit Cil.ldnull
+    ];
+
+  private enterNumber notNumbers::Int ip::Util.Pair<Int, LoopPlace> =
+    match ip.second.loopLocation [
+      Number _ _ -> emitAll [Cil.Ldarg ip.first, Cil.isinst (typeToken "Int64"), Cil.brfalse notNumbers];
+      _ -> ret True
+    ];
+
+  private enterPlace ip::Util.Pair<Int, LoopPlace> =
+    match ip.second.loopLocation [
+      Number n object ->
+        emitAll [
+          Cil.Ldarg ip.first,
+          Cil.unboxAny (typeToken "Int64"),
+          Cil.Stloc n,
+          Cil.Ldarg ip.first,
+          Cil.Stloc object
+        ];
+      Local l -> emitAll [Cil.Ldarg ip.first, Cil.Stloc l];
+      _ -> ret True
+    ];
+
+  private whole giveUp::Int w::Rounds.Whole =
+    match w [
+      Rounds.Literal i -> ret (Cil.LdcI8 i);
+      Rounds.Number v ->
+        get
+          |> andThen (s::Cg ->
+            match Map.get v s.vars [ Just (Number n _) -> ret (Cil.Ldloc n); _ -> ret (Cil.LdcI8 0) ]);
+      Rounds.Unboxed e forced ->
+        newLocal
+          |> andThen (object ->
+            (if forced then strict e else expr e)
+              |> next
+                (emitAll [
+                  Cil.Stloc object,
+                  Cil.Ldloc object,
+                  Cil.isinst (typeToken "Int64"),
+                  Cil.brfalse giveUp,
+                  Cil.Ldloc object,
+                  Cil.unboxAny (typeToken "Int64")
+                ])
+              |> next storedNumber);
+      Rounds.Computed op a b ->
+        whole giveUp a
+          |> andThen (x ->
+            whole giveUp b
+              |> andThen (y ->
+                emitAll [x, y, call (fitsName op) (-1), Cil.brfalse giveUp, x, y, operation op] |> next storedNumber));
+      Rounds.Chosen q a b ->
+        newNumber
+          |> andThen (result ->
+            newLabel
+              |> andThen (otherwise ->
+                newLabel
+                  |> andThen (done ->
+                    question giveUp q otherwise
+                      |> next (whole giveUp a)
+                      |> andThen (x -> emitAll [x, Cil.Stloc result, Cil.br done, Cil.Label otherwise])
+                      |> next (whole giveUp b)
+                      |> andThen (y -> emitAll [y, Cil.Stloc result, Cil.Label done])
+                      |> next (ret (Cil.Ldloc result)))));
+      Rounds.Naming v value body -> named giveUp v value |> next (whole giveUp body)
+    ];
+
+  private storedNumber = newNumber |> andThen (n -> emit (Cil.Stloc n) |> next (ret (Cil.Ldloc n)));
+
+  private named giveUp::Int v::Int value::Rounds.Whole =
+    whole giveUp value
+      |> andThen (x ->
+        newNumber
+          |> andThen (n ->
+            newLocal
+              |> andThen (object ->
+                emitAll [x, Cil.Stloc n, Cil.ldnull, Cil.Stloc object] |> next (setVar v (Number n object)))));
+
+  private fitsName op = match op [ Core.Add -> "AddFits"; Core.Sub -> "SubFits"; _ -> "MulFits" ];
+
+  private operation op = match op [ Core.Add -> Cil.add; Core.Sub -> Cil.sub; _ -> Cil.mul ];
+
+  private unless op =
+    match op [
+      Core.Eq -> Cil.bneUn;
+      Core.Neq -> Cil.beq;
+      Core.Lt -> Cil.bge;
+      Core.Le -> Cil.bgt;
+      Core.Gt -> Cil.ble;
+      _ -> Cil.blt
+    ];
+
+  private question giveUp::Int q::Rounds.Question fail::Int =
+    match q [
+      Rounds.Settled True -> ret True;
+      Rounds.Settled False -> emit (Cil.br fail);
+      Rounds.Asked e -> condition e fail;
+      Rounds.Compared op a b ->
+        whole giveUp a |> andThen (x -> whole giveUp b |> andThen (y -> emitAll [x, y, unless op fail]));
+      Rounds.Nested c t f ->
+        newLabel
+          |> andThen (otherwise ->
+            newLabel
+              |> andThen (done ->
+                question giveUp c otherwise
+                  |> next (question giveUp t fail)
+                  |> next (emitAll [Cil.br done, Cil.Label otherwise])
+                  |> next (question giveUp f fail)
+                  |> next (emit (Cil.Label done))))
+    ];
+
+  private rounds m::LoopMethod r::Rounds.Round =
+    match r [
+      Rounds.Finish e -> tail e;
+      Rounds.Again mayGiveUp given args ->
+        if mayGiveUp then again m m.giveUp given
+        else newLabel
+          |> andThen (withObjects ->
+            again m withObjects given
+              |> next (emit (Cil.Label withObjects))
+              |> next (each lazy args)
+              |> next (handOver m.itself m.places));
+      Rounds.Branch q t f ->
+        newLabel
+          |> andThen (otherwise ->
+            question m.giveUp q otherwise
+              |> next (rounds m t)
+              |> next (emit (Cil.Label otherwise))
+              |> next (rounds m f));
+      Rounds.Switch w arms ->
+        whole m.giveUp w
+          |> andThen (x ->
+            each (a::Rounds.Arm ->
+              newLabel
+                |> andThen (other ->
+                  (match a.armPattern [ Core.CPInt i -> emitAll [x, Cil.LdcI8 i, Cil.bneUn other]; _ -> ret True ])
+                    |> next (rounds m a.armRound)
+                    |> next (emit (Cil.Label other)))) arms
+              |> next noBranch);
+      Rounds.Opened s arms ->
+        scrutinee s
+          |> andThen (value ->
+            each (a::Rounds.Arm ->
+              newLabel
+                |> andThen (other ->
+                  testPattern value a.armPattern other
+                    |> next
+                      (if rebuildsScrutinee a.armPattern a.armBody then emitAll [Cil.Ldloc value, Cil.Ret]
+                      else rounds m a.armRound)
+                    |> next (emit (Cil.Label other)))) arms
+              |> next noBranch);
+      Rounds.Named v w rest -> named m.giveUp v w |> next (rounds m rest);
+      Rounds.Bound binds rest -> letBinds binds |> next (rounds m rest)
+    ];
+
+  Renewed = type
+    | Unchanged LoopPlace
+    | FromNumber Int Int Instr
+    | FromObject LoopPlace Int;
+
+  private again m::LoopMethod giveUp::Int given::List<Rounds.Given> =
+    newLabel
+      |> andThen (notNumbers ->
+        let all = Util.zip m.places given in
+        collect (numberFirst giveUp) all
+          |> andThen (numbers ->
+            collect thenObject (Util.zip numbers all)
+              |> andThen (renewed ->
+                each (mustBeNumber notNumbers) renewed
+                  |> next (each renew renewed)
+                  |> next (each keep (List.reverse renewed))
+                  |> next (emit (Cil.br m.top))
+                  |> next
+                    (if Util.any becomesNumber renewed then
+                      emit (Cil.Label notNumbers)
+                        |> next (each renewedObject renewed)
+                        |> next (handOver m.itself m.places)
+                    else ret True))));
+
+  private numberFirst giveUp::Int pg::Util.Pair<LoopPlace, Rounds.Given> =
+    match pg.second [
+      Rounds.Plain w ->
+        whole giveUp w
+          |> andThen (x ->
+            match pg.first.loopLocation [
+              Number n object -> ret (Just (FromNumber n object x));
+              _ -> ret Nothing
+            ]);
+      Rounds.Kept -> ret (Just (Unchanged pg.first));
+      _ -> ret Nothing
+    ];
+
+  private thenObject ng::Util.Pair<Maybe<Renewed>, Util.Pair<LoopPlace, Rounds.Given>> =
+    match ng.first [
+      Just done -> ret done;
+      Nothing ->
+        newLocal
+          |> andThen (object ->
+            (match ng.second.second [ Rounds.Boxed e -> lazy e; _ -> emit Cil.ldnull ])
+              |> next (emit (Cil.Stloc object))
+              |> next (ret (FromObject ng.second.first object)))
+    ];
+
+  private becomesNumber r::Renewed = match r [ FromObject p _ -> p.loopParameter.isNumber; _ -> False ];
+
+  private mustBeNumber notNumbers::Int r::Renewed =
+    match r [
+      FromObject _ object ->
+        if becomesNumber r then emitAll [Cil.Ldloc object, Cil.isinst (typeToken "Int64"), Cil.brfalse notNumbers]
+        else ret True;
+      _ -> ret True
+    ];
+
+  private renew r::Renewed =
+    match r [
+      Unchanged _ -> ret True;
+      FromNumber _ _ x -> emit x;
+      FromObject p object ->
+        emit (Cil.Ldloc object)
+          |> next (if p.loopParameter.isNumber then emit (Cil.unboxAny (typeToken "Int64")) else ret True)
+    ];
+
+  private keep r::Renewed =
+    match r [
+      Unchanged _ -> ret True;
+      FromNumber n object _ -> emitAll [Cil.Stloc n, Cil.ldnull, Cil.Stloc object];
+      FromObject p from ->
+        match p.loopLocation [
+          Number n object -> emitAll [Cil.Stloc n, Cil.Ldloc from, Cil.Stloc object];
+          Local l -> emit (Cil.Stloc l);
+          _ -> ret True
+        ]
+    ];
+
+  private renewedObject r::Renewed =
+    match r [
+      Unchanged p -> loadLocation p.loopLocation;
+      FromNumber _ _ x -> emitAll [x, call "IntOf" 0];
+      FromObject _ object -> emit (Cil.Ldloc object)
     ];
 
   private curriedStep first::Int direct::Int arity::Int i::Int =
@@ -1464,7 +1802,15 @@ CilCodegen = module where [
         match Map.get g.globalName s.directs [
           Just d ->
             let lam = lambdas g.globalExpr in
-            enqueue (DirectJob g.globalName d.directRow lam.first lam.second) |> next (curried g.globalName d);
+            (match Rounds.loop s.whole g [
+              Just loop ->
+                newMethod
+                  |> andThen (row ->
+                    enqueue (LoopJob g.globalName d.directRow row loop)
+                      |> next (enqueue (DirectJob g.globalName row lam.first lam.second)));
+              Nothing -> enqueue (DirectJob g.globalName d.directRow lam.first lam.second)
+            ])
+              |> next (curried g.globalName d);
           Nothing -> thunkMethod [] g.globalExpr |> andThen (row -> ret (ThunkInit g.globalName row))
         ]);
 
@@ -1498,8 +1844,10 @@ CilCodegen = module where [
       userStrings = Map.empty,
       usChunks = [[0]],
       usSize = 1,
+      numberLocals = Set.empty,
       localSigs = Map.empty,
       localSigOrder = [],
+      whole = { variables = Map.empty, shapes = Map.empty },
       matched = Map.empty,
       front = [],
       back = [],
@@ -1516,7 +1864,7 @@ CilCodegen = module where [
   compileCounted p::Core.Program = Bytes.toList (compileFrom { start0 | countsSteps = True } p);
 
   private compileFrom start::Cg p::Core.Program =
-    match run (program p) start [
+    match run (program p) { start | whole = Integers.inProgram p } [
       Out _ s -> Pe.packed (image p.programName s)
     ];
 
@@ -1647,7 +1995,7 @@ CilCodegen = module where [
           Pe.standAloneSig
           [Pe.BlobIdx]
           (List.map
-            (n -> [Pe.Blob (List.cons 7 (Pe.compressed n ++ List.repeat n object))])
+            (types -> [Pe.Blob (List.cons 7 (Pe.compressed (List.length types) ++ types))])
             (List.reverse s.localSigOrder)),
         table Pe.typeSpec [Pe.BlobIdx] (List.map (t -> [Pe.Blob t]) typeSpecs),
         table Pe.assembly [Pe.U32, Pe.U16, Pe.U16, Pe.U16, Pe.U16, Pe.U32, Pe.BlobIdx, Pe.StrIdx, Pe.StrIdx] [
