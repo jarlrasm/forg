@@ -1,0 +1,24 @@
+Shared = module where [
+  main world::World =
+    Ref.new 0 (total ->
+      w ->
+        let numbers = List.map (n -> slow n) (List.range 1 60) in
+        let tree = grown 14 1 in
+        everyone 24 (k ->
+          Ref.modify total (x -> x + List.foldl (n acc -> n + acc) 0 numbers + sum tree + k) (_ -> v -> v)) w
+          wait Ref.read total (n -> Console.print "total = {n}")) world;
+
+  everyone n::Int f = if n == 0 then w -> w else f n also everyone (n - 1) f;
+
+  slow n::Int = count (2000 + n) 0;
+
+  count n::Int acc::Int = if n == 0 then acc else count (n - 1) (acc + mix n);
+
+  mix n = if n < 1000 then 2 else 1;
+
+  Tree = type | Leaf | Node Tree Int Tree;
+
+  grown n::Int v::Int = if n == 0 then Leaf else Node (grown (n - 1) (2 * v)) v (grown (n - 1) (2 * v + 1));
+
+  sum t::Tree = match t [ Leaf -> 0; Node l v r -> sum l + v + sum r ]
+]

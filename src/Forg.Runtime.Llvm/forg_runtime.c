@@ -1,18 +1,24 @@
+#define _GNU_SOURCE
 #define GC_THREADS
 #include <gc.h>
+#include <gc/gc_inline.h>
+#undef pthread_create
 #include <gmp.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <sched.h>
 #include <spawn.h>
+#include <sys/eventfd.h>
 #include <sys/wait.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -31,16 +37,17 @@ typedef struct { uint32_t kind; int32_t state; V code; V value; int64_t count; V
 typedef struct { uint32_t kind; int32_t pad; double value; } Float;
 typedef struct { uint32_t kind; int32_t pad; mpz_t value; } Big;
 typedef struct Env { uint32_t kind; int32_t pad; int64_t count; V items[]; } Env;
-typedef struct { uint32_t kind; int32_t pad; V value; } Ref;
 typedef struct { uint32_t kind; int32_t pad; int64_t length; uint8_t data[]; } Bytes;
 
 typedef struct Node Node;
 typedef struct NodeList { Node *node; struct NodeList *next; } NodeList;
+typedef struct Queue { NodeList *head, *tail; } Queue;
+typedef struct { uint32_t kind; int32_t taken; V value; Queue waiting; } Ref;
 typedef struct Cleanups { V cleanup; struct Cleanups *next; } Cleanups;
 typedef struct CallInfo { uint32_t kind; int32_t cancelled; int64_t id; Str *label; Cleanups *cleanups; Node *end; } CallInfo;
 typedef V (*Action)(V *args);
 struct Node {
-  uint32_t kind; int32_t state; int64_t count; NodeList *dependents; int32_t nodeKind; int32_t epoch;
+  uint32_t kind; int32_t state; int64_t count; NodeList *dependents; int32_t nodeKind; int32_t epoch; int32_t hasRef;
   V *args; Action action; V value; int64_t deadline; CallInfo *call;
   int64_t id; const char *label; NodeList *graphDeps; CallInfo *graphCall;
 };
@@ -83,13 +90,70 @@ __attribute__((noreturn)) void forg_panic(const char *message) {
   _exit(1);
 }
 
+enum { GRANULE = 16, POOLS = 17, MOST_LISTS = 256, MOST_RUNNERS = 256 };
+
+typedef struct { void *free; int next, count, wanted; void *lists[MOST_LISTS]; } Pool;
+
+typedef struct Runner {
+  int32_t id;
+  int restartsOff;
+  int64_t forceDepth, effects, effectsAtAttempt;
+  Thunk **busy;
+  int64_t busyCount, busyCapacity;
+  jmp_buf *catcher;
+  Thunk *deepThunk, *awaited;
+  Pool pools[POOLS];
+} Runner;
+
+static __thread Runner *me;
+static Runner *runners[MOST_RUNNERS + 1];
+static int32_t runnerCount;
+static pthread_mutex_t refilling = PTHREAD_MUTEX_INITIALIZER;
+
+static void becomeRunner(int32_t id) {
+  me = GC_MALLOC_UNCOLLECTABLE(sizeof(Runner));
+  if (!me) forg_panic("out of memory");
+  me->id = id;
+  runners[id] = me;
+}
+
+static int severalRunners(void) { return __atomic_load_n(&runnerCount, __ATOMIC_RELAXED) > 1; }
+
+static void fillPool(Pool *pool, size_t granules) {
+  pool->wanted = !severalRunners() || pool->wanted == 0 ? 1 : pool->wanted * 2 > MOST_LISTS ? MOST_LISTS : pool->wanted * 2;
+  pthread_mutex_lock(&refilling);
+  for (int i = 0; i < pool->wanted; i++) {
+    pool->lists[i] = GC_malloc_many(granules * GRANULE - 1);
+    if (!pool->lists[i]) forg_panic("out of memory");
+  }
+  pthread_mutex_unlock(&refilling);
+  pool->next = 0;
+  pool->count = pool->wanted;
+}
+
+static __attribute__((noinline)) void *nextList(Pool *pool, size_t granules) {
+  if (pool->next == pool->count) fillPool(pool, granules);
+  void *list = pool->lists[pool->next];
+  pool->lists[pool->next++] = NULL;
+  return list;
+}
+
 static void *alloc(size_t n) {
+  size_t granules = n / GRANULE + 1;
+  if (granules < POOLS) {
+    Pool *pool = &me->pools[granules];
+    void *p = pool->free ? pool->free : nextList(pool, granules);
+    pool->free = GC_NEXT(p);
+    GC_NEXT(p) = NULL;
+    return p;
+  }
   void *p = GC_MALLOC(n);
   if (!p) forg_panic("out of memory");
   return p;
 }
 
 static void *allocAtomic(size_t n) {
+  if (n / GRANULE + 1 < POOLS && severalRunners()) return alloc(n);
   void *p = GC_MALLOC_ATOMIC(n);
   if (!p) forg_panic("out of memory");
   memset(p, 0, n);
@@ -136,58 +200,107 @@ static V cthunk(V (*fn)(V self), int count) {
 
 enum { DEEP_LIMIT = 10000, CATCH_DEPTH = DEEP_LIMIT - DEEP_LIMIT / 10, MOST_STOPS = 4, MOST_WAITING = 100000 };
 
-static int64_t nodeCount;
-static int64_t forceDepth;
-static int64_t effectsAtAttempt;
-static int restartsOff;
-static Thunk **busy;
-static int64_t busyCount, busyCapacity;
-static jmp_buf *catcher;
-static Thunk *deepThunk;
+enum ThunkState { PENDING = 0, DONE = 2 };
+
+static int32_t stateOf(Thunk *t) { return __atomic_load_n(&t->state, __ATOMIC_ACQUIRE); }
+static void setState(Thunk *t, int32_t state) { __atomic_store_n(&t->state, state, __ATOMIC_RELEASE); }
+
+static int claim(Thunk *t) {
+  int32_t pending = PENDING;
+  return __atomic_compare_exchange_n(&t->state, &pending, -me->id, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE);
+}
 
 static void markBusy(Thunk *t) {
-  if (busyCount == busyCapacity) {
-    busyCapacity = busyCapacity == 0 ? 1024 : busyCapacity * 2;
-    Thunk **grown = GC_MALLOC(sizeof(Thunk *) * (size_t)busyCapacity);
-    if (busyCount > 0) memcpy(grown, busy, sizeof(Thunk *) * (size_t)busyCount);
-    busy = grown;
+  if (me->busyCount == me->busyCapacity) {
+    me->busyCapacity = me->busyCapacity == 0 ? 1024 : me->busyCapacity * 2;
+    Thunk **grown = GC_MALLOC(sizeof(Thunk *) * (size_t)me->busyCapacity);
+    if (!grown) forg_panic("out of memory");
+    if (me->busyCount > 0) memcpy(grown, me->busy, sizeof(Thunk *) * (size_t)me->busyCount);
+    me->busy = grown;
   }
-  busy[busyCount++] = t;
+  me->busy[me->busyCount++] = t;
 }
 
 static V settle(V r) {
   while (!IS_IMM(r) && ((Head *)r)->kind == K_THUNK) {
     Thunk *u = r;
-    if (u->state == 2) r = u->value;
+    if (stateOf(u) == DONE) r = u->value;
     else break;
   }
   return !IS_IMM(r) && ((Head *)r)->kind == K_THUNK ? forg_force(r) : r;
 }
 
-static V run(Thunk *t) {
-  if (t->state == 2) return t->value;
-  if (!restartsOff && forceDepth >= DEEP_LIMIT && nodeCount == effectsAtAttempt && catcher != NULL) {
-    deepThunk = t;
-    longjmp(*catcher, 1);
+static void beginBlocking(void);
+static void endBlocking(void);
+
+static pthread_mutex_t awaiting = PTHREAD_MUTEX_INITIALIZER;
+
+static __attribute__((noreturn)) void dependsOnItself(void) {
+  forg_panic("This value depends on itself (an infinite loop).");
+}
+
+static void setAwaited(Thunk *t) {
+  pthread_mutex_lock(&awaiting);
+  me->awaited = t;
+  while (t) {
+    int32_t state = stateOf(t);
+    if (state >= 0) break;
+    if (state == -me->id) dependsOnItself();
+    t = runners[-state]->awaited;
   }
-  if (t->state == 1) forg_panic("This value depends on itself (an infinite loop).");
-  t->state = 1;
+  pthread_mutex_unlock(&awaiting);
+}
+
+static int heldByOther(Thunk *t) {
+  int32_t state = stateOf(t);
+  return state < 0 && state != -me->id;
+}
+
+static void pauseFor(int64_t nanoseconds) {
+  struct timespec t = { 0, nanoseconds };
+  nanosleep(&t, NULL);
+}
+
+static __attribute__((noinline)) void awaitThunk(Thunk *t) {
+  for (int i = 0; i < 2000; i++) {
+    if (!heldByOther(t)) return;
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#endif
+  }
+  setAwaited(t);
+  beginBlocking();
+  for (int64_t pause = 20000; heldByOther(t); pause = pause < 500000 ? pause * 2 : 1000000) pauseFor(pause);
+  endBlocking();
+  setAwaited(NULL);
+}
+
+static V run(Thunk *t) {
+  do {
+    if (stateOf(t) == DONE) return t->value;
+    if (!me->restartsOff && me->forceDepth >= DEEP_LIMIT && me->effects == me->effectsAtAttempt && me->catcher != NULL) {
+      me->deepThunk = t;
+      longjmp(*me->catcher, 1);
+    }
+    if (stateOf(t) == -me->id) dependsOnItself();
+    if (heldByOther(t)) awaitThunk(t);
+  } while (!claim(t));
   markBusy(t);
-  forceDepth++;
+  me->forceDepth++;
   V r = settle(forg_enter(t));
-  forceDepth--;
-  busyCount--;
+  me->forceDepth--;
+  me->busyCount--;
   t->value = r;
-  t->state = 2;
   t->code = NULL;
   for (int64_t i = 0; i < t->count; i++) t->env[i] = NULL;
+  setState(t, DONE);
   return r;
 }
 
 static V runWithoutRestarts(Thunk *t) {
-  restartsOff++;
+  me->restartsOff++;
   V r = run(t);
-  restartsOff--;
+  me->restartsOff--;
   return r;
 }
 
@@ -195,10 +308,10 @@ typedef struct { Thunk *thunk; int64_t stops; } Waiting;
 
 static V catching(Thunk *first) {
   jmp_buf here;
-  jmp_buf *outer = catcher;
-  int64_t outerAttempt = effectsAtAttempt;
-  int64_t base = busyCount;
-  int64_t depth = forceDepth;
+  jmp_buf *outer = me->catcher;
+  int64_t outerAttempt = me->effectsAtAttempt;
+  int64_t base = me->busyCount;
+  int64_t depth = me->forceDepth;
   Thunk *volatile target = first;
   volatile int64_t stops = 0;
   Waiting *volatile waiting = NULL;
@@ -206,17 +319,17 @@ static V catching(Thunk *first) {
   volatile int64_t capacity = 0;
   while (1) {
     V value;
-    effectsAtAttempt = nodeCount;
-    catcher = &here;
+    me->effectsAtAttempt = me->effects;
+    me->catcher = &here;
     if (setjmp(here) == 0) {
       value = run(target);
     } else {
-      for (int64_t i = base; i < busyCount; i++) busy[i]->state = 0;
-      busyCount = base;
-      forceDepth = depth;
-      catcher = outer;
-      effectsAtAttempt = outerAttempt;
-      Thunk *deeper = deepThunk;
+      for (int64_t i = base; i < me->busyCount; i++) setState(me->busy[i], PENDING);
+      me->busyCount = base;
+      me->forceDepth = depth;
+      me->catcher = outer;
+      me->effectsAtAttempt = outerAttempt;
+      Thunk *deeper = me->deepThunk;
       stops = stops + 1;
       if (stops <= MOST_STOPS) {
         if (count == capacity) {
@@ -236,8 +349,8 @@ static V catching(Thunk *first) {
       value = runWithoutRestarts(target);
     }
     if (count == 0) {
-      catcher = outer;
-      effectsAtAttempt = outerAttempt;
+      me->catcher = outer;
+      me->effectsAtAttempt = outerAttempt;
       return value;
     }
     count = count - 1;
@@ -249,7 +362,7 @@ static V catching(Thunk *first) {
 V forg_force(V v) {
   while (!IS_IMM(v) && ((Head *)v)->kind == K_THUNK) {
     Thunk *t = v;
-    v = t->state == 2 ? t->value : forceDepth == 0 || forceDepth == CATCH_DEPTH ? catching(t) : run(t);
+    v = stateOf(t) == DONE ? t->value : me->forceDepth == 0 || me->forceDepth == CATCH_DEPTH ? catching(t) : run(t);
   }
   return v;
 }
@@ -893,7 +1006,7 @@ V forg_append(V a, V b) {
 V forg_field(V record, int64_t index) { return dataOf(record)->fields[index]; }
 
 static V doneValue(V v) {
-  if (v != NULL && KIND(v) == K_THUNK && ((Thunk *)v)->state == 2) return ((Thunk *)v)->value;
+  if (v != NULL && KIND(v) == K_THUNK && stateOf(v) == DONE) return ((Thunk *)v)->value;
   return v;
 }
 
@@ -925,14 +1038,23 @@ V forg_update(V record, int64_t index, V value) {
 }
 
 static int32_t epoch;
-static int64_t callCount;
-static NodeList *readyHead, *readyTail, *waitHead, *waitTail, *sleeps;
+static int64_t callCount, nodeCount;
+static Queue ready, lineWaiters;
+static NodeList *sleeps;
+static pthread_mutex_t graph = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t input = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t workReady = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t workArrived = PTHREAD_COND_INITIALIZER;
+static int32_t activeRunners, runningNodes, idleRunners, mostActive = 1;
+static int polling, waking, finished, watcherStarted, watcherResting;
+static int pollWakeup = -1;
+static Node *programEnd;
 static int graphOn;
 static NodeList *graphNodes;
 
 void forg_enable_graph(void) { graphOn = 1; }
 
-enum NodeKind { NK_JOIN, NK_CONT, NK_BUILD, NK_CALL, NK_SLEEP = 5, NK_READLINE, NK_CANCEL, NK_TIMEOUT, NK_TIMER };
+enum NodeKind { NK_JOIN, NK_CONT, NK_BUILD, NK_CALL, NK_SLEEP = 5, NK_READLINE, NK_CANCEL, NK_TIMEOUT, NK_TIMER, NK_REF, NK_CLEANUP };
 
 static NodeList *nodeCons(Node *n, NodeList *rest) {
   NodeList *l = alloc(sizeof(NodeList));
@@ -947,6 +1069,7 @@ static Node *newNode(int32_t kind, V *args) {
   n->nodeKind = kind;
   n->args = args;
   n->id = ++nodeCount;
+  me->effects++;
   if (graphOn) graphNodes = nodeCons(n, graphNodes);
   return n;
 }
@@ -963,22 +1086,118 @@ static V *args1(V a) {
   return r;
 }
 
-static void pushQueue(NodeList **head, NodeList **tail, Node *n) {
-  NodeList *l = nodeCons(n, NULL);
-  if (*tail) (*tail)->next = l;
-  else *head = l;
-  *tail = l;
+static V *args2(V a, V b) {
+  V *r = alloc(sizeof(V) * 2);
+  r[0] = a;
+  r[1] = b;
+  return r;
 }
 
-static Node *popQueue(NodeList **head, NodeList **tail) {
-  NodeList *l = *head;
+static void lockGraph(void) { pthread_mutex_lock(&graph); }
+static void unlockGraph(void) { pthread_mutex_unlock(&graph); }
+
+static void pushQueue(Queue *q, Node *n) {
+  NodeList *l = nodeCons(n, NULL);
+  if (q->tail) q->tail->next = l;
+  else q->head = l;
+  q->tail = l;
+}
+
+static Node *popQueue(Queue *q) {
+  NodeList *l = q->head;
   if (!l) return NULL;
-  *head = l->next;
-  if (!*head) *tail = NULL;
+  q->head = l->next;
+  if (!q->head) q->tail = NULL;
   return l->node;
 }
 
-static void enqueue(Node *n) { pushQueue(&readyHead, &readyTail, n); }
+static void enqueue(Node *n) { pushQueue(&ready, n); }
+
+static void wakePoller(void) {
+  uint64_t one = 1;
+  if (polling && write(pollWakeup, &one, sizeof one) < 0) return;
+}
+
+static void *runRunner(void *id);
+
+static int startThread(void *(*work)(void *), void *arg, size_t stackSize) {
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, stackSize);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t thread;
+  int started = pthread_create(&thread, &attr, work, arg) == 0;
+  pthread_attr_destroy(&attr);
+  return started;
+}
+
+static const size_t runnerStack = (size_t)1 << 30;
+static const size_t firstHeap = (size_t)32 << 20;
+
+static void startRunner(void) {
+  if (runnerCount >= MOST_RUNNERS) return;
+  int32_t id = runnerCount + 1;
+  __atomic_store_n(&runnerCount, id, __ATOMIC_RELAXED);
+  if (startThread(runRunner, (void *)(intptr_t)id, runnerStack)) waking = 1;
+  else __atomic_store_n(&runnerCount, id - 1, __ATOMIC_RELAXED);
+}
+
+static void callForHelp(void) {
+  int unwatched = (sleeps || lineWaiters.head) && !polling;
+  int unstarted = ready.head && activeRunners < mostActive;
+  if (mostActive == 1 || waking || (!unwatched && !unstarted)) return;
+  if (idleRunners > 0) {
+    waking = 1;
+    pthread_cond_signal(&workReady);
+  } else if (polling) {
+    waking = 1;
+    wakePoller();
+  } else startRunner();
+}
+
+static void beginBlocking(void) {
+  lockGraph();
+  activeRunners--;
+  callForHelp();
+  unlockGraph();
+}
+
+static void endBlocking(void) {
+  lockGraph();
+  activeRunners++;
+  unlockGraph();
+}
+
+static void *watchQueue(void *unused) {
+  (void)unused;
+  NodeList *seen = NULL;
+  int quiet = 0;
+  lockGraph();
+  for (;;) {
+    if (ready.head && ready.head == seen) callForHelp();
+    quiet = ready.head ? 0 : quiet + 1;
+    seen = ready.head;
+    if (quiet > 20) {
+      watcherResting = 1;
+      pthread_cond_wait(&workArrived, &graph);
+      watcherResting = 0;
+      quiet = 0;
+      seen = ready.head;
+    }
+    unlockGraph();
+    pauseFor(1000000);
+    lockGraph();
+  }
+  return NULL;
+}
+
+static void unlockWatched(void) {
+  if (ready.head && mostActive > 1) {
+    if (watcherResting) pthread_cond_signal(&workArrived);
+    else if (!watcherStarted) watcherStarted = startThread(watchQueue, NULL, 1 << 16);
+  }
+  unlockGraph();
+}
 
 static CallInfo *newCall(void) {
   CallInfo *c = alloc(sizeof(CallInfo));
@@ -990,8 +1209,8 @@ static CallInfo *newCall(void) {
 static int callEnded(CallInfo *c) { return c->end && c->end->state >= 2; }
 
 static void complete(Node *n, V value) {
-  n->state = 2;
   n->value = value;
+  n->state = 2;
   NodeList *l = n->dependents;
   n->dependents = NULL;
   for (; l; l = l->next) {
@@ -1045,16 +1264,19 @@ static World *worldAdd(World *w, Node *n) { return mkWorld(w->barrier, nodeCons(
 
 static World *worldBar(World *w) {
   if (!w->pending) return w;
+  lockGraph();
   Node *j = labelled(newNode(NK_JOIN, NULL), "barrier", w->call);
   addDep(j, w->barrier);
   for (NodeList *l = w->pending; l; l = l->next) addDep(j, l->node);
   arm(j);
+  unlockWatched();
   return mkWorld(j, NULL, w->call);
 }
 
 static World *worldMerge(World *a, World *b) {
   if (a->call != b->call)
     forg_panic("These two Worlds belong to different calls, so they cannot be merged. A World cannot be kept and used by another call.");
+  lockGraph();
   epoch++;
   for (NodeList *l = a->pending; l; l = l->next) l->node->epoch = epoch;
   NodeList *pending = a->pending;
@@ -1063,16 +1285,19 @@ static World *worldMerge(World *a, World *b) {
       l->node->epoch = epoch;
       pending = nodeCons(l->node, pending);
     }
-  if (a->barrier == b->barrier) return mkWorld(a->barrier, pending, a->call);
+  if (a->barrier == b->barrier) {
+    unlockGraph();
+    return mkWorld(a->barrier, pending, a->call);
+  }
   Node *j = labelled(newNode(NK_JOIN, NULL), "join", a->call);
   addDep(j, a->barrier);
   addDep(j, b->barrier);
   arm(j);
+  unlockWatched();
   return mkWorld(j, pending, a->call);
 }
 
-static Node *effect(V world, int32_t kind, V *args, Action action, const char *label) {
-  World *w = worldOf(world);
+static Node *effect(World *w, int32_t kind, V *args, Action action, const char *label) {
   if (callEnded(w->call)) forg_panic("This World belongs to a call that has ended. A World cannot be kept and used by another call.");
   Node *n = labelled(newNode(kind, args), label, w->call);
   n->action = action;
@@ -1083,16 +1308,26 @@ static Node *effect(V world, int32_t kind, V *args, Action action, const char *l
 }
 
 static V doEffect(V world, int32_t kind, V *args, Action action, const char *label) {
-  return worldAdd(worldOf(world), effect(world, kind, args, action, label));
+  World *w = worldOf(world);
+  lockGraph();
+  Node *n = effect(w, kind, args, action, label);
+  unlockWatched();
+  return worldAdd(w, n);
+}
+
+static Node *continuation(CallInfo *call) {
+  Node *n = labelled(newNode(NK_CONT, NULL), "continuation", call);
+  n->count = 1;
+  return n;
 }
 
 static V withResult(V world, int32_t kind, V *args, Action action, V k, const char *label) {
-  Node *e = effect(world, kind, args, action, label);
-  World *w = worldAdd(worldOf(world), e);
-  Node *barrier = labelled(newNode(NK_CONT, NULL), "continuation", w->call);
-  barrier->count = 1;
-  Node *rest = labelled(newNode(NK_CONT, NULL), "continuation", w->call);
-  rest->count = 1;
+  World *before = worldOf(world);
+  lockGraph();
+  Node *e = effect(before, kind, args, action, label);
+  World *w = worldAdd(before, e);
+  Node *barrier = continuation(w->call);
+  Node *rest = continuation(w->call);
   V *env = alloc(sizeof(V) * 5);
   env[0] = k;
   env[1] = e;
@@ -1103,6 +1338,7 @@ static V withResult(V world, int32_t kind, V *args, Action action, V k, const ch
   build->call = w->call;
   addDep(build, e);
   arm(build);
+  unlockWatched();
   return mkWorld(barrier, nodeCons(rest, w->pending), w->call);
 }
 
@@ -1125,19 +1361,42 @@ static V withCall(V world, V k, const char *label, Action action, int n, ...) {
 }
 
 static World *worldFor(CallInfo *c) {
+  lockGraph();
   Node *start = newNode(NK_JOIN, NULL);
   start->state = 2;
+  unlockGraph();
   return mkWorld(start, NULL, c);
 }
 
-V forg_fresh_world(void) { return worldFor(newCall()); }
+V forg_fresh_world(void) {
+  lockGraph();
+  CallInfo *c = newCall();
+  unlockGraph();
+  return worldFor(c);
+}
 
 static void startCleanup(CallInfo *c, V cleanup) {
-  CallInfo *c2 = newCall();
-  c2->label = c->label;
-  World *w = worldBar(worldOf(forg_apply(cleanup, worldFor(c2))));
-  c2->end = w->barrier;
-  addDep(c->end, w->barrier);
+  CallInfo *own = newCall();
+  own->label = c->label;
+  Node *ended = newNode(NK_CONT, NULL);
+  ended->count = 1;
+  own->end = ended;
+  addDep(c->end, ended);
+  V *args = alloc(sizeof(V) * 3);
+  args[0] = cleanup;
+  args[1] = own;
+  args[2] = ended;
+  arm(newNode(NK_CLEANUP, args));
+}
+
+static void runCleanup(Node *n) {
+  World *w = worldBar(worldOf(forg_apply(n->args[0], worldFor(n->args[1]))));
+  Node *ended = n->args[2];
+  lockGraph();
+  addDep(ended, w->barrier);
+  release(ended);
+  complete(n, NULL);
+  unlockGraph();
 }
 
 static void callCancel(CallInfo *c) {
@@ -1146,6 +1405,7 @@ static void callCancel(CallInfo *c) {
   Cleanups *l = c->cleanups;
   c->cleanups = NULL;
   for (; l; l = l->next) startCleanup(c, l->cleanup);
+  wakePoller();
 }
 
 static void callOnCancel(CallInfo *c, V cleanup) {
@@ -1220,134 +1480,293 @@ static V takeLine(void) {
 }
 
 static V readLineBlocking(int *eof) {
+  pthread_mutex_lock(&input);
   for (;;) {
     int64_t end = lineEnd();
     if (end >= 0 || inEof) {
       *eof = end < 0 && inPos >= inLen;
-      return takeLine();
+      V line = takeLine();
+      pthread_mutex_unlock(&input);
+      return line;
     }
+    beginBlocking();
     fillStdin();
+    endBlocking();
   }
 }
 
 static void serveStdin(void) {
-  while (waitHead) {
+  while (lineWaiters.head) {
     V line = takeLine();
     if (!line) return;
-    Node *n = popQueue(&waitHead, &waitTail);
+    Node *n = popQueue(&lineWaiters);
     complete(n, line);
   }
 }
 
+static int pollTimeout(void) {
+  if (!sleeps) return -1;
+  int64_t soonest = INT64_MAX;
+  for (NodeList *l = sleeps; l; l = l->next) {
+    int64_t d = deadlineOf(l->node);
+    if (d < soonest) soonest = d;
+  }
+  int64_t wait = soonest - now();
+  if (wait < 0) wait = 0;
+  int64_t ms = (wait + 999999) / 1000000;
+  return ms > INT32_MAX ? INT32_MAX : (int)ms;
+}
+
+static void wakeSleepers(void) {
+  if (!sleeps) return;
+  int64_t t = now();
+  NodeList *keep = NULL;
+  NodeList *l = sleeps;
+  sleeps = NULL;
+  for (; l; l = l->next) {
+    if (deadlineOf(l->node) <= t) wake(l->node);
+    else keep = nodeCons(l->node, keep);
+  }
+  for (NodeList *k = keep; k; k = k->next) sleeps = nodeCons(k->node, sleeps);
+}
+
 static void waitHost(void) {
-  struct pollfd fds[1];
-  int nfds = 0;
-  int timeout = -1;
-  if (sleeps) {
-    int64_t soonest = INT64_MAX;
-    for (NodeList *l = sleeps; l; l = l->next) {
-      int64_t d = deadlineOf(l->node);
-      if (d < soonest) soonest = d;
-    }
-    int64_t wait = soonest - now();
-    if (wait < 0) wait = 0;
-    timeout = (int)((wait + 999999) / 1000000);
+  struct pollfd fds[2] = { { pollWakeup, POLLIN, 0 }, { 0, POLLIN, 0 } };
+  int timeout = pollTimeout();
+  int reading = lineWaiters.head != NULL;
+  polling = 1;
+  unlockGraph();
+  poll(fds, reading ? 2 : 1, timeout);
+  int readable = reading && fds[1].revents;
+  if (readable) {
+    pthread_mutex_lock(&input);
+    if (poll(fds + 1, 1, 0) > 0) fillStdin();
   }
-  if (waitHead) {
-    fds[0].fd = 0;
-    fds[0].events = POLLIN;
-    nfds = 1;
-  }
-  int ready = poll(fds, (nfds_t)nfds, timeout);
-  if (sleeps) {
-    int64_t t = now();
-    NodeList *keep = NULL;
-    NodeList *l = sleeps;
-    sleeps = NULL;
-    for (; l; l = l->next) {
-      if (deadlineOf(l->node) <= t) wake(l->node);
-      else keep = nodeCons(l->node, keep);
-    }
-    for (NodeList *k = keep; k; k = k->next) sleeps = nodeCons(k->node, sleeps);
-  }
-  if (nfds && ready > 0) {
-    fillStdin();
+  lockGraph();
+  polling = 0;
+  waking = 0;
+  uint64_t calls;
+  if (fds[0].revents && read(pollWakeup, &calls, sizeof calls) < 0) calls = 0;
+  wakeSleepers();
+  if (readable) {
     serveStdin();
+    pthread_mutex_unlock(&input);
   }
+}
+
+static void sleepUntil(Node *n, int64_t ms) {
+  n->deadline = now() + ms * 1000000;
+  n->state = 1;
+  sleeps = nodeCons(n, sleeps);
+  wakePoller();
+}
+
+static void finish(Node *n, V value) {
+  lockGraph();
+  complete(n, value);
+  unlockGraph();
+}
+
+static int takeRef(Ref *r, Node *n) {
+  lockGraph();
+  if (!n->hasRef && r->taken) pushQueue(&r->waiting, n);
+  else n->hasRef = r->taken = 1;
+  int taken = n->hasRef;
+  unlockGraph();
+  return taken;
+}
+
+static void giveRef(Ref *r) {
+  Node *next = popQueue(&r->waiting);
+  if (!next) {
+    r->taken = 0;
+    return;
+  }
+  next->hasRef = 1;
+  next->state = 0;
+  enqueue(next);
+}
+
+static Ref *refOf(V v) { return (Ref *)forg_force(v); }
+
+static void runCancelled(Node *n) {
+  lockGraph();
+  if (n->nodeKind == NK_BUILD) {
+    release(n->args[3]);
+    release(n->args[4]);
+  }
+  if (n->hasRef) giveRef(doneValue(n->args[0]));
+  complete(n, NULL);
+  unlockGraph();
+}
+
+static void runRef(Node *n) {
+  Ref *r = refOf(n->args[0]);
+  if (!takeRef(r, n)) return;
+  V value = n->action(n->args);
+  lockGraph();
+  giveRef(r);
+  complete(n, value);
+  unlockGraph();
+}
+
+static void runReadLine(Node *n) {
+  pthread_mutex_lock(&input);
+  lockGraph();
+  V line = lineWaiters.head ? NULL : takeLine();
+  if (line) complete(n, line);
+  else {
+    pushQueue(&lineWaiters, n);
+    wakePoller();
+  }
+  unlockGraph();
+  pthread_mutex_unlock(&input);
+}
+
+static void runBuild(Node *n) {
+  Node *e = n->args[1], *barrier = n->args[3], *rest = n->args[4];
+  World *w = worldOf(forg_apply(forg_apply(n->args[0], e->value), n->args[2]));
+  lockGraph();
+  addDep(barrier, w->barrier);
+  addDep(rest, w->barrier);
+  for (NodeList *l = w->pending; l; l = l->next) addDep(rest, l->node);
+  release(barrier);
+  release(rest);
+  complete(n, NULL);
+  unlockGraph();
+}
+
+static void runSleep(Node *n) {
+  int64_t ms = smallOf(n->args[0]);
+  lockGraph();
+  if (ms <= 0) complete(n, NULL);
+  else sleepUntil(n, ms);
+  unlockGraph();
+}
+
+static void runTimeout(Node *n) {
+  int64_t ms = smallOf(n->args[0]);
+  lockGraph();
+  if (ms > 0) {
+    Node *t = labelled(newNode(NK_TIMER, NULL), "timer", n->call);
+    t->call = n->call;
+    sleepUntil(t, ms);
+  }
+  complete(n, NULL);
+  unlockGraph();
+}
+
+static void runCancel(Node *n) {
+  CallInfo *c = forg_force(n->args[0]);
+  lockGraph();
+  callCancel(c);
+  complete(n, NULL);
+  unlockGraph();
 }
 
 static void runNode(Node *n) {
-  V *args = n->args;
-  int32_t kind = n->nodeKind;
-  if (n->call && n->call->cancelled) {
-    if (kind == NK_BUILD) {
-      release(args[3]);
-      release(args[4]);
-    }
-    complete(n, NULL);
+  if (n->call && __atomic_load_n(&n->call->cancelled, __ATOMIC_RELAXED)) {
+    runCancelled(n);
     return;
   }
-  switch (kind) {
-    case NK_CALL: complete(n, n->action(args)); return;
-    case NK_SLEEP: {
-      int64_t ms = smallOf(args[0]);
-      if (ms <= 0) { complete(n, NULL); return; }
-      n->deadline = now() + ms * 1000000;
-      n->state = 1;
-      sleeps = nodeCons(n, sleeps);
-      return;
-    }
-    case NK_CANCEL: callCancel((CallInfo *)forg_force(args[0])); complete(n, NULL); return;
-    case NK_TIMEOUT: {
-      int64_t ms = smallOf(args[0]);
-      if (ms > 0) {
-        Node *t = labelled(newNode(NK_TIMER, NULL), "timer", n->call);
-        t->deadline = now() + ms * 1000000;
-        t->state = 1;
-        t->call = n->call;
-        sleeps = nodeCons(t, sleeps);
-      }
-      complete(n, NULL);
-      return;
-    }
-    case NK_READLINE: {
-      if (!waitHead) {
-        V line = takeLine();
-        if (line) { complete(n, line); return; }
-      }
-      n->state = 1;
-      pushQueue(&waitHead, &waitTail, n);
-      return;
-    }
-    case NK_BUILD: {
-      Node *e = args[1];
-      World *w = worldOf(forg_apply(forg_apply(args[0], e->value), args[2]));
-      Node *barrier = args[3], *rest = args[4];
-      addDep(barrier, w->barrier);
-      addDep(rest, w->barrier);
-      for (NodeList *l = w->pending; l; l = l->next) addDep(rest, l->node);
-      release(barrier);
-      release(rest);
-      complete(n, NULL);
-      return;
-    }
-    default: complete(n, NULL); return;
+  switch (n->nodeKind) {
+    case NK_CALL: finish(n, n->action(n->args)); return;
+    case NK_SLEEP: runSleep(n); return;
+    case NK_CANCEL: runCancel(n); return;
+    case NK_TIMEOUT: runTimeout(n); return;
+    case NK_READLINE: runReadLine(n); return;
+    case NK_BUILD: runBuild(n); return;
+    case NK_REF: runRef(n); return;
+    case NK_CLEANUP: runCleanup(n); return;
+    default: finish(n, NULL); return;
   }
 }
 
-void forg_run_world(V world) {
-  World *w = worldBar(worldOf(world));
-  Node *end = w->barrier;
-  w->call->end = end;
-  while (end->state < 2 || readyHead) {
-    Node *n = popQueue(&readyHead, &readyTail);
-    if (n) runNode(n);
-    else {
-      if (!sleeps && !waitHead) forg_panic("Internal error: effects are waiting for each other and can never finish.");
+static Node *nextReady(void) {
+  for (Node *n = popQueue(&ready); n; n = popQueue(&ready)) {
+    if (n->state != 0 || n->count > 0) continue;
+    if (n->nodeKind == NK_JOIN || n->nodeKind == NK_CONT) {
+      complete(n, NULL);
+      continue;
+    }
+    n->state = 1;
+    return n;
+  }
+  return NULL;
+}
+
+static void startWork(void) {
+  runningNodes++;
+  activeRunners++;
+}
+
+static void endWork(void) {
+  runningNodes--;
+  activeRunners--;
+}
+
+static void runUntilFinished(void) {
+  while (!finished) {
+    Node *n = nextReady();
+    if (n) {
+      startWork();
+      callForHelp();
+      unlockGraph();
+      runNode(n);
+      lockGraph();
+      endWork();
+    } else if (runningNodes == 0 && programEnd->state >= 2) {
+      finished = 1;
+      pthread_cond_broadcast(&workReady);
+      wakePoller();
+    } else if (__fpending(stdout) > 0) {
+      unlockGraph();
+      flushAll();
+      lockGraph();
+    } else if ((sleeps || lineWaiters.head) && !polling) {
       waitHost();
+    } else {
+      if (runningNodes == 0 && !polling) forg_panic("Internal error: effects are waiting for each other and can never finish.");
+      idleRunners++;
+      pthread_cond_wait(&workReady, &graph);
+      idleRunners--;
+      waking = 0;
     }
   }
-  if (end->state == 3) forg_panic_str(strOf(end->value));
+}
+
+static void *runRunner(void *id) {
+  struct GC_stack_base base;
+  GC_get_stack_base(&base);
+  GC_register_my_thread(&base);
+  becomeRunner((int32_t)(intptr_t)id);
+  lockGraph();
+  waking = 0;
+  runUntilFinished();
+  unlockGraph();
+  for (;;) pause();
+}
+
+static int32_t allowedRunners(void) {
+  const char *asked = getenv("FORG_THREADS");
+  int count = asked ? atoi(asked) : 0;
+  cpu_set_t cpus;
+  if (count <= 0 && sched_getaffinity(0, sizeof cpus, &cpus) == 0) count = CPU_COUNT(&cpus);
+  return count < 1 ? 1 : count > MOST_RUNNERS ? MOST_RUNNERS : count;
+}
+
+static void runProgramWorld(V (*program)(void)) {
+  mostActive = allowedRunners();
+  pollWakeup = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (pollWakeup < 0) forg_panic("cannot start the scheduler");
+  startWork();
+  World *w = worldBar(worldOf(program()));
+  lockGraph();
+  programEnd = w->barrier;
+  w->call->end = programEnd;
+  endWork();
+  runUntilFinished();
+  unlockGraph();
 }
 
 static V mergeCode(V self, V w) {
@@ -1394,8 +1813,10 @@ V forg_then(V a, V b) {
 static void writeLine(FILE *f, V s) {
   Str *t = strOf(s);
   if (f == stderr) fflush(stdout);
+  flockfile(f);
   fwrite(t->bytes, 1, (size_t)t->len, f);
   fputc('\n', f);
+  funlockfile(f);
   if (f == stderr) fflush(stderr);
 }
 
@@ -1427,7 +1848,6 @@ static V refNewAction(V *args) {
   return r;
 }
 
-static Ref *refOf(V v) { return (Ref *)forg_force(v); }
 static V refReadAction(V *args) { return refOf(args[0])->value; }
 static V refWriteAction(V *args) { refOf(args[0])->value = args[1]; return NULL; }
 static V refModifyAction(V *args) {
@@ -1438,9 +1858,9 @@ static V refModifyAction(V *args) {
 }
 
 V forg_b_Ref_new(V value, V k, V w) { return withCall(w, k, "Ref.new", refNewAction, 1, value); }
-V forg_b_Ref_read(V r, V k, V w) { return withCall(w, k, "Ref.read", refReadAction, 1, r); }
-V forg_b_Ref_write(V r, V value, V w) { return doCall(w, "Ref.write", refWriteAction, 2, r, value); }
-V forg_b_Ref_modify(V r, V f, V k, V w) { return withCall(w, k, "Ref.modify", refModifyAction, 2, r, f); }
+V forg_b_Ref_read(V r, V k, V w) { return withResult(w, NK_REF, args1(r), refReadAction, k, "Ref.read"); }
+V forg_b_Ref_write(V r, V value, V w) { return doEffect(w, NK_REF, args2(r, value), refWriteAction, "Ref.write"); }
+V forg_b_Ref_modify(V r, V f, V k, V w) { return withResult(w, NK_REF, args2(r, f), refModifyAction, k, "Ref.modify"); }
 
 V forg_b_Call_current(V k, V w) {
   World *world = worldOf(w);
@@ -1452,7 +1872,9 @@ V forg_b_Call_timeout(V ms, V w) { return doEffect(w, NK_TIMEOUT, args1(ms), NUL
 
 V forg_b_Call_onCancel(V cleanup, V w) {
   World *world = worldOf(w);
+  lockGraph();
   callOnCancel(world->call, cleanup);
+  unlockWatched();
   return world;
 }
 
@@ -2122,7 +2544,9 @@ static V runAction(V *args) {
     return err(bufDone(&b));
   }
   int status = 0;
+  beginBlocking();
   while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  endBlocking();
   return ok(MK_INT(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)));
 }
 
@@ -2169,7 +2593,8 @@ static void dumpGraph(void) {
 
 static void *runProgram(void *unused) {
   (void)unused;
-  forg_run_world(forg_program());
+  becomeRunner(1);
+  runProgramWorld(forg_program);
   flushAll();
   dumpGraph();
   return NULL;
@@ -2194,7 +2619,10 @@ static void initNames(void) {
 
 int main(int argc, char **argv) {
   GC_INIT();
+  GC_expand_hp(firstHeap);
   GC_allow_register_threads();
+  becomeRunner(0);
+  runnerCount = 1;
   mp_set_memory_functions(gmpAlloc, gmpRealloc, gmpFree);
   programArgc = argc;
   programArgv = argv;
@@ -2203,7 +2631,7 @@ int main(int argc, char **argv) {
   initNames();
   pthread_attr_t attr;
   pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+  pthread_attr_setstacksize(&attr, runnerStack);
   pthread_t thread;
   if (GC_pthread_create(&thread, &attr, runProgram, NULL) != 0) forg_panic("cannot start the main thread");
   GC_pthread_join(thread, NULL);

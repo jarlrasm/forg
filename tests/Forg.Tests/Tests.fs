@@ -3055,6 +3055,34 @@ type GraphParity(output: Xunit.Abstractions.ITestOutputHelper) =
             Assert.Equal<string list>(effectOrder netGraph, effectOrder graph)
         | None -> output.WriteLine "clang is not installed; skipped."
 
+    [<Theory>]
+    [<InlineData("shared", "1")>]
+    [<InlineData("shared", "16")>]
+    [<InlineData("contention", "16")>]
+    [<InlineData("timeouts", "16")>]
+    member _.``a native program prints the same on any number of threads``(name: string, threads: string) =
+        // arrange
+        let work = workDir ("llvm-threads-" + name + "-" + threads)
+        let file = Path.Combine(dir "programs", name + ".forg")
+        let _, buildErr, buildCode, _ =
+            (runForgcWith "dotnet" [ "build"; file; "-I"; "lib"; "-o"; work; "--target"; "llvm"; "--runtime"; llvmRuntime ]).Value
+        Assert.True((buildCode = 0), buildErr)
+        match llvmProgram work with
+        | None -> output.WriteLine "clang is not installed; skipped."
+        | Some program ->
+            let expected = File.ReadAllText(Path.ChangeExtension(file, ".out"))
+            for _ in 1 .. 10 do
+                let psi = ProcessStartInfo(program)
+                psi.WorkingDirectory <- work
+                psi.Environment["FORG_THREADS"] <- threads
+
+                // act
+                let printed, err, code, _ = execute psi None
+
+                // assert
+                Assert.True((code = 0), err)
+                Assert.Equal(expected, printed)
+
 [<Xunit.Collection("Http servers on port 18766")>]
 type CustomSyntaxServers() =
     [<Fact>]

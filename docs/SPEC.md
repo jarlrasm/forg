@@ -1297,8 +1297,8 @@ const shape = await g.loadShape("s.json");                  // rejects on Err
 - **.NET:** Runs on the thread pool.
 - **Wasm:** Async first (asynchronous WASI and JS calls via JSPI and WASI 0.3), and wasm threads for CPU parallelism
   when the host supports it.
-- **LLVM:** A native program with a C runtime, Boehm GC and GMP. The graph runs on one thread, as on wasm, and waits
-  for timers and stdin with `poll`.
+- **LLVM:** A native program with a C runtime, Boehm GC and GMP. The graph runs on one thread per core, and a
+  thread without work waits for timers and stdin with `poll`.
 - **Lazy values:** Thunks are memoized and thread-safe.
 
 ---
@@ -1698,7 +1698,7 @@ forg itself is distributed like a signed package, so the same checks apply to it
   host on WASI 0.3"). On LLVM it needs a server in the C runtime. See [lib/Http](../lib/Http/README.md).
 - **`Http` on wasmtime:** whether state should be kept outside the instance (for example through `wasi:keyvalue`),
   since an instance only lives for some requests.
-- **LLVM:** effects that run on several threads, and a way to call C (the counterpart of `import dotnet`).
+- **LLVM:** a way to call C (the counterpart of `import dotnet`).
 - **Sugar for continuations:** `do Eff [ … ]` in `lib/Do.forg` (§8.3) is the library version.
   `tests/syntax/server/http.forg` is `tests/servers/http.forg` written with it and answers the same requests. It
   removes the parentheses of nested `wait`s and the `(x -> …)` of each continuation, but a handler of one line gets
@@ -3314,8 +3314,8 @@ the build is a program as before.
   (`forg_apply`, `forg_enter`), and forg code calls a closure made in C through `forg_ccode` and `forg_cthunk`.
 - **Runtime** (`src/Forg.Runtime.Llvm/forg_runtime.c`): C with Boehm GC (conservative, so it needs no help from the
   generated code), GMP for big integers (with its memory in the GC heap), thunks, show, equality, lazy lists, the built-in
-  functions and the World graph. The graph and the scheduler are those of the wasm runtime: one thread, nodes that run
-  when their dependencies are done, and `poll` for timers and stdin. The program runs on a thread with a 1 GB stack.
+  functions and the World graph. The graph is that of the wasm runtime, and its nodes run on several threads when their
+  dependencies are done (see "Several threads on LLVM"). Each thread has a 1 GB stack.
   `Int` follows .NET (division truncates, results are as small as possible); `Int.toFloat` and `String.toFloat` round
   correctly; `show` on a `Float` is the shortest form that reads back, with .NET's notation.
 - **`--dump-graph`** prints the effect graph in the same text as on wasm.
@@ -3341,8 +3341,44 @@ the build is a program as before.
   `simulateValue` when the program runs (compile-time tests with `simulate` work, as on wasm). `Http` has no `llvm`
   file yet.
 - **Continuations start when the result is there**, as on wasm.
-- **One thread:** effects overlap while they wait (sleeps, stdin), but CPU work does not run in parallel.
+- **One thread per core:** .NET starts a thread for every effect that is ready. Here the others wait for a free thread.
 - **Only forgc** has the backend; the F# compiler says that the llvm target is only built by forgc.
+
+### Several threads on LLVM (milestone 7)
+Effects that do not depend on each other now run in parallel in native programs too. All of it is in
+`src/Forg.Runtime.Llvm/forg_runtime.c`; the generated code is the same as before.
+
+- **Threads:** as many as the cores the program may use. `FORG_THREADS` sets another number, and 1 gives the old
+  behavior. A thread that waits for a value, for stdin or for `Process.run` does not count, so another can take over.
+- **When a thread is started:** a thread that finishes an effect takes the next one itself, and calls for help only if
+  there is more. Pure code can also add effects while it computes. A small watcher looks at the queue every millisecond
+  and calls for help if the same effect is still first, so a chain of short effects stays on one thread.
+- **Lazy values** have an owner while they are evaluated. Another thread that needs the value waits for it. If threads
+  wait for each other in a ring, the program stops with "This value depends on itself", as on one thread.
+- **Restarts** of deep evaluations (see "Collapsing lazy chains") are counted per thread.
+- **`Ref`:** reads, writes and modifications of one `Ref` run one at a time, in a queue that holds no thread.
+- **Cleanups** from `Call.onCancel` are built as an effect of their own, and the call ends after them.
+- **Output** is flushed before a thread goes to rest, so text is shown while the program waits for a timer or for input.
+  Before, it could stay in the buffer until the program ended.
+- **Memory:** the collector has one lock, and four threads that only made objects were slower than one. Each thread
+  now has its own store of free objects up to 256 bytes, and fetches up to 256 blocks of 4 kB at a time when there are
+  several threads. The heap starts at 32 MB, since the collector's own threads cost more than they give when it runs
+  often on little data. A program that makes few objects still uses 14 MB.
+
+  | 8 independent jobs, 4 cores (January 2027) | Before | 1 thread | 2 threads | 4 threads |
+  |---|---|---|---|---|
+  | `fib 33` | 0.36 s | 0.35 s | 0.18 s | 0.12 s |
+  | Build and sum trees | 0.41 s | 0.31 s | 0.22 s | 0.24 s |
+  | `map`, `filter` and `foldl` on lists | 1.53 s | 0.85 s | 0.65 s | 0.78 s |
+  | Join short strings | 0.42 s | 0.18 s | 0.12 s | 0.10 s |
+
+- **Limit:** programs that mostly make objects gain little from more than two threads, since blocks are still
+  handed out under one lock and every thread stops during a collection.
+- **Programs without parallel work:** `cheap.forg` went from 3.1 s to 1.7 s, `chains.forg` from 1.5 s to 1.0 s and
+  `loops.forg` from 0.12 s to 0.11 s, because of the store of free objects. 200 000 prints in a row went from 0.29 s to
+  0.38 s. The native `forgc` takes the same time to check a file.
+- **Tests:** `tests/programs/shared.forg` has 24 effects that need the same lazy list and tree, and some programs run ten
+  times with 1 and 16 threads.
 
 ### Collapsing lazy chains (milestone 7)
 A value updated lazily at every step builds one pending computation per step, as in
