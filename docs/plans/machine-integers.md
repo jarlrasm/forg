@@ -113,6 +113,27 @@ On overflow it starts the expression again with the ordinary operations. No func
   function that is passed on as a value uses the ordinary version.
 - A number that is stored, returned or passed to another function becomes an object there.
 
+**Measured, and worth building** (January 2027). Each forg program was compared with the same loops written in C#, in the
+form this step would make: parameters as 64-bit numbers with overflow checks, results as objects. The times include about
+0.05 to 0.1 s to start.
+
+| | forg today | With numbers | Allocated today |
+|---|---|---|---|
+| Sum, 50 million rounds | 0.81 s | 0.06 s | 2.4 GB |
+| Counting down, 50 million rounds | 0.44 s | 0.05 s | 1.2 GB |
+| Longest Collatz sequence, to 150,000 | 1.19 s | 0.07 s | 1.6 GB |
+| Primes by division, to 150,000 | 0.34 s | 0.05 s | 0.4 GB |
+| Two loops inside each other, 5000 x 5000 | 0.60 s | 0.05 s | 1.2 GB |
+| Going through a list of 10 million | 0.97 s | 0.82 s | 1.4 GB |
+
+- **`/` and `%` must be included.** They give a `Result`, and in Collatz and primes it is opened at once. The loop has to
+  compute `match n / 2 [ Ok h -> h; … ]` and `n % d == Ok 0` without making the `Ok`.
+- **Two functions that call each other** (`isEven` and `isOdd`) are not reached by a loop that only jumps to itself. They
+  need fast versions that call each other. 50 million rounds take 0.45 s today.
+- **Programs that keep numbers in lists and records gain little.** Of the new number objects, loops like these make about
+  two thirds in `loops.forg`, but less than a fifth in `cheap.forg` and `chains.forg`. The rest come from `List.range` and
+  from functions given to `List.foldl`, and are stored. In `forgc`, number objects are only 4 % of the memory.
+
 ### 4. Wasm
 
 The same on wasm, where numbers are objects as well. Measure first, on both wasmtime and Node.
