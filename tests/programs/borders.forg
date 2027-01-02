@@ -1,0 +1,41 @@
+Borders = module where [
+  main world::World =
+    Console.readLine (l ->
+      let z = match String.toInt l [ Just i -> i; Nothing -> 0 ] in
+      Console.print
+        (String.join
+          "\n"
+          (List.map show [
+            pow 2 (62 + z),
+            pow 2 (63 + z),
+            pow 2 (64 + z),
+            pow (0 - 2) (63 + z),
+            pow (0 - 2) (61 + z),
+            pow (0 - 2) (62 + z),
+            down (4611686018427387904 + z),
+            down (4611686018427387903 + z),
+            down (9223372036854775807 + z),
+            down (9223372036854775808 + z),
+            fact (25 + z),
+            fib2 (100 + z) 1,
+            cut (0 - 9223372036854775808 + z) 0,
+            cut (9223372036854775808 + z) 0,
+            cut (36893488147419103232 + z) 0,
+            grow (1 + z) 0,
+            near (4611686018427387900 + z) 0,
+            twice (4611686018427387904 + z),
+            by (7 + z) (0 + z),
+            by (0 - 7 + z) (0 - 1 + z),
+            by (0 - 7 + z) (2 + z)
+          ]))) world;
+  pow b::Int n::Int = if n == 0 then 1 else b * pow b (n - 1);
+  down n::Int = if n < 10 then n else 1 + down (n - 4611686018427387904);
+  fact n::Int = if n == 0 then 1 else n * fact (n - 1);
+  fib2 n::Int a::Int = if n == 0 then a else fib2 (n - 1) (a * 3 - n);
+  cut n::Int acc::Int = if n == 0 then acc else match n / 2 [ Ok h -> cut h (acc + 1); Err _ -> 0 ];
+  grow n::Int acc::Int = if acc > 70 then n else grow (n * 2 + 1) (acc + 1);
+  near n::Int k::Int = if k == 10 then n else near (n + 1) (k + 1);
+  twice n::Int = if n < 9223372036854775807 then n + twice (n + n) else n;
+  by a::Int b::Int = by2 a b 3;
+  by2 a::Int b::Int n::Int = if n == 0 then a else match a / b [ Ok q -> by2 (q * 3) b (n - 1); Err _ -> 0 - 99 ]
+]

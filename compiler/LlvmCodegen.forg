@@ -3,24 +3,38 @@ LlvmCodegen = module where [
   import Core exposing [ CExpr; CPat ];
   import Strictness;
   import Cost;
+  import Integers;
+  import Rounds;
+  import Results;
   import Wasm;
   import UnicodeTables;
 
-  Loc = type | Value String | Slot Int;
+  Loc = type | Value String | Slot Int | Whole Number;
+
+  Number = type small::String, big::String;
 
   Job = type
     | LambdaJob String List<Int> Int CExpr
     | ThunkJob String List<Int> CExpr
-    | DirectJob String List<Int> CExpr
+    | DirectJob String List<Int> CExpr Maybe<String>
+    | EntryJob String NumberFunction
+    | ResultJob NumberFunction
+    | LoopEntryJob LoopFunction
+    | LoopJob LoopFunction
     | CurriedJob String String Int Int
     | BuiltinJob String String Int Int;
 
   Direct = type directName::String, directArity::Int;
 
-  Fn = type vars::Map<Int, Loc>, lines::List<String>, temp::Int, block::String, envBase::Int;
+  LoopFunction = type loopName::String, loopEntry::String, loopOrdinary::String, loopPlan::Rounds.Loop;
+
+  NumberFunction = type numbersOnly::String, withObjects::String, planned::Results.Function;
+
+  Fn = type stays::Maybe<String>, vars::Map<Int, Loc>, lines::List<String>, temp::Int, block::String, envBase::Int;
 
   Cg = type
     fn::Fn,
+    whole::Integers.Found,
     functions::List<String>,
     globals::List<String>,
     initLines::List<String>,
@@ -230,6 +244,7 @@ LlvmCodegen = module where [
       |> andThen (s::Cg ->
         match Map.get v s.fn.vars [
           Just (Value op) -> ret op;
+          Just (Whole n) -> boxed n;
           Just (Slot i) -> loadAt "%self" (s.fn.envBase + 8 * i);
           Nothing -> ret "null"
         ]);
@@ -531,7 +546,17 @@ LlvmCodegen = module where [
             match Map.get n s.directs [
               Just d ->
                 if List.length sp.second >= d.directArity then
-                  callWith inTail d.directArity "tailcc" d.directName sp.second
+                  callWith
+                    inTail
+                    d.directArity
+                    "tailcc"
+                    (match s.fn.stays [
+                      Just ordinary ->
+                        if inTail && ordinary == ordinaryName n && List.length sp.second == d.directArity then ordinary
+                        else d.directName;
+                      Nothing -> d.directName
+                    ])
+                    sp.second
                 else otherwise;
               Nothing -> otherwise
             ]);
@@ -754,7 +779,7 @@ LlvmCodegen = module where [
                   |> next (modify (x::Cg -> { x | fn = saved })))));
 
   private fnWith vars::Map<Int, Loc> base::Int =
-    ({ vars = vars, lines = ["entry:"], temp = 0, block = "entry", envBase = base } :: Fn);
+    ({ stays = Nothing, vars = vars, lines = ["entry:"], temp = 0, block = "entry", envBase = base } :: Fn);
 
   private runJob job::Job =
     match job [
@@ -765,16 +790,45 @@ LlvmCodegen = module where [
           (tail body);
       ThunkJob name free body ->
         withFn (fnWith (envVars free) thunkEnv) "define internal tailcc ptr {name}(ptr %self)" (tail body);
-      DirectJob name params body ->
+      DirectJob name params body stays ->
         let vars =
           List.foldl
             (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Value "%p{iv.first}") acc)
             Map.empty
             (Util.indexed params) in
         withFn
-          (fnWith vars 0)
+          { fnWith vars 0 | stays = stays }
           "define internal tailcc ptr {name}({String.join ", " (List.map (iv::Util.Pair<Int, Int> -> "ptr %p{iv.first}") (Util.indexed params))})"
           (tail body);
+      EntryJob name f ->
+        withFn
+          (fnWith Map.empty 0)
+          "define internal tailcc ptr {name}({objectParameters f.planned.parameters})"
+          (entry f.planned.parameters f.withObjects (ops ->
+            assign "call tailcc %Number {f.numbersOnly}({typedArgs f.planned.parameters ops})"
+              |> andThen opened
+              |> andThen boxed
+              |> andThen returnOp));
+      ResultJob f ->
+        withFn
+          (fnWith (numberVars f.planned.parameters) 0)
+          "define internal tailcc %Number {f.numbersOnly}({numberParameters f.planned.parameters})"
+          (giveBack f f.planned.result);
+      LoopEntryJob l ->
+        withFn
+          (fnWith Map.empty 0)
+          "define internal tailcc ptr {l.loopEntry}({objectParameters l.loopPlan.parameters})"
+          (entry l.loopPlan.parameters l.loopOrdinary (nextRound l));
+      LoopJob l ->
+        withFn
+          (fnWith (numberVars l.loopPlan.parameters) 0)
+          "define internal tailcc ptr {l.loopName}({numberParameters l.loopPlan.parameters})"
+          (newLabel
+            |> andThen (giveUp ->
+              rounds l giveUp l.loopPlan.round
+                |> next (startBlock giveUp)
+                |> next (mapC (p::Rounds.Parameter -> loadVar p.parameter) l.loopPlan.parameters)
+                |> andThen (handOver l.loopOrdinary)));
       CurriedJob owner direct arity i ->
         withFn
           (fnWith Map.empty closureEnv)
@@ -786,6 +840,470 @@ LlvmCodegen = module where [
           "define internal tailcc ptr {stepName owner i}(ptr %self, ptr %arg)"
           (curriedStep owner "" target arity i)
     ];
+
+  private ordinaryName owner::String = "@\"{owner}$ordinary\"";
+
+  private withNumberResult owner::String d::Direct f::Results.Function params::List<Int> body::CExpr =
+    let hasNumbers = Util.any (p::Rounds.Parameter -> p.isNumber) f.parameters in
+    let withObjects = if hasNumbers then ordinaryName owner else d.directName in
+    let function =
+      ({ numbersOnly = "@\"{owner}$number\"", withObjects = withObjects, planned = f } :: NumberFunction) in
+    enqueue (EntryJob d.directName function)
+      |> next (enqueue (ResultJob function))
+      |> next (if hasNumbers then enqueue (DirectJob withObjects params body (Just withObjects)) else ret True);
+
+  private parameterType p::Rounds.Parameter = if p.isNumber then "i64" else "ptr";
+
+  private small op::String = ({ small = op, big = "null" } :: Number);
+
+  private fits n::Number = n.big == "null";
+
+  private numberArgs n::Number = "i64 {n.small}, ptr {n.big}";
+
+  private boxed n::Number = assign "call ptr @forg_boxed({numberArgs n})";
+
+  private opened op::String =
+    assign "extractvalue %Number {op}, 0"
+      |> andThen (x -> assign "extractvalue %Number {op}, 1" |> map (big -> ({ small = x, big = big } :: Number)));
+
+  private unboxed op::String = assign "call %Number @forg_unboxed(ptr {op})" |> andThen opened;
+
+  private giveNumber n::Number =
+    assign "insertvalue %Number undef, i64 {n.small}, 0"
+      |> andThen (half -> assign "insertvalue %Number {half}, ptr {n.big}, 1")
+      |> andThen (whole -> emit "ret %Number {whole}");
+
+  private isSmallInt op::String =
+    assign "ptrtoint ptr {op} to i64" |> andThen (bits -> assign "trunc i64 {bits} to i1");
+
+  private both conditions::List<String> =
+    match conditions [
+      [] -> ret "true";
+      [one] -> ret one;
+      [a, b, ...rest] -> assign "and i1 {a}, {b}" |> andThen (c -> both (List.cons c rest))
+    ];
+
+  private untagged op::String = assign "ptrtoint ptr {op} to i64" |> andThen (bits -> assign "ashr i64 {bits}, 1");
+
+  private typedArgs parameters::List<Rounds.Parameter> ops::List<String> =
+    String.join
+      ", "
+      (List.map
+        (po::Util.Pair<Rounds.Parameter, String> -> "{parameterType po.first} {po.second}")
+        (Util.zip parameters ops));
+
+  private objectParameters parameters::List<Rounds.Parameter> =
+    String.join ", " (List.map (ip::Util.Pair<Int, Rounds.Parameter> -> "ptr %p{ip.first}") (Util.indexed parameters));
+
+  private numberParameters parameters::List<Rounds.Parameter> =
+    String.join
+      ", "
+      (List.map
+        (ip::Util.Pair<Int, Rounds.Parameter> -> "{parameterType ip.second} %p{ip.first}")
+        (Util.indexed parameters));
+
+  private numberVars parameters::List<Rounds.Parameter> =
+    List.foldl
+      (ip::Util.Pair<Int, Rounds.Parameter> acc ->
+        let op = "%p{ip.first}" in
+        Map.insert ip.second.parameter (if ip.second.isNumber then Whole (small op) else Value op) acc)
+      Map.empty
+      (Util.indexed parameters);
+
+  private handOver target::String ops::List<String> =
+    assign "tail call tailcc ptr {target}({argList ops})" |> andThen returnOp;
+
+  private entry parameters::List<Rounds.Parameter> ordinary::String onNumbers =
+    let params = Util.indexed parameters in
+    let start =
+      mapC (ip::Util.Pair<Int, Rounds.Parameter> ->
+        if ip.second.isNumber then untagged "%p{ip.first}" else ret "%p{ip.first}") params
+        |> andThen onNumbers in
+    match List.filter (ip::Util.Pair<Int, Rounds.Parameter> -> ip.second.isNumber) params [
+      [] -> start;
+      numbers ->
+        mapC (ip::Util.Pair<Int, Rounds.Parameter> -> isSmallInt "%p{ip.first}") numbers
+          |> andThen both
+          |> andThen (cond ->
+            newLabel
+              |> andThen (otherwise ->
+                branchIf cond otherwise
+                  |> next start
+                  |> next (startBlock otherwise)
+                  |> next
+                    (handOver ordinary (List.map (ip::Util.Pair<Int, Rounds.Parameter> -> "%p{ip.first}") params))))
+    ];
+
+  private nextRound l::LoopFunction ops::List<String> =
+    assign "tail call tailcc ptr {l.loopName}({typedArgs l.loopPlan.parameters ops})" |> andThen returnOp;
+
+  private whole giveUp::String w::Rounds.Whole =
+    match w [
+      Rounds.Literal i -> ret "{i}";
+      Rounds.Number v -> get |> map (s::Cg -> match Map.get v s.fn.vars [ Just (Whole n) -> n.small; _ -> "0" ]);
+      Rounds.Unboxed e forced ->
+        (if forced then strict e else expr e)
+          |> andThen (op -> isSmallInt op |> andThen (c -> branchIf c giveUp) |> next (untagged op));
+      Rounds.Computed op a b ->
+        whole giveUp a |> andThen (x -> whole giveUp b |> andThen (y -> arithmetic giveUp op x y));
+      Rounds.Chosen q a b ->
+        question giveUp q |> andThen (cond -> branches cond (whole giveUp a) (whole giveUp b) "i64");
+      Rounds.Naming v value body ->
+        whole giveUp value |> andThen (x -> setVar v (Whole (small x))) |> next (whole giveUp body);
+      Rounds.Picked value choices ->
+        whole giveUp value
+          |> andThen (x ->
+            newLabel
+              |> andThen (join ->
+                mapC (c::Rounds.Choice ->
+                  newLabel
+                    |> andThen (failed ->
+                      testNumber (small x) c.choicePattern failed
+                        |> next (whole giveUp c.choiceValue)
+                        |> andThen (y -> arriving join (small y))
+                        |> andThen (from -> startBlock failed |> next (ret from)))) choices
+                  |> andThen (arrivals -> emit "br label %{giveUp}" |> next (meeting join arrivals))
+                  |> map (n::Number -> n.small)))
+    ];
+
+  private arithmetic giveUp::String op x::String y::String =
+    if op == Core.Div || op == Core.Mod then
+      assign "add i64 {y}, 1"
+        |> andThen (above -> assign "icmp ugt i64 {above}, 1")
+        |> andThen (c -> branchIf c giveUp)
+        |> next (assign "{if op == Core.Div then "sdiv" else "srem"} i64 {x}, {y}")
+    else assign "call \{ i64, i1 } @llvm.s{operator op}.with.overflow.i64(i64 {x}, i64 {y})"
+      |> andThen (r ->
+        assign "extractvalue \{ i64, i1 } {r}, 1"
+          |> andThen (over -> assign "xor i1 {over}, true")
+          |> andThen (c -> branchIf c giveUp)
+          |> next (assign "extractvalue \{ i64, i1 } {r}, 0"));
+
+  private question giveUp::String q::Rounds.Question =
+    match q [
+      Rounds.Settled b -> ret (if b then "true" else "false");
+      Rounds.Asked e -> condition e;
+      Rounds.Compared op a b ->
+        whole giveUp a |> andThen (x -> whole giveUp b |> andThen (y -> assign "icmp {operator op} i64 {x}, {y}"));
+      Rounds.Nested c a b ->
+        question giveUp c |> andThen (cond -> branches cond (question giveUp a) (question giveUp b) "i1")
+    ];
+
+  private rounds l::LoopFunction giveUp::String r::Rounds.Round =
+    match r [
+      Rounds.Finish e -> tail e;
+      Rounds.Again mayGiveUp given args ->
+        if mayGiveUp then again l giveUp given
+        else newLabel
+          |> andThen (withObjects ->
+            again l withObjects given
+              |> next (startBlock withObjects)
+              |> next (mapC lazy args)
+              |> andThen (handOver l.loopEntry));
+      Rounds.Branch q a b ->
+        question giveUp q
+          |> andThen (cond ->
+            newLabel
+              |> andThen (otherwise ->
+                branchIf cond otherwise
+                  |> next (rounds l giveUp a)
+                  |> next (startBlock otherwise)
+                  |> next (rounds l giveUp b)));
+      Rounds.Switch w arms ->
+        whole giveUp w
+          |> andThen (x ->
+            eachC (a::Rounds.Arm ->
+              newLabel
+                |> andThen (failed ->
+                  testNumber (small x) a.armPattern failed
+                    |> next (rounds l giveUp a.armRound)
+                    |> next (startBlock failed))) arms)
+          |> next noBranch
+          |> next (ret "");
+      Rounds.Opened e arms ->
+        strict e
+          |> andThen (v ->
+            eachC (a::Rounds.Arm ->
+              newLabel
+                |> andThen (failed ->
+                  testPattern v a.armPattern failed
+                    |> next
+                      (if rebuildsScrutinee a.armPattern a.armBody then returnOp v else rounds l giveUp a.armRound)
+                    |> next (startBlock failed))) arms)
+          |> next noBranch
+          |> next (ret "");
+      Rounds.Named v w rest ->
+        whole giveUp w |> andThen (x -> setVar v (Whole (small x))) |> next (rounds l giveUp rest);
+      Rounds.Bound binds rest -> letCode binds |> next (rounds l giveUp rest)
+    ];
+
+  Renewed = type | FromNumber String | FromObject String;
+
+  private again l::LoopFunction giveUp::String given::List<Rounds.Given> =
+    let all = Util.zip l.loopPlan.parameters given in
+    mapC (numberFirst giveUp) all
+      |> andThen (numbers -> mapC thenObject (Util.zip numbers all))
+      |> andThen (renewed ->
+        let changed =
+          Util.concatMap
+            (pr::Util.Pair<Rounds.Parameter, Renewed> ->
+              match pr.second [ FromObject op -> if pr.first.isNumber then [op] else []; _ -> [] ])
+            (Util.zip l.loopPlan.parameters renewed) in
+        let onNumbers = mapC renewedNumber (Util.zip l.loopPlan.parameters renewed) |> andThen (nextRound l) in
+        match changed [
+          [] -> onNumbers;
+          _ ->
+            mapC isSmallInt changed
+              |> andThen both
+              |> andThen (cond ->
+                newLabel
+                  |> andThen (otherwise ->
+                    branchIf cond otherwise
+                      |> next onNumbers
+                      |> next (startBlock otherwise)
+                      |> next (mapC renewedObject renewed)
+                      |> andThen (handOver l.loopEntry)))
+        ]);
+
+  private numberFirst giveUp::String pg::Util.Pair<Rounds.Parameter, Rounds.Given> =
+    match pg.second [
+      Rounds.Plain w -> whole giveUp w |> map (x -> Just (FromNumber x));
+      Rounds.Kept ->
+        if pg.first.isNumber then whole giveUp (Rounds.Number pg.first.parameter) |> map (x -> Just (FromNumber x))
+        else loadVar pg.first.parameter |> map (op -> Just (FromObject op));
+      _ -> ret Nothing
+    ];
+
+  private thenObject ng::Util.Pair<Maybe<Renewed>, Util.Pair<Rounds.Parameter, Rounds.Given>> =
+    match ng.first [
+      Just done -> ret done;
+      Nothing ->
+        match ng.second.second [ Rounds.Boxed e -> lazy e |> map (op -> FromObject op); _ -> ret (FromObject "null") ]
+    ];
+
+  private renewedNumber pr::Util.Pair<Rounds.Parameter, Renewed> =
+    match pr.second [ FromNumber x -> ret x; FromObject op -> if pr.first.isNumber then untagged op else ret op ];
+
+  private renewedObject r::Renewed = match r [ FromNumber x -> boxed (small x); FromObject op -> ret op ];
+
+  private giveBack f::NumberFunction n::Results.Number =
+    match n [
+      Results.Called args -> collected f args |> andThen (given -> calledLast f given);
+      Results.Chosen q a b ->
+        decided f q
+          |> andThen (cond ->
+            newLabel
+              |> andThen (otherwise ->
+                branchIf cond otherwise |> next (giveBack f a) |> next (startBlock otherwise) |> next (giveBack f b)));
+      Results.Named v x rest -> number f x |> andThen (w -> setVar v (Whole w)) |> next (giveBack f rest);
+      Results.Bound binds rest -> letCode binds |> next (giveBack f rest);
+      Results.Opened e arms ->
+        strict e
+          |> andThen (v ->
+            eachC (a::Results.Arm ->
+              newLabel
+                |> andThen (failed ->
+                  testPattern v a.armPattern failed |> next (giveBack f a.armResult) |> next (startBlock failed))) arms)
+          |> next noBranch;
+      Results.Switched x arms ->
+        number f x
+          |> andThen (w ->
+            eachC (a::Results.Arm ->
+              newLabel
+                |> andThen (failed ->
+                  testNumber w a.armPattern failed |> next (giveBack f a.armResult) |> next (startBlock failed))) arms)
+          |> next noBranch;
+      _ -> number f n |> andThen giveNumber
+    ];
+
+  private operator op =
+    match op [
+      Core.Add -> "add";
+      Core.Sub -> "sub";
+      Core.Mul -> "mul";
+      Core.Div -> "div";
+      Core.Mod -> "mod";
+      Core.Eq -> "eq";
+      Core.Neq -> "ne";
+      Core.Lt -> "slt";
+      Core.Le -> "sle";
+      Core.Gt -> "sgt";
+      _ -> "sge"
+    ];
+
+  private number f::NumberFunction n::Results.Number =
+    match n [
+      Results.Literal i -> ret (small "{i}");
+      Results.Known v ->
+        get
+          |> andThen (s::Cg ->
+            match Map.get v s.fn.vars [
+              Just (Whole w) -> ret w;
+              _ -> loadVar v |> andThen force |> andThen unboxed
+            ]);
+      Results.Made e -> strict e |> andThen unboxed;
+      Results.Computed op a b ->
+        number f a
+          |> andThen (x ->
+            number f b
+              |> andThen (y ->
+                assign "call %Number @forg_{operator op}_number({numberArgs x}, {numberArgs y})" |> andThen opened));
+      Results.Divided op a d ->
+        number f a
+          |> andThen (x -> assign "call %Number @forg_{operator op}_number({numberArgs x}, i64 {d})" |> andThen opened);
+      Results.Called args -> collected f args |> andThen (given -> calledNumber f given);
+      Results.Chosen q a b -> decided f q |> andThen (cond -> eitherNumber cond (number f a) (number f b));
+      Results.Named v x rest -> number f x |> andThen (w -> setVar v (Whole w)) |> next (number f rest);
+      Results.Bound binds rest -> letCode binds |> next (number f rest);
+      Results.Opened e arms ->
+        strict e
+          |> andThen (v ->
+            joined (a::Results.Arm failed -> testPattern v a.armPattern failed |> next (number f a.armResult)) arms);
+      Results.Switched x arms ->
+        number f x
+          |> andThen (w ->
+            joined (a::Results.Arm failed -> testNumber w a.armPattern failed |> next (number f a.armResult)) arms)
+    ];
+
+  From = type fromNumber::Number, fromBlock::String;
+
+  private arriving join::String n::Number =
+    currentBlock |> andThen (b -> emit "br label %{join}" |> next (ret ({ fromNumber = n, fromBlock = b } :: From)));
+
+  private meeting join::String arrivals::List<From> =
+    startBlock join
+      |> next
+        (assign
+          "phi i64 {String.join ", " (List.map (a::From -> "[ {a.fromNumber.small}, %{a.fromBlock} ]") arrivals)}")
+      |> andThen (x ->
+        assign "phi ptr {String.join ", " (List.map (a::From -> "[ {a.fromNumber.big}, %{a.fromBlock} ]") arrivals)}"
+          |> map (big ->
+            ({ small = x, big = if Util.all (a::From -> fits a.fromNumber) arrivals then "null" else big } :: Number)));
+
+  private joined code arms::List<Results.Arm> =
+    newLabel
+      |> andThen (join ->
+        mapC (a::Results.Arm ->
+          newLabel
+            |> andThen (failed ->
+              code a failed |> andThen (arriving join) |> andThen (from -> startBlock failed |> next (ret from)))) arms
+          |> andThen (arrivals -> noBranch |> next (meeting join arrivals)));
+
+  private eitherNumber cond::String whenTrue::C<Number> whenFalse::C<Number> =
+    newLabel
+      |> andThen (otherwise ->
+        newLabel
+          |> andThen (join ->
+            branchIf cond otherwise
+              |> next whenTrue
+              |> andThen (arriving join)
+              |> andThen (a ->
+                startBlock otherwise
+                  |> next whenFalse
+                  |> andThen (arriving join)
+                  |> andThen (b -> meeting join [a, b]))));
+
+  private testNumber n::Number p::CPat failed::String =
+    match p [
+      Core.CPInt i ->
+        assign "icmp eq i64 {n.small}, {i}"
+          |> andThen (same -> isFitting n |> andThen (small -> both (List.cons same small)))
+          |> andThen (c -> branchIf c failed);
+      Core.CPBind v -> setVar v (Whole n);
+      _ -> ret True
+    ];
+
+  private isFitting n::Number = if fits n then ret [] else assign "icmp eq ptr {n.big}, null" |> map (c -> [c]);
+
+  private decided f::NumberFunction q::Results.Question =
+    match q [
+      Results.Settled b -> ret (if b then "true" else "false");
+      Results.Asked e -> condition e;
+      Results.Compared op a b ->
+        number f a
+          |> andThen (x ->
+            number f b
+              |> andThen (y ->
+                if fits x && fits y then assign "icmp {operator op} i64 {x.small}, {y.small}"
+                else assign "call i1 @forg_{operator op}_number({numberArgs x}, {numberArgs y})"));
+      Results.Nested c a b -> decided f c |> andThen (cond -> branches cond (decided f a) (decided f b) "i1")
+    ];
+
+  Given = type asNumber::String, asObject::C<String>, fitting::List<String>;
+
+  private collected f::NumberFunction args::List<Results.Argument> =
+    mapC (given f) (Util.zip f.planned.parameters args);
+
+  private given f::NumberFunction pa::Util.Pair<Rounds.Parameter, Results.Argument> =
+    match pa.second [
+      Results.Plain (Results.Computed op a b) ->
+        number f a
+          |> andThen (x ->
+            number f b
+              |> andThen (y ->
+                if fits x && fits y then computedOnce op x y
+                else assign "call %Number @forg_{operator op}_number({numberArgs x}, {numberArgs y})"
+                  |> andThen opened
+                  |> andThen givenNumber));
+      Results.Plain n -> number f n |> andThen givenNumber;
+      Results.Boxed e ->
+        lazy e
+          |> andThen (op ->
+            if pa.first.isNumber then
+              untagged op
+                |> andThen (x ->
+                  isSmallInt op |> map (c -> ({ asNumber = x, asObject = ret op, fitting = [c] } :: Given)))
+            else ret ({ asNumber = op, asObject = ret op, fitting = [] } :: Given))
+    ];
+
+  private givenNumber n::Number =
+    isFitting n |> map (fitting -> ({ asNumber = n.small, asObject = boxed n, fitting = fitting } :: Given));
+
+  private computedOnce op x::Number y::Number =
+    let name = operator op in
+    assign "call \{ i64, i1 } @llvm.s{name}.with.overflow.i64(i64 {x.small}, i64 {y.small})"
+      |> andThen (r ->
+        assign "extractvalue \{ i64, i1 } {r}, 0"
+          |> andThen (v ->
+            assign "extractvalue \{ i64, i1 } {r}, 1"
+              |> andThen (over -> assign "xor i1 {over}, true")
+              |> map (fit ->
+                ({
+                  asNumber = v,
+                  asObject = boxed x |> andThen (bx -> boxed y |> andThen (by -> callPtr "@forg_{name}" [bx, by])),
+                  fitting = [fit]
+                } :: Given))));
+
+  private numberCall f::NumberFunction given::List<Given> =
+    "call tailcc %Number {f.numbersOnly}({typedArgs f.planned.parameters (List.map (g::Given -> g.asNumber) given)})";
+
+  private ordinaryCall f::NumberFunction given::List<Given> =
+    mapC (g::Given -> g.asObject) given
+      |> andThen (ops -> assign "call tailcc ptr {f.withObjects}({argList ops})")
+      |> andThen force
+      |> andThen unboxed;
+
+  private whenFitting given::List<Given> fast otherwise =
+    match Util.concatMap (g::Given -> g.fitting) given [
+      [] -> fast;
+      conditions ->
+        both conditions |> andThen (cond -> assign "call i1 @llvm.expect.i1(i1 {cond}, i1 true)") |> andThen otherwise
+    ];
+
+  private calledNumber f::NumberFunction given::List<Given> =
+    let fast = assign (numberCall f given) |> andThen opened in
+    whenFitting given fast (cond -> eitherNumber cond fast (ordinaryCall f given));
+
+  private calledLast f::NumberFunction given::List<Given> =
+    let fast = assign ("tail " ++ numberCall f given) |> andThen (r -> emit "ret %Number {r}") in
+    whenFitting given fast (cond ->
+      newLabel
+        |> andThen (otherwise ->
+          branchIf cond otherwise
+            |> next fast
+            |> next (startBlock otherwise)
+            |> next (ordinaryCall f given)
+            |> andThen giveNumber));
 
   private stepName owner::String i::Int = "@\"{owner}$step{i}\"";
 
@@ -822,7 +1340,24 @@ LlvmCodegen = module where [
         match Map.get g.globalName s.directs [
           Just d ->
             let lam = lambdas g.globalExpr in
-            enqueue (DirectJob d.directName lam.first lam.second)
+            (match Results.function s.whole g [
+              Just f -> withNumberResult g.globalName d f lam.first lam.second;
+              Nothing ->
+                match Rounds.loop s.whole g [
+                  Just loop ->
+                    let l =
+                      ({
+                        loopName = "@\"{g.globalName}$rounds\"",
+                        loopEntry = d.directName,
+                        loopOrdinary = ordinaryName g.globalName,
+                        loopPlan = loop
+                      } :: LoopFunction) in
+                    enqueue (LoopEntryJob l)
+                      |> next (enqueue (LoopJob l))
+                      |> next (enqueue (DirectJob l.loopOrdinary lam.first lam.second Nothing));
+                  Nothing -> enqueue (DirectJob d.directName lam.first lam.second Nothing)
+                ]
+            ])
               |> next
                 (eachC
                   (i -> enqueue (CurriedJob g.globalName d.directName d.directArity i))
@@ -1001,6 +1536,7 @@ LlvmCodegen = module where [
     let start =
       ({
         fn = fnWith Map.empty 0,
+        whole = Integers.inProgram { p | globals = globals },
         functions = [],
         globals = [],
         initLines = [],
@@ -1044,7 +1580,7 @@ LlvmCodegen = module where [
 
   private runtimeDeclarations =
     [
-      "declare ptr @forg_force(ptr)", "declare ptr @forg_alloc_closure(ptr, i64)",
+      "%Number = type \{ i64, ptr }", "declare ptr @forg_force(ptr)", "declare ptr @forg_alloc_closure(ptr, i64)",
       "declare ptr @forg_alloc_thunk(ptr, i64)", "declare ptr @forg_alloc_data(i32, ptr, ptr, i64)",
       "declare ptr @forg_big_lit(ptr)", "declare void @forg_panic_str(ptr) noreturn", "declare ptr @forg_fresh_world()",
       "declare void @forg_enable_graph()", "declare i32 @forg_equal(ptr, ptr)", "declare i32 @forg_compare(ptr, ptr)",
@@ -1124,6 +1660,106 @@ LlvmCodegen = module where [
         "  %q = call i32 @forg_compare(ptr %a, ptr %b)", "  ret i32 %q", "}", ""
       ];
 
+  private largeNumber name::String second::String call::List<String> =
+    [
+      "define internal %Number @forg_{name}_large(i64 %a, ptr %abig, {second}) noinline cold \{",
+      "entry:",
+      "  %x = call ptr @forg_boxed(i64 %a, ptr %abig)"
+    ]
+      ++ call
+      ++ ["  %n = call %Number @forg_unboxed(ptr %r)", "  ret %Number %n", "}", ""];
+
+  private bothFit = [
+    "  %afits = icmp eq ptr %abig, null", "  %bfits = icmp eq ptr %bbig, null", "  %fit = and i1 %afits, %bfits",
+    "  br i1 %fit, label %fast, label %slow"
+  ];
+
+  private boxedSecond = "  %y = call ptr @forg_boxed(i64 %b, ptr %bbig)";
+
+  private numberArithmetic name::String =
+    largeNumber name "i64 %b, ptr %bbig" [boxedSecond, "  %r = call ptr @forg_{name}(ptr %x, ptr %y)"]
+      ++ [
+        "define internal %Number @forg_{name}_number(i64 %a, ptr %abig, i64 %b, ptr %bbig) alwaysinline \{",
+        "entry:"
+      ]
+      ++ bothFit
+      ++ [
+        "fast:",
+        "  %r = call \{ i64, i1 } @llvm.s{name}.with.overflow.i64(i64 %a, i64 %b)",
+        "  %over = extractvalue \{ i64, i1 } %r, 1",
+        "  br i1 %over, label %slow, label %fits",
+        "fits:",
+        "  %v = extractvalue \{ i64, i1 } %r, 0",
+        "  %n = insertvalue %Number \{ i64 undef, ptr null }, i64 %v, 0",
+        "  ret %Number %n",
+        "slow:",
+        "  %q = call %Number @forg_{name}_large(i64 %a, ptr %abig, i64 %b, ptr %bbig)",
+        "  ret %Number %q",
+        "}",
+        ""
+      ];
+
+  private numberDivision name::String instruction::String =
+    largeNumber name "i64 %d" [
+      "  %y = call ptr @forg_int64(i64 %d)",
+      "  %ok = call ptr @forg_{name}(ptr %x, ptr %y)",
+      "  %f = call ptr @forg_field(ptr %ok, i64 0)",
+      "  %r = call ptr @forg_force(ptr %f)"
+    ]
+      ++ [
+        "define internal %Number @forg_{name}_number(i64 %a, ptr %abig, i64 %d) alwaysinline \{",
+        "entry:",
+        "  %fit = icmp eq ptr %abig, null",
+        "  br i1 %fit, label %fast, label %slow",
+        "fast:",
+        "  %v = {instruction} i64 %a, %d",
+        "  %n = insertvalue %Number \{ i64 undef, ptr null }, i64 %v, 0",
+        "  ret %Number %n",
+        "slow:",
+        "  %q = call %Number @forg_{name}_large(i64 %a, ptr %abig, i64 %d)",
+        "  ret %Number %q",
+        "}",
+        ""
+      ];
+
+  private numberComparison name::String =
+    ["define internal i1 @forg_{name}_number(i64 %a, ptr %abig, i64 %b, ptr %bbig) alwaysinline \{", "entry:"]
+      ++ bothFit
+      ++ [
+        "fast:",
+        "  %c = icmp {name} i64 %a, %b",
+        "  ret i1 %c",
+        "slow:",
+        "  %o = call i32 @forg_order_large(i64 %a, ptr %abig, i64 %b, ptr %bbig)",
+        "  %l = icmp {name} i32 %o, 0",
+        "  ret i1 %l",
+        "}",
+        ""
+      ];
+
+  private numbers =
+    [
+      "declare ptr @forg_int64(i64)", "declare i1 @llvm.expect.i1(i1, i1)",
+      "declare \{ i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)", "declare %Number @forg_unboxed_large(ptr)", "",
+      "define internal ptr @forg_boxed(i64 %a, ptr %big) alwaysinline \{", "entry:", "  %fit = icmp eq ptr %big, null",
+      "  br i1 %fit, label %fast, label %large", "large:", "  ret ptr %big", "fast:",
+      "  %twice = call \{ i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %a)",
+      "  %over = extractvalue \{ i64, i1 } %twice, 1", "  br i1 %over, label %slow, label %tagged", "tagged:",
+      "  %t = extractvalue \{ i64, i1 } %twice, 0", "  %u = or i64 %t, 1", "  %p = inttoptr i64 %u to ptr",
+      "  ret ptr %p", "slow:", "  %q = call ptr @forg_int64(i64 %a)", "  ret ptr %q", "}", "",
+      "define internal %Number @forg_unboxed(ptr %v) alwaysinline \{", "entry:", "  %bits = ptrtoint ptr %v to i64",
+      "  %int = trunc i64 %bits to i1", "  br i1 %int, label %fast, label %slow", "fast:", "  %a = ashr i64 %bits, 1",
+      "  %n = insertvalue %Number \{ i64 undef, ptr null }, i64 %a, 0", "  ret %Number %n", "slow:",
+      "  %q = call %Number @forg_unboxed_large(ptr %v)", "  ret %Number %q", "}", "",
+      "define internal i32 @forg_order_large(i64 %a, ptr %abig, i64 %b, ptr %bbig) noinline cold \{", "entry:",
+      "  %x = call ptr @forg_boxed(i64 %a, ptr %abig)", boxedSecond, "  %o = call i32 @forg_compare(ptr %x, ptr %y)",
+      "  ret i32 %o", "}", ""
+    ]
+      ++ Util.concatMap numberArithmetic ["add", "sub", "mul"]
+      ++ numberDivision "div" "sdiv"
+      ++ numberDivision "mod" "srem"
+      ++ Util.concatMap numberComparison ["eq", "ne", "slt", "sle", "sgt", "sge"];
+
   private glue =
     String.join "\n" [
       "define ptr @forg_apply(ptr %f, ptr %x) \{", "entry:", "  %g = call ptr @forg_force(ptr %f)",
@@ -1138,5 +1774,5 @@ LlvmCodegen = module where [
       "  %r = call ptr %c(ptr %self)", "  ret ptr %r", "}", ""
     ]
       ++ "\n"
-      ++ String.join "\n" inPlace
+      ++ String.join "\n" (inPlace ++ numbers)
 ]

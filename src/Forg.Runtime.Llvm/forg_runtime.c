@@ -565,6 +565,17 @@ static V bigOp(MpzOp op, V x, V y) {
   return normalize(r);
 }
 
+V forg_int64(int64_t v) { return intOfI64(v); }
+
+typedef struct { int64_t small; V big; } Number;
+
+Number forg_unboxed_large(V v) {
+  Number n = { 0, v };
+  if (IS_INT(v)) return (Number){ INT_OF(v), NULL };
+  if (KIND(v) == K_BIG && mpz_fits_slong_p(((Big *)v)->value)) return (Number){ mpz_get_si(((Big *)v)->value), NULL };
+  return n;
+}
+
 V forg_add(V a, V b) {
   V x = forg_force(a), y = forg_force(b);
   if (IS_INT(x) && IS_INT(y)) return intOfI64(INT_OF(x) + INT_OF(y));

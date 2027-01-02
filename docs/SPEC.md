@@ -3831,7 +3831,7 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   ordinary method takes care of `Err` and of the smallest 64-bit number divided by -1.
 - **Meaning:** only `+`, `-`, `*`, `/`, `%`, comparisons and choices between them are computed before it is known that they are
   needed. They cannot fail or go on forever, and a value that is still pending is never forced for them.
-- **Not covered:** a `Result` that is stored or returned, functions that call each other, results, and LLVM.
+- **Not covered:** a `Result` that is stored or returned, functions that call each other, and results.
 - **Measured** (January 2027, with about 0.1 s to start): 50 million rounds of a sum take 0.18 s instead of 1.33 s, counting
   down 0.15 s instead of 0.71 s, and two loops inside each other 0.18 s instead of 0.82 s. The longest Collatz
   sequence up to 150,000 takes 0.19 s instead of 1.86 s, and primes up to 150,000 0.14 s instead of 0.54 s. They make no objects. A loop on
@@ -3867,13 +3867,13 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
 - **Tests:** `limits.forg` computes `+`, `-`, `*`, `/` and `%` in loops for pairs of numbers around 0, 32 bits and 64
   bits. The expected output comes from Python. `integers.forg` and `division.forg` also run on wasm.
 
-### Results as plain numbers on .NET and wasm (milestone 7)
+### Results as plain numbers (milestone 7)
 - **What:** a function that gives an integer and uses its own result in a computation, such as `fib`, gets a version that
   takes its integers as `i64` and gives two results: a number, and an object that is only set when the number does not fit
   in 64 bits. `compiler/Results.forg` plans the function without knowing the target. `compiler/WasmCodegen.forg`
   writes three functions: `<name>$direct`, which others call, `<name>$number`, and `<name>$ordinary` for arguments that do
   not fit. `compiler/CilCodegen.forg` writes the same three methods (`$e`, `$r` and `$d`); there the object is a `ref`
-  parameter.
+  parameter. LLVM: see "Plain numbers on LLVM".
 - **Large numbers:** when a result does not fit, the computation goes on with objects from there. Nothing is computed
   twice, also when a function calls itself several times.
 - **`/` and `%`** with a literal that is not 0 or -1 use the number inside `Ok` when it is opened or compared at once.
@@ -3882,7 +3882,7 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   stack. For the same reason the ordinary version stays in itself when it ends with a call to itself.
 - **Lazy arguments** that are not known to be needed are still passed as objects. Integers are found from how they are
   used, not from type annotations (`compiler/Integers.forg`).
-- **Not covered:** functions that only call each other, and LLVM, where small integers have no object.
+- **Not covered:** functions that only call each other.
 - **Measured** (January 2027, including the start):
 
   | | wasmtime before | wasmtime | Node before | Node |
@@ -3906,6 +3906,33 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   length of a list 9,200 instead of 10,900. On wasmtime the depth is the same as before.
 - **Tests:** `results.forg`, with expected output from Python: results and arguments that pass 64 bits, trees, lazy
   arguments that never end, and a million tail calls that go back and forth across the limit.
+
+### Plain numbers on LLVM (milestone 7)
+Small integers never had an object on LLVM, but each step still checked and unpacked them, and `*`, `/` and `%` called
+the C runtime. `/` and `%` also made a `Result`. The plans of `compiler/Rounds.forg` (loops) and
+`compiler/Results.forg` (results) are now used here too, in `compiler/LlvmCodegen.forg`.
+
+- **Loops** become `<name>$rounds`, which takes `i64` for its integers and ends with a tail call to itself. LLVM turns that
+  into a loop. When a number does not fit, it goes on in `<name>$ordinary`.
+- **Results** become `<name>$number`, which gives `%Number`: an `i64` and a pointer in two registers. The pointer is only
+  set when the number does not fit in 64 bits.
+- **Small functions** for arithmetic, comparison, boxing and unboxing are written into each `.ll` and marked
+  `alwaysinline`. Checks that are not needed are left to LLVM to remove.
+- **63 and 64 bits:** an integer in a pointer has 63 bits, and a plain number has 64. Numbers between are big integers
+  outside these functions. Arguments of that size start in the ordinary version.
+- **Measured** (processor time, January 2027):
+
+  | | Before | Now | .NET | C with overflow checks |
+  |---|---|---|---|---|
+  | `fib 36` | 0.18 s | 0.09 s | | |
+  | `choose 28 11` | 0.18 s | 0.10 s | | |
+  | Collatz to 300 000 | 1.05 s | 0.14 s | 0.29 s | 0.10 s |
+  | Primes to 400 000 | 1.29 s | 0.06 s | 0.22 s | 0.04 s |
+  | `*`, `+` and `%`, 20 million rounds | 0.54 s | 0.11 s | 0.26 s | 0.11 s |
+  | Sum, 100 million rounds | 0.10 s | 0.06 s | 0.25 s | 0.04 s |
+
+  The native `forgc` checks a file about 8 % faster. The depth of the stack is the same as before.
+- **Tests:** `borders.forg` has loops and results around 62, 63 and 64 bits, with the same answers from Python.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
