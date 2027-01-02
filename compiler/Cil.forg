@@ -12,6 +12,7 @@ Cil = module where [
     | Ldarg Int
     | Ldloc Int
     | Stloc Int
+    | Ldloca Int
     | Branch Int Int Int
     | Label Int
     | TailPrefix
@@ -25,6 +26,8 @@ Cil = module where [
   pop = Simple 38 (-1);
   ldelemRef = Simple 154 (-1);
   stelemRef = Simple 162 (-3);
+
+  storeObject = Simple 81 (-2);
 
   add = Simple 88 (-1);
   sub = Simple 89 (-1);
@@ -75,6 +78,7 @@ Cil = module where [
       Ldarg n -> localSize n;
       Ldloc n -> localSize n;
       Stloc n -> localSize n;
+      Ldloca n -> if n < 256 then 2 else 4;
       Branch _ _ _ -> 5;
       Label _ -> 0;
       TailPrefix -> 2;
@@ -95,6 +99,7 @@ Cil = module where [
       Ldarg _ -> 1;
       Ldloc _ -> 1;
       Stloc _ -> -1;
+      Ldloca _ -> 1;
       Branch _ _ d -> d;
       Ret -> -1;
       Throw -> -1;
@@ -141,6 +146,9 @@ Cil = module where [
       Ldarg n -> local n 2 14 9;
       Ldloc n -> local n 6 17 12;
       Stloc n -> local n 10 19 14;
+      Ldloca n ->
+        if n < 256 then Binary.join (Binary.byte 18) (Binary.byte n)
+        else Binary.all [Binary.byte 254, Binary.byte 13, Binary.u16 n];
       Branch op l _ -> Binary.join (Binary.byte op) (Binary.u32 (Util.withDefault 0 (Map.get l labels) - (offset + 5)));
       Label _ -> Binary.none;
       TailPrefix -> Binary.join (Binary.byte 254) (Binary.byte 20);

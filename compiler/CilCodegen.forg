@@ -6,6 +6,7 @@ CilCodegen = module where [
   import Cost;
   import Integers;
   import Rounds;
+  import Results;
   import Binary;
   import Cil exposing [ Instr ];
   import Pe exposing [ Column; Cell ];
@@ -18,15 +19,22 @@ CilCodegen = module where [
     | ClosureSlot Int Int
     | ThunkSlot Int Int
     | Local Int
-    | Number Int Int;
+    | Number Int Int
+    | GivenNumber Int Int
+    | Wide Int Int;
 
   Job = type
     | LambdaJob String Int List<Int> Int CExpr
     | PairLambdaJob String Int List<Int> Int Int CExpr
     | ThunkJob String Int List<Int> CExpr
     | DirectJob String Int List<Int> CExpr
+    | OrdinaryJob String Int List<Int> CExpr
     | LoopJob String Int Int Rounds.Loop
+    | EntryJob String Int NumberMethod
+    | ResultJob String NumberMethod
     | CurriedJob String Int Int Int Int;
+
+  NumberMethod = type numbersOnly::Int, withObjects::Int, planned::Results.Function;
 
   Direct = type directRow::Int, directArity::Int;
 
@@ -70,6 +78,7 @@ CilCodegen = module where [
     back::List<Job>,
     owner::String,
     countsSteps::Bool,
+    stays::Maybe<Int>,
     exports::List<Wit.Exported>,
     exportFirst::Int;
 
@@ -318,6 +327,8 @@ CilCodegen = module where [
     MemberRow "SubFits" (OnType "Prims") "SubFits" (staticSig [boolean] [[10], [10]]),
     MemberRow "DivFits" (OnType "Prims") "DivFits" (staticSig [boolean] [[10], [10]]),
     MemberRow "MulFits" (OnType "Prims") "MulFits" (staticSig [boolean] [[10], [10]]),
+    MemberRow "Boxed" (OnType "Prims") "Boxed" (staticSig [object] [[10], [object]]),
+    MemberRow "Unboxed" (OnType "Prims") "Unboxed" (staticSig [10] [[object], [16, 28]]),
     MemberRow "IntOf" (OnType "Prims") "IntOf" (staticSig [object] [[10]]),
     MemberRow "Prims.False" (OnType "Prims") "False" (fieldSig [object]),
     MemberRow "IsTrue" (OnType "Prims") "IsTrue" (staticSig [boolean] [[object]]),
@@ -492,11 +503,13 @@ CilCodegen = module where [
           Just (ClosureSlot size i) -> emitAll (List.cons Cil.ldarg1 (loadSlot "Closure" size i));
           Just (ThunkSlot size i) -> emitAll (List.cons Cil.ldarg1 (loadSlot "Thunk" size i));
           Just (Local l) -> emit (Cil.Ldloc l);
-          Just (Number n object) -> numberAsObject n object;
+          Just (Number n object) -> numberAsObject (Cil.Ldloc n) object;
+          Just (GivenNumber i object) -> numberAsObject (Cil.Ldarg i) object;
+          Just (Wide n big) -> emitAll [Cil.Ldloc n, Cil.Ldloc big, call "Boxed" (-1)];
           Nothing -> emit Cil.ldnull
         ]);
 
-  private numberAsObject n::Int object::Int =
+  private numberAsObject n::Instr object::Int =
     newLabel
       |> andThen (made ->
         emitAll [
@@ -504,7 +517,7 @@ CilCodegen = module where [
           Cil.dup,
           Cil.brtrue made,
           Cil.pop,
-          Cil.Ldloc n,
+          n,
           call "IntOf" 0,
           Cil.dup,
           Cil.Stloc object,
@@ -796,7 +809,10 @@ CilCodegen = module where [
         get
           |> andThen (s::Cg ->
             match Map.get n s.directs [
-              Just d -> if List.length sp.second >= d.directArity then directCall inTail d sp.second else otherwise;
+              Just d ->
+                if List.length sp.second >= d.directArity then
+                  directCall inTail (if inTail && n == s.owner then staying s d sp.second else d) sp.second
+                else otherwise;
               Nothing -> otherwise
             ]);
       Core.CLam _ _ -> applied inTail sp.first sp.second;
@@ -845,6 +861,12 @@ CilCodegen = module where [
         emitEnv free
           |> next (delegate row "Func4.new" (emit Cil.ldnull))
           |> next (emit (newobj "PairClosure.new" (-1))));
+
+  private staying s::Cg d::Direct args::List<CExpr> =
+    match s.stays [
+      Just row -> if List.length args == d.directArity then { d | directRow = row } else d;
+      Nothing -> d
+    ];
 
   private directCall inTail::Bool d::Direct args::List<CExpr> =
     let rest = Util.drop d.directArity args in
@@ -1192,7 +1214,15 @@ CilCodegen = module where [
 
   private startMethod vars::Map<Int, Location> =
     modify (s::Cg ->
-      { s | vars = vars, code = [], labelCount = 0, localCount = 0, numberLocals = Set.empty, matched = Map.empty });
+      {
+        s | vars = vars,
+        code = [],
+        labelCount = 0,
+        localCount = 0,
+        numberLocals = Set.empty,
+        matched = Map.empty,
+        stays = Nothing
+      });
 
   private localsToken count::Int numbers::Set<Int> =
     if count == 0 then ret 0
@@ -1264,17 +1294,22 @@ CilCodegen = module where [
           |> next (expr body)
           |> next (emit Cil.Ret)
           |> next (endMethod row "{owner}$t{row}" 147 thunkSig);
-      DirectJob owner row params body ->
-        let vars =
-          List.foldl
-            (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc)
-            Map.empty
-            (Util.indexed params) in
+      DirectJob owner row params body -> ownedBy owner |> next (directMethod owner row params body Nothing);
+      OrdinaryJob owner row params body -> ownedBy owner |> next (directMethod owner row params body (Just row));
+      EntryJob owner row m ->
         ownedBy owner
-          |> next (startMethod vars)
+          |> next (startMethod Map.empty)
+          |> next (entryMethod m)
+          |> next
+            (endMethod row "{owner}$e{row}" 147 (staticSig [object] (List.map (_ -> [object]) m.planned.parameters)));
+      ResultJob owner m ->
+        ownedBy owner
+          |> next (startMethod Map.empty)
           |> next countStep
-          |> next (tail body)
-          |> next (endMethod row "{owner}$d{row}" 147 (staticSig [object] (List.repeat (List.length params) [object])));
+          |> next (each (resultParameter (Results.usedAsObjects m.planned.result)) (Util.indexed m.planned.parameters))
+          |> next (into m Returned m.planned.result)
+          |> next (emitAll [Cil.ldnull, Cil.Throw])
+          |> next (endMethod m.numbersOnly "{owner}$r{m.numbersOnly}" 147 (numberSig m.planned));
       LoopJob owner row ordinary loop ->
         ownedBy owner
           |> next (startMethod Map.empty)
@@ -1290,6 +1325,308 @@ CilCodegen = module where [
           |> next (startMethod Map.empty)
           |> next (curriedStep first direct arity i)
           |> next (endMethod (first + i - 1) "{owner}$c{first + i - 1}" 147 lambdaSig)
+    ];
+
+  private directMethod owner::String row::Int params::List<Int> body::CExpr stays::Maybe<Int> =
+    let vars =
+      List.foldl
+        (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Param iv.first) acc)
+        Map.empty
+        (Util.indexed params) in
+    startMethod vars
+      |> next (modify (s::Cg -> { s | stays = stays }))
+      |> next countStep
+      |> next (tail body)
+      |> next (endMethod row "{owner}$d{row}" 147 (staticSig [object] (List.repeat (List.length params) [object])));
+
+  private numberSig f::Results.Function =
+    staticSig
+      [int64]
+      (List.map (p::Rounds.Parameter -> if p.isNumber then [int64] else [object]) f.parameters ++ [[16, object]]);
+
+  private entryMethod m::NumberMethod =
+    let params = Util.indexed m.planned.parameters in
+    let numbers = List.filter (ip::Util.Pair<Int, Rounds.Parameter> -> ip.second.isNumber) params in
+    newLabel
+      |> andThen (notNumbers ->
+        newLocal
+          |> andThen (big ->
+            each (ip::Util.Pair<Int, Rounds.Parameter> ->
+              emitAll [Cil.Ldarg ip.first, Cil.isinst (typeToken "Int64"), Cil.brfalse notNumbers]) numbers
+              |> next
+                (each (ip::Util.Pair<Int, Rounds.Parameter> ->
+                  emitAll
+                    (List.cons
+                      (Cil.Ldarg ip.first)
+                      (if ip.second.isNumber then [Cil.unboxAny (typeToken "Int64")] else []))) params)
+              |> next (emitAll [Cil.Ldloca big, callNumber m, Cil.Ldloc big, call "Boxed" (-1), Cil.Ret])
+              |> next
+                (if numbers == [] then ret True
+                else emit (Cil.Label notNumbers)
+                  |> next (each (ip::Util.Pair<Int, Rounds.Parameter> -> emit (Cil.Ldarg ip.first)) params)
+                  |> next (emitAll [Cil.TailPrefix, callOrdinary m, Cil.Ret]))));
+
+  private callNumber m::NumberMethod = Cil.call (methodToken m.numbersOnly) (0 - List.length m.planned.parameters);
+
+  private callOrdinary m::NumberMethod = Cil.call (methodToken m.withObjects) (1 - List.length m.planned.parameters);
+
+  private unusedObject = -1;
+
+  private resultParameter objects::Set<Int> ip::Util.Pair<Int, Rounds.Parameter> =
+    (if ip.second.isNumber == False then ret (Param ip.first)
+    else if Set.member ip.second.parameter objects then newLocal |> map (object -> GivenNumber ip.first object)
+    else ret (GivenNumber ip.first unusedObject))
+      |> andThen (location -> setVar ip.second.parameter location);
+
+  Place = type | Returned | Stored Int Int;
+
+  Wider = type small::List<Instr>, big::Maybe<Int>, moved::Maybe<Moved>;
+
+  Moved = type start::Instr, step::Int;
+
+  private narrow x::Instr = ({ small = [x], big = Nothing, moved = Nothing } :: Wider);
+
+  private wide x::Int big::Int = ({ small = [Cil.Ldloc x], big = Just big, moved = Nothing } :: Wider);
+
+  private operand m::NumberMethod n::Results.Number =
+    match n [
+      Results.Literal i -> ret (narrow (Cil.LdcI8 i));
+      Results.Known v ->
+        get
+          |> map (s::Cg ->
+            match Map.get v s.vars [
+              Just (Number x _) -> narrow (Cil.Ldloc x);
+              Just (GivenNumber i _) -> narrow (Cil.Ldarg i);
+              Just (Wide x big) -> wide x big;
+              _ -> narrow (Cil.LdcI8 0)
+            ]);
+      _ -> newNumber |> andThen (x -> newLocal |> andThen (big -> into m (Stored x big) n |> next (ret (wide x big))))
+    ];
+
+  private light m::NumberMethod n::Results.Number =
+    match n [
+      Results.Computed Core.Add x (Results.Literal i) -> lightly m n x i;
+      Results.Computed Core.Sub x (Results.Literal i) -> lightly m n x (0 - i);
+      _ -> operand m n
+    ];
+
+  private lightly m::NumberMethod n::Results.Number x::Results.Number step::Int =
+    match x [
+      Results.Known _ ->
+        operand m x
+          |> andThen (w::Wider ->
+            match w.small [
+              [start] ->
+                if w.big == Nothing && Rounds.fits step then
+                  ret
+                    ({
+                      small = [start, Cil.LdcI8 step, Cil.add],
+                      big = Nothing,
+                      moved = Just ({ start = start, step = step } :: Moved)
+                    } :: Wider)
+                else operand m n;
+              _ -> operand m n
+            ]);
+      _ -> operand m n
+    ];
+
+  private address m::NumberMethod place::Place =
+    match place [ Returned -> Cil.Ldarg (List.length m.planned.parameters); Stored _ big -> Cil.Ldloca big ];
+
+  private keepNumber place::Place = match place [ Returned -> Cil.Ret; Stored x _ -> Cil.Stloc x ];
+
+  private unboxed m::NumberMethod place::Place = emitAll [address m place, call "Unboxed" (-1), keepNumber place];
+
+  private deliver m::NumberMethod place::Place w::Wider =
+    (match w.big [
+      Just big -> emitAll [address m place, Cil.Ldloc big, Cil.storeObject];
+      Nothing -> ret True
+    ])
+      |> next (emitAll w.small)
+      |> next (emit (keepNumber place));
+
+  private asObject w::Wider =
+    match w.moved [
+      Just moved -> emitAll [moved.start, call "IntOf" 0, Cil.LdcI8 moved.step, call "IntOf" 0, call "Add" (-1)];
+      Nothing ->
+        match w.big [
+          Just big -> emitAll w.small |> next (emitAll [Cil.Ldloc big, call "Boxed" (-1)]);
+          Nothing -> emitAll w.small |> next (emit (call "IntOf" 0))
+        ]
+    ];
+
+  private mayBeBig w::Wider = w.big != Nothing || w.moved != Nothing;
+
+  private whenBig slow::Int w::Wider =
+    match w.moved [
+      Just moved ->
+        emitAll
+          (if moved.step >= 0 then [moved.start, Cil.LdcI8 (maxI64 - moved.step), Cil.bgt slow]
+          else [moved.start, Cil.LdcI8 (minI64 - moved.step), Cil.blt slow]);
+      Nothing -> match w.big [ Just big -> emitAll [Cil.Ldloc big, Cil.brtrue slow]; Nothing -> ret True ]
+    ];
+
+  private orElse fast slow =
+    newLabel
+      |> andThen (other ->
+        newLabel
+          |> andThen (done ->
+            fast other |> next (emitAll [Cil.br done, Cil.Label other]) |> next slow |> next (emit (Cil.Label done))));
+
+  private into m::NumberMethod place::Place n::Results.Number =
+    match n [
+      Results.Literal _ -> operand m n |> andThen (deliver m place);
+      Results.Known _ -> operand m n |> andThen (deliver m place);
+      Results.Made e -> strict e |> next (unboxed m place);
+      Results.Computed op x y ->
+        light m x |> andThen (l::Wider -> light m y |> andThen (r::Wider -> calculated m place op l r));
+      Results.Divided op x d -> light m x |> andThen (l::Wider -> dividedInto m place op l d);
+      Results.Called args -> collect (argument m) (Util.zip m.planned.parameters args) |> andThen (calledWith m place);
+      Results.Chosen q x y -> orElse (otherwise -> decided m q otherwise |> next (into m place x)) (into m place y);
+      Results.Named v x rest -> operand m x |> andThen (w::Wider -> nameWider v w) |> next (into m place rest);
+      Results.Bound binds rest -> letBinds binds |> next (into m place rest);
+      Results.Opened e arms ->
+        scrutinee e
+          |> andThen (value ->
+            eachArm (arm::Results.Arm other ->
+              testPattern value arm.armPattern other |> next (into m place arm.armResult)) arms);
+      Results.Switched x arms ->
+        operand m x
+          |> andThen (w::Wider ->
+            eachArm (arm::Results.Arm other ->
+              widerPattern w arm.armPattern other |> next (into m place arm.armResult)) arms)
+    ];
+
+  private eachArm code arms::List<Results.Arm> =
+    newLabel
+      |> andThen (done ->
+        each (arm::Results.Arm ->
+          newLabel |> andThen (other -> code arm other |> next (emitAll [Cil.br done, Cil.Label other]))) arms
+          |> next noBranch
+          |> next (emit (Cil.Label done)));
+
+  private nameWider v::Int w::Wider =
+    match w.small [
+      [Cil.Ldloc x] -> match w.big [ Just big -> setVar v (Wide x big); Nothing -> nameNumber v (Cil.Ldloc x) ];
+      [x] -> nameNumber v x;
+      _ -> ret True
+    ];
+
+  private widerPattern w::Wider p::CPat other::Int =
+    match p [
+      Core.CPInt i -> whenBig other w |> next (emitAll w.small) |> next (emitAll [Cil.LdcI8 i, Cil.bneUn other]);
+      Core.CPBind v -> nameWider v w;
+      _ -> ret True
+    ];
+
+  private calculated m::NumberMethod place::Place op l::Wider r::Wider =
+    orElse
+      (slow ->
+        whenBig slow l
+          |> next (whenBig slow r)
+          |> next (whenPassing slow op l r)
+          |> next (emitAll (l.small ++ r.small ++ [operation op, keepNumber place])))
+      (asObject l |> next (asObject r) |> next (emit (call (primName op) (-1))) |> next (unboxed m place));
+
+  private whenPassing slow::Int op l::Wider r::Wider =
+    match r.small [
+      [Cil.LdcI8 i] ->
+        if op == Core.Mul then checked slow op l r
+        else let step = if op == Core.Add then i else 0 - i in
+        if Rounds.fits step == False then checked slow op l r
+        else emitAll
+          (l.small
+            ++ (if step >= 0 then [Cil.LdcI8 (maxI64 - step), Cil.bgt slow]
+            else [Cil.LdcI8 (minI64 - step), Cil.blt slow]));
+      _ -> checked slow op l r
+    ];
+
+  private checked slow::Int op l::Wider r::Wider =
+    emitAll (l.small ++ r.small ++ [call (fitsName op) (-1), Cil.brfalse slow]);
+
+  private dividedInto m::NumberMethod place::Place op l::Wider d::Int =
+    let fast = emitAll (l.small ++ [Cil.LdcI8 d, operation op, keepNumber place]) in
+    if mayBeBig l then
+      orElse
+        (slow -> whenBig slow l |> next fast)
+        (asObject l
+          |> next
+            (emitAll [Cil.LdcI8 d, call "IntOf" 0, call (primName op) (-1), Cil.LdcI4 0, call "Field" (-1), force])
+          |> next (unboxed m place))
+    else fast;
+
+  Passed = type asNumber::C<Bool>, asAny::C<Bool>, misfits::Maybe<Int -> C<Bool>>;
+
+  private argument m::NumberMethod pa::Util.Pair<Rounds.Parameter, Results.Argument> =
+    match pa.second [
+      Results.Plain n ->
+        light m n
+          |> map (w::Wider ->
+            ({
+              asNumber = emitAll w.small,
+              asAny = asObject w,
+              misfits = if mayBeBig w then Just (slow -> whenBig slow w) else Nothing
+            } :: Passed));
+      Results.Boxed e ->
+        if Util.any (p::Rounds.Parameter -> p.isNumber) m.planned.parameters then
+          newLocal
+            |> andThen (object ->
+              lazy e
+                |> next (emit (Cil.Stloc object))
+                |> next
+                  (ret
+                    (if pa.first.isNumber then
+                      ({
+                        asNumber = emitAll [Cil.Ldloc object, Cil.unboxAny (typeToken "Int64")],
+                        asAny = emit (Cil.Ldloc object),
+                        misfits = Just (slow ->
+                          emitAll [Cil.Ldloc object, Cil.isinst (typeToken "Int64"), Cil.brfalse slow])
+                      } :: Passed)
+                    else ({
+                      asNumber = emit (Cil.Ldloc object),
+                      asAny = emit (Cil.Ldloc object),
+                      misfits = Nothing
+                    } :: Passed))))
+        else ret ({ asNumber = lazy e, asAny = ret True, misfits = Nothing } :: Passed)
+    ];
+
+  private calledWith m::NumberMethod place::Place args::List<Passed> =
+    let fast =
+      each (p::Passed -> p.asNumber) args
+        |> next (emit (address m place))
+        |> next
+          (emitAll
+            (match place [
+              Returned -> [Cil.TailPrefix, callNumber m, Cil.Ret];
+              Stored x _ -> [callNumber m, Cil.Stloc x]
+            ])) in
+    match Util.concatMap (p::Passed -> match p.misfits [ Just f -> [f]; Nothing -> [] ]) args [
+      [] -> fast;
+      misfits ->
+        orElse
+          (slow -> each (f -> f slow) misfits |> next fast)
+          (each (p::Passed -> p.asAny) args |> next (emit (callOrdinary m)) |> next (unboxed m place))
+    ];
+
+  private decided m::NumberMethod q::Results.Question fail::Int =
+    match q [
+      Results.Settled True -> ret True;
+      Results.Settled False -> emit (Cil.br fail);
+      Results.Asked e -> condition e fail;
+      Results.Compared op x y ->
+        light m x
+          |> andThen (l::Wider ->
+            light m y
+              |> andThen (r::Wider ->
+                let fast = emitAll (l.small ++ r.small ++ [unless op fail]) in
+                if mayBeBig l || mayBeBig r then
+                  orElse
+                    (slow -> whenBig slow l |> next (whenBig slow r) |> next fast)
+                    (asObject l
+                      |> next (asObject r)
+                      |> next (emitAll [call (Util.withDefault "Equal" (testName op)) (-1), Cil.brfalse fail]))
+                else fast));
+      Results.Nested c t f -> orElse (otherwise -> decided m c otherwise |> next (decided m t fail)) (decided m f fail)
     ];
 
   LoopPlace = type loopParameter::Rounds.Parameter, loopLocation::Location;
@@ -1340,7 +1677,7 @@ CilCodegen = module where [
   private loadLocation location::Location =
     match location [
       Local l -> emit (Cil.Ldloc l);
-      Number n object -> numberAsObject n object;
+      Number n object -> numberAsObject (Cil.Ldloc n) object;
       _ -> emit Cil.ldnull
     ];
 
@@ -1829,17 +2166,32 @@ CilCodegen = module where [
         match Map.get g.globalName s.directs [
           Just d ->
             let lam = lambdas g.globalExpr in
-            (match Rounds.loop s.whole g [
-              Just loop ->
-                newMethod
-                  |> andThen (row ->
-                    enqueue (LoopJob g.globalName d.directRow row loop)
-                      |> next (enqueue (DirectJob g.globalName row lam.first lam.second)));
-              Nothing -> enqueue (DirectJob g.globalName d.directRow lam.first lam.second)
+            (match Results.function s.whole g [
+              Just f -> withNumberResult g d f;
+              Nothing ->
+                match Rounds.loop s.whole g [
+                  Just loop ->
+                    newMethod
+                      |> andThen (row ->
+                        enqueue (LoopJob g.globalName d.directRow row loop)
+                          |> next (enqueue (DirectJob g.globalName row lam.first lam.second)));
+                  Nothing -> enqueue (DirectJob g.globalName d.directRow lam.first lam.second)
+                ]
             ])
               |> next (curried g.globalName d);
           Nothing -> thunkMethod [] g.globalExpr |> andThen (row -> ret (ThunkInit g.globalName row))
         ]);
+
+  private withNumberResult g::Core.Global d::Direct f::Results.Function =
+    let lam = lambdas g.globalExpr in
+    newMethod
+      |> andThen (numbersOnly ->
+        (if Util.any (p::Rounds.Parameter -> p.isNumber) f.parameters then
+          newMethod |> andThen (row -> enqueue (OrdinaryJob g.globalName row lam.first lam.second) |> next (ret row))
+        else ret d.directRow)
+          |> andThen (withObjects ->
+            let m = ({ numbersOnly = numbersOnly, withObjects = withObjects, planned = f } :: NumberMethod) in
+            enqueue (EntryJob g.globalName d.directRow m) |> next (enqueue (ResultJob g.globalName m))));
 
   private curried owner::String d::Direct =
     newMethods d.directArity
@@ -1880,6 +2232,7 @@ CilCodegen = module where [
       back = [],
       owner = "",
       countsSteps = False,
+      stays = Nothing,
       exports = [],
       exportFirst = 0
     } :: Cg);

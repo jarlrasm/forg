@@ -1,6 +1,6 @@
 # Machine integers in loops
 
-Status, 2027-01-02: steps 1, 3 and 4 are built, and step 5 on wasm.
+Status, 2027-01-02: steps 1, 3, 4 and 5 are built.
 
 ## What you get
 
@@ -159,7 +159,7 @@ hand, with overflow checks. The times include the start, about 0.01 s on wasmtim
 
 **LLVM needs nothing:** small integers have no object there, and additions are already done in place.
 
-### 5. Results as numbers (done on wasm)
+### 5. Results as numbers (done)
 
 A function that calls itself outside tail position, such as `fib`, still makes an object for each large argument and
 result. It could take `i64` parameters and give two results: a number, and an object that is only set when the number does

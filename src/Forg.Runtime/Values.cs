@@ -853,6 +853,15 @@ public static class Prims
 
     public static bool DivFits(long x, long y) => y is not (0 or -1);
 
+    public static object Boxed(long small, object? big) => big ?? IntOf(small);
+
+    public static long Unboxed(object value, ref object? big)
+    {
+        if (value is long small) return small;
+        big = value;
+        return 0;
+    }
+
     public static object IntOf(long v)
     {
         var i = int.CreateSaturating(v);

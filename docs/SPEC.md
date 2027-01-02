@@ -3831,12 +3831,13 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
 - **Tests:** `limits.forg` computes `+`, `-`, `*`, `/` and `%` in loops for pairs of numbers around 0, 32 bits and 64
   bits. The expected output comes from Python. `integers.forg` and `division.forg` also run on wasm.
 
-### Results as plain numbers on wasm (milestone 7)
+### Results as plain numbers on .NET and wasm (milestone 7)
 - **What:** a function that gives an integer and uses its own result in a computation, such as `fib`, gets a version that
   takes its integers as `i64` and gives two results: a number, and an object that is only set when the number does not fit
-  in 64 bits. `compiler/Results.forg` plans the function without knowing the target, and `compiler/WasmCodegen.forg`
+  in 64 bits. `compiler/Results.forg` plans the function without knowing the target. `compiler/WasmCodegen.forg`
   writes three functions: `<name>$direct`, which others call, `<name>$number`, and `<name>$ordinary` for arguments that do
-  not fit.
+  not fit. `compiler/CilCodegen.forg` writes the same three methods (`$e`, `$r` and `$d`); there the object is a `ref`
+  parameter.
 - **Large numbers:** when a result does not fit, the computation goes on with objects from there. Nothing is computed
   twice, also when a function calls itself several times.
 - **`/` and `%`** with a literal that is not 0 or -1 use the number inside `Ok` when it is opened or compared at once.
@@ -3845,7 +3846,7 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   stack. For the same reason the ordinary version stays in itself when it ends with a call to itself.
 - **Lazy arguments** that are not known to be needed are still passed as objects. Integers are found from how they are
   used, not from type annotations (`compiler/Integers.forg`).
-- **Not covered:** functions that only call each other, and .NET.
+- **Not covered:** functions that only call each other, and LLVM, where small integers have no object.
 - **Measured** (January 2027, including the start):
 
   | | wasmtime before | wasmtime | Node before | Node |
@@ -3855,6 +3856,16 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   | Sum without an accumulator, 20 million calls | 1.32 s | 0.27 s | 0.63 s | 0.13 s |
   | Size of a tree, 2.6 million nodes | 0.59 s | 0.53 s | 0.38 s | 0.39 s |
 
+  | | .NET before | .NET |
+  |---|---|---|
+  | `fib 36` | 0.55 s | 0.33 s |
+  | `choose 28 11` | 0.61 s | 0.32 s |
+  | Sum without an accumulator, 20 million calls | 0.81 s | 0.43 s |
+  | Sum that is 4 million calls deep | 3.38 s | 0.37 s |
+  | Sum of a tree, 100 times 131,071 numbers | 1.08 s | 0.71 s |
+
+  The start takes about 0.14 s of the time on .NET.
+- **Depth on .NET:** a sum can go 4.2 million calls deep instead of 8.4 million.
 - **Depth on Node:** each call uses more of the stack. A sum can go about 9,300 calls deep instead of 11,900, and the
   length of a list 9,200 instead of 10,900. On wasmtime the depth is the same as before.
 - **Tests:** `results.forg`, with expected output from Python: results and arguments that pass 64 bits, trees, lazy
