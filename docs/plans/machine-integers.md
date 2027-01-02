@@ -139,7 +139,23 @@ form this step would make: parameters as 64-bit numbers with overflow checks, re
 
 ### 4. Wasm
 
-The same on wasm, where numbers are objects as well. Measure first, on both wasmtime and Node.
+The same on wasm, where numbers are objects as well.
+
+**Measured, and worth building** (January 2027). Each forg program was compared with the same loops written in wasm by
+hand, with overflow checks. The times include the start, about 0.01 s on wasmtime and 0.04 s on Node.
+
+| | wasmtime today | With numbers | Node today | With numbers |
+|---|---|---|---|---|
+| Sum, 10 million rounds | 0.87 s | 0.03 s | 0.31 s | 0.07 s |
+| Counting down, 10 million rounds | 0.51 s | 0.02 s | 0.24 s | 0.05 s |
+| Longest Collatz sequence, to 50,000 | 1.05 s | 0.03 s | 0.50 s | 0.05 s |
+| Primes by division, to 100,000 | 0.52 s | 0.02 s | 0.23 s | 0.04 s |
+| Two loops inside each other, 2000 x 2000 | 0.43 s | 0.03 s | 0.25 s | 0.06 s |
+
+- The plan of a loop from `compiler/Rounds.forg` says nothing about .NET, so `compiler/WasmCodegen.forg` can use it.
+- Wasm has structured blocks and no jumps to any label. Giving up has to leave a block around the whole round.
+- Wasm has no 128-bit result of `*`. Two factors that fit in 32 bits always have a product that fits. Others need a
+  slower check.
 
 **LLVM needs nothing:** small integers have no object there, and additions are already done in place.
 
