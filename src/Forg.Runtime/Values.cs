@@ -851,6 +851,8 @@ public static class Prims
 
     public static bool MulFits(long x, long y) => Math.BigMul(x, y, out var low) == low >> 63;
 
+    public static bool DivFits(long x, long y) => y is not (0 or -1);
+
     public static object IntOf(long v)
     {
         var i = int.CreateSaturating(v);

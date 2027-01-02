@@ -316,6 +316,7 @@ CilCodegen = module where [
     MemberRow "Prims.True" (OnType "Prims") "True" (fieldSig [object]),
     MemberRow "AddFits" (OnType "Prims") "AddFits" (staticSig [boolean] [[10], [10]]),
     MemberRow "SubFits" (OnType "Prims") "SubFits" (staticSig [boolean] [[10], [10]]),
+    MemberRow "DivFits" (OnType "Prims") "DivFits" (staticSig [boolean] [[10], [10]]),
     MemberRow "MulFits" (OnType "Prims") "MulFits" (staticSig [boolean] [[10], [10]]),
     MemberRow "IntOf" (OnType "Prims") "IntOf" (staticSig [object] [[10]]),
     MemberRow "Prims.False" (OnType "Prims") "False" (fieldSig [object]),
@@ -1403,23 +1404,49 @@ CilCodegen = module where [
                       |> next (whole giveUp b)
                       |> andThen (y -> emitAll [y, Cil.Stloc result, Cil.Label done])
                       |> next (ret (Cil.Ldloc result)))));
+      Rounds.Picked value choices ->
+        whole giveUp value
+          |> andThen (x ->
+            newNumber
+              |> andThen (result ->
+                newLabel
+                  |> andThen (done ->
+                    each (picked giveUp x result done) choices
+                      |> next (emitAll [Cil.br giveUp, Cil.Label done])
+                      |> next (ret (Cil.Ldloc result)))));
       Rounds.Naming v value body -> named giveUp v value |> next (whole giveUp body)
     ];
 
+  private picked giveUp::Int x::Instr result::Int done::Int c::Rounds.Choice =
+    newLabel
+      |> andThen (other ->
+        numberPattern x c.choicePattern other
+          |> next (whole giveUp c.choiceValue)
+          |> andThen (y -> emitAll [y, Cil.Stloc result, Cil.br done, Cil.Label other]));
+
   private storedNumber = newNumber |> andThen (n -> emit (Cil.Stloc n) |> next (ret (Cil.Ldloc n)));
 
-  private named giveUp::Int v::Int value::Rounds.Whole =
-    whole giveUp value
-      |> andThen (x ->
-        newNumber
-          |> andThen (n ->
-            newLocal
-              |> andThen (object ->
-                emitAll [x, Cil.Stloc n, Cil.ldnull, Cil.Stloc object] |> next (setVar v (Number n object)))));
+  private named giveUp::Int v::Int value::Rounds.Whole = whole giveUp value |> andThen (x -> nameNumber v x);
 
-  private fitsName op = match op [ Core.Add -> "AddFits"; Core.Sub -> "SubFits"; _ -> "MulFits" ];
+  private nameNumber v::Int x::Instr =
+    newNumber
+      |> andThen (n ->
+        newLocal
+          |> andThen (object ->
+            emitAll [x, Cil.Stloc n, Cil.ldnull, Cil.Stloc object] |> next (setVar v (Number n object))));
 
-  private operation op = match op [ Core.Add -> Cil.add; Core.Sub -> Cil.sub; _ -> Cil.mul ];
+  private numberPattern x::Instr p::CPat other::Int =
+    match p [
+      Core.CPInt i -> emitAll [x, Cil.LdcI8 i, Cil.bneUn other];
+      Core.CPBind v -> nameNumber v x;
+      _ -> ret True
+    ];
+
+  private fitsName op =
+    match op [ Core.Add -> "AddFits"; Core.Sub -> "SubFits"; Core.Mul -> "MulFits"; _ -> "DivFits" ];
+
+  private operation op =
+    match op [ Core.Add -> Cil.add; Core.Sub -> Cil.sub; Core.Mul -> Cil.mul; Core.Div -> Cil.div; _ -> Cil.rem ];
 
   private unless op =
     match op [
@@ -1474,7 +1501,7 @@ CilCodegen = module where [
             each (a::Rounds.Arm ->
               newLabel
                 |> andThen (other ->
-                  (match a.armPattern [ Core.CPInt i -> emitAll [x, Cil.LdcI8 i, Cil.bneUn other]; _ -> ret True ])
+                  numberPattern x a.armPattern other
                     |> next (rounds m a.armRound)
                     |> next (emit (Cil.Label other)))) arms
               |> next noBranch);

@@ -29,6 +29,8 @@ Cil = module where [
   add = Simple 88 (-1);
   sub = Simple 89 (-1);
   mul = Simple 90 (-1);
+  div = Simple 91 (-1);
+  rem = Simple 93 (-1);
 
   ldstr token::Int = WithToken 114 token 1;
   call token::Int delta::Int = WithToken 40 token delta;

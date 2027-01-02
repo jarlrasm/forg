@@ -3788,14 +3788,22 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   only the arguments of the next round are computed again, with objects.
 - **Numbers as objects:** where a number is stored, returned or given to another function, the object is made once per
   round, and only if it is needed.
-- **Meaning:** only `+`, `-`, `*`, comparisons and choices between them are computed before it is known that they are
+- **`/` and `%`:** they give a `Result`, but when it is opened at once (`match n / 2 [ Ok h -> h; Err _ -> 0 ]`) or compared
+  (`n % 2 == Ok 0`), the loop uses the number inside and makes no `Ok`. It gives up when the divisor is 0 or -1, so the
+  ordinary method takes care of `Err` and of the smallest 64-bit number divided by -1.
+- **Meaning:** only `+`, `-`, `*`, `/`, `%`, comparisons and choices between them are computed before it is known that they are
   needed. They cannot fail or go on forever, and a value that is still pending is never forced for them.
-- **Not covered:** `/` and `%`, which make a `Result`, functions that call each other, results, and other targets.
+- **Not covered:** a `Result` that is stored or returned, functions that call each other, results, and other targets.
 - **Measured** (January 2027, with about 0.1 s to start): 50 million rounds of a sum take 0.18 s instead of 1.33 s, counting
-  down 0.15 s instead of 0.71 s, and two loops inside each other 0.18 s instead of 0.82 s. They make no objects. A loop on
-  numbers that are always too large takes the same time as before. `loops.forg` takes 0.36 s instead of 0.42 s, and `forgc`
-  the same time, with a file that is 2.6 % larger.
-- **Test:** `integers.forg` passes the limits in the first, a middle and the last round, in both directions.
+  down 0.15 s instead of 0.71 s, and two loops inside each other 0.18 s instead of 0.82 s. The longest Collatz
+  sequence up to 150,000 takes 0.19 s instead of 1.86 s, and primes up to 150,000 0.14 s instead of 0.54 s. They make no objects. A loop on
+  numbers that are always too large takes the same time as before. `loops.forg` takes 0.26 s instead of 0.42 s, and `forgc`
+  the same time, with a file that is 2.8 % larger.
+- **`chains.forg` takes about 5 % more time**, although each part of it alone is as fast or faster. Its last part used to
+  make objects, which moved the first garbage collection to a moment with little live data. Without that part, the old
+  version has the same long pause.
+- **Tests:** `integers.forg` passes the limits in the first, a middle and the last round, in both directions, and
+  `division.forg` has divisors that pass 0 and -1, and negative numbers.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds

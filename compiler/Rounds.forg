@@ -10,7 +10,10 @@ Rounds = module where [
     | Unboxed CExpr Bool
     | Computed Core.PrimOp Whole Whole
     | Chosen Question Whole Whole
-    | Naming Int Whole Whole;
+    | Naming Int Whole Whole
+    | Picked Whole List<Choice>;
+
+  Choice = type choicePattern::CPat, choiceValue::Whole;
 
   Question = type
     | Settled Bool
@@ -104,6 +107,7 @@ Rounds = module where [
       Computed _ _ _ -> True;
       Chosen _ a b -> hasArithmetic a || hasArithmetic b;
       Naming _ a b -> hasArithmetic a || hasArithmetic b;
+      Picked x choices -> hasArithmetic x || Util.any (c::Choice -> hasArithmetic c.choiceValue) choices;
       _ -> False
     ];
 
@@ -134,10 +138,57 @@ Rounds = module where [
       Core.CLet [b] body ->
         if isRecursive b then Nothing
         else both (Naming b.bindVar) (wholeOf s False b.bindValue) (wholeOf (knowing b.bindVar s) forced body);
+      Core.CMatch x cases ->
+        match numberMatch s forced x cases [
+          Just m -> both Picked (Just m.matchedNumber) (choices s forced m.numberCases []);
+          Nothing -> Nothing
+        ];
       _ -> Nothing
     ];
 
-  private both make a::Maybe<Whole> b::Maybe<Whole> =
+  private choices s::Scope forced::Bool cases::List<Core.Case> acc::List<Choice> =
+    match cases [
+      [] -> Just (List.reverse acc);
+      [c, ...rest] ->
+        match wholeOf (binding c.casePattern s) forced c.caseBody [
+          Just w ->
+            choices s forced rest (List.cons ({ choicePattern = c.casePattern, choiceValue = w } :: Choice) acc);
+          Nothing -> Nothing
+        ]
+    ];
+
+  NumberMatch = type matchedNumber::Whole, numberCases::List<Core.Case>;
+
+  private numberMatch s::Scope forced::Bool x::CExpr cases::List<Core.Case> =
+    let inner = match divided s forced x [ Just _ -> Util.concatMap whenDivided cases; Nothing -> cases ] in
+    match (if Util.all (c::Core.Case -> isNumberPattern c.casePattern) inner then
+      match divided s forced x [ Just w -> Just w; Nothing -> wholeOf s forced x ]
+    else Nothing) [
+      Just w -> Just ({ matchedNumber = w, numberCases = inner } :: NumberMatch);
+      Nothing -> Nothing
+    ];
+
+  private divided s::Scope forced::Bool e::CExpr =
+    match e [
+      Core.CForce x -> divided s True x;
+      Core.CPrim op [a, b] ->
+        if s.mayGiveUp && (op == Core.Div || op == Core.Mod) then
+          both (Computed op) (wholeOf s forced a) (wholeOf s forced b)
+        else Nothing;
+      _ -> Nothing
+    ];
+
+  private whenDivided c::Core.Case =
+    match c.casePattern [
+      Core.CPCon _ "Ok" [p] -> [{ c | casePattern = p }];
+      Core.CPCon _ "Err" _ -> [];
+      Core.CPAny -> [c];
+      _ -> [{ c | casePattern = Core.CPBool False }]
+    ];
+
+  private binding p::CPat s::Scope = match p [ Core.CPBind v -> knowing v s; _ -> s ];
+
+  private both make a b =
     match a [ Just x -> match b [ Just y -> Just (make x y); Nothing -> Nothing ]; Nothing -> Nothing ];
 
   private isArithmetic op = op == Core.Add || op == Core.Sub || op == Core.Mul;
@@ -152,12 +203,17 @@ Rounds = module where [
       Core.CBool b -> Just (Settled b);
       Core.CForce x -> questionOf s True x;
       Core.CPrim op [a, b] ->
-        if isComparison op then
-          match wholeOf s forced a [
-            Just x -> match wholeOf s forced b [ Just y -> Just (Compared op x y); Nothing -> Nothing ];
-            Nothing -> Nothing
-          ]
-        else Nothing;
+        if isComparison op == False then Nothing
+        else match compared op (wholeOf s forced a) (wholeOf s forced b) [
+          Just q -> Just q;
+          Nothing ->
+            if op == Core.Eq || op == Core.Neq then
+              match compared op (divided s forced a) (insideOk s forced b) [
+                Just q -> Just q;
+                Nothing -> compared op (insideOk s forced a) (divided s forced b)
+              ]
+            else Nothing
+        ];
       Core.CIf c t f ->
         match questionOf s forced c [
           Just q ->
@@ -167,6 +223,16 @@ Rounds = module where [
             ];
           Nothing -> Nothing
         ];
+      _ -> Nothing
+    ];
+
+  private compared op a::Maybe<Whole> b::Maybe<Whole> =
+    match a [ Just x -> match b [ Just y -> Just (Compared op x y); Nothing -> Nothing ]; Nothing -> Nothing ];
+
+  private insideOk s::Scope forced::Bool e::CExpr =
+    match e [
+      Core.CForce x -> insideOk s True x;
+      Core.CCon _ "Ok" _ [x] -> wholeOf s forced x;
       _ -> Nothing
     ];
 
@@ -185,8 +251,8 @@ Rounds = module where [
       Core.CQuick _ x -> roundOf s x;
       Core.CIf c t f -> let later = after c s in Branch (asked s c) (roundOf later t) (roundOf later f);
       Core.CMatch x cases ->
-        match (if Util.all (c::Core.Case -> isNumberPattern c.casePattern) cases then wholeOf s True x else Nothing) [
-          Just w -> Switch w (List.map (arm s) cases);
+        match numberMatch s True x cases [
+          Just m -> Switch m.matchedNumber (List.map (arm s) m.numberCases);
           Nothing -> Opened x (List.map (arm (after x s)) cases)
         ];
       Core.CLet [b] body ->
@@ -214,9 +280,14 @@ Rounds = module where [
     Bound binds (roundOf (List.foldl (b::Core.Bind acc -> after b.bindValue acc) s binds) body);
 
   private arm s::Scope c::Core.Case =
-    ({ armPattern = c.casePattern, armBody = c.caseBody, armRound = roundOf s c.caseBody } :: Arm);
+    ({
+      armPattern = c.casePattern,
+      armBody = c.caseBody,
+      armRound = roundOf (binding c.casePattern s) c.caseBody
+    } :: Arm);
 
-  private isNumberPattern p::CPat = match p [ Core.CPInt i -> fits i; Core.CPAny -> True; _ -> False ];
+  private isNumberPattern p::CPat =
+    match p [ Core.CPInt i -> fits i; Core.CPAny -> True; Core.CPBind _ -> True; _ -> False ];
 
   private again s::Scope args::List<CExpr> =
     let free = { s | mayGiveUp = True } in
@@ -270,5 +341,35 @@ Rounds = module where [
         (Branch
           (Compared Core.Eq (Number (-3)) (Literal 0))
           (Finish (plus acc n))
-          (Again True [Plain less, Boxed called] [minusOne n, called]))
+          (Again True [Plain less, Boxed called] [minusOne n, called]));
+
+  private ok x::CExpr = Core.CCon 0 "Ok" Nothing [x];
+  private half = Core.CPrim Core.Div [n, Core.CInt 2];
+  private okOr p::CPat value::CExpr =
+    Core.CMatch half [
+      Core.case (Core.CPCon 0 "Ok" [p]) value,
+      Core.case (Core.CPCon 1 "Err" [Core.CPAny]) (Core.CInt 0)
+    ];
+  private halved = Computed Core.Div (Number (-3)) (Literal 2);
+
+  private nextIn e::CExpr =
+    match roundIn (Core.CIf (isZero n) (plus acc n) (f e (plus acc (Core.CInt 1)))) [
+      Just (Branch _ _ (Again _ [w, _] _)) -> Just w;
+      _ -> Nothing
+    ];
+
+  test "a quotient that is opened at once is a number" =
+    nextIn (Core.CForce (okOr (Core.CPBind (-7)) (Core.CLocal (-7))))
+      == Just (Plain (Picked halved [{ choicePattern = Core.CPBind (-7), choiceValue = Number (-7) }]));
+
+  test "a quotient that is kept as a result is an object" =
+    match nextIn (Core.CForce (okOr Core.CPAny half)) [ Just (Boxed _) -> True; _ -> False ];
+
+  test "a rest is compared with what is inside Ok" =
+    let even = Core.CPrim Core.Eq [Core.CPrim Core.Mod [n, Core.CInt 2], ok (Core.CInt 0)] in
+    (match roundIn (Core.CIf even (plus acc n) (f (minusOne n) acc)) [
+      Just (Branch q _ _) -> Just q;
+      _ -> Nothing
+    ])
+      == Just (Compared Core.Eq (Computed Core.Mod (Number (-3)) (Literal 2)) (Literal 0))
 ]

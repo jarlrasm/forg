@@ -1,0 +1,52 @@
+Division = module where [
+  main world::World = Console.readLine (line -> run (parse line)) world;
+  parse line = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+
+  steps n::Int count::Int =
+    if n == 1 then count else if n % 2 == Ok 0 then steps (half n) (count + 1) else steps (3 * n + 1) (count + 1);
+  half n::Int = match n / 2 [ Ok h -> h; Err _ -> 0 ];
+  isPrime n::Int d::Int = if d * d > n then True else if Ok 0 == n % d then False else isPrime n (d + 1);
+  primes n::Int found::Int = if n < 2 then found else primes (n - 1) (if isPrime n 2 then found + 1 else found);
+  gcd a::Int b::Int rounds::Int = match a % b [ Ok r -> gcd b r (rounds + 1); Err _ -> [a, rounds] ];
+  digits n::Int sum::Int =
+    if n == 0 then sum else match n % 10 [ Ok d -> digits (tenth n) (sum + d * d); Err _ -> 0 - 1 ];
+  tenth n::Int = match n / 10 [ Ok q -> q; _ -> 0 ];
+
+  quotients n::Int by::Int acc::Int =
+    if n == 0 then acc else quotients (n - 1) (by - 1) (acc * 3 + (match (100 - n) / by [ Ok q -> q; Err _ -> 7 ]));
+  rests n::Int by::Int acc::Int =
+    if n == 0 then acc else rests (n - 1) (by + 1) (acc * 3 + (match (n - 50) % by [ Ok q -> q; Err _ -> 7 ]));
+  notEven n::Int seen::Int = if n == 0 then seen else notEven (n - 1) (if n % 3 != Ok 0 then seen + n else seen);
+  fizz n::Int acc::Int =
+    if n == 0 then acc
+    else match n % 4 [
+      Ok 0 -> fizz (n - 1) (acc + 1);
+      Ok 1 -> fizz (n - 1) (acc + 10);
+      Ok other -> fizz (n - 1) (acc + other * 100);
+      Err _ -> 0
+    ];
+  score n::Int acc::Int =
+    if n == 0 then acc
+    else score (n - 1) (acc * 2 + (match n % 3 [ Ok 0 -> 5; Ok 1 -> acc - n; Ok r -> r; Err _ -> 0 ]));
+  zeros n::Int seen::Int = if n == 0 then seen else zeros (n - 1) (if n % (n - 3) == Ok 0 then seen + 1 else seen + 10);
+  failed n::Int text =
+    if n == 0 then text
+    else match n / (n - 2) [ Ok q -> failed (n - 1) "{text} {q}"; Err e -> failed (n - 1) "{text} {e}" ];
+  flip n::Int x::Int = if n == 0 then x else flip (n - 1) (match x / (0 - 1) [ Ok q -> q; Err _ -> 0 ]);
+  shrink n::Int x::Int = if n == 0 then x else shrink (n - 1) (match x / (0 - 3) [ Ok q -> q; Err _ -> 0 ]);
+  floats n::Int x::Float = if n == 0 then x else floats (n - 1) (match x / 2.0 [ Ok q -> q; Err _ -> 0.0 ]);
+  most = 9223372036854775807;
+  least = 0 - 9223372036854775808;
+
+  run n =
+    Console.print "steps {steps 27 0} {steps 837799 0} {steps (most * 8) 0} primes {primes n 0}"
+      wait Console.print
+        "gcd {show (gcd 1071 462 0)} {show (gcd (0 - 48) 18 0)} {show (gcd 5 0 0)} {show (gcd least (0 - 1) 0)} {show (gcd (most * 6) 9 0)}"
+      wait Console.print "digits {digits 9875 0} {digits (0 - 9875) 0} {digits most 0} {digits least 0}"
+      wait Console.print "quotients {quotients 30 15 0} {quotients 5 2 0} {quotients 30 15 least}"
+      wait Console.print "rests {rests 30 (0 - 15) 0} {rests 5 (0 - 2) 0}"
+      wait Console.print "choices {notEven n 0} {fizz n 0} {score 40 1} {score 200 1} {zeros 10 0}"
+      wait Console.print "failed{failed 5 ""}"
+      wait Console.print "flip {flip 1 least} {flip 2 least} {flip 3 most} {flip 2 (most + 5)}"
+      wait Console.print "shrink {shrink 3 least} {shrink 3 (most * 3)} {shrink 50 most} {floats 3 1.0}"
+]

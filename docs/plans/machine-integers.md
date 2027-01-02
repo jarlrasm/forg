@@ -1,6 +1,6 @@
 # Machine integers in loops
 
-Status, 2027-01-02: step 1 and the loops in step 3 are built, except `/` and `%`.
+Status, 2027-01-02: step 1 and step 3 are built.
 
 ## What you get
 
@@ -104,7 +104,7 @@ On overflow it starts the expression again with the ordinary operations. No func
   takes to check itself did not change more than the measurements vary.
 - Step 3 does not need this step, but it needs the same code for computing on the stack.
 
-### 3. Loops (.NET, done except `/` and `%`)
+### 3. Loops (.NET, done)
 
 The way it was built is in `docs/SPEC.md`, under "Loops on plain numbers on .NET". It differs from the design below in one
 way: callers still give objects, and the fast version is a method that checks them, so no call changes.
