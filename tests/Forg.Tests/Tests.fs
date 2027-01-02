@@ -3720,6 +3720,26 @@ let preludeForg () =
         "]"
         "" ]
 
+let private numbersIn (text: string) (name: string) =
+    let m = Text.RegularExpressions.Regex.Match(text, name + @" = \[([^\]]*)\]")
+    m.Groups[1].Value.Split(',') |> Array.map int |> List.ofArray
+
+let private caseTable (runs: int list) =
+    Map [ for run in List.chunkBySize 4 runs do
+              match run with
+              | [ first; last; delta; stride ] -> for c in first..stride..last -> c, c + delta
+              | _ -> failwith "a run has four numbers" ]
+
+let private caseProblems (name: string) (table: Map<int, int>) (here: Map<int, int>) (opposite: Map<int, int>) (oppositeHere: Map<int, int>) =
+    let known = Set [ yield! Map.keys here; yield! Map.keys oppositeHere ]
+
+    [ for KeyValue(c, mapped) in here do
+          if Map.tryFind c table <> Some mapped then
+              sprintf "%s: U+%04X should be U+%04X" name c mapped
+      for KeyValue(c, mapped) in table do
+          if not (here.ContainsKey c) && (Map.tryFind mapped opposite <> Some c || known.Contains c || known.Contains mapped) then
+              sprintf "%s: U+%04X is not half of a new pair" name c ]
+
 type GeneratedForg() =
     static member private Formatted (name: string) (generated: string) =
         let file = Path.Combine(workDir ("generated-" + name), name + ".forg")
@@ -3741,16 +3761,43 @@ type GeneratedForg() =
         Assert.Equal(expected, File.ReadAllText path)
 
     [<Fact>]
-    member _.``compiler/UnicodeTables.forg matches the tables from .NET``() =
+    member _.``compiler/UnicodeTables.forg agrees with the tables from .NET``() =
         // arrange
         let path = "compiler/UnicodeTables.forg"
+        let text = File.ReadAllText path
+        let upper, lower = caseTable (numbersIn text "upper"), caseTable (numbersIn text "lower")
+        let upperHere, lowerHere = caseTable Forg.Backend.Wasm.Unicode.upper.Value, caseTable Forg.Backend.Wasm.Unicode.lower.Value
 
         // act
-        let expected = GeneratedForg.Formatted "UnicodeTables" (Forg.Backend.Wasm.Unicode.forgModule ())
+        let problems =
+            caseProblems "upper" upper upperHere lower lowerHere @ caseProblems "lower" lower lowerHere upper upperHere
 
         // assert
-        if updateGolden || not (File.Exists path) then File.WriteAllText(path, expected)
-        Assert.Equal(expected, File.ReadAllText path)
+        if updateGolden && problems.IsEmpty && upperHere.Count >= upper.Count && lowerHere.Count >= lower.Count then
+            File.WriteAllText(path, GeneratedForg.Formatted "UnicodeTables" (Forg.Backend.Wasm.Unicode.forgModule ()))
+
+        Assert.Equal<string list>([], problems)
+        Assert.Equal<int list>(Forg.Backend.Wasm.Unicode.whiteSpace.Value, numbersIn text "whiteSpace")
+
+    [<Fact>]
+    member _.``a newer Unicode version may only add pairs of letters``() =
+        // arrange
+        let here = Map [ 97, 65 ]
+        let lowerHere = Map [ 65, 97 ]
+        let problems upper lower = caseProblems "upper" (Map upper) here (Map lower) lowerHere
+
+        // act
+        let same = problems [ 97, 65 ] [ 65, 97 ]
+        let withNewPair = problems [ 97, 65; 411, 42972 ] [ 65, 97; 42972, 411 ]
+        let missing = problems [] [ 65, 97 ]
+        let changed = problems [ 97, 66 ] [ 65, 97 ]
+        let oneWay = problems [ 97, 65; 411, 42972 ] [ 65, 97 ]
+        let takesKnownLetter = problems [ 97, 65; 411, 65 ] [ 65, 411 ]
+
+        // assert
+        Assert.Equal<string list>([], same)
+        Assert.Equal<string list>([], withNewPair)
+        Assert.Equal<int list>([ 1; 1; 1; 1 ], List.map List.length [ missing; changed; oneWay; takesKnownLetter ])
 
 let private witFile name = Path.Combine("tests", "wit", name)
 

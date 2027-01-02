@@ -1873,7 +1873,9 @@ The tests run with `dotnet test tests/Forg.Tests`. The golden files are updated 
 - **Unicode strings:** `String.toUpper` and `String.toLower` map every code point with .NET's culture-invariant
   simple case mapping, and `String.trim` removes everything `Char.IsWhiteSpace` calls white space. The tables come
   from .NET: `src/Forg.Backend.Wasm/Unicode.fs` builds them, and `compiler/UnicodeTables.forg` is the same tables
-  for forgc (a test checks that the file matches .NET). A mapping is stored as runs of
+  for forgc. On Linux, .NET takes the mappings from the ICU library on the machine, so they depend on its Unicode
+  version. The file has Unicode 17. A test checks that it has every mapping .NET has, and that it only adds new pairs
+  of letters, where each maps to the other. A mapping is stored as runs of
   (first, last, offset, step), searched by binary search; the runtime decodes UTF-8, maps each code point and encodes
   it again.
 - **Parity tests** (`WasmParity`) run generated input through .NET, wasmtime and Node and compare the output: 10 000
