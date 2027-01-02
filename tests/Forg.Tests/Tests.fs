@@ -719,7 +719,9 @@ let private exerciseHttpServer (serverProcess: unit -> ProcessStartInfo) =
 
         let events =
             let started = Stopwatch.StartNew()
-            use response = client.GetAsync(url "/events", System.Net.Http.HttpCompletionOption.ResponseHeadersRead).Result
+            use ownConnection = new System.Net.Http.HttpClient()
+            use request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/events")
+            use response = ownConnection.Send(request, System.Net.Http.HttpCompletionOption.ResponseHeadersRead)
             use reader = new StreamReader(response.Content.ReadAsStream())
             let first = reader.ReadLine()
             let firstAt = started.ElapsedMilliseconds
@@ -1831,7 +1833,9 @@ type ServedByWasmtime(output: Xunit.Abstractions.ITestOutputHelper) =
 
                 let events =
                     let started = Stopwatch.StartNew()
-                    use response = client.GetAsync(url "/events", System.Net.Http.HttpCompletionOption.ResponseHeadersRead).Result
+                    use ownConnection = new System.Net.Http.HttpClient()
+                    use request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url "/events")
+                    use response = ownConnection.Send(request, System.Net.Http.HttpCompletionOption.ResponseHeadersRead)
                     use reader = new StreamReader(response.Content.ReadAsStream())
                     let first = reader.ReadLine()
                     let firstAt = started.ElapsedMilliseconds
