@@ -3795,7 +3795,7 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   ordinary method takes care of `Err` and of the smallest 64-bit number divided by -1.
 - **Meaning:** only `+`, `-`, `*`, `/`, `%`, comparisons and choices between them are computed before it is known that they are
   needed. They cannot fail or go on forever, and a value that is still pending is never forced for them.
-- **Not covered:** a `Result` that is stored or returned, functions that call each other, results, and other targets.
+- **Not covered:** a `Result` that is stored or returned, functions that call each other, results, and LLVM.
 - **Measured** (January 2027, with about 0.1 s to start): 50 million rounds of a sum take 0.18 s instead of 1.33 s, counting
   down 0.15 s instead of 0.71 s, and two loops inside each other 0.18 s instead of 0.82 s. The longest Collatz
   sequence up to 150,000 takes 0.19 s instead of 1.86 s, and primes up to 150,000 0.14 s instead of 0.54 s. They make no objects. A loop on
@@ -3806,6 +3806,30 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
   version has the same long pause.
 - **Tests:** `integers.forg` passes the limits in the first, a middle and the last round, in both directions, and
   `division.forg` has divisors that pass 0 and -1, and negative numbers.
+
+### Loops on plain numbers on wasm (milestone 7)
+- **What:** the same loops as on .NET, from the same plan in `compiler/Rounds.forg`. `compiler/WasmCodegen.forg` writes
+  them with `i64` locals in a `loop`. The ordinary function is called `<name>$ordinary`.
+- **Giving up:** the loop is inside a block, and a number that does not fit leaves that block. The code after it calls
+  the ordinary function with the parameters from the start of the round.
+- **Limits:** `+` and `-` are checked by their signs, or by one comparison when the right side is a constant. Two
+  factors that fit in 32 bits need no more checks; others are checked by dividing the product (`mulFits` in
+  `compiler/WasmRuntime.forg`).
+- **Measured** (January 2027, including the start):
+
+  | | wasmtime before | wasmtime | Node before | Node |
+  |---|---|---|---|---|
+  | Sum, 10 million rounds | 0.88 s | 0.02 s | 0.33 s | 0.07 s |
+  | Counting down, 10 million rounds | 0.52 s | 0.02 s | 0.24 s | 0.07 s |
+  | Longest Collatz sequence, to 50,000 | 1.07 s | 0.03 s | 0.51 s | 0.07 s |
+  | Primes by division, to 100,000 | 0.53 s | 0.02 s | 0.24 s | 0.07 s |
+  | Two loops inside each other, 2000 x 2000 | 0.43 s | 0.02 s | 0.24 s | 0.05 s |
+  | `loops.forg`, 1 million | 0.39 s | 0.22 s | 0.20 s | 0.14 s |
+
+  `cheap.forg` takes the same time, and `chains.forg` the same or slightly less. The wasm files of these programs are
+  1 to 4 % larger, and `forgc` 1.3 %.
+- **Tests:** `limits.forg` computes `+`, `-`, `*`, `/` and `%` in loops for pairs of numbers around 0, 32 bits and 64
+  bits. The expected output comes from Python. `integers.forg` and `division.forg` also run on wasm.
 
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds

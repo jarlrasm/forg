@@ -1,23 +1,28 @@
 Limits = module where [
-  main world::World = Console.lines (lines -> report (List.map parse lines)) world;
+  main world::World = Console.lines (lines -> Console.print (String.join "\n" (List.map line lines))) world;
 
-  parse line::String = match String.toInt line [ Just n -> n; Nothing -> 0 ];
+  number t::String = match String.toInt t [ Just n -> n; Nothing -> 0 ];
 
-  report numbers::List<Int> = Console.print (String.join "\n" (List.map (a -> row a numbers) numbers));
-
-  row a::Int numbers::List<Int> = String.join " | " (List.map (b -> pair a b) numbers);
-
-  pair a::Int b::Int = "{a + b} {a - b} {order a b}";
-
-  order a::Int b::Int =
-    String.join "" [
-      mark (a < b) "<",
-      mark (a <= b) "L",
-      mark (a == b) "=",
-      mark (a != b) "!",
-      mark (a >= b) "G",
-      mark (a > b) ">"
+  line t::String =
+    match String.split " " t [
+      [k, x, y] ->
+        let n = number k in
+        let a = number x in
+        let b = number y in
+        "{mul n a b 0} {add n a b 0} {sub n a b 0} {quot n a b 0} {rest n a b 0} {big n a} {neg n a} {top n a} {low n a} {five n a}";
+      _ -> "?"
     ];
 
-  mark holds::Bool sign::String = if holds then sign else "."
+  mul n::Int a::Int b::Int r::Int = if n == 0 then r else mul (n - 1) a b (a * b);
+  add n::Int a::Int b::Int r::Int = if n == 0 then r else add (n - 1) a b (a + b);
+  sub n::Int a::Int b::Int r::Int = if n == 0 then r else sub (n - 1) a b (a - b);
+  quot n::Int a::Int b::Int r::Int =
+    if n == 0 then show r else match a / b [ Ok q -> quot (n - 1) a b q; Err _ -> "e" ];
+  rest n::Int a::Int b::Int r::Int =
+    if n == 0 then show r else match a % b [ Ok q -> rest (n - 1) a b q; Err _ -> "e" ];
+  big n::Int a::Int = if n == 0 then a else big (n - 1) (a * 3037000500);
+  neg n::Int a::Int = if n == 0 then a else neg (n - 1) (a * -1);
+  top n::Int a::Int = if n == 0 then a else top (n - 1) (a + 9223372036854775807);
+  low n::Int a::Int = if n == 0 then a else low (n - 1) (a - 9223372036854775808);
+  five n::Int a::Int = if n == 0 then a else five (n - 1) (a - -5)
 ]

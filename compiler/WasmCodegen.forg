@@ -3,6 +3,8 @@ WasmCodegen = module where [
   import Core exposing [ CExpr; CPat ];
   import Strictness;
   import Cost;
+  import Integers;
+  import Rounds;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType; CompType ];
   import Wit;
   import WasmCanon;
@@ -14,12 +16,13 @@ WasmCodegen = module where [
   import WasmRuntime;
   import WasmDom;
 
-  Location = type | Arg | EnvSlot Int | Local Int;
+  Location = type | Arg | EnvSlot Int | Local Int | Number Int Int;
 
   Job = type
     | LambdaJob String Int List<Int> Int CExpr
     | ThunkJob String Int List<Int> CExpr
     | DirectJob String Int List<Int> CExpr
+    | LoopJob String Int Int Rounds.Loop
     | CurriedJob String Int Int Int Int;
 
   Direct = type directIndex::Int, directArity::Int;
@@ -47,6 +50,7 @@ WasmCodegen = module where [
     builtinOrder::List<String>,
     globalNames::Map<String, Int>,
     directs::Map<String, Direct>,
+    whole::Integers.Found,
     constants::Map<String, Int>,
     constantInits::List<List<Instr>>,
     front::List<Job>,
@@ -313,8 +317,16 @@ WasmCodegen = module where [
           Just Arg -> [LocalGet 1];
           Just (EnvSlot i) -> [LocalGet 0, I32Const i, ArrayGet tEnv];
           Just (Local l) -> [LocalGet l];
+          Just (Number n object) -> numberAsObject n object;
           Nothing -> [Unreachable]
         ]);
+
+  private numberAsObject n::Int object::Int = [
+    LocalGet object,
+    RefIsNull,
+    If NoResult [LocalGet n, Call WasmRuntime.mkInt, LocalSet object] [],
+    LocalGet object
+  ];
 
   private envOf vars::List<Int> =
     match vars [
@@ -858,11 +870,316 @@ WasmCodegen = module where [
           |> next
             (withFn ({ vars = vars, localTypes = [], localCount = 0, params = List.length params } :: Fn) (tail body)
               |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
+      LoopJob owner index ordinary loop ->
+        ownedBy owner
+          |> next
+            (withFn
+              ({ vars = Map.empty, localTypes = [], localCount = 0, params = List.length loop.parameters } :: Fn)
+              (loopBody index ordinary loop)
+              |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
       CurriedJob owner first direct arity i ->
         ownedBy owner
           |> next
             (withFn emptyFn (curriedStep first direct arity i)
               |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody (first + i - 1) r))
+    ];
+
+  LoopPlace = type loopParameter::Rounds.Parameter, loopLocation::Location;
+
+  LoopFn = type places::List<LoopPlace>, itself::Int, top::Int, giveUp::Int, depth::Int;
+
+  Value = type code::List<Instr>, value::Instr;
+
+  private inside levels::Int m::LoopFn = { m | depth = m.depth + levels };
+
+  private leave label::Int m::LoopFn = m.depth - label;
+
+  private givingUp m::LoopFn = BrIf (leave m.giveUp m);
+
+  private newNumber = newLocal I64;
+
+  private inNumber code::List<Instr> =
+    newNumber |> map (n -> ({ code = code ++ [LocalSet n], value = LocalGet n } :: Value));
+
+  private loopBody index::Int ordinary::Int loop::Rounds.Loop =
+    mapC loopPlace (Util.indexed loop.parameters)
+      |> andThen (places ->
+        rounds ({ places = places, itself = index, top = 2, giveUp = 1, depth = 2 } :: LoopFn) loop.round
+          |> map (body ->
+            unlessNumbers
+              (Util.concatMap (p::LoopPlace -> if p.loopParameter.isNumber then [objectOf p] else []) places)
+              (List.map (p::LoopPlace -> LocalGet (objectOf p)) places ++ [ReturnCall ordinary])
+              ++ Util.concatMap enterPlace places
+              ++ [Block NoResult [Loop NoResult body, Unreachable]]
+              ++ handOver ordinary places));
+
+  private loopPlace ip::Util.Pair<Int, Rounds.Parameter> =
+    let p = ip.second in
+    (if p.isNumber then newNumber |> map (n -> Number n ip.first) else ret (Local ip.first))
+      |> andThen (location ->
+        setVar p.parameter location |> next (ret ({ loopParameter = p, loopLocation = location } :: LoopPlace)));
+
+  private loadLocation location::Location =
+    match location [
+      Local l -> [LocalGet l];
+      Number n object -> numberAsObject n object;
+      _ -> [Unreachable]
+    ];
+
+  private handOver index::Int places::List<LoopPlace> =
+    Util.concatMap (p::LoopPlace -> loadLocation p.loopLocation) places ++ [ReturnCall index];
+
+  private objectOf p::LoopPlace = match p.loopLocation [ Local l -> l; Number _ object -> object; _ -> 0 ];
+
+  private unlessNumbers objects::List<Int> otherwise::List<Instr> =
+    match objects [
+      [] -> [];
+      [first, ...rest] ->
+        isNumber first ++ Util.concatMap (o -> isNumber o ++ [I32And]) rest ++ [I32Eqz, If NoResult otherwise []]
+    ];
+
+  private isNumber object::Int = [LocalGet object, RefTest (Idx tInt)];
+
+  private numberIn object::Int = [LocalGet object, RefCast (Idx tInt), StructGet tInt 0];
+
+  private enterPlace p::LoopPlace =
+    match p.loopLocation [ Number n object -> numberIn object ++ [LocalSet n]; _ -> [] ];
+
+  private whole m::LoopFn w::Rounds.Whole =
+    match w [
+      Rounds.Literal i -> ret ({ code = [], value = I64Const i } :: Value);
+      Rounds.Number v ->
+        get
+          |> map (s::Cg ->
+            ({
+              code = [],
+              value = match Map.get v s.fn.vars [ Just (Number n _) -> LocalGet n; _ -> Unreachable ]
+            } :: Value));
+      Rounds.Unboxed e forced ->
+        newLocal a
+          |> andThen (object ->
+            (if forced then strict e else expr e)
+              |> andThen (code ->
+                inNumber (code ++ [LocalTee object, RefTest (Idx tInt), I32Eqz, givingUp m] ++ numberIn object)));
+      Rounds.Computed op x y -> whole m x |> andThen (l::Value -> whole m y |> andThen (r::Value -> computed m op l r));
+      Rounds.Chosen q x y ->
+        question m q
+          |> andThen (cond ->
+            wholeResult (inside 1 m) x
+              |> andThen (yes ->
+                wholeResult (inside 1 m) y |> andThen (no -> inNumber (cond ++ [If (Result I64) yes no]))));
+      Rounds.Picked x choices ->
+        whole m x
+          |> andThen (v::Value ->
+            collect (picked (inside 2 m) v.value) choices
+              |> andThen (arms ->
+                inNumber (v.code ++ [Block (Result I64) (arms ++ [Br (leave m.giveUp (inside 1 m))])])));
+      Rounds.Naming v x body ->
+        named m v x |> andThen (before -> whole m body |> map (r::Value -> { r | code = before ++ r.code }))
+    ];
+
+  private wholeResult m::LoopFn w::Rounds.Whole = whole m w |> map (v::Value -> v.code ++ [v.value]);
+
+  private picked m::LoopFn x::Instr c::Rounds.Choice =
+    numberPattern x c.choicePattern
+      |> andThen (guard -> wholeResult m c.choiceValue |> map (r -> [Block NoResult (guard ++ r ++ [Br 1])]));
+
+  private named m::LoopFn v::Int w::Rounds.Whole =
+    whole m w |> andThen (x::Value -> nameNumber v x.value |> map (set -> x.code ++ set));
+
+  private nameNumber v::Int x::Instr =
+    newNumber
+      |> andThen (n ->
+        newLocal a
+          |> andThen (object ->
+            setVar v (Number n object) |> next (ret [x, LocalSet n, RefNull Any, LocalSet object])));
+
+  private numberPattern x::Instr p::CPat =
+    match p [
+      Core.CPInt i -> ret [x, I64Const i, I64Ne, BrIf 0];
+      Core.CPBind v -> nameNumber v x;
+      _ -> ret []
+    ];
+
+  private computed m::LoopFn op l::Value r::Value =
+    let before = l.code ++ r.code in
+    let x = l.value in
+    let y = r.value in
+    match op [
+      Core.Div -> inNumber (before ++ unlessDivisible m y ++ [x, y, I64DivS]);
+      Core.Mod -> inNumber (before ++ unlessDivisible m y ++ [x, y, I64RemS]);
+      Core.Mul -> inNumber (before ++ productFits x y ++ [I32Eqz, givingUp m, x, y, I64Mul]);
+      _ ->
+        inNumber (before ++ [x, y, if op == Core.Add then I64Add else I64Sub])
+          |> map (result::Value -> { result | code = result.code ++ passedLimit op x y result.value ++ [givingUp m] })
+    ];
+
+  private unlessDivisible m::LoopFn y::Instr =
+    match y [
+      I64Const i -> if i == 0 || i == -1 then [I32Const 1, givingUp m] else [];
+      _ -> [y, I64Const 1, I64Add, I64Const 2, I64LtU, givingUp m]
+    ];
+
+  private productFits x::Instr y::Instr =
+    inHalf x
+      ++ inHalf y
+      ++ (if isConstant x && isConstant y then [] else [I32And])
+      ++ [If (Result I32) [I32Const 1] [x, y, Call WasmRuntime.mulFits]];
+
+  private inHalf x::Instr = [x, I64Const 2147483648, I64Add, I64Const 4294967296, I64LtU];
+
+  private isConstant x::Instr = match x [ I64Const _ -> True; _ -> False ];
+
+  private passedLimit op x::Instr y::Instr result::Instr =
+    match y [
+      I64Const i -> [result, x, if i >= 0 == (op == Core.Add) then I64LtS else I64GtS];
+      _ ->
+        [x, if op == Core.Add then result else y, I64Xor, if op == Core.Add then y else x, result, I64Xor]
+          ++ [I64And, I64Const 0, I64LtS]
+    ];
+
+  private numberComparison op =
+    match op [
+      Core.Eq -> I64Eq;
+      Core.Neq -> I64Ne;
+      Core.Lt -> I64LtS;
+      Core.Le -> I64LeS;
+      Core.Gt -> I64GtS;
+      _ -> I64GeS
+    ];
+
+  private question m::LoopFn q::Rounds.Question =
+    match q [
+      Rounds.Settled b -> ret [I32Const (if b then 1 else 0)];
+      Rounds.Asked e -> condition e;
+      Rounds.Compared op x y ->
+        whole m x
+          |> andThen (l::Value ->
+            whole m y |> map (r::Value -> l.code ++ r.code ++ [l.value, r.value, numberComparison op]));
+      Rounds.Nested c t f ->
+        question m c
+          |> andThen (cond ->
+            question (inside 1 m) t
+              |> andThen (yes -> question (inside 1 m) f |> map (no -> cond ++ [If (Result I32) yes no])))
+    ];
+
+  private rounds m::LoopFn r::Rounds.Round =
+    match r [
+      Rounds.Finish e -> tail e |> map (code -> code ++ [Return]);
+      Rounds.Again mayGiveUp given args ->
+        if mayGiveUp then again m given
+        else again { inside 1 m | giveUp = m.depth + 1 } given
+          |> andThen (code ->
+            collect lazy args |> map (objects -> [Block NoResult code] ++ objects ++ [ReturnCall m.itself]));
+      Rounds.Branch q t f ->
+        question m q
+          |> andThen (cond ->
+            rounds (inside 1 m) t
+              |> andThen (yes -> rounds (inside 1 m) f |> map (no -> cond ++ [If NoResult yes no, Unreachable])));
+      Rounds.Switch w arms ->
+        whole m w
+          |> andThen (x::Value ->
+            collect (arm::Rounds.Arm ->
+              numberPattern x.value arm.armPattern
+                |> andThen (guard -> rounds (inside 1 m) arm.armRound |> map (b -> [Block NoResult (guard ++ b)]))) arms
+              |> andThen (code -> noBranch |> map (none -> x.code ++ code ++ none)));
+      Rounds.Opened e arms ->
+        newLocal a
+          |> andThen (value ->
+            strict e
+              |> andThen (cs ->
+                collect (arm::Rounds.Arm ->
+                  testPattern value arm.armPattern
+                    |> andThen (guard ->
+                      (if rebuildsScrutinee arm.armPattern arm.armBody then ret [LocalGet value, Return]
+                      else rounds (inside 1 m) arm.armRound)
+                        |> map (b -> [Block NoResult (guard ++ b)]))) arms
+                  |> andThen (code -> noBranch |> map (none -> cs ++ [LocalSet value] ++ code ++ none))));
+      Rounds.Named v w rest -> named m v w |> andThen (code -> rounds m rest |> map (more -> code ++ more));
+      Rounds.Bound binds rest ->
+        letCode (Util.pair binds (Core.CBool False)) |> andThen (code -> rounds m rest |> map (more -> code ++ more))
+    ];
+
+  private noBranch =
+    str "Internal error: no branch of a match applied."
+      |> map (message -> message ++ [Call WasmRuntime.panic, Unreachable]);
+
+  Renewed = type
+    | Unchanged LoopPlace
+    | FromNumber Int Int Instr
+    | FromObject LoopPlace Int;
+
+  Prepared = type before::List<Instr>, renewed::Renewed;
+
+  private again m::LoopFn given::List<Rounds.Given> =
+    let all = Util.zip m.places given in
+    mapC (numberFirst m) all
+      |> andThen (numbers ->
+        mapC thenObject (Util.zip numbers all)
+          |> map (prepared ->
+            let renewed = List.map (p::Prepared -> p.renewed) prepared in
+            Util.concatMap beforeNumber numbers
+              ++ Util.concatMap (p::Prepared -> match p.renewed [ FromObject _ _ -> p.before; _ -> [] ]) prepared
+              ++ unlessNumbers
+                (Util.concatMap becomesNumber renewed)
+                (Util.concatMap renewedObject renewed ++ [ReturnCall m.itself])
+              ++ Util.concatMap renew renewed
+              ++ Util.concatMap keep (List.reverse renewed)
+              ++ [Br (leave m.top m)]));
+
+  private prepared before::List<Instr> renewed::Renewed = ({ before = before, renewed = renewed } :: Prepared);
+
+  private beforeNumber found::Maybe<Prepared> = match found [ Just p -> p.before; Nothing -> [] ];
+
+  private numberFirst m::LoopFn pg::Util.Pair<LoopPlace, Rounds.Given> =
+    match pg.second [
+      Rounds.Plain w ->
+        whole m w
+          |> map (x::Value ->
+            match pg.first.loopLocation [
+              Number n object -> Just (prepared x.code (FromNumber n object x.value));
+              _ -> Nothing
+            ]);
+      Rounds.Kept -> ret (Just (prepared [] (Unchanged pg.first)));
+      _ -> ret Nothing
+    ];
+
+  private thenObject ng::Util.Pair<Maybe<Prepared>, Util.Pair<LoopPlace, Rounds.Given>> =
+    match ng.first [
+      Just done -> ret done;
+      Nothing ->
+        newLocal a
+          |> andThen (object ->
+            (match ng.second.second [ Rounds.Boxed e -> lazy e; _ -> ret [RefNull Any] ])
+              |> map (code -> prepared (code ++ [LocalSet object]) (FromObject ng.second.first object)))
+    ];
+
+  private becomesNumber r::Renewed =
+    match r [ FromObject p object -> if p.loopParameter.isNumber then [object] else []; _ -> [] ];
+
+  private renew r::Renewed =
+    match r [
+      Unchanged _ -> [];
+      FromNumber _ _ x -> [x];
+      FromObject p object -> if p.loopParameter.isNumber then numberIn object else [LocalGet object]
+    ];
+
+  private keep r::Renewed =
+    match r [
+      Unchanged _ -> [];
+      FromNumber n object _ -> [LocalSet n, RefNull Any, LocalSet object];
+      FromObject p from ->
+        match p.loopLocation [
+          Number n object -> [LocalSet n, LocalGet from, LocalSet object];
+          _ -> [LocalSet (objectOf p)]
+        ]
+    ];
+
+  private renewedObject r::Renewed =
+    match r [
+      Unchanged p -> loadLocation p.loopLocation;
+      FromNumber _ _ x -> [x, Call WasmRuntime.mkInt];
+      FromObject _ object -> [LocalGet object]
     ];
 
   private curriedStep first::Int direct::Int arity::Int i::Int =
@@ -898,7 +1215,15 @@ WasmCodegen = module where [
         match Map.get g.globalName s.directs [
           Just d ->
             let lam = lambdas g.globalExpr in
-            enqueue (DirectJob g.globalName d.directIndex lam.first lam.second) |> next (curried g.globalName d);
+            (match Rounds.loop s.whole g [
+              Just loop ->
+                declareFn (g.globalName ++ "$ordinary") (List.map (_ -> a) lam.first) [a]
+                  |> andThen (ordinary ->
+                    enqueue (LoopJob g.globalName d.directIndex ordinary loop)
+                      |> next (enqueue (DirectJob g.globalName ordinary lam.first lam.second)));
+              Nothing -> enqueue (DirectJob g.globalName d.directIndex lam.first lam.second)
+            ])
+              |> next (curried g.globalName d);
           Nothing -> thunkFn [] g.globalExpr |> map ThunkInit
         ]);
 
@@ -1077,6 +1402,7 @@ WasmCodegen = module where [
         builtinOrder = [],
         globalNames = Map.empty,
         directs = Map.empty,
+        whole = Integers.inProgram p,
         constants = Map.empty,
         constantInits = [],
         front = [],

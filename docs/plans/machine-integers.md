@@ -1,6 +1,6 @@
 # Machine integers in loops
 
-Status, 2027-01-02: step 1 and step 3 are built.
+Status, 2027-01-02: steps 1, 3 and 4 are built.
 
 ## What you get
 
@@ -137,7 +137,7 @@ form this step would make: parameters as 64-bit numbers with overflow checks, re
   two thirds in `loops.forg`, but less than a fifth in `cheap.forg` and `chains.forg`. The rest come from `List.range` and
   from functions given to `List.foldl`, and are stored. In `forgc`, number objects are only 4 % of the memory.
 
-### 4. Wasm
+### 4. Wasm (done)
 
 The same on wasm, where numbers are objects as well.
 

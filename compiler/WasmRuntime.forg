@@ -336,6 +336,7 @@ WasmRuntime = module where [
     fnDecl "add" "prim.add" [a, a] [a],
     fnDecl "sub" "prim.sub" [a, a] [a],
     fnDecl "mul" "prim.mul" [a, a] [a],
+    fnDecl "mulFits" "mulFits" [I64, I64] [I32],
     fnDecl "div" "prim.div" [a, a] [a],
     fnDecl "rem" "prim.mod" [a, a] [a],
     fnDecl "equal" "equal" [a, a] [I32],
@@ -629,6 +630,7 @@ WasmRuntime = module where [
   mkInt = fnIndex "mkInt";
   mkThunk = fnIndex "mkThunk";
   mul = fnIndex "mul";
+  mulFits = fnIndex "mulFits";
   neq = fnIndex "neq";
   nil = fnIndex "nil";
   normalize = fnIndex "normalize";
@@ -2037,6 +2039,16 @@ WasmRuntime = module where [
           If (Result I32) [L 3, I64Const (-9223372036854775808), I64Eq] [L 4, L 2, I64DivS, L 3, I64Ne]
         ]
       ] bigMul),
+    def mulFits [] [
+      L 0,
+      I64Eqz,
+      If (Result I32) [I32Const 1] [
+        L 0,
+        I64Const (-1),
+        I64Eq,
+        If (Result I32) [L 1, I64Const (-9223372036854775808), I64Ne] [L 0, L 1, I64Mul, L 0, I64DivS, L 1, I64Eq]
+      ]
+    ],
     def div [I64, I64] (divLike I64DivS [F64Div] bigDiv),
     def
       rem
