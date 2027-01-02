@@ -61,13 +61,13 @@ Rounds = module where [
     let round = roundOf scope lam.second in
     if computes round then Just ({ parameters = parameters, round = round } :: Loop) else Nothing;
 
-  private lambdas e::CExpr =
+  lambdas e::CExpr =
     match e [
       Core.CLam v body -> let inner = lambdas body in Util.pair (List.cons v inner.first) inner.second;
       _ -> Util.pair [] e
     ];
 
-  private spine e::CExpr args::List<CExpr> =
+  spine e::CExpr args::List<CExpr> =
     match e [
       Core.CApp f a -> spine f (List.cons a args);
       f -> Util.pair f args
@@ -117,7 +117,7 @@ Rounds = module where [
 
   private knowing v::Int s::Scope = { s | numbers = Set.insert v s.numbers };
 
-  private fits i::Int = i >= -9223372036854775808 && i <= 9223372036854775807;
+  fits i::Int = i >= -9223372036854775808 && i <= 9223372036854775807;
 
   private wholeOf s::Scope forced::Bool e::CExpr =
     match e [
@@ -178,7 +178,7 @@ Rounds = module where [
       _ -> Nothing
     ];
 
-  private whenDivided c::Core.Case =
+  whenDivided c::Core.Case =
     match c.casePattern [
       Core.CPCon _ "Ok" [p] -> [{ c | casePattern = p }];
       Core.CPCon _ "Err" _ -> [];
@@ -188,15 +188,13 @@ Rounds = module where [
 
   private binding p::CPat s::Scope = match p [ Core.CPBind v -> knowing v s; _ -> s ];
 
-  private both make a b =
-    match a [ Just x -> match b [ Just y -> Just (make x y); Nothing -> Nothing ]; Nothing -> Nothing ];
+  both make a b = match a [ Just x -> match b [ Just y -> Just (make x y); Nothing -> Nothing ]; Nothing -> Nothing ];
 
-  private isArithmetic op = op == Core.Add || op == Core.Sub || op == Core.Mul;
+  isArithmetic op = op == Core.Add || op == Core.Sub || op == Core.Mul;
 
-  private isComparison op =
-    op == Core.Eq || op == Core.Neq || op == Core.Lt || op == Core.Le || op == Core.Gt || op == Core.Ge;
+  isComparison op = op == Core.Eq || op == Core.Neq || op == Core.Lt || op == Core.Le || op == Core.Gt || op == Core.Ge;
 
-  private isRecursive b::Core.Bind = Util.contains b.bindVar (Strictness.freeVars b.bindValue);
+  isRecursive b::Core.Bind = Util.contains b.bindVar (Strictness.freeVars b.bindValue);
 
   private questionOf s::Scope forced::Bool e::CExpr =
     match e [
@@ -286,8 +284,7 @@ Rounds = module where [
       armRound = roundOf (binding c.casePattern s) c.caseBody
     } :: Arm);
 
-  private isNumberPattern p::CPat =
-    match p [ Core.CPInt i -> fits i; Core.CPAny -> True; Core.CPBind _ -> True; _ -> False ];
+  isNumberPattern p::CPat = match p [ Core.CPInt i -> fits i; Core.CPAny -> True; Core.CPBind _ -> True; _ -> False ];
 
   private again s::Scope args::List<CExpr> =
     let free = { s | mayGiveUp = True } in

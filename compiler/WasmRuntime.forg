@@ -337,6 +337,8 @@ WasmRuntime = module where [
     fnDecl "sub" "prim.sub" [a, a] [a],
     fnDecl "mul" "prim.mul" [a, a] [a],
     fnDecl "mulFits" "mulFits" [I64, I64] [I32],
+    fnDecl "boxed" "boxed" [I64, a] [a],
+    fnDecl "unboxed" "unboxed" [a] [I64, a],
     fnDecl "div" "prim.div" [a, a] [a],
     fnDecl "rem" "prim.mod" [a, a] [a],
     fnDecl "equal" "equal" [a, a] [I32],
@@ -631,6 +633,8 @@ WasmRuntime = module where [
   mkThunk = fnIndex "mkThunk";
   mul = fnIndex "mul";
   mulFits = fnIndex "mulFits";
+  boxed = fnIndex "boxed";
+  unboxed = fnIndex "unboxed";
   neq = fnIndex "neq";
   nil = fnIndex "nil";
   normalize = fnIndex "normalize";
@@ -2039,6 +2043,14 @@ WasmRuntime = module where [
           If (Result I32) [L 3, I64Const (-9223372036854775808), I64Eq] [L 4, L 2, I64DivS, L 3, I64Ne]
         ]
       ] bigMul),
+    def boxed [] [L 1, RefIsNull, If (Result a) [L 0, Call mkInt] [L 1]],
+    def unboxed [] [
+      L 0,
+      RefTest (Idx tInt),
+      If NoResult [L 0, RefCast (Idx tInt), StructGet tInt 0, RefNull Any, Return] [],
+      I64Const 0,
+      L 0
+    ],
     def mulFits [] [
       L 0,
       I64Eqz,

@@ -3831,6 +3831,35 @@ them took 1.2 of the 2.0 seconds of `cheap.forg`.
 - **Tests:** `limits.forg` computes `+`, `-`, `*`, `/` and `%` in loops for pairs of numbers around 0, 32 bits and 64
   bits. The expected output comes from Python. `integers.forg` and `division.forg` also run on wasm.
 
+### Results as plain numbers on wasm (milestone 7)
+- **What:** a function that gives an integer and uses its own result in a computation, such as `fib`, gets a version that
+  takes its integers as `i64` and gives two results: a number, and an object that is only set when the number does not fit
+  in 64 bits. `compiler/Results.forg` plans the function without knowing the target, and `compiler/WasmCodegen.forg`
+  writes three functions: `<name>$direct`, which others call, `<name>$number`, and `<name>$ordinary` for arguments that do
+  not fit.
+- **Large numbers:** when a result does not fit, the computation goes on with objects from there. Nothing is computed
+  twice, also when a function calls itself several times.
+- **`/` and `%`** with a literal that is not 0 or -1 use the number inside `Ok` when it is opened or compared at once.
+- **Only the result has to be an integer:** a function that counts in a tree or a list makes no object for the count.
+- **Tail calls:** a function that ends with a call to another function stays as it is, since such a call must not use the
+  stack. For the same reason the ordinary version stays in itself when it ends with a call to itself.
+- **Lazy arguments** that are not known to be needed are still passed as objects. Integers are found from how they are
+  used, not from type annotations (`compiler/Integers.forg`).
+- **Not covered:** functions that only call each other, and .NET.
+- **Measured** (January 2027, including the start):
+
+  | | wasmtime before | wasmtime | Node before | Node |
+  |---|---|---|---|---|
+  | `fib 36` | 1.89 s | 0.14 s | 0.99 s | 0.16 s |
+  | `choose 28 11` | 2.64 s | 0.17 s | 1.31 s | 0.16 s |
+  | Sum without an accumulator, 20 million calls | 1.32 s | 0.27 s | 0.63 s | 0.13 s |
+  | Size of a tree, 2.6 million nodes | 0.59 s | 0.53 s | 0.38 s | 0.39 s |
+
+- **Depth on Node:** each call uses more of the stack. A sum can go about 9,300 calls deep instead of 11,900, and the
+  length of a list 9,200 instead of 10,900. On wasmtime the depth is the same as before.
+- **Tests:** `results.forg`, with expected output from Python: results and arguments that pass 64 bits, trees, lazy
+  arguments that never end, and a million tail calls that go back and forth across the limit.
+
 ### Bytes for what forgc writes, and numbered stores (milestone 7)
 - **`File.write :: String -> Bytes -> World -> World`** writes a `Bytes` value to a file in one step. `forgc` builds
   the .NET image and the wasm module from `Bytes` chunks that are joined once (`Bytes.concat`), and writes them with

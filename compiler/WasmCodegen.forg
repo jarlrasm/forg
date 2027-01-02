@@ -5,6 +5,7 @@ WasmCodegen = module where [
   import Cost;
   import Integers;
   import Rounds;
+  import Results;
   import Wasm exposing [ ValType; Instr; HeapType; BlockType; CompType ];
   import Wit;
   import WasmCanon;
@@ -16,20 +17,25 @@ WasmCodegen = module where [
   import WasmRuntime;
   import WasmDom;
 
-  Location = type | Arg | EnvSlot Int | Local Int | Number Int Int;
+  Location = type | Arg | EnvSlot Int | Local Int | Number Int Int | Wide Int Int;
 
   Job = type
     | LambdaJob String Int List<Int> Int CExpr
     | ThunkJob String Int List<Int> CExpr
     | DirectJob String Int List<Int> CExpr
+    | OrdinaryJob String Int List<Int> CExpr
     | LoopJob String Int Int Rounds.Loop
+    | EntryJob String Int NumberFn
+    | ResultJob String NumberFn
     | CurriedJob String Int Int Int Int;
 
   Direct = type directIndex::Int, directArity::Int;
 
+  NumberFn = type numbersOnly::Int, withObjects::Int, planned::Results.Function;
+
   GlobalInit = type | ThunkInit Int | ClosureInit Int;
 
-  Fn = type vars::Map<Int, Location>, localTypes::List<ValType>, localCount::Int, params::Int;
+  Fn = type vars::Map<Int, Location>, localTypes::List<ValType>, localCount::Int, params::Int, stays::Maybe<Int>;
 
   Cg = type
     fn::Fn,
@@ -318,6 +324,7 @@ WasmCodegen = module where [
           Just (EnvSlot i) -> [LocalGet 0, I32Const i, ArrayGet tEnv];
           Just (Local l) -> [LocalGet l];
           Just (Number n object) -> numberAsObject n object;
+          Just (Wide n big) -> [LocalGet n, LocalGet big, Call WasmRuntime.boxed];
           Nothing -> [Unreachable]
         ]);
 
@@ -493,7 +500,10 @@ WasmCodegen = module where [
         get
           |> andThen (s::Cg ->
             match Map.get n s.directs [
-              Just d -> if List.length sp.second >= d.directArity then directCall inTail d sp.second else otherwise;
+              Just d ->
+                if List.length sp.second >= d.directArity then
+                  directCall inTail (if inTail && n == s.owner then staying s d sp.second else d) sp.second
+                else otherwise;
               Nothing -> otherwise
             ]);
       Core.CBuiltin n ->
@@ -503,6 +513,12 @@ WasmCodegen = module where [
             |> next (callWith inTail arity (WasmRuntime.impl n) (c -> c ++ [ArrayNewFixed tEnv arity]) sp.second)
         else otherwise;
       _ -> otherwise
+    ];
+
+  private staying s::Cg d::Direct args::List<CExpr> =
+    match s.fn.stays [
+      Just index -> if List.length args == d.directArity then { d | directIndex = index } else d;
+      Nothing -> d
     ];
 
   private directCall inTail::Bool d::Direct args::List<CExpr> =
@@ -852,29 +868,37 @@ WasmCodegen = module where [
         ownedBy owner
           |> next
             (withFn
-              ({ vars = Map.insert param Arg (envVars free), localTypes = [], localCount = 0, params = 2 } :: Fn)
+              ({
+                vars = Map.insert param Arg (envVars free),
+                localTypes = [],
+                localCount = 0,
+                params = 2,
+                stays = Nothing
+              } :: Fn)
               (tail body)
               |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
       ThunkJob owner index free body ->
         ownedBy owner
           |> next
-            (withFn ({ vars = envVars free, localTypes = [], localCount = 0, params = 1 } :: Fn) (expr body)
+            (withFn
+              ({ vars = envVars free, localTypes = [], localCount = 0, params = 1, stays = Nothing } :: Fn)
+              (expr body)
               |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
-      DirectJob owner index params body ->
-        let vars =
-          List.foldl
-            (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Local iv.first) acc)
-            Map.empty
-            (Util.indexed params) in
-        ownedBy owner
-          |> next
-            (withFn ({ vars = vars, localTypes = [], localCount = 0, params = List.length params } :: Fn) (tail body)
-              |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
+      DirectJob owner index params body -> ownedBy owner |> next (directBody index params body Nothing);
+      OrdinaryJob owner index params body -> ownedBy owner |> next (directBody index params body (Just index));
+      EntryJob owner index f -> ownedBy owner |> next (entryBody index f);
+      ResultJob owner f -> ownedBy owner |> next (resultBody f);
       LoopJob owner index ordinary loop ->
         ownedBy owner
           |> next
             (withFn
-              ({ vars = Map.empty, localTypes = [], localCount = 0, params = List.length loop.parameters } :: Fn)
+              ({
+                vars = Map.empty,
+                localTypes = [],
+                localCount = 0,
+                params = List.length loop.parameters,
+                stays = Nothing
+              } :: Fn)
               (loopBody index ordinary loop)
               |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r));
       CurriedJob owner first direct arity i ->
@@ -1182,6 +1206,323 @@ WasmCodegen = module where [
       FromObject _ object -> [LocalGet object]
     ];
 
+  private directBody index::Int params::List<Int> body::CExpr stays::Maybe<Int> =
+    let vars =
+      List.foldl
+        (iv::Util.Pair<Int, Int> acc -> Map.insert iv.second (Local iv.first) acc)
+        Map.empty
+        (Util.indexed params) in
+    withFn
+      ({ vars = vars, localTypes = [], localCount = 0, params = List.length params, stays = stays } :: Fn)
+      (tail body)
+      |> andThen (r::Util.Pair<List<ValType>, List<Instr>> -> storeBody index r);
+
+  private entryBody index::Int f::NumberFn =
+    let params = Util.indexed f.planned.parameters in
+    let code =
+      unlessNumbers
+        (Util.concatMap (ip::Util.Pair<Int, Rounds.Parameter> -> if ip.second.isNumber then [ip.first] else []) params)
+        (List.map (ip::Util.Pair<Int, Rounds.Parameter> -> LocalGet ip.first) params ++ [ReturnCall f.withObjects])
+        ++ Util.concatMap (ip::Util.Pair<Int, Rounds.Parameter> ->
+          if ip.second.isNumber then numberIn ip.first else [LocalGet ip.first]) params
+        ++ [Call f.numbersOnly, Call WasmRuntime.boxed] in
+    storeBody index (Util.pair [] code);
+
+  private resultBody f::NumberFn =
+    let params = f.planned.parameters in
+    withFn
+      ({ vars = Map.empty, localTypes = [], localCount = 0, params = List.length params, stays = Nothing } :: Fn)
+      (collect (resultParameter (Results.usedAsObjects f.planned.result)) (Util.indexed params)
+        |> next (into f Returned f.planned.result))
+      |> andThen (r::Util.Pair<List<ValType>, List<Instr>> ->
+        storeBody f.numbersOnly (Util.pair r.first (r.second ++ [Unreachable])));
+
+  private unusedObject = -1;
+
+  private resultParameter objects::Set<Int> ip::Util.Pair<Int, Rounds.Parameter> =
+    (if ip.second.isNumber == False then ret (Local ip.first)
+    else if Set.member ip.second.parameter objects then newLocal a |> map (object -> Number ip.first object)
+    else ret (Number ip.first unusedObject))
+      |> andThen (location -> setVar ip.second.parameter location |> next (ret []));
+
+  Place = type | Returned | Stored Int Int;
+
+  Wider = type made::List<Instr>, small::Instr, big::Maybe<Int>, moved::Maybe<Moved>;
+
+  Moved = type start::Instr, step::Int;
+
+  private narrow x::Instr = ret ({ made = [], small = x, big = Nothing, moved = Nothing } :: Wider);
+
+  private operand f::NumberFn n::Results.Number =
+    match n [
+      Results.Literal i -> narrow (I64Const i);
+      Results.Known v ->
+        get
+          |> andThen (s::Cg ->
+            match Map.get v s.fn.vars [
+              Just (Number x _) -> narrow (LocalGet x);
+              Just (Wide x big) -> ret ({ made = [], small = LocalGet x, big = Just big, moved = Nothing } :: Wider);
+              _ -> narrow Unreachable
+            ]);
+      _ ->
+        newNumber
+          |> andThen (x ->
+            newLocal a
+              |> andThen (big ->
+                into f (Stored x big) n
+                  |> map (code -> ({ made = code, small = LocalGet x, big = Just big, moved = Nothing } :: Wider))))
+    ];
+
+  private light f::NumberFn n::Results.Number =
+    match n [
+      Results.Computed Core.Add x (Results.Literal i) -> lightly f n x i;
+      Results.Computed Core.Sub x (Results.Literal i) -> lightly f n x (0 - i);
+      _ -> operand f n
+    ];
+
+  private lightly f::NumberFn n::Results.Number x::Results.Number step::Int =
+    match x [
+      Results.Known _ ->
+        operand f x
+          |> andThen (w::Wider ->
+            if w.big == Nothing && Rounds.fits step then
+              ret
+                ({
+                  made = [],
+                  small = Seq [w.small, I64Const step, I64Add],
+                  big = Nothing,
+                  moved = Just ({ start = w.small, step = step } :: Moved)
+                } :: Wider)
+            else operand f n);
+      _ -> operand f n
+    ];
+
+  private bigOf w::Wider = match w.big [ Just big -> [LocalGet big]; Nothing -> [RefNull Any] ];
+
+  private deliver place::Place w::Wider =
+    w.made
+      ++ (match place [
+        Returned -> List.cons w.small (bigOf w) ++ [Return];
+        Stored x big -> [w.small, LocalSet x] ++ bigOf w ++ [LocalSet big]
+      ]);
+
+  private received place::Place = match place [ Returned -> [Return]; Stored x big -> [LocalSet big, LocalSet x] ];
+
+  private asObject w::Wider =
+    match w.moved [
+      Just m -> [m.start, Call WasmRuntime.mkInt, I64Const m.step, Call WasmRuntime.mkInt, Call WasmRuntime.add];
+      Nothing ->
+        match w.big [
+          Just big -> [w.small, LocalGet big, Call WasmRuntime.boxed];
+          Nothing -> [w.small, Call WasmRuntime.mkInt]
+        ]
+    ];
+
+  private tooBig w::Wider =
+    match w.moved [
+      Just m ->
+        if m.step >= 0 then [[m.start, I64Const (maxI64 - m.step), I64GtS]]
+        else [[m.start, I64Const (minI64 - m.step), I64LtS]];
+      Nothing -> match w.big [ Just big -> [[LocalGet big, RefIsNull, I32Eqz]]; Nothing -> [] ]
+    ];
+
+  private anyOf checks::List<List<Instr>> =
+    match checks [ [] -> []; [first, ...rest] -> first ++ Util.concatMap (c -> c ++ [I32Or]) rest ];
+
+  private into f::NumberFn place::Place n::Results.Number =
+    match n [
+      Results.Literal _ -> operand f n |> map (deliver place);
+      Results.Known _ -> operand f n |> map (deliver place);
+      Results.Made e -> strict e |> map (code -> code ++ [Call WasmRuntime.unboxed] ++ received place);
+      Results.Computed op x y ->
+        light f x
+          |> andThen (l::Wider ->
+            light f y
+              |> andThen (r::Wider ->
+                match reusable place y r [
+                  Just sum -> ret (calculated place sum op l r.small { r | small = before op l.small sum });
+                  Nothing -> sumPlace place |> map (sum -> calculated place sum op l r.small r)
+                ]));
+      Results.Divided op x d ->
+        light f x |> andThen (l::Wider -> sumPlace place |> map (sum -> l.made ++ dividedInto place sum op l d));
+      Results.Called args -> collectArguments f args |> map (passed -> calledWith f place passed);
+      Results.Chosen q x y ->
+        decided f q
+          |> andThen (cond ->
+            into f place x |> andThen (yes -> into f place y |> map (no -> cond ++ [If NoResult yes no])));
+      Results.Named v x rest ->
+        operand f x
+          |> andThen (w::Wider ->
+            nameWider v w |> andThen (set -> into f place rest |> map (more -> w.made ++ set ++ more)));
+      Results.Bound binds rest ->
+        letCode (Util.pair binds (Core.CBool False))
+          |> andThen (code -> into f place rest |> map (more -> code ++ more));
+      Results.Opened e arms ->
+        newLocal a
+          |> andThen (value ->
+            strict e
+              |> andThen (cs ->
+                collect (arm::Results.Arm ->
+                  testPattern value arm.armPattern |> andThen (guard -> armInto f place guard arm.armResult)) arms
+                  |> andThen (code ->
+                    noBranch |> map (none -> cs ++ [LocalSet value, Block NoResult (code ++ none)]))));
+      Results.Switched x arms ->
+        operand f x
+          |> andThen (w::Wider ->
+            collect (arm::Results.Arm ->
+              widerPattern w arm.armPattern |> andThen (guard -> armInto f place guard arm.armResult)) arms
+              |> andThen (code -> noBranch |> map (none -> w.made ++ [Block NoResult (code ++ none)])))
+    ];
+
+  private armInto f::NumberFn place::Place guard::List<Instr> n::Results.Number =
+    into f place n |> map (code -> [Block NoResult (guard ++ code ++ [Br 1])]);
+
+  private nameWider v::Int w::Wider =
+    match w.big [
+      Nothing -> nameNumber v w.small;
+      Just big -> match w.small [ LocalGet x -> setVar v (Wide x big) |> next (ret []); _ -> ret [] ]
+    ];
+
+  private widerPattern w::Wider p::CPat =
+    match p [
+      Core.CPInt _ -> numberPattern w.small p |> map (guard -> Util.concatMap (c -> c ++ [BrIf 0]) (tooBig w) ++ guard);
+      Core.CPBind v -> nameWider v w;
+      _ -> ret []
+    ];
+
+  private reusable place::Place y::Results.Number r::Wider =
+    match y [
+      Results.Known _ -> Nothing;
+      _ ->
+        if place == Returned && r.big != Nothing then match r.small [ LocalGet own -> Just own; _ -> Nothing ]
+        else Nothing
+    ];
+
+  private before op x::Instr sum::Int =
+    match op [
+      Core.Add -> Seq [LocalGet sum, x, I64Sub];
+      Core.Sub -> Seq [x, LocalGet sum, I64Sub];
+      _ -> LocalGet sum
+    ];
+
+  private sumPlace place::Place = match place [ Stored x _ -> ret x; Returned -> newNumber ];
+
+  private finished place::Place sum::Int =
+    match place [ Returned -> [LocalGet sum, RefNull Any, Return]; Stored _ big -> [RefNull Any, LocalSet big] ];
+
+  private calculated place::Place sum::Int op l::Wider term::Instr r::Wider =
+    let x = l.small in
+    let y = r.small in
+    let slow = asObject l ++ asObject r ++ [Call (primFn op), Call WasmRuntime.unboxed] ++ received place in
+    let wide = tooBig l ++ tooBig r in
+    let finish = finished place sum in
+    let code =
+      if op == Core.Mul then
+        anyOf (List.cons (productFits x y ++ [I32Eqz]) wide)
+          ++ [If NoResult slow ([x, y, I64Mul, LocalSet sum] ++ finish)]
+      else [x, term, if op == Core.Add then I64Add else I64Sub, LocalSet sum]
+        ++ anyOf (List.cons (passedLimit op x y (LocalGet sum)) wide)
+        ++ [If NoResult slow finish] in
+    l.made ++ r.made ++ code;
+
+  private dividedInto place::Place sum::Int op l::Wider d::Int =
+    let fast = [l.small, I64Const d, if op == Core.Div then I64DivS else I64RemS, LocalSet sum] ++ finished place sum in
+    match tooBig l [
+      [] -> fast;
+      wide ->
+        let slow =
+          asObject l
+            ++ [I64Const d, Call WasmRuntime.mkInt, Call (primFn op), I32Const 0, Call WasmRuntime.field]
+            ++ [Call WasmRuntime.unboxed]
+            ++ received place in
+        anyOf wide ++ [If NoResult slow fast]
+    ];
+
+  Passed = type prepared::List<Instr>, asNumber::List<Instr>, asAny::List<Instr>, misfits::List<List<Instr>>;
+
+  private collectArguments f::NumberFn args::List<Results.Argument> =
+    mapC
+      (argument f (Util.any (p::Rounds.Parameter -> p.isNumber) f.planned.parameters))
+      (Util.zip f.planned.parameters args);
+
+  private argument f::NumberFn anyNumbers::Bool pa::Util.Pair<Rounds.Parameter, Results.Argument> =
+    match pa.second [
+      Results.Plain n ->
+        light f n
+          |> map (w::Wider ->
+            ({ prepared = w.made, asNumber = [w.small], asAny = asObject w, misfits = tooBig w } :: Passed));
+      Results.Boxed e ->
+        lazy e
+          |> andThen (code ->
+            if pa.first.isNumber then
+              newLocal a
+                |> map (object ->
+                  ({
+                    prepared = code ++ [LocalSet object],
+                    asNumber = numberIn object,
+                    asAny = [LocalGet object],
+                    misfits = [isNumber object ++ [I32Eqz]]
+                  } :: Passed))
+            else if anyNumbers then
+              newLocal a
+                |> map (object ->
+                  ({
+                    prepared = code ++ [LocalSet object],
+                    asNumber = [LocalGet object],
+                    asAny = [LocalGet object],
+                    misfits = []
+                  } :: Passed))
+            else ret ({ prepared = [], asNumber = code, asAny = [], misfits = [] } :: Passed))
+    ];
+
+  private calledWith f::NumberFn place::Place args::List<Passed> =
+    let fast =
+      Util.concatMap (p::Passed -> p.asNumber) args
+        ++ (match place [
+          Returned -> [ReturnCall f.numbersOnly];
+          _ -> List.cons (Call f.numbersOnly) (received place)
+        ]) in
+    Util.concatMap (p::Passed -> p.prepared) args
+      ++ (match Util.concatMap (p::Passed -> p.misfits) args [
+        [] -> fast;
+        misfits ->
+          anyOf misfits
+            ++ [
+              If
+                NoResult
+                (Util.concatMap (p::Passed -> p.asAny) args
+                  ++ [Call f.withObjects, Call WasmRuntime.unboxed]
+                  ++ received place)
+                fast
+            ]
+      ]);
+
+  private decided f::NumberFn q::Results.Question =
+    match q [
+      Results.Settled b -> ret [I32Const (if b then 1 else 0)];
+      Results.Asked e -> condition e;
+      Results.Compared op x y ->
+        light f x
+          |> andThen (l::Wider ->
+            light f y
+              |> map (r::Wider ->
+                let fast = [l.small, r.small, numberComparison op] in
+                l.made
+                  ++ r.made
+                  ++ (match tooBig l ++ tooBig r [
+                    [] -> fast;
+                    wide ->
+                      anyOf wide
+                        ++ [
+                          If (Result I32) (asObject l ++ asObject r ++ Util.withDefault [] (comparison op)) fast
+                        ]
+                  ])));
+      Results.Nested c t e ->
+        decided f c
+          |> andThen (cond ->
+            decided f t |> andThen (yes -> decided f e |> map (no -> cond ++ [If (Result I32) yes no])))
+    ];
+
   private curriedStep first::Int direct::Int arity::Int i::Int =
     if i == arity then
       ret
@@ -1215,17 +1556,40 @@ WasmCodegen = module where [
         match Map.get g.globalName s.directs [
           Just d ->
             let lam = lambdas g.globalExpr in
-            (match Rounds.loop s.whole g [
-              Just loop ->
-                declareFn (g.globalName ++ "$ordinary") (List.map (_ -> a) lam.first) [a]
-                  |> andThen (ordinary ->
-                    enqueue (LoopJob g.globalName d.directIndex ordinary loop)
-                      |> next (enqueue (DirectJob g.globalName ordinary lam.first lam.second)));
-              Nothing -> enqueue (DirectJob g.globalName d.directIndex lam.first lam.second)
+            (match Results.function s.whole g [
+              Just f -> withNumberResult g d f;
+              Nothing ->
+                match Rounds.loop s.whole g [
+                  Just loop ->
+                    ordinaryOf g
+                      |> andThen (ordinary ->
+                        enqueue (LoopJob g.globalName d.directIndex ordinary loop)
+                          |> next (enqueue (DirectJob g.globalName ordinary lam.first lam.second)));
+                  Nothing -> enqueue (DirectJob g.globalName d.directIndex lam.first lam.second)
+                ]
             ])
               |> next (curried g.globalName d);
           Nothing -> thunkFn [] g.globalExpr |> map ThunkInit
         ]);
+
+  private ordinaryOf g::Core.Global =
+    declareFn (g.globalName ++ "$ordinary") (List.map (_ -> a) (lambdas g.globalExpr).first) [a];
+
+  private withNumberResult g::Core.Global d::Direct f::Results.Function =
+    let lam = lambdas g.globalExpr in
+    declareFn
+      (g.globalName ++ "$number")
+      (List.map (p::Rounds.Parameter -> if p.isNumber then I64 else a) f.parameters)
+      [I64, a]
+      |> andThen (numbersOnly ->
+        (if Util.any (p::Rounds.Parameter -> p.isNumber) f.parameters then
+          ordinaryOf g
+            |> andThen (ordinary ->
+              enqueue (OrdinaryJob g.globalName ordinary lam.first lam.second) |> next (ret ordinary))
+        else ret d.directIndex)
+          |> andThen (withObjects ->
+            let n = ({ numbersOnly = numbersOnly, withObjects = withObjects, planned = f } :: NumberFn) in
+            enqueue (EntryJob g.globalName d.directIndex n) |> next (enqueue (ResultJob g.globalName n))));
 
   private curried owner::String d::Direct =
     mapC (i -> declareTyped (owner ++ "$curried") tCode) (List.range 1 d.directArity)
@@ -1357,7 +1721,7 @@ WasmCodegen = module where [
     ({ globalType = a, globalMutable = True, init = [RefNull Any] } :: Wasm.Global)
   ];
 
-  private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0 } :: Fn);
+  private emptyFn = ({ vars = Map.empty, localTypes = [], localCount = 0, params = 0, stays = Nothing } :: Fn);
 
   Compiled = type | Compiled Bytes List<String> | NotOnWasm String String;
 

@@ -1,0 +1,75 @@
+Results = module where [
+  main world::World = Console.lines (lines -> Console.print (String.join "\n" (List.map line lines))) world;
+
+  Tree = type | Leaf | Node Tree Int Tree;
+
+  number t::String = match String.toInt t [ Just n -> n; Nothing -> 0 ];
+
+  line t::String =
+    match String.split " " t [
+      ["fib", n] -> "{fib (number n)} {named (number n)}";
+      ["factorial", n] -> "{factorial (number n)} {negated (number n)}";
+      ["power", b, n] -> "{power (number b) (number n)}";
+      ["ways", n] -> "{ways (number n) [1, 5, 10, 25]}";
+      ["tak", x, y, z] -> "{tak (number x) (number y) (number z)}";
+      ["tree", n] -> let t = grown (number n) 9223372036854775800 in "{size t} {sum t} {depth t}";
+      ["down", n, step] -> "{down (number n) (number step)}";
+      ["jump", n] -> "{jump (number n) 1}";
+      ["lazy", n] -> "{lazy (number n) (forever 1)}";
+      ["digits", n] -> "{digits (number n)} {signs (number n)}";
+      ["apart", a, b] -> "{apart (number a) (number b) 3}";
+      _ -> "?"
+    ];
+
+  fib n::Int = if n < 2 then n else fib (n - 1) + fib (n - 2);
+
+  named n::Int = match n [ 0 -> 0; 1 -> 1; k -> let a = named (k - 1) in let b = named (k - 2) in a + b ];
+
+  factorial n::Int = if n == 0 then 1 else n * factorial (n - 1);
+
+  negated n::Int = if n == 0 then -1 else negated (n - 1) * n - 1;
+
+  power b::Int n::Int =
+    if n == 0 then 1
+    else match n / 2 [
+      Ok half -> let p = power b half in if n % 2 == Ok 0 then p * p else p * p * b;
+      Err _ -> 0
+    ];
+
+  ways n::Int coins::List<Int> =
+    match coins [
+      [] -> if n == 0 then 1 else 0;
+      [c, ...rest] -> if n < 0 then 0 else ways (n - c) coins + ways n rest
+    ];
+
+  tak x::Int y::Int z::Int = if y >= x then z else tak (tak (x - 1) y z) (tak (y - 1) z x) (tak (z - 1) x y);
+
+  grown n::Int value::Int = if n == 0 then Leaf else Node (grown (n - 1) (value - 1)) value (grown (n - 1) (value + 1));
+
+  size t::Tree = match t [ Leaf -> 1; Node l _ r -> size l + size r ];
+
+  sum t::Tree = match t [ Leaf -> 0; Node l v r -> sum l + v + sum r ];
+
+  depth t::Tree = match t [ Leaf -> 0; Node l _ r -> 1 + larger (depth l) (depth r) ];
+
+  larger a::Int b::Int = if a > b then a else b;
+
+  down n::Int step::Int = if n <= 0 then n else 1 + down (n - step) step;
+
+  jump n::Int x::Int =
+    if n == 0 then x
+    else if n == 3 then 1 + jump (n - 1) x
+    else if x < 9 then jump (n - 1) (x + 9223372036854775807)
+    else jump (n - 1) (x - 9223372036854775806);
+
+  lazy n::Int never::Int = if n == 0 then 0 else if n < 0 then never else 1 + lazy (n - 1) (never + n);
+
+  forever n::Int = if n == 0 then 0 else forever (n + 1);
+
+  digits n::Int = match n / 10 [ Ok 0 -> 1; Ok rest -> 1 + digits rest; Err _ -> 0 ];
+
+  signs n::Int =
+    if n == 0 then 0 else match n % 7 [ Ok r -> match n / 7 [ Ok q -> signs q * 3 + r; Err _ -> 0 ]; Err _ -> 0 ];
+
+  apart a::Int b::Int n::Int = if n == 0 then a * b + 1 else apart (a + b) (a - b) (n - 1) - apart (a * b) n (n - 1)
+]

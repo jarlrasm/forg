@@ -175,6 +175,8 @@ Integers = module where [
       _ -> kinds
     ];
 
+  givesWhole found::Found name::String = match Map.get name found.shapes [ Just s -> s.gives; Nothing -> False ];
+
   isWholeIn found::Found owner::String e::CExpr =
     let go = isWholeIn found owner in
     match e [
